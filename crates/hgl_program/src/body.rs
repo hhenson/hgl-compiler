@@ -36,8 +36,7 @@
 //! `hgl_analyser`, checks both crates outside the builder. Debug builds verify the store against the parser's tree
 //! before TST-13 item checks reuse it. Unchanged bundled files can reuse
 //! local verification, and at fixed positions their unbound bodies (#3221).
-//! `dump` prints the store for goldens. [`BodyStore::with_return_ended`]
-//! builds the other reading of `return case default:` (CTRL-6).
+//! `dump` prints the store for goldens.
 
 mod build;
 pub mod clean;

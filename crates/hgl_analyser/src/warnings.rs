@@ -1,10 +1,7 @@
-//! The warning a body's written terms decide, `statement.no_effect`, and
-//! what `@suppress_warning` may name (ERR-10). Part of the checks made once
+//! The warnings a body's written form decides, `statement.no_effect` and
+//! `switch.return_value`, and what `@suppress_warning` may name (ERR-10). Part of the checks made once
 //! the whole program is typed ([`crate::analyse`]): an error reported before
 //! then is not followed by a warning about the same source (ERR-9).
-//!
-//! `switch.return_value` is asked apart, in `return_labels`: it needs a second
-//! analysis.
 //!
 //! A warning that needs a name, a type or a selected call is given where
 //! that is found: `name.hides_declaration` and `name.hides_function` in
@@ -17,7 +14,7 @@ use hgl_source::FileId;
 
 use crate::body::terms::{CollectionMode, Head, Match, Operand, Primitive, Role as InputRole};
 use crate::body::walk::Edge;
-use crate::body::{BodyStore, OwnerBody, OwnerRole, Slot, Term, Use};
+use crate::body::{BodyStore, OwnerBody, OwnerId, OwnerRole, Slot, Term, Use};
 use crate::hir;
 use crate::program::{Program, WarningRead};
 use crate::resolve::{suppresses_warning, visit_anonymous, warn_hidden_callables, warning_strings};
@@ -51,6 +48,7 @@ pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diag
             let file = module.files[file].file;
             let body = store.owner(owner);
             unknown_strings(body, file, diagnostics);
+            names_before_labels(program, owner, file, diagnostics);
             if !suppresses_warning(body, codes::STATEMENT_NO_EFFECT) {
                 no_effect(body, file, &void, &errors, diagnostics);
             }
@@ -192,6 +190,36 @@ fn unknown_strings(body: &OwnerBody, file: FileId, diagnostics: &mut Diagnostics
             .with_note(format!(
                 "the warnings are `{}`",
                 catalogue::WARNING_CODES.join("`, `")
+            )),
+        );
+    }
+}
+
+/// CTRL-6: a `return` that takes a name as its value, with a label behind it
+/// on the same line, is warned of wherever it stands. The form of the line
+/// alone decides, so an error elsewhere changes nothing.
+fn names_before_labels(
+    program: &Program,
+    owner: OwnerId,
+    file: FileId,
+    diagnostics: &mut Diagnostics,
+) {
+    for found in &program.body_tree.owner(owner).label_returns {
+        let code = codes::SWITCH_RETURN_VALUE;
+        if program.acknowledges_warning_in(owner, found.at, code) {
+            continue;
+        }
+        let (name, label) = (&found.name, &found.label);
+        diagnostics.emit(
+            warning(
+                Category::Type,
+                code,
+                Location::new(file, found.at),
+                format!("this returns `{name}`, and `{label}` is the next label"),
+                "CTRL-6",
+            )
+            .with_note(format!(
+                "write `return ({name}) {label}` to show that `{name}` is the value",
             )),
         );
     }
