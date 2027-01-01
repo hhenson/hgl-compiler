@@ -643,7 +643,7 @@ analyser: partial
 - A size a generic value parameter gives is held to the same kind and bounds where the parameter is given, as TYPE-10's is (`values::sizes`): `Ticks<0>` for a `rolling_window<f64, N>` is `rolling_window.size_bounds`, and `Kinded<"x">` `rolling_window.size_kind`
 - A window's size written in a generic callable's body is held in each instance as TYPE-10's is: `rolling_window<i64, N - 1>` in `probe<0>` is `rolling_window.size_bounds` at that call (GEN-7)
 - A window's maximum or minimum whose evaluation fails is `constant.failure`, as a list's size is (ERR-9)
-- A generic hook applies the duration-window delta restriction when its instance supplies that input shape (GEN-7).
+- A generic hook checks a plain delta read when the instance supplies the window type or its maximum, for a whole input or a child such as `d["a"]`. Nullable and result places admit the read (GEN-7, ERR-14, #4744).
 - An omission-optional window parameter or field selects the list candidate
   of `len` in composition (TYPE-14, FN-12, GEN-5, #3257).
 - A written call or `if` gives `rolling_window.size_kind` at either extent or `list.size` at a list size (UNIT-13). The other extent still gets its bounds check. Pack-key predicates can select either extent's constant value, in a struct's field too (GEN-17).

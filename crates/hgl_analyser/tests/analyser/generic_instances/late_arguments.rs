@@ -1485,13 +1485,18 @@ fn direct_dictionary_tuple_context() {
     }
 }
 
-/// EXPR-9, TYPE-14: neither a tuple's own inferred shape nor a
+/// CTRL-10, EXPR-9, TYPE-14: neither a tuple's own inferred shape nor a
 /// second tuple with the same hole supplies a type for a null.
 #[test]
 fn dictionary_tuple_positions_without_context() {
-    for (entries, count) in [("1: (1, null)", 1), ("1: (1, null), 2: (2, null)", 2)] {
+    for (entries, count) in [
+        ("1: (1, null)", 1),
+        ("1: (1, null), 2: (2, null)", 2),
+        ("1: { let n = 1\n (n, null) }", 1),
+        ("1: if flag { (1, null) } else { (2, null) }", 2),
+    ] {
         let checked = super::module(&format!(
-            "const fn direct() -> i64 {{\n    let d = {{{entries}}}\n    return 0\n}}\n"
+            "const fn direct(flag: bool) -> i64 {{\n    let d = {{{entries}}}\n    return 0\n}}\n"
         ));
         assert_eq!(checked.findings.len(), count, "{}", checked.report);
         for finding in &checked.findings {

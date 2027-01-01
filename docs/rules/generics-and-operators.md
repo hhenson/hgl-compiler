@@ -312,6 +312,7 @@ analyser: partial
 analyser: partial
 
 - GEN-7a, EXPR-9. A dictionary entry can supply a fixed tuple position while another position waits for a graph instance (`pack_replay`).
+- GEN-7q. Instances check whole reads of nullable composite children (TIME-1, TIME-9) and delta reads of duration-window children (TYPE-11, ERR-14). Tests in `children` and `window_reads` (#4744).
 - GEN-7d, FN-17. Specialized operator references and structural checks use every admitted callback type (`value_code`).
 - GEN-7a supplies a stated shape to equality inference. With `V == list<W>`, an argument of type `V` supplies `W` to the callee’s `S == list<U>`. A nested pattern can read that same equality inside `list<V>` when direct matching fails. Finite choices can exclude a more specific alternative (proposed GEN-34.8). Tests in `requirements::memberships`.
 - GEN-7s, GEN-7p, TYPE-25. A generic local collection keeps its selected key in an instance. An unstable selection relates the call to the offending path. Tests in `types`.

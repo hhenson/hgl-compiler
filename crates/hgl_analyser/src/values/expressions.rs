@@ -31,7 +31,8 @@ use super::held::{
     connection_in_ordinary, held_type, plain_struct, struct_with_a_window, trace_result,
 };
 use super::operands::{
-    Read, branch_is_null, branch_needs_context, branch_takes_its_type, contextual_leaf,
+    Read, branch_has_tail, branch_is_null, branch_needs_context, branch_takes_its_type,
+    contextual_leaf,
 };
 use super::references::RefRead;
 use super::{Fact, Typer};
@@ -1580,9 +1581,15 @@ impl<'a> Typer<'a> {
                     *has_null |= branch_is_null(part);
                     let placed = !unplaced || whole(ty) || branch_takes_its_type(part);
                     if !placed && matches!(ty, Type::Tuple(_)) {
+                        // CTRL-10: only the result tails inherit this context.
+                        let mut tails = Vec::new();
+                        branch_has_tail(part, |tail| {
+                            tails.push(tail.at());
+                            false
+                        });
                         return self.with_position(
                             Modes::INFERRED_TUPLE,
-                            Some(part.ungrouped().at()),
+                            Some(tails.into()),
                             |typer| typer.read_source_with_fit(part, Some(ty), fit),
                         );
                     }
