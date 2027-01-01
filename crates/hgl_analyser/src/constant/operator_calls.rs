@@ -226,8 +226,9 @@ pub(super) fn declared_result(
 /// GEN-5, OPS-12: whether `a <=> b` of two values of the types `operands` may
 /// select a candidate that a program declares, in place of core. `equality`
 /// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
-/// parameter of another type that the source tells apart does not take them;
-/// what its `requires` says is left to the typing pass.
+/// parameter of another type that the source tells apart does not take them,
+/// nor does one that needs more than the two operands ([`takes_operands_alone`]).
+/// What its `requires` says is left to the typing pass.
 pub(super) fn may_compare(
     program: &Program,
     equality: bool,
@@ -250,13 +251,49 @@ pub(super) fn may_compare(
                 };
                 let body = program.body_tree.owner(of);
                 let parameters = &body.declaration.parameters;
-                parameters.iter().zip(operands).all(|(parameter, ty)| {
-                    let taken = parameter
-                        .annotation
-                        .and_then(|used| written_type(program, (of, body), used));
-                    taken.is_none_or(|taken| may_take(taken.shape, ty))
-                })
+                let alone = takes_operands_alone(program, operator, (of, body));
+                alone
+                    && parameters.iter().zip(operands).all(|(parameter, ty)| {
+                        let taken = parameter
+                            .annotation
+                            .and_then(|used| written_type(program, (of, body), used));
+                        taken.is_none_or(|taken| may_take(taken.shape, ty))
+                    })
             })
+    })
+}
+
+/// GEN-6f: whether a plain `a == b` or `a <=> b`, which gives two operands and
+/// no option, may call `candidate`: each further parameter and each option has a
+/// value of its own. `eq_(lhs: i64, rhs: i64, forced: bool)` is called only by
+/// `a =={forced: true} b` or by its name.
+fn takes_operands_alone(
+    program: &Program,
+    operator: Id,
+    (of, candidate): (OwnerId, &OwnerBody),
+) -> bool {
+    // Core's operators declare the two operands alone, so a further parameter
+    // has no default of theirs (GEN-6g).
+    let supplied = |parameter: &Binder| {
+        parameter.policy == Policy::Pack
+            || default_of(candidate, parameter).is_some()
+            || null_of_its_own(candidate, parameter)
+    };
+    (candidate.declaration.parameters.iter().skip(2)).all(supplied)
+        && options_supplied(program, operator, (of, candidate), &[]) != Some(false)
+}
+
+/// GEN-6g.4, UNIT-8: whether `binder` is written `T?`, which has the `null` of
+/// its own where a call leaves it out.
+fn null_of_its_own(body: &OwnerBody, binder: &Binder) -> bool {
+    binder.annotation.is_some_and(|ty| {
+        matches!(
+            body.term(walk::own(body, ty).term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+                ..
+            }
+        )
     })
 }
 
@@ -511,17 +548,8 @@ fn options_supplied(
         {
             continue;
         }
-        // GEN-6g.4, UNIT-8: a `T?` has the `null` of its own, whatever the
-        // operator's default is.
-        let nullable = option.annotation.is_some_and(|ty| {
-            matches!(
-                candidate.term(walk::own(candidate, ty).term),
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
-                    ..
-                }
-            )
-        });
+        // GEN-6g.4: whatever the operator's default is.
+        let nullable = null_of_its_own(candidate, option);
         let inherited = named(&body.declaration.configuration, &name.text)
             .and_then(|(_, option)| Some((option, default_of(body, option)?)));
         let admitted = match inherited {

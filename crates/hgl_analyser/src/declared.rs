@@ -3828,7 +3828,24 @@ pub(crate) fn types_meet_where(
     is_pack: &dyn Fn(Location) -> bool,
     told: &dyn Fn(&Type, &Type) -> Option<bool>,
 ) -> bool {
-    let meet = |left: &Type, right: &Type| types_meet_where(left, right, is_pack, told);
+    types_meet_with(left, right, is_pack, told, &|left, right| {
+        matches!(left.value, ConstantValue::Unknown)
+            || matches!(right.value, ConstantValue::Unknown)
+            || left.value.same(&right.value) != Some(false)
+    })
+}
+
+/// [`types_meet_where`], where `constants_may_meet` says whether two constants
+/// in the types can be one.
+pub(crate) fn types_meet_with(
+    left: &Type,
+    right: &Type,
+    is_pack: &dyn Fn(Location) -> bool,
+    told: &dyn Fn(&Type, &Type) -> Option<bool>,
+    constants_may_meet: &dyn Fn(&Constant, &Constant) -> bool,
+) -> bool {
+    let meet =
+        |left: &Type, right: &Type| types_meet_with(left, right, is_pack, told, constants_may_meet);
     if let Some(known) = told(left, right).or_else(|| told(right, left)) {
         return known;
     }
@@ -3859,11 +3876,6 @@ pub(crate) fn types_meet_where(
         }
         _ => {}
     }
-    let constants_may_meet = |left: &Constant, right: &Constant| {
-        matches!(left.value, ConstantValue::Unknown)
-            || matches!(right.value, ConstantValue::Unknown)
-            || left.value.same(&right.value) != Some(false)
-    };
     // GEN-10, GEN-30: `...Ts` and `...list<Ts>` stand for any number of types.
     let is_pack_type = |ty: &Type| match ty {
         Type::Parameter { at, .. } => is_pack(*at),
