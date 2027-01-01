@@ -986,24 +986,32 @@ const ONE: Ranked = Ranked(rank: 1)
 }
 
 /// GEN-4c, GEN-6g, UNIT-8: a parameter in the parentheses inherits its
-/// operator's default as an option does. While that is not read, a comparison
-/// whose body leaves it out has no value, and not the one that null gives.
+/// operator's default as an option does. A comparison whose body leaves it out
+/// has the value that the default gives, and none where an `expect` line needs
+/// the typed body before that is read. It never has the one that null gives.
 #[test]
-fn a_comparison_waits_for_a_default_that_its_operator_gives() {
+fn a_comparison_reads_a_default_that_its_operator_gives() {
     for (operator, candidate) in [
         ("(rank: i64, bias: i64? = 1)", "(rank: i64, bias: i64?)"),
         ("{bias: i64? = 1}(rank: i64)", "{bias: i64?}(rank: i64)"),
     ] {
-        let text = format!(
-            r#"{SHARED}
+        let declared = |line: &str| {
+            format!(
+                r#"
 struct Ranked {{ rank: i64 }}
 operator biased{operator} -> bool
 impl const fn biased{candidate} -> bool => bias != null
-impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult =>
+impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult{line} =>
     if biased(lhs.rank) {{ .equivalent }} else {{ .less }}
 const ONE: Ranked = Ranked(rank: 1)
-const fn bad() -> i64 => flag<(ONE == ONE)>().value
 "#
+            )
+        };
+        compare(&declared(""), &["ONE == ONE"], &["ONE != ONE"]);
+        let line = "\n    expect lhs.rank > 0 raises \"numeric.out_of_range\"\n";
+        let text = format!(
+            "{SHARED}{}const fn bad() -> i64 => flag<(ONE == ONE)>().value\n",
+            declared(line)
         );
         assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
     }
