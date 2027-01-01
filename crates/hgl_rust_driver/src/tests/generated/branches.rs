@@ -22,29 +22,15 @@ fn branch_parts_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn results_have_one_record_on_both_targets() {
-    // ERR-17. The last run of the record fails with nothing that expects it, and is named
-    // where it stands.
-    let source = include_str!("../../../tests/goldens/results.hgl");
-    let directory = scratch();
-    let file = directory.path().join("results.hgl");
-    let uncaught = "test uncaught { eval beyond([2]) }";
-    fs::write(&file, format!("{source}\n{uncaught}\n")).unwrap();
-    let (outcomes, record) = recorded(&file, directory.path());
-    let (last, others) = outcomes.split_last().unwrap();
-    assert!(
-        others
-            .iter()
-            .all(|outcome| matches!(outcome, CaseOutcome::Passed)),
-        "{others:?}"
+    ends_uncaught(
+        (
+            "results.hgl",
+            include_str!("../../../tests/goldens/results.hgl"),
+        ),
+        "test uncaught { eval beyond([2]) }",
+        (7, "results.hgl:263: value.index_out_of_range"),
+        include_str!("../../../tests/goldens/results.txt"),
     );
-    let last = said(last);
-    assert!(
-        last.contains("results.hgl:263: value.index_out_of_range"),
-        "{last}"
-    );
-    let expected = include_str!("../../../tests/goldens/results.txt");
-    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
-    assert_eq!(record, expected);
 }
 
 /// The other places of such a result: after an early `return` (CTRL-5), in a `var` of

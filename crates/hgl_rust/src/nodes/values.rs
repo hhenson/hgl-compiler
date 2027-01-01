@@ -190,10 +190,14 @@ impl Writer<'_> {
                     };
                     // SOURCE-4. One that outlives a stage of a source is a field already.
                     if self.is_field(*local) {
-                        if let Some(value) = value {
-                            let from = self.fitted(value, repr.as_ref(), depth);
-                            let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
-                        }
+                        // CTRL-11. In a loop it has what the pass before left. A nullable
+                        // starts each pass as null, and no other is read before it is given.
+                        let from = match value {
+                            Some(value) => self.fitted(value, repr.as_ref(), depth),
+                            None if matches!(repr, Some(Repr::Optional(_))) => "None".to_owned(),
+                            None => continue,
+                        };
+                        let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
                         continue;
                     }
                     // EXPR-18. Keep mutable text in one allocation across appends.
@@ -569,7 +573,7 @@ impl Writer<'_> {
             K::Typed(_) | K::Element(_)
                 if self.updated.as_ref().is_some_and(|part| part.at == at) =>
             {
-                self.updated_part(at)
+                self.updated_part()
             }
             K::Element(of) => self.element(of, value, depth),
             K::Typed(_)
@@ -668,11 +672,10 @@ impl Writer<'_> {
             unreachable!("a resolved call has a signature");
         };
         if call.stop.is_none()
-            && !declared.exported
-            && !declared.test_only
-            && matches!(call.target, Ok(Target::Operation(id)) if id.get().name == "_set_insert")
+            && let Ok(Target::Operation(id)) = call.target
+            && let Some(mutation) = natives::mutation(id)
         {
-            return self.insert_set_member(call, depth);
+            return self.change_place(call, mutation, name, depth);
         }
         for argument in &call.arguments {
             let form = match argument.pass {
@@ -712,6 +715,9 @@ impl Writer<'_> {
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_membership(*id)) {
             return self.membership(call, depth);
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_keys(*id)) {
+            return self.key_set(call, value, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::native_boolean_equality(

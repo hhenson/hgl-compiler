@@ -174,7 +174,8 @@ hgl-rust: partial
   written, and each part of the result is a connection of its own (#4543).
 - Value code puts together and reads a struct or a tuple of any ordinary values, a
   generic struct too, and a node gives one that a function made (#4683).
-- Left: a field left to its default, a write of a field of a local, and in a connection
+- A field of a struct and a position of a tuple, in a local, can be assigned (#5199).
+- Left: a field left to its default, and in a connection
   a generic or an abstract struct and a struct in a tuple or a list.
 
 ## TYPE-6
@@ -992,7 +993,9 @@ hgl-rust: partial
   the change of an input, and a trace gives and expects one (`collections`, #4599).
   So it does of a dictionary of structs, tuples or fixed lists, whose entries change by
   their parts (`composite::entries`, #4608).
-  Left: reads of its properties, a change that names what a struct lost, and a change of
+  A node reads `added`, `removed` and `updated` of such a change, and `updated` at a key.
+  Of a dictionary of structs, tuples or fixed lists it reads `removed` (#5199).
+  Left: `updated` of the latter, a change that names what a struct lost, and a change of
   a dictionary of anything else.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. Emitting

@@ -63,6 +63,27 @@ fn short(const early: bool) -> i64 {
     );
 }
 
+/// CTRL-11, SOURCE-4: the field of a nullable `var` with no first value is null from its
+/// declaration on, in each pass of a loop.
+#[test]
+fn a_nullable_field_is_null_where_it_is_declared() {
+    let (text, said) = module(
+        "module m
+fn passes() -> bool {
+    for i in 0..<2 {
+        var last: i64?
+        if i == 0 { last = 7 }
+        yield 1us: false
+        yield 1us: last == null
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let (declared, _) = text.split_once("self.last = Some(7_i64);").unwrap();
+    assert!(declared.contains("self.last = None;"), "{text}");
+}
+
 /// Each form that a source does not have yet is named where it stands.
 #[test]
 fn the_other_sources_are_named() {

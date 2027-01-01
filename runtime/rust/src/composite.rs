@@ -44,8 +44,9 @@ pub fn stored<T>(make: impl FnOnce() -> T) -> Box<T> {
 /// A part that readers can have: a value with its stamp.
 pub type Leaf<T> = Stamped<T>;
 
-/// One part of a composite, and those after it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// One part of a composite, and those after it. As a key it is compared part by part
+/// (COLL-11).
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct Both<A, B> {
     /// The part.
     pub first: A,
