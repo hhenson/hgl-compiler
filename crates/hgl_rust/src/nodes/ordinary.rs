@@ -63,6 +63,9 @@ impl Writer<'_> {
 
     /// EXPR-7. A field, a position or the value of a key, as a value of its own.
     pub(super) fn member(&mut self, of: &Member, value: &Value, depth: usize) -> String {
+        if let Step::Property(property) = of.step {
+            return self.property(&of.of, property, value.at, depth);
+        }
         let (key, held) = match (&of.step, self.repr(&of.of.ty)) {
             (Step::Member(place), Some(Repr::Parts(parts))) if *place < parts.len() => {
                 return format!(
