@@ -99,14 +99,14 @@ pub(super) fn equal_operands(
 }
 
 /// EXPR-7: a known index in the `requires` `condition` that is outside the
-/// tuple written before it, and that tuple's length, with `given` in place of
-/// the declaration's generic parameters.
+/// tuple written before it, with `given` in place of the declaration's generic
+/// parameters.
 pub(super) fn requirement_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
     (program, constants): (&Program, &Constants),
-) -> Option<(Location, u64)> {
+) -> Option<crate::constant::OutsideTuple> {
     let scope = Scope {
         program,
         file: condition.at().file,

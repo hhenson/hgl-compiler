@@ -48,7 +48,7 @@ pub(super) struct Pending {
     pub(super) nonempty_tail: Option<usize>,
     /// Which it leaves to a default that asks a law of the body's own function,
     /// which the body does not state, by position.
-    unstated: Vec<usize>,
+    pub(super) unstated: Vec<usize>,
     /// What is found of each generic parameter, and what is left for it.
     pub(super) found: Vec<Option<Argument>>,
     pub(super) unwritten: Unwritten,
@@ -108,6 +108,21 @@ pub(super) fn said(
     (arguments, open)
 }
 
+/// GEN-8b: each argument in `given`, those the call writes after the name, with
+/// the generic parameter of `signature` that it is for. A named pack takes no
+/// written argument, and another pack takes every one from its place on.
+pub(super) fn explicit_slots(
+    signature: &Signature,
+    given: Option<&CallArguments>,
+) -> Vec<(usize, Argument)> {
+    let explicit = given.into_iter().flat_map(|given| &given.arguments);
+    (signature.written_generics().into_iter())
+        .take_while(|&slot| !matches!(signature.generics[slot].kind, GenericKind::Pack { .. }))
+        .zip(explicit)
+        .map(|(slot, (_, argument))| (slot, argument.clone()))
+        .collect()
+}
+
 /// One pack of the body, given on whole.
 struct GivenOn {
     kind: Pack,
@@ -121,7 +136,7 @@ struct GivenOn {
 const ENTRIES: usize = crate::INSTANCES;
 
 /// What a call writes for one parameter of its callee.
-enum WrittenInput {
+pub(super) enum WrittenInput {
     /// The body's own function parameter, whose laws the body states or not.
     Own(usize),
     /// Another value, as the call reads it.
@@ -182,7 +197,7 @@ impl Typer<'_> {
             (callee, signature),
             list,
             (&entries, &inputs),
-            (given, expected),
+            (explicit_slots(signature, given), expected),
         );
         // GEN-18b, condition 5: no entry gives such a law a value.
         if !call.unstated.is_empty() {
@@ -293,6 +308,7 @@ impl Typer<'_> {
                     .flat_map(|(_, keys)| keys),
             );
         }
+        let place = (explicit_slots(signature, place.0), place.1);
         let call = self.pending_arguments((callee, signature), list, (&entries, &inputs), place);
         self.take_back(mark, false);
         let found: Vec<_> = slots
@@ -374,7 +390,7 @@ impl Typer<'_> {
                 continue;
             }
             // GEN-3: what is false whatever the entries are.
-            if self.condition_refuses(callee, (generics, packs), &asked.laws, part) {
+            if self.condition_refuses(callee, (generics, packs), (&asked.laws, &[]), part) {
                 self.reject_unmet(at, callee, (generics, packs), asked.condition);
                 return;
             }
@@ -395,7 +411,7 @@ impl Typer<'_> {
 
     /// What `value`, written for a parameter, is. Nothing it reports is kept:
     /// the call has read its arguments already.
-    fn written_input(&mut self, value: &SourceUse) -> Option<WrittenInput> {
+    pub(super) fn written_input(&mut self, value: &SourceUse) -> Option<WrittenInput> {
         self.read_input(value).map(|(input, _)| input)
     }
 
@@ -445,7 +461,7 @@ impl Typer<'_> {
     }
 
     /// GEN-18b: what is known of `law` of the function `input`.
-    fn pending_law(&self, law: Law, input: Option<&WrittenInput>) -> Option<bool> {
+    pub(super) fn pending_law(&self, law: Law, input: Option<&WrittenInput>) -> Option<bool> {
         match input? {
             WrittenInput::Own(parameter) => self.stated_law(law, *parameter),
             WrittenInput::Value(value) => self.law_value(law, value),
@@ -455,22 +471,17 @@ impl Typer<'_> {
     /// GEN-2: what the call says of each generic parameter: what it writes
     /// after the name, the place of its result, its written arguments, then
     /// the packs it gives on.
-    fn pending_arguments(
+    pub(super) fn pending_arguments(
         &mut self,
         (callee, signature): ((usize, usize), &Signature),
         list: &SourceUse,
         (entries, inputs): (&WrittenEntries, &[Option<WrittenInput>]),
-        (given, expected): (Option<&CallArguments>, Option<&Type>),
+        (written, expected): (Vec<(usize, Argument)>, Option<&Type>),
     ) -> Pending {
         let generics = &signature.generics;
-        let is_pack = |slot: usize| matches!(generics[slot].kind, GenericKind::Pack { .. });
         let mut found: Vec<Option<Argument>> = vec![None; generics.len()];
-        let explicit = given.into_iter().flat_map(|given| &given.arguments);
-        // GEN-8b: a named pack takes no written argument, and another pack
-        // takes every one from its place on.
-        let written = (signature.written_generics().into_iter()).take_while(|&slot| !is_pack(slot));
-        for (slot, (_, argument)) in written.zip(explicit) {
-            found[slot] = Some(argument.clone());
+        for (slot, argument) in written {
+            found[slot] = Some(argument);
         }
         let unit = &self.env.program.modules[callee.0];
         let braces_only = pack_and_callback(unit, signature).is_some();

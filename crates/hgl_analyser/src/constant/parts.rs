@@ -416,15 +416,25 @@ fn base_of(at: At<'_>) -> Option<At<'_>> {
     Some(at.to(walk::ungrouped(at.body, input.value)))
 }
 
+/// EXPR-7: a known index that is outside the tuple written before it.
+pub(crate) struct OutsideTuple {
+    /// Where the index is written.
+    pub(crate) at: Location,
+    /// What it comes to.
+    pub(crate) index: i64,
+    /// How many elements the tuple has.
+    pub(crate) length: u64,
+}
+
 /// What the reads of a [`required_literal`] come to. Each is taken once, the
 /// innermost first. An index or an element that names a generic parameter
 /// with no argument yet keeps the read (GEN-3c). An index of a tuple that is
 /// not known yet selects no type, and is [`Fault::NotConstant`]; one outside
-/// the tuple fails, and `outside` is given its place and the tuple's length.
+/// the tuple fails, and is given to `outside`.
 fn entry_of_literal(
     (literal, reads): LiteralPath,
     scope: &Scope,
-    outside: &mut Option<(Location, u64)>,
+    outside: &mut Option<OutsideTuple>,
 ) -> Result<Typed, Fault> {
     let mut of = value(literal, None, scope)?;
     for at in reads.into_iter().rev() {
@@ -435,14 +445,19 @@ fn entry_of_literal(
             return Err(Fault::NotConstant);
         }
         let selected = match (of.ty(), &key.value) {
+            // ERR-9: a read fails where its index or its base does, also
+            // where no type is selected.
+            (Some(Type::Tuple(_)), _) if key.failed => None,
+            (None, _) if of.failed => None,
             (Some(Type::List { element, .. }), _) => Some((**element).clone()),
             // EXPR-7: a tuple's index selects the element's type.
             (Some(Type::Tuple(types)), ConstantValue::Int(index)) => {
                 let selected = position(*index, types.len());
                 if selected.is_none() {
-                    *outside = operand(at, Operand::Key).map(|key| {
-                        let written = at.to(key.value);
-                        (written.location(scope.file), types.len() as u64)
+                    *outside = operand(at, Operand::Key).map(|key| OutsideTuple {
+                        at: at.to(key.value).location(scope.file),
+                        index: *index,
+                        length: types.len() as u64,
                     });
                 }
                 selected.map(|index| types[index].clone())
@@ -470,11 +485,8 @@ fn entry_of_literal(
 }
 
 /// EXPR-7: the first index in the `requires` written at `used` that is known
-/// and outside the tuple written before it, and that tuple's length.
-pub(crate) fn outside_literal_tuple(
-    used: (OwnerId, Use),
-    scope: &Scope,
-) -> Option<(Location, u64)> {
+/// and outside the tuple written before it.
+pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
     let root = super::at(scope.program, used).ok()?;
     let reads: Vec<_> = walk::written(root.body, [root.used])
         .into_iter()

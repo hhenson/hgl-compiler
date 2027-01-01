@@ -156,13 +156,14 @@ use facts::{
     CategorySubject, category_facts, conjoined_relations, guaranteed_member, implied_terms,
 };
 pub(super) use facts::{EachMemberSet, category_holds, each_member_sets, result_sets};
-pub(super) use holds::{
-    CandidateOption, Condition, GuardFacts, LawAnswer, given_law_unmet, holds, required,
-};
 use holds::{
-    ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered, constraint_constant,
-    constraint_key, declared_value_type, holds_with_packs, law_unknown, queried_parameter,
-    requires_holds,
+    AskedArguments, ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered,
+    constraint_constant, constraint_key, holds_with_packs, law_unknown, queried_parameter,
+    requires_holds, with_open_values,
+};
+pub(super) use holds::{
+    CandidateOption, Condition, GuardFacts, LawAnswer, declared_value_type, given_law_unmet, holds,
+    queried_values, required,
 };
 use named_operators::{
     Read, Requirement, RequirementType, Stating, names_operator, read_requirement, required_calls,
@@ -778,11 +779,8 @@ impl<'a> Typer<'a> {
                     // One no report of its own would leave to the instances
                     // of the declaration is rejected here too (#1740).
                     let why = (laws, unvalued, misdeclared);
-                    if self
-                        .undecided(at, callee, generics, &condition, why)
-                        .is_some()
-                    {
-                        self.record_rejected(at, callee, generics, &[]);
+                    if let Some(report) = self.undecided(at, callee, generics, &condition, why) {
+                        self.reject_beside_unmet(report, callee, (generics, &[]));
                     }
                 }
             }
@@ -886,6 +884,13 @@ impl<'a> Typer<'a> {
         .then(|| unjudged(program, callee, at, condition))
     }
 
+    /// True where a call or an application is given something of the
+    /// declaration being read, which each instance of it supplies (GEN-7).
+    fn passes_own_on(&self, generics: &[Argument], type_packs: &[hir::TypePackArgument]) -> bool {
+        let own = self.stated_for();
+        passes_on(generics, &own) || reflects(generics, &own) || packs_pass_on(type_packs, &own)
+    }
+
     /// [`Typer::outside_written_tuple`] with what a whole call or application
     /// gives. GEN-10c: a struct's application can write its pack's types among
     /// its arguments, so each is first placed at its parameter.
@@ -926,10 +931,13 @@ impl<'a> Typer<'a> {
         let arguments = solving::trial_arguments(generics, found);
         let own = generics.iter().map(|generic| generic.at);
         let given: Vec<_> = own.zip(&arguments).collect();
-        let (written, length) = outside(&given)?;
+        let found = outside(&given)?;
         Some(outside(&[]).is_none().then(|| {
-            outside_tuple(at, Some(length))
-                .with_related(written, "the index, with the arguments given here")
+            // The value tells two applications at one place apart.
+            outside_tuple(at, Some(found.length)).with_related(
+                found.at,
+                format!("the index is {} with the arguments given here", found.index),
+            )
         }))
     }
 
@@ -1139,6 +1147,13 @@ impl<'a> Typer<'a> {
         if unmet_reported(self.results.diagnostics, at) {
             if held == Some(false) {
                 self.record_rejected(at, callee, generics, type_packs);
+            } else if held.is_none()
+                && !law_unknown(laws)
+                && !self.passes_own_on(generics, type_packs)
+                && let Some(Some(report)) =
+                    self.outside_applied_tuple(at, callee, (generics, type_packs))
+            {
+                self.reject_beside_unmet(report, callee, (generics, type_packs));
             }
             return true;
         }
@@ -1163,10 +1178,7 @@ impl<'a> Typer<'a> {
                 return true;
             }
             Some(false) => rejected(self, unmet(program, callee, at, &condition)),
-            None if passes_on(generics, &own)
-                || reflects(generics, &own)
-                || packs_pass_on(type_packs, &own) =>
-            {
+            None if self.passes_own_on(generics, type_packs) => {
                 return self.check_stated_requirements(
                     at,
                     callee,
@@ -1674,10 +1686,10 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             let file = module.files[declaration.file].file;
             // EXPR-7: an index that names no parameter is judged here.
             let constants = crate::constant::Constants::default();
-            if let Some((at, length)) =
+            if let Some(found) =
                 requirement_tuple_index(&clause, generics, &[], (program, &constants))
             {
-                diagnostics.emit(outside_tuple(at, Some(length)));
+                diagnostics.emit(outside_tuple(found.at, Some(found.length)));
             }
             let uncallable = |name: &TokenSite, rule| {
                 crate::local_error(

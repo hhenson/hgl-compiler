@@ -310,6 +310,51 @@ fn a_struct_application_reports_an_index_outside_a_written_tuple() {
     }
 }
 
+/// EXPR-7, GEN-3, ERR-9: applications in one annotation share its place. An
+/// index outside a tuple is reported for each that has one, once for a repeat,
+/// and hides no other application's unmet `requires` (#3891).
+#[test]
+fn each_application_in_an_annotation_reports_its_own_index() {
+    let declared = "struct Indexed<const m: i64> requires (true, 5)[m] == 5 { v: i64 }\n\
+        struct Other<const m: i64> requires (5, true, 5)[m] == 5 { v: i64 }\n\
+        struct Flag<const b: bool> requires b == true { v: i64 }\n";
+    let (index, unmet) = ("type/tuple.index", "constraint/requires.unmet");
+    for (annotation, expected) in [
+        ("tuple<Indexed<1>, Flag<true>>", vec![]),
+        ("tuple<Indexed<2>, Flag<false>>", vec![unmet, index]),
+        ("tuple<Flag<false>, Indexed<2>>", vec![unmet, index]),
+        ("tuple<Indexed<2>, Indexed<3>>", vec![index, index]),
+        ("tuple<Indexed<3>, Other<3>>", vec![index, index]),
+        ("tuple<Indexed<2>, Indexed<2>>", vec![index]),
+    ] {
+        let checked = module(&format!(
+            "{declared}const fn e(x: {annotation}) -> i64 => 1\n"
+        ));
+        let mut found: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, expected, "{annotation}: {}", checked.report);
+    }
+}
+
+/// ERR-9: an index whose evaluation fails is no position outside the tuple.
+/// The read fails as one of a list does (#3891).
+#[test]
+fn a_failed_index_of_a_written_tuple_fails_as_one_of_a_list() {
+    let codes = |literal: &str| {
+        let checked = module(&format!(
+            "struct Failed<const m: i64> requires {literal}[1 // m] == 5 {{ v: i64 }}\n\
+             const fn e(x: Failed<0>) -> i64 => 1\n"
+        ));
+        let codes = checked.findings.iter().map(|finding| finding.code.clone());
+        codes.collect::<Vec<_>>()
+    };
+    let list = codes("[5, 5]");
+    assert!(!list.is_empty());
+    assert_eq!(codes("(5, 5)"), list);
+}
+
 /// GEN-3c, GEN-10b, EXPR-7: the cheat sheet's rows and the sized-batches
 /// example, read from their sources, give the entries they show. The example
 /// refuses a batch that its table has no entry for (#3891).

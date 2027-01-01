@@ -101,7 +101,7 @@ pub(crate) use computed::{
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
-pub(crate) use parts::{ConstantParts, outside_literal_tuple, position};
+pub(crate) use parts::{ConstantParts, OutsideTuple, outside_literal_tuple, position};
 use scalars::{
     displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
 };
