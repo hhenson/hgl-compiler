@@ -245,7 +245,7 @@ pub(super) fn with_open_values<'g>(
 
 /// GEN-3, GEN-13b: the generic arguments as each part of a condition reads them.
 /// A value whose type is not known stays for what compares it. A part that asks
-/// for that type, `list<type(n)>`, would take it from the value, and reads none.
+/// for that type, `Held<type(n)>`, would take it from the value, and reads none.
 pub(super) struct AskedArguments<'a> {
     program: &'a Program,
     given: Vec<(Location, &'a Argument)>,

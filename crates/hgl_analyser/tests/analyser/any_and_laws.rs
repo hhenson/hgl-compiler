@@ -1737,7 +1737,7 @@ fn an_operator_call_that_gives_a_pack_on_compares_constants_of_an_open_type() {
         let shape = "<T, const n: T, const m: T, ...Ts>\
                      (f: const fn(i64, i64) -> i64, a: T, xs: ...{Ts}) -> bool";
         let source = format!(
-            "{LAWS}struct Held<T> {{ v: T }}\n\
+            "{LAWS}struct Held<const K: Type> {{ v: i64 }}\n\
              operator tell{shape}\n\
              impl const fn tell{shape} requires associative(f) || {asked} => true\n\
              const fn outer<R, ...Ts>(f: const fn(i64, i64) -> i64, t: R, xs: ...{{Ts}}) -> bool \
