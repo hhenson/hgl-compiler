@@ -786,7 +786,11 @@ impl<'a> Typer<'a> {
         } else {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "EXPR-5")
         };
-        Some(diagnostic)
+        let apart = told_apart(self.env.program, &shown_actual, &shown_expected);
+        Some(match apart {
+            Some(apart) => diagnostic.with_note(apart),
+            None => diagnostic,
+        })
     }
 
     /// True when an argument of type `later` widens a generic parameter
@@ -2447,6 +2451,43 @@ pub(super) fn unsized_at_sized_pattern(pattern: &Type, actual: &Type) -> bool {
         }
         _ => false,
     }
+}
+
+/// What differs between two types that print the same, for a note. A message
+/// writes a size as the source does and a struct by its name alone, so two
+/// constants or two declarations can read alike. `None` where the types
+/// already print apart, or nothing that tells them apart has a spelling.
+fn told_apart(program: &Program, actual: &Type, expected: &Type) -> Option<String> {
+    if actual.to_string() != expected.to_string() {
+        return None;
+    }
+    // Each part that has a name: how it prints, and what that stands for.
+    let parts = |ty: &Type| {
+        // `any_part` takes `Fn` closures, so the list is filled through a cell.
+        let parts = std::cell::RefCell::new(Vec::new());
+        ty.any_part(
+            &|part| {
+                if let Type::Named { name, module, .. } = part {
+                    let of = format!("of module `{}`", program.modules[*module].path);
+                    parts.borrow_mut().push((name.clone(), of));
+                }
+                false
+            },
+            &|constant| {
+                // An argument prints by its value (TYPE-18).
+                let value = Argument::Constant(constant.clone()).to_string();
+                let part = (constant.text.clone(), format!("`{value}`"));
+                parts.borrow_mut().push(part);
+                false
+            },
+        );
+        parts.into_inner()
+    };
+    (parts(actual).into_iter().zip(parts(expected)))
+        .find(|((shown, one), (as_shown, other))| shown == as_shown && one != other)
+        .map(|((shown, one), (_, other))| {
+            format!("`{shown}` is {one} in the first type and {other} in the second")
+        })
 }
 
 /// For diagnostics, render a list size spelled `unbounded` from an

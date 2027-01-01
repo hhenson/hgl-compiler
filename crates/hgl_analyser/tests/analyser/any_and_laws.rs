@@ -4036,3 +4036,103 @@ fn property_domains_use_constant_identity() {
     );
     assert_eq!(checked.findings[0].primary, "Scaled<1.0>");
 }
+
+/// GEN-6f.3, GEN-10b.1: an `any` binds no option of a candidate that has a
+/// default. It tests the default, and a value that the call gives.
+#[test]
+fn an_any_tests_the_default_of_a_candidates_option() {
+    let program = |candidate: &str, call: &str| {
+        common::module(&format!(
+            "operator held<...Ts>(items: ...Ts) -> str\n\
+             impl const fn held{candidate} => \"held\"\n\
+             const fn f(two: list<i64, 2>, three: list<i64, 3>, names: list<str>) -> str => {call}\n"
+        ))
+    };
+    let equality = "<const n: i64 = 3, ...Ts>(items: ...Ts) -> str requires any T in types(Ts) { T == list<i64, n> }";
+    let membership = "<const n: i64 = 3, ...Ts>(items: ...Ts) -> str requires any T in types(Ts) { T in {list<i64, n>, list<f64, n>} }";
+    let key =
+        "<const n: i64 = 3, ...Ts>(items: ...Ts) -> str requires any k in arg_keys(Ts) { n == k }";
+    // The same `any` still binds K, which has no default.
+    let beside = "<K, const n: i64 = 3, ...Ts>(items: ...Ts) -> str requires any T in types(Ts) { T == list<K> } && any U in types(Ts) { U == list<i64, n> }";
+    // The default of `n` is what `m` takes, and no `any` binds `m` either.
+    let linked = "<const m: i64 = 3, const n: i64 = m, ...Ts>(items: ...Ts) -> str requires any T in types(Ts) { T == list<i64, n> }";
+    // With no default the `any` binds it.
+    let open = "<const n: i64, ...Ts>(items: ...Ts) -> str requires any T in types(Ts) { T == list<i64, n> }";
+    for (candidate, call, admitted) in [
+        (equality, "held(two)", false),
+        (equality, "held(three)", true),
+        (equality, "held(two, three)", true),
+        (equality, "held{n: 2}(two)", true),
+        (equality, "held{n: 2}(three)", false),
+        (membership, "held(two)", false),
+        (membership, "held(three)", true),
+        (membership, "held{n: 2}(two)", true),
+        (key, "held(two)", false),
+        (key, "held{n: 0}(two)", true),
+        (beside, "held(names, two)", false),
+        (beside, "held(names, three)", true),
+        (beside, "held{n: 2}(names, two)", true),
+        (linked, "held(two)", false),
+        (linked, "held(three)", true),
+        (linked, "held{m: 2}(two)", true),
+        (open, "held(two)", true),
+    ] {
+        let checked = program(candidate, call);
+        let wanted: &[&str] = if admitted {
+            &[]
+        } else {
+            &["operator/operator.no_candidate"]
+        };
+        let found: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(found, wanted, "{candidate}\n{call}\n{}", checked.report);
+    }
+}
+
+/// GEN-10b.1, GEN-2d.2: a generic value parameter that the operator declares is
+/// no option, and neither is a function's: an `any` binds it before its default.
+#[test]
+fn an_any_binds_a_parameter_that_is_no_option_before_its_default() {
+    let checked = common::module(concat!(
+        "operator sized<const n: i64 = 3, ...Ts>(items: ...Ts) -> i64\n",
+        "impl const fn sized<const n: i64 = 3, ...Ts>(items: ...Ts) -> i64\n",
+        "    requires any T in types(Ts) { T == list<i64, n> } => n\n",
+        "const fn plain<const n: i64 = 3, ...Ts>(items: ...Ts) -> i64\n",
+        "    requires any T in types(Ts) { T == list<i64, n> } => n\n",
+        "const fn f(two: list<i64, 2>) -> i64 => sized(two) + plain(two)\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// EXPR-5: where two types print the same, a note says what differs.
+#[test]
+fn a_mismatch_of_types_that_print_the_same_says_what_differs() {
+    let library = "module lib\n\
+        export const N: i64 = 2\n\
+        export struct Price { v: i64 }\n\
+        export const fn first(values: list<i64, N>) -> i64 => values[0]\n\
+        export const fn worth(price: Price) -> i64 => price.v\n";
+    for (body, note) in [
+        (
+            "const N: i64 = 3\nconst fn f(values: list<i64, N>) -> i64 => lib::first(values)\n",
+            "`N` is `3` in the first type and `2` in the second",
+        ),
+        (
+            "struct Price { v: i64 }\nconst fn f(price: Price) -> i64 => lib::worth(price)\n",
+            "`Price` is of module `m` in the first type and of module `lib` in the second",
+        ),
+    ] {
+        let text = format!("module m\nuse lib\n{body}");
+        let checked = check_broken(&[("lib.hgl", library), ("m.hgl", &text)]);
+        let [finding] = &checked.findings[..] else {
+            panic!("one finding: {}", checked.report);
+        };
+        assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+        assert!(
+            finding.notes.iter().any(|own| own == note),
+            "{}",
+            checked.report
+        );
+    }
+}
