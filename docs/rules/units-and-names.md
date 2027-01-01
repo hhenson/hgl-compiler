@@ -140,6 +140,8 @@ hgl-rust: partial
 - A core function is emitted only when reached. A rejected core instance blocks
   emission at the user call (#4830). The CLI regression covers `debug_print`
   alongside a supported export (DBG-2, #4130).
+- Where core's own source is given, its crate also has its tests that can run and
+  the functions they reach (SDOC-9, #5299).
 - Left: temporal instances with collection type arguments and `debug_print`.
 
 ## UNIT-12

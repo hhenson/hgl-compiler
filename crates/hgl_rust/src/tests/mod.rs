@@ -6,6 +6,7 @@ mod branches;
 mod captures;
 mod collections;
 mod composites;
+mod core_examples;
 mod format;
 mod maps;
 mod ordinary;
@@ -21,6 +22,7 @@ use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
+use hgl_parser::documentation::parse_examples;
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
@@ -38,6 +40,12 @@ pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> 
 /// Lexes, validates, parses and analyses `files` with bundled core. Returns
 /// the rendered diagnostics when the front end reports an error.
 pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), String> {
+    analysed_with(files, true)
+}
+
+/// As [`analysed`], where the compiler supplies core only if `supplied` says so. The
+/// documentation examples of `files` are tests, as `hgl test` has them (SDOC-9).
+fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, SourceMap), String> {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -48,9 +56,13 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
         let limits = Limits::default();
         let entry = Entry::SourceFile;
         let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
-        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+        let mut read = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
+        read.examples = parse_examples(&sources, file, &read.root, limits, &mut diagnostics);
+        parsed.push(read);
     }
-    parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
+    if supplied {
+        parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
+    }
     let program = analyse(&parsed, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));

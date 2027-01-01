@@ -65,6 +65,7 @@ cargo, offline: generated crates at opt 0 in dev, engine at opt 3 -> one executa
   Each node instance defines its own Rust piece type. The three supported type arguments are `i64`, `f64` and `bool`.
   A type from a later module would require a reverse crate dependency, so the target declines the type by name.
 - A reference from emitted code brings in the functions it reaches in core. The generated core crate contains those functions.
+  Where core's own source is given, it also has core's tests, which bring in what they reach.
 
 ## 4. Shared lowering and the node IR [D 7] [S]
 **Behaviour.** A move of a decision into lowering leaves the hgraph target's C++ byte for byte, temporary numbers
