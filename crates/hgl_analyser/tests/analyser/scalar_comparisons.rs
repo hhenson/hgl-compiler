@@ -144,6 +144,13 @@ const fn calls() -> bool => only<\"b\">()
     let same = "impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent\n";
     let checked = case(&format!("{same}{text}"));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let none = same.replace(".equivalent", ".unordered");
+    let checked = case(&format!(
+        "{none}{}",
+        text.replace("only<\"b\">", "only<\"a\">")
+    ));
+    assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+    assert_eq!(checked.findings[0].code, "constraint/requires.unmet");
 }
 
 /// GEN-3, GEN-5: a candidate whose own `requires` compares two values of its

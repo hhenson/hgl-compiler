@@ -5141,6 +5141,16 @@ pub(crate) fn awaits_selection(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Compared(_)))
 }
 
+/// GEN-3, OPS-12: whether `==` of the known scalar or enum member `value` is for
+/// the scope to answer ([`equal`]): the program declares a `compare_` that may
+/// take its type. Core's own `==` of two numbers is always the one selected.
+pub(crate) fn compares_in_scope(program: &Program, value: &ConstantValue) -> bool {
+    ordinary_type(program, value).is_some_and(|ty| {
+        !matches!(ty, Type::Scalar(Scalar::I64 | Scalar::F64))
+            && operator_calls::compared_in_some_view(program, &ty)
+    })
+}
+
 /// GEN-8c: whether a comparison of two scalars in `value` has both its
 /// operands and no outcome: this compiler does not evaluate the `compare_`
 /// selected for them.

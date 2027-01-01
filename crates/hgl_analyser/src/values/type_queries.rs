@@ -1558,7 +1558,12 @@ impl<'a> Typer<'a> {
             return ConstantValue::Unknown;
         };
         let refused = |why: Refused| place.map(|place| why.report(expr_at, place));
-        let read = self.read_value(node, expected);
+        let read = match self.read_value(node, expected) {
+            // GEN-8c: a value function may make the comparison that waited
+            // for its candidate (OPS-12).
+            Err(Fault::NotConstant) => self.checked_value(node, expected),
+            read => read,
+        };
         let report = match read {
             Ok(value)
                 if crate::constant::worked_out(&value)

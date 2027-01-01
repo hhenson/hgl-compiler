@@ -245,6 +245,61 @@ fn compare_operator(program: &Program) -> Option<Id> {
         .map(|&declaration| (core, declaration))
 }
 
+/// The shape of a scalar or an enum `ty`, whose values are compared whole, and
+/// no shape where the type is not known. `None` for any other type.
+fn compared_shape(ty: Option<&Type>) -> Option<Option<Shape>> {
+    Some(match ty {
+        None => None,
+        Some(Type::Scalar(scalar)) if *scalar != Scalar::Any => Some(Shape::Scalar(*scalar)),
+        Some(Type::Named {
+            module,
+            declaration,
+            kind: NamedKind::Enum,
+            ..
+        }) => Some(Shape::Declared((*module, *declaration))),
+        Some(_) => return None,
+    })
+}
+
+/// Whether the candidate `id`, where it is not core's, may take two operands
+/// of the shape `compared`.
+fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
+    let declared = &program.modules[id.0].declarations[id.1];
+    let outside = Some(id.0) != program.core();
+    let Some(owner) = declared.owner.filter(|_| outside) else {
+        return false;
+    };
+    let body = program.body_tree.owner(owner);
+    let takes = |parameter: &&Binder| {
+        let taken = parameter
+            .annotation
+            .and_then(|annotation| written_type(program, (owner, body), annotation));
+        match (taken.map(|taken| taken.shape), compared) {
+            (None, _) => true,
+            (Some(taken), Some(compared)) => taken == compared,
+            (Some(taken), None) => !matches!(taken, Shape::Collection(_)),
+        }
+    };
+    // The others are options or have a default.
+    body.declaration.parameters.iter().filter(takes).count() >= 2
+}
+
+/// Whether a `compare_` declared outside core, in any view, may take two
+/// values of the scalar or enum `ty` (OPS-12).
+pub(super) fn compared_in_some_view(program: &Program, ty: &Type) -> bool {
+    let (Some(compared), Some((module, declaration))) =
+        (compared_shape(Some(ty)), compare_operator(program))
+    else {
+        return false;
+    };
+    let operator = OperatorRef {
+        module,
+        declaration,
+    };
+    operator_candidates(program, operator, false)
+        .any(|(module, declaration, _)| takes_two(program, (module, declaration), compared))
+}
+
 /// Whether a test or an application declares a candidate of `compare_`, so
 /// that two views may select two (TST-1, UNIT-14).
 pub(super) fn compares_by_view(program: &Program) -> bool {
@@ -335,39 +390,11 @@ impl Candidates {
     /// not known yet. What the source does not say of a parameter's type, a
     /// generic one's, leaves it possible. Any other type is compared by parts.
     pub(super) fn may_compare(&self, program: &Program, ty: Option<&Type>) -> bool {
-        let compared = match ty {
-            None => None,
-            Some(Type::Scalar(scalar)) if *scalar != Scalar::Any => Some(Shape::Scalar(*scalar)),
-            Some(Type::Named {
-                module,
-                declaration,
-                kind: NamedKind::Enum,
-                ..
-            }) => Some(Shape::Declared((*module, *declaration))),
-            Some(_) => return false,
-        };
-        let Some(operator) = compare_operator(program) else {
+        let (Some(compared), Some(operator)) = (compared_shape(ty), compare_operator(program))
+        else {
             return false;
         };
-        self.of(program, operator).iter().any(|&id| {
-            let declared = &program.modules[id.0].declarations[id.1];
-            let Some(owner) = declared.owner.filter(|_| id.0 != operator.0) else {
-                return false;
-            };
-            let body = program.body_tree.owner(owner);
-            let takes = |parameter: &&Binder| {
-                let taken = parameter
-                    .annotation
-                    .and_then(|annotation| written_type(program, (owner, body), annotation));
-                match (taken.map(|taken| taken.shape), compared) {
-                    (None, _) => true,
-                    (Some(taken), Some(compared)) => taken == compared,
-                    (Some(taken), None) => !matches!(taken, Shape::Collection(_)),
-                }
-            };
-            // The others are options or have a default.
-            body.declaration.parameters.iter().filter(takes).count() >= 2
-        })
+        (self.of(program, operator).iter()).any(|&id| takes_two(program, id, compared))
     }
 
     /// GEN-5: a value call selects among the value candidates that it sees.
