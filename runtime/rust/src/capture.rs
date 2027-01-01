@@ -180,7 +180,7 @@ impl<V: BranchResult> Host<V> {
         if !part.walking {
             state.wakes.before(now);
         }
-        let mut told = Told::new(cx.report().is_some());
+        let mut told = Told::touching(cx.report().is_some());
         let walked = {
             let mut out = Evaluation::new(&mut node.out, now);
             out.mesh_result(&host, self.at.link());
@@ -189,6 +189,8 @@ impl<V: BranchResult> Host<V> {
         let news = told.news;
         if V::PARTS {
             cx.record_parts(&told.parts);
+            // TIME-3. `notify` wakes the readers of these parts alone.
+            cx.parts = told.touched;
         } else if news != News::None {
             cx.record(self.at.link(), news);
         }

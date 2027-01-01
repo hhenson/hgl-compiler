@@ -458,7 +458,10 @@ impl Pass<'_> {
             Wired::Captured { error: true, .. } => Carried::default(),
             Wired::Captured { capture: of, .. } => operand(of, inputs, temps, frame),
             Wired::Alias { of, .. } => taken(of, inputs, temps, frame),
-            Wired::View { of, .. } => taken(of, inputs, temps, frame).behind(COPIED),
+            // TYPE-10, TYPE-14. Another type, which a node of the engine gives.
+            Wired::View { of, .. } | Wired::Unsized { of, .. } => {
+                taken(of, inputs, temps, frame).behind(COPIED)
+            }
             Wired::Struct { of, operation, .. } => match operation {
                 StructOp::Proved => taken(of, inputs, temps, frame),
                 StructOp::Cast | StructOp::LiftedCast => {
@@ -476,7 +479,7 @@ impl Pass<'_> {
             Wired::Child { of, by, .. } => {
                 let of = taken(of, inputs, temps, frame);
                 match &**by {
-                    Selector::Member { .. } | Selector::At { .. } | Selector::Payload => of,
+                    Selector::Member { .. } | Selector::At { .. } | Selector::Payload { .. } => of,
                     // EXPR-7, TIME-10. The dictionary can be any, also one of a node here.
                     Selector::Followed {
                         by: Follow::Key(_), ..
