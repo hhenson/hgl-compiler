@@ -1048,11 +1048,13 @@ does not write from the call's arguments, by the same evidence that types a
 bare function there (`Typer::reflected_template`, FN-17, GEN-34, #1466).
 They complete the template before the body is read, so a kept reading goes
 by them. Each complete choice of types is held to the `requires` before the
-choices are compared. The first one refused has each conjunct tested with each
-reading alone, which prunes the search, and each later step spends the
-construct's allowance (EXPR-5). An operator reads it under each candidate. One whose `requires` is
-false of those types, or whose alternatives are ambiguous (GEN-34.7), is left
-out first, without reading the body.
+choices are compared. After the first one refused, the conjuncts that can be
+tested with one reading alone prune the search (`PartTest::of`). One prunes
+nothing where it asks a law or an operator, nests a view or a quantifier, or
+visits anything but `arg_keys` of the arguments. There only the construct's
+allowance, which each later step spends, bounds the search (EXPR-5). An
+operator reads the function under each candidate. One whose `requires` is false of those types, or whose alternatives
+are ambiguous (GEN-34.7), is left out first, without reading the body.
 
 Two readings stand for one another more widely than their state's
 equality. An operator call whose result is a closed scalar type that

@@ -972,6 +972,53 @@ const fn g(x: dict<str, dict<str, str>>) -> i64 => ap(fn(v) => (v, v), x)
     ));
     assert!(checked.findings.is_empty(), "{}", checked.report);
     assert_eq!(inputs(&checked, "g"), ["f64", "set<str>"]);
+
+    // GEN-3c.3: what such a conjunct resolves lets a written input or an
+    // `any` resolve the next generic, and the other way round.
+    let each = "each a in arg_keys(As) { As[a] in {Ps[a], dict<K, dict<J, Ps[a]>>} }";
+    let any = "any a in arg_keys(As) { As[a] == dict<K, dict<J, Ps[a]>> }";
+    let inner = "any T in types(As) { T == set<J> }";
+    let outer = "any T in types(As) { T == dict<K, set<J>> }";
+    for (condition, first, last, parameters, expected) in [
+        (
+            format!("{each} && {inner}"),
+            "dict<str, dict<str, i64>>",
+            "set<str>",
+            "u: i64, v, w: set<str>",
+            ["i64", "f64", "set<str>"],
+        ),
+        (
+            format!("{each} && {any} && {inner}"),
+            "dict<str, dict<str, f64>>",
+            "set<str>",
+            "u, v, w: set<str>",
+            ["f64", "f64", "set<str>"],
+        ),
+        // K comes from `x`, and then J from `z`.
+        (
+            format!(
+                "{} && {outer}",
+                each.replace("{Ps[a],", "{Ps[a], dict<K, list<Ps[a]>>,")
+            ),
+            "dict<str, list<i64>>",
+            "dict<str, set<str>>",
+            "u: i64, v, w: dict<str, set<str>>",
+            ["i64", "f64", "dict<str, set<str>>"],
+        ),
+    ] {
+        let checked = module(&format!(
+            "const fn ap<K, J, ...Ps, ...As>(f: const fn(...{{Ps}}) -> tuple<K, J>, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => 1\n\
+             const fn g(x: {first}, y: dict<str, dict<str, f64>>, z: {last}) -> i64 =>\n    \
+             ap(fn({parameters}) => (\"a\", \"b\"), x, y, z)\n"
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{condition}: {}",
+            checked.report
+        );
+        assert_eq!(inputs(&checked, "g"), expected, "{condition}");
+    }
 }
 
 /// EXPR-5, GEN-34.3: a `map` of many arguments does not try each way to split

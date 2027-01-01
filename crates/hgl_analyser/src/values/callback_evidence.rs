@@ -135,11 +135,65 @@ impl Witness {
                 .then_some(only)
         })
     }
+
+    /// The value of the generic `at` where every argument that can satisfy
+    /// the `any` gives it the same one.
+    fn value(&self, at: Location, inputs: &[Option<ReachedInput<'_>>]) -> Option<Argument> {
+        let rule = &self.rule;
+        let slot = rule.generics.iter().position(|generic| generic.at == at)?;
+        let fits: Vec<_> = inputs
+            .iter()
+            .flatten()
+            .filter(|&&(name, ..)| rule.applies(Some(name), None))
+            .flat_map(|&(_, known, actual)| {
+                rule.patterns.iter().filter_map(move |pattern| {
+                    let inferred = rule.fit(pattern, actual)?;
+                    known
+                        .zip(selected_type(&inferred, rule.target))
+                        .is_none_or(|(known, ty)| same_type(known, ty) != Some(false))
+                        .then_some(inferred)
+                })
+            })
+            .collect();
+        one_value(fits.iter().map(|inferred| inferred[slot].as_ref()))
+    }
+}
+
+/// Whether nothing of `value` is still to be found.
+fn settled(value: &Argument) -> bool {
+    match value {
+        Argument::Type(ty) => whole(ty),
+        Argument::Constant(constant) => !matches!(constant.value, ConstantValue::Unknown),
+        Argument::NoResult => true,
+    }
+}
+
+/// The value that all of `values` are. `None` where there is none, or where
+/// two of them may differ.
+fn one_value<'v>(mut values: impl Iterator<Item = Option<&'v Argument>>) -> Option<Argument> {
+    let first = values.next()??;
+    (settled(first)
+        && values.all(|other| other.is_some_and(|other| same_argument(first, other) == Some(true))))
+    .then(|| first.clone())
 }
 
 /// A generic of a receiver that something other than an alternative under
 /// test supplies, with its value where that is already one (GEN-34.5).
 type Supplied = (Location, Option<Argument>);
+
+/// Notes that the generic `at` is resolved, and its `value` where that is
+/// known. False where `supplied` has as much already.
+fn learn(supplied: &mut Vec<Supplied>, at: Location, value: Option<Argument>) -> bool {
+    let Some((_, known)) = supplied.iter_mut().find(|(other, _)| *other == at) else {
+        supplied.push((at, value));
+        return true;
+    };
+    let new = known.is_none() && value.is_some();
+    if new {
+        *known = value;
+    }
+    new
+}
 
 /// An input of an anonymous function that an argument reaches: its name, the
 /// type it has already, and the argument's.
@@ -202,13 +256,7 @@ impl CallbackEvidence {
             let fixed: Vec<_> = bindings
                 .iter()
                 .copied()
-                .filter(|(_, value)| match value {
-                    Argument::Type(ty) => whole(ty),
-                    Argument::Constant(constant) => {
-                        !matches!(constant.value, ConstantValue::Unknown)
-                    }
-                    Argument::NoResult => true,
-                })
+                .filter(|(_, value)| settled(value))
                 .collect();
             let unit = &program.modules[module];
             let Some(slot) = dependent_slot(unit, signature) else {
@@ -553,61 +601,34 @@ impl CallbackEvidence {
                 supplied.extend(receiver.learned(found));
             }
         }
-        // One generic that is resolved can leave an alternative only one more.
-        loop {
-            let before = supplied.len();
-            for &(name, known, actual) in inputs.iter().flatten() {
-                let mut found: Vec<Location> = self
-                    .witnesses
-                    .iter()
-                    .filter(|witness| witness.rule.applies(Some(name), None))
-                    .flat_map(|witness| witness.supplies(known, actual, &supplied))
-                    .collect();
-                // An input with its type written leaves an alternative only
-                // the receiver's own generics to resolve.
-                if let Some(known) = known
-                    && !self
-                        .rules(name)
-                        .any(|rule| rule.waits(true, actual, &supplied))
-                {
-                    let mut readings = self.readings(Some(name), None, actual);
-                    readings.retain(|reading| reading.agrees_with(known));
-                    if let Some((first, others)) = readings.split_first() {
-                        found.extend(first.shared_bindings().map(|(at, _)| at).filter(|at| {
-                            others
-                                .iter()
-                                .all(|other| other.shared_bindings().any(|(one, _)| one == *at))
-                        }));
-                    }
-                }
-                for at in found {
-                    if !supplied.iter().any(|(other, _)| *other == at) {
-                        supplied.push((at, None));
-                    }
-                }
-            }
-            if supplied.len() == before {
-                break;
-            }
-        }
-        // GEN-3c: the other conjuncts can read the arguments alone, as
-        // `any T in types(As) { T == set<K> }` does.
-        let waits = inputs.iter().flatten().any(|&(name, known, actual)| {
-            known.is_none()
-                && self
-                    .rules(name)
-                    .any(|rule| rule.waits(false, actual, &supplied))
-        });
         let entries: Option<Vec<_>> = inputs
             .iter()
             .map(|input| {
                 input.map(|(name, _, actual)| (PackKey::Name(name.to_string()), actual.clone()))
             })
             .collect();
-        if let Some(entries) = entries.filter(|_| waits) {
+        let mut values = Vec::new();
+        // GEN-3c.3: what one requirement resolves can let another resolve
+        // more, so both kinds take turns until neither does. Each further
+        // turn has one more generic or value.
+        loop {
+            self.learn_from_inputs(inputs, &mut supplied, &mut values);
+            let waits = inputs.iter().flatten().any(|&(name, known, actual)| {
+                known.is_none()
+                    && self
+                        .rules(name)
+                        .any(|rule| rule.waits(false, actual, &supplied))
+            });
+            let Some(entries) = entries.as_ref().filter(|_| waits) else {
+                break;
+            };
+            // GEN-3c: the other conjuncts can read the arguments alone, as
+            // `any T in types(As) { T == set<K> }` does.
+            let known: Vec<_> = supplied.iter().chain(&values).cloned().collect();
+            let mut progress = false;
             for receiver in &self.receivers {
                 let (module, declaration) = receiver.declaration;
-                let mut found = receiver.known(&supplied, []);
+                let mut found = receiver.known(&known, []);
                 super::quantifiers::bind(
                     program,
                     &program.modules[module].declarations[declaration],
@@ -615,10 +636,77 @@ impl CallbackEvidence {
                     &[TypePackArgument::keyed(receiver.source, entries.clone())],
                     &mut found,
                 );
-                supplied.extend(receiver.learned(found));
+                for (at, value) in receiver.learned(found) {
+                    progress |= !values.iter().any(|(other, _)| *other == at)
+                        && learn(&mut supplied, at, value);
+                }
+            }
+            if !progress {
+                break;
             }
         }
         supplied
+    }
+
+    /// Adds to `supplied` the generics that an `any` or an input with its
+    /// type written resolves (GEN-34.5). `values` takes the value that a
+    /// written input gives: only other requirements need it, as the reading
+    /// of that input has it in each trial.
+    fn learn_from_inputs(
+        &self,
+        inputs: &[Option<ReachedInput<'_>>],
+        supplied: &mut Vec<Supplied>,
+        values: &mut Vec<Supplied>,
+    ) {
+        // One generic that is resolved can leave an alternative only one more.
+        loop {
+            let mut progress = false;
+            for &(name, known, actual) in inputs.iter().flatten() {
+                for witness in &self.witnesses {
+                    if !witness.rule.applies(Some(name), None) {
+                        continue;
+                    }
+                    let found: Vec<_> = witness.supplies(known, actual, supplied).collect();
+                    for at in found {
+                        progress |= learn(supplied, at, witness.value(at, inputs));
+                    }
+                }
+                // An input with its type written leaves an alternative only
+                // the receiver's own generics to resolve.
+                let Some(known) = known else { continue };
+                if self
+                    .rules(name)
+                    .any(|rule| rule.waits(true, actual, supplied))
+                {
+                    continue;
+                }
+                let mut readings = self.readings(Some(name), None, actual);
+                readings.retain(|reading| reading.agrees_with(known));
+                let Some(first) = readings.first() else {
+                    continue;
+                };
+                for (at, _) in first.shared_bindings() {
+                    let given = |reading: &MemberReading<'_>| {
+                        reading.shared_bindings().any(|(other, _)| other == at)
+                    };
+                    if !readings.iter().all(given) {
+                        continue;
+                    }
+                    progress |= learn(supplied, at, None);
+                    let every = readings
+                        .iter()
+                        .flat_map(|reading| reading.shared_bindings())
+                        .filter(|(other, _)| *other == at)
+                        .map(|(_, value)| Some(value));
+                    if let Some(value) = one_value(every) {
+                        learn(values, at, Some(value));
+                    }
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
     }
 
     fn rules<'e>(&'e self, name: &str) -> impl Iterator<Item = &'e ArgumentPatterns> {
