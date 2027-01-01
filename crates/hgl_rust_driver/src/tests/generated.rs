@@ -195,6 +195,16 @@ fn record_fixtures_match_hgraph() {
             include_str!("../../tests/goldens/branches.hgl"),
             include_str!("../../tests/goldens/branches.txt"),
         ),
+        // TYPE-16c, FN-6, FN-11, FN-15, LIST-1, LIST-2, COLL-4, COLL-5, COLL-11, SET-1,
+        // EXPR-3, EXPR-18, ERR-6: what a change has, a call lifted over a collection, a local
+        // changed in place, and keys that have parts. The test
+        // `collection_changes_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "changes.hgl",
+            "demo.collection_changes",
+            include_str!("../../tests/goldens/changes.hgl"),
+            include_str!("../../tests/goldens/changes.txt"),
+        ),
         // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
         // each and gives, and what a graph reads of that. The test
         // `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.

@@ -841,6 +841,11 @@ impl<'a> Writer<'a> {
             {
                 return made;
             }
+            if let Some(id) = selected
+                && let Some(made) = self.collection_question(lifted, id, name)
+            {
+                return made;
+            }
             if selected.is_some_and(|id| {
                 id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
             }) || natives::native_boolean_equality(

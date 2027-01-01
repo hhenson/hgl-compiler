@@ -565,7 +565,7 @@ impl Writer<'_> {
             K::Typed(_) | K::Element(_)
                 if self.updated.as_ref().is_some_and(|part| part.at == at) =>
             {
-                self.updated_part(at)
+                self.updated_part()
             }
             K::Element(of) => self.element(of, value, depth),
             K::Typed(_)
@@ -664,11 +664,10 @@ impl Writer<'_> {
             unreachable!("a resolved call has a signature");
         };
         if call.stop.is_none()
-            && !declared.exported
-            && !declared.test_only
-            && matches!(call.target, Ok(Target::Operation(id)) if id.get().name == "_set_insert")
+            && let Ok(Target::Operation(id)) = call.target
+            && let Some(mutation) = natives::mutation(id)
         {
-            return self.insert_set_member(call, depth);
+            return self.change_place(call, mutation, name, depth);
         }
         for argument in &call.arguments {
             let form = match argument.pass {
@@ -708,6 +707,9 @@ impl Writer<'_> {
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_membership(*id)) {
             return self.membership(call, depth);
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_keys(*id)) {
+            return self.key_set(call, value, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::native_boolean_equality(

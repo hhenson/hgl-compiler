@@ -102,7 +102,7 @@ fn kept_quote(const by: i64) -> Quote {
 fn ask_of(q: Quote) -> i64 { when valid(q.ask) { return q.ask } }
 fn asks() -> i64 => ask_of(kept_quote(7))
 fn entries() -> i64 {
-    for k, v in {1: 10} { yield 1us: k + v }
+    for k, v in ({1: 10}) { yield 1us: k + v }
 }
 fn unread() -> i64 { for k in 0..<2 { yield 1us: 9 } }
 fn never(const on: bool) -> i64 { if on { yield 1us: 1 } }
