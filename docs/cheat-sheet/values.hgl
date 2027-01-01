@@ -62,6 +62,21 @@ test a_constructor { assert fixed(1) == 1 }
 test a_call { assert called() == 3 && called<three()>() == 3 }
 test arithmetic { assert summed() == 3 }
 
+# NUM-1, NUM-2
+const fn diff(n: i64) -> f64 => n - 9007199254740992.0
+
+test mixed_arithmetic {
+    let n: i64 = 9007199254740993
+    assert diff(n) == 1.0
+    assert 9007199254740992.0 - n == -1.0
+    assert n + 1.0 == 9007199254740994.0
+    assert 1.0 + n == 9007199254740994.0
+    assert n * 3.0 == 27021597764222980.0
+    assert 3.0 * n == 27021597764222980.0
+    assert n / 3.0 == 3002399751580331.0
+    assert 9007199254740992.0 / n == 0.9999999999999999
+}
+
 # FN-17d.3–4, GEN-2d.1: the template cannot decide x on a bare reference.
 const fn run_callback(f: const fn() -> i64) -> i64 => f()
 const fn wrapped_default() -> i64 => called()
@@ -417,11 +432,22 @@ test hidden_window {
 
 # TIME-9: a published null leaves the field connection invalid.
 fn optional_bid(quote: Quote?) -> i64 => quote.bid
+fn optional_ask(q: Quote?) -> i64 {
+    when valid(q.ask) { return q.ask }
+}
+fn optional_spread(q: Quote?) -> i64 {
+    when all_valid(q) && q != null {
+        let known: Quote = q
+        return known.ask - known.bid
+    }
+}
 
 test a_struct_and_an_atomic {
     assert eval by_field(quote: [Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [1, _]
     assert eval as_one(quote: [Quote(bid: 1, ask: 2), Quote(bid: 1, ask: 3)]) == [1, 1]
-    assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2)]) == [_, 1]
+    assert eval optional_bid(quote: [null, Quote(bid: 1, ask: 2), delta<Quote>(ask: 3)]) == [_, 1, _]
+    assert eval optional_ask(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 3, _]
+    assert eval optional_spread(q: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null]) == [_, 2, _]
 }
 
 fn first_side(sides: atomic<tuple<i64, i64>>) -> i64 => sides[0]

@@ -82,16 +82,6 @@ impl Family for Sources {
                     .temporal
                     .as_ref()
                     .and_then(|context| context.result.clone());
-                if let Some(result) = &result
-                    && (super::nullables::refuses_published_delta(
-                        emitter,
-                        result,
-                        *publication,
-                        value.at,
-                    ) || super::losses::refuses_lost_field(emitter, result, value))
-                {
-                    return true;
-                }
                 if super::windows::refuses_whole(emitter, value) {
                     return true;
                 }
@@ -250,7 +240,7 @@ impl Emitter<'_> {
         }
         let mut context = Context::new(Kind::Source, body.locals.len(), local_names.clone());
         context.result = Some(result.clone());
-        // CEVAL-2: core's `replay` yields a test's cells (`nullables`).
+        // CEVAL-2: core's `replay` yields a test's cells (`windows`).
         context.replay = instance.is_some()
             && program.core() == Some(self.module)
             && declaration.name == "replay";

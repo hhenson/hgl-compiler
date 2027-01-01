@@ -154,7 +154,7 @@ void detail::unordered_keys() {
 }
 
 void detail::before_start() {
-    fail_uncoded("a timed trace has a key before the run's start");
+    fail(codes::trace_before_start, "a timed trace has a key before the run's start");
 }
 
 void detail::nothing_held() {

@@ -109,7 +109,7 @@ parser: done
 
 analyser: partial
 
-- Left: Check that offer order never resolves a tie (GEN-3c, #5075).
+- GEN-3c leaves differing slots unresolved when equally ranked bindings satisfy every conjunct, including equalities alone.
 - GEN-3c binds either side of `N == M` from the other parameter's resolved constant, including one supplied by a default. Tests in `omitted_arguments` (#5105). GEN-13 instance arguments are checked in `monomorphise` and `demo.equality` (#5084).
 - GEN-3c.1 treats caller parameters as known types in equality and positive `any` inference. Given `list<V>`, `S == list<U>` binds `U` to `V`. Tests in `requirements::memberships` and `strip_null`.
 - GEN-3c.3–4, GEN-15a.1. When both signs of zero are offered, a type identity test can exclude one sign in either conjunct order, even when one offer depends on another equality. Either end of `k == j` can supply the other. A pending expression such as `k == j + 0.0` also connects the two slots. Mutually dependent slots settle before expressions outside the group that read them. A slot linked to a cycle by one plain equality can wait if its neighbour already offers all its identities. Among slots linked only by plain equalities, a slot offering every available identity can settle first. Tests in `omitted_arguments`.
@@ -311,6 +311,7 @@ analyser: partial
 
 analyser: partial
 
+- GEN-7q. Instances check whole reads of nullable composite children (TIME-1, TIME-9) and delta reads of duration-window children (TYPE-11, ERR-14). Tests in `children` and `window_reads` (#4744).
 - GEN-7d, FN-17. Specialized operator references and structural checks use every admitted callback type (`value_code`).
 - GEN-7a supplies a stated shape to equality inference. With `V == list<W>`, an argument of type `V` supplies `W` to the callee’s `S == list<U>`. A nested pattern can read that same equality inside `list<V>` when direct matching fails. Finite choices can exclude a more specific alternative (proposed GEN-34.8). Tests in `requirements::memberships`.
 - GEN-7s, GEN-7p, TYPE-25. A generic local collection keeps its selected key in an instance. An unstable selection relates the call to the offending path. Tests in `types`.
@@ -561,7 +562,7 @@ analyser: partial
 
 analyser: partial
 
-- Left: Check tied offers in both orders (GEN-13c, #5075).
+- GEN-13c distinguishes the two signs of zero. Either order of equally valid offers reports `generic.unresolved` in `omitted_arguments`.
 - A named list with a matching written length supplies the fixed-size value in the instance, preserving both null and present rows (TYPE-10, TYPE-14, `generic_arguments`, #5058).
 - A constant written for a plain operator parameter binds the candidate's corresponding plain parameter as a value. Its type is available to `requires` in a call and in an operator reference (GEN-13a, GEN-6f, FN-17d, `candidate_admission`).
 - GEN-13a checks forwarded values in named options against the slot type after substituting explicit type arguments. Tested in `declaration_calls`.
@@ -716,7 +717,7 @@ parser: done
 
 analyser: partial
 
-- Left: Judge the law of the supplied function (#5075).
+- An `instantiate` request leaves a callback law pending. Each call checks the supplied function (GEN-18, `omitted_arguments`).
 - GEN-18b checks public predicates and their omitted defaults with the lexical callback. GEN-2d resolves the predicate before dependent defaults. Opposite uses of one unstated law agree within each trial, including pack pruning and GEN-5i literal counting. Tested in `declaration_calls`.
 - Double negation preserves a forwarded callback law (GEN-15, GEN-18b, GEN-7c). Tests: `any_and_laws`.
 - An operator's own `requires` that asks a law refuses a call whose function has not got it, or is not known to: `operator.no_candidate`, at the declaration of a wrapper that does not state the law (GEN-7c, GEN-18b, #1399).

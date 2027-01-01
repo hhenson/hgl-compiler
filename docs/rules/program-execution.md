@@ -85,9 +85,9 @@ parser: done
 
 - A configuration in braces after `eval` and `run`, and after a name in an `inject`, read as an operator's (`OperatorConfig`)
 
-analyser: partial
+analyser: done
 
-- Left: Read `run_config` after its injection, including in a `bind` (#5075).
+- Application `bind` options see an earlier explicit injection (UNIT-14, `binds`).
 - Each entry names a property of core's `RunConfig` (`argument.unknown`), once (`argument.duplicate`), and is value code of its field's type: `ConfigEntry`
 - `RunConfig` is a native type, which no call constructs (`call.not_callable`)
 - A configuration on an application's run statement is `run.configuration`

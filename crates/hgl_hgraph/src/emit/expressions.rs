@@ -348,6 +348,16 @@ impl Emitter<'_> {
 
     /// ERR-12. The optional tested may live in a port or in configuration.
     fn test_null(&mut self, scope: &mut Scope, of: &Code, equal: bool, test: Tested) -> String {
+        let endpoint = match (test, of.expression()) {
+            (Tested::Binding(local), _) => Some(leaf(of, ExprKind::Local(local))),
+            (Tested::Optional, Some(expr)) => Some(expr.clone()),
+            _ => None,
+        };
+        if let Some(endpoint) = endpoint
+            && let Some(null) = self.null_mark(scope, &endpoint)
+        {
+            return if equal { null } else { format!("(!{null})") };
+        }
         let name = match test {
             Tested::Null | Tested::Present => {
                 let result = (test == Tested::Null) == equal;

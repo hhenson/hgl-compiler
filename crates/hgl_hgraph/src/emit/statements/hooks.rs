@@ -4,7 +4,7 @@
 
 use super::{Alternatives, Emitter, INDENT, Scope};
 use crate::emit::given::local_leaf;
-use crate::emit::{losses, nullables, windows};
+use crate::emit::windows;
 use hgl_lower::code::{Append, Bind, Effect, Otherwise, Over};
 use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, Value, ValueKind};
 
@@ -180,13 +180,7 @@ impl Emitter<'_> {
                     );
                     return false;
                 };
-                if nullables::refuses_tuple_delta(self, &result, &value.ty, value.at)
-                    || value.any_result(&mut |leaf| match &leaf.kind {
-                        ValueKind::Typed(expr) => losses::refuses_lost_field(self, &result, expr),
-                        _ => false,
-                    })
-                    || windows::refuses_value(self, value)
-                {
+                if windows::refuses_value(self, value) {
                     return false;
                 }
                 if let Some(view) = self.passed_on(scope, value) {

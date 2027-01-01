@@ -9,7 +9,10 @@
 //! What core's operators do here has a name of its own, and not Rust's `+`,
 //! which cannot give a fault but by a panic.
 
-use crate::{Fault, add, divide, floor_divide, modulo, multiply, negate, subtract};
+use crate::{
+    Exact, Fault, add, divide, floor_divide, modulo, multiply, negate, rounded_quotient,
+    rounded_shift, subtract, width,
+};
 
 /// Microseconds in a day: 86,400 seconds each (TYPE-2).
 pub(crate) const DAY: i64 = 24 * HOUR;
@@ -218,55 +221,6 @@ pub fn zero_as_error<T>(result: Result<T, Fault>) -> Result<Result<T, Fault>, Fa
         Ok(value) => Ok(Ok(value)),
         Err(Fault::ZeroDivisor) => Ok(Err(Fault::ZeroDivisor)),
         Err(fault) => Err(fault),
-    }
-}
-
-/// A finite `f64` exactly: `mantissa` times two to the `exponent`.
-struct Exact {
-    negative: bool,
-    mantissa: u64,
-    exponent: i32,
-}
-
-impl Exact {
-    /// `None` for an infinity or a NaN.
-    fn of(value: f64) -> Option<Self> {
-        if !value.is_finite() {
-            return None;
-        }
-        let bits = value.to_bits();
-        let fraction = bits & ((1 << 52) - 1);
-        // One that keeps the exponent 0 is zero or a subnormal: it has the
-        // exponent of 1 and no leading 1.
-        let kept = (bits >> 52 & 0x7ff) as i32;
-        Some(Self {
-            negative: value.is_sign_negative(),
-            mantissa: fraction | u64::from(kept != 0) << 52,
-            exponent: kept.max(1) - 1075,
-        })
-    }
-}
-
-/// The bits that `value` takes: none for zero.
-fn width(value: u128) -> u32 {
-    u128::BITS - value.leading_zeros()
-}
-
-/// `numerator / denominator`, which is not zero, to the nearest whole number, a
-/// tie to the even one. The denominator has 127 bits at most.
-fn rounded_quotient(numerator: u128, denominator: u128) -> u128 {
-    let (whole, left) = (numerator / denominator, numerator % denominator);
-    let up = 2 * left > denominator || (2 * left == denominator && whole % 2 == 1);
-    whole + u128::from(up)
-}
-
-/// `value / 2^shift`, rounded in the same way.
-fn rounded_shift(value: u128, shift: u32) -> u128 {
-    match shift {
-        0 => value,
-        // Here `value` has 117 bits at most, so this is less than a half.
-        127.. => 0,
-        _ => rounded_quotient(value, 1 << shift),
     }
 }
 

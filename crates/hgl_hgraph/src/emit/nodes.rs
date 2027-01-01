@@ -33,7 +33,9 @@ use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
-use hgl_lower::types::{fixed_list_size, read_whole_all_valid, read_with_children};
+use hgl_lower::types::{
+    fixed_list_size, nullable_children, read_whole_all_valid, read_with_children,
+};
 
 use super::Emitter;
 use super::expectations::Guard;
@@ -111,9 +113,7 @@ pub(super) struct Context {
     /// A result published in one of the forms a call can take (ERR-15).
     pub(super) result_forms: Option<ResultForms>,
     /// True where an instance of core's `replay` is written: it yields
-    /// the cells a test gives, each of which `nullables` writes whole or
-    /// null, so a `delta<T>` it yields is no partial delta (TYPE-16,
-    /// TST-5, `nullables::refuses_tuple_delta`).
+    /// the cells a test gives, and no arrival of a window (`windows`).
     pub(super) replay: bool,
     /// Reads performed inside the handlers on physical input endpoints.
     pub(super) input_reads: Vec<Reading>,
@@ -2307,6 +2307,11 @@ pub(super) fn holds_sized_entries(program: &hgl_analyser::Program, ty: &Type) ->
 /// resize check only if an entry can contain a growing list. A tuple of
 /// scalars in an entry cannot cause a silent resize.
 fn needs_wake_check(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    // TYPE-9: a `V?` with parts is told of them as its V is.
+    let ty = match ty {
+        Type::Nullable(payload) if nullable_children(program, payload) => payload,
+        _ => ty,
+    };
     if read_whole_all_valid(program, ty) {
         return true;
     }
