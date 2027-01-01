@@ -588,7 +588,8 @@ impl StoredTypes {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => {}
+            | Type::Unknown
+            | Type::Hole => {}
         }
         result
     }

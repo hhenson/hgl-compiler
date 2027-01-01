@@ -205,7 +205,7 @@ test wholes {
             "(0, 7)",
             "DictEdit::Whole(cell6.into_vec())",
             "DictEdit::Whole(cell7.into_vec())",
-            "EntriesEdit::Whole(cell8.into_",
+            "EntriesEdit::Whole(cell8.into_vec())",
         ],
     );
 }

@@ -122,6 +122,7 @@ impl<K: Key> Called for Host<K> {
             }
             Job::Find(frame, hint, found) => *found = frame.split(self.at).1.own.find(hint),
             Job::Mesh(..) => unreachable!("a mesh is in the root, and in no member"),
+            Job::Beyond(..) => {}
             Job::Describe(node) => *node = Some(MESH),
         }
         Flow::Idle
@@ -216,7 +217,7 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
             Job::Run(frame, cx) => return self.run(frame, readers, cx),
             Job::Stop(frame, cx) => send(self.book, &mut frame.split(self.at).1.own.held, None, cx),
             Job::Describe(node) => *node = Some(DESC),
-            Job::Start(..) | Job::Find(..) | Job::Mesh(..) => {}
+            Job::Start(..) | Job::Find(..) | Job::Mesh(..) | Job::Beyond(..) => {}
         }
         Flow::Idle
     }

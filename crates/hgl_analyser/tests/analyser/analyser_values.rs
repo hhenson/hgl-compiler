@@ -31,6 +31,7 @@ mod references;
 mod reread_budget;
 mod result_places;
 mod results;
+mod scalar_comparisons;
 mod sizes_given;
 mod slices;
 mod specifiers;

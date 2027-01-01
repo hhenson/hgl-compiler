@@ -180,7 +180,7 @@ pub(crate) fn settle(program: &mut Program) {
 fn generic_value_type(program: &Program, signature: &Signature, place: usize) -> Option<Type> {
     let generic = signature.generics.get(place)?;
     match &generic.kind {
-        GenericKind::Value(Type::Unknown) => {}
+        GenericKind::Value(Type::Unknown | Type::Hole) => {}
         GenericKind::Value(ty) => return Some(ty.clone()),
         _ => return None,
     }
@@ -217,7 +217,7 @@ pub(crate) fn callable_value_patterns(
 ) -> Vec<Type> {
     let generic = &signature.generics[index];
     match &generic.kind {
-        GenericKind::Value(Type::Unknown) => {
+        GenericKind::Value(Type::Unknown | Type::Hole) => {
             let mut types = signature_placed_value_types(program, signature, generic.at, false);
             if types.is_empty() {
                 types.push(Type::Unknown);
@@ -354,7 +354,7 @@ impl PlacementLookup<'_> {
                 }
                 let types = match &generic.kind {
                     _ if generic.inferred_list_size => vec![Type::Scalar(Scalar::I64)],
-                    GenericKind::Value(Type::Unknown) => {
+                    GenericKind::Value(Type::Unknown | Type::Hole) => {
                         let fields = read.fields.iter().filter_map(|field| field.ty.as_ref());
                         self.struct_placements(&mut fields.chain(&read.parents), generic.at)
                     }
@@ -956,7 +956,11 @@ pub(crate) fn parameter_fault(
         && matches!(Type::atomic(ty.without_key_parts()), Type::Atomic(_));
     match ty {
         // A function is the declaration's to report (SVC-2 item 5).
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } | Type::Function(_) => {
+        Type::Unknown
+        | Type::Hole
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::Function(_) => {
             return None;
         }
         // `atomic<Pair>?`: the `?` is on no value type.

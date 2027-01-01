@@ -234,8 +234,9 @@ passed
     assert_eq!(record(directory.path(), &[("m.hgl", NATIVES)]), expected);
 }
 
-/// TST-14, IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9. The program of the test before this one
-/// checks, and the target writes it.
+/// TST-14, UNIT-8, IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9. The program of the test before
+/// this one checks, and the target writes it. `step` of `cut` follows parameters that may be
+/// omitted, so it has a default.
 #[test]
 fn natives_of_core_are_written() {
     let directory = scratch();

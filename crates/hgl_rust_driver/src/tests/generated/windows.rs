@@ -62,8 +62,8 @@ fn a_window_in_a_part_takes_and_gives_arrivals() {
     record(scratch().path(), &[("parts.hgl", PARTS)]);
 }
 
-/// TST-14, TYPE-9, TYPE-11. The program of the test before this one checks, and the target
-/// writes it.
+/// TST-14, TIME-1, TYPE-9, TYPE-11. The program of the test before this one checks, and the
+/// target writes it. Each window that is read as a child has its guard.
 #[test]
 fn a_window_in_a_part_is_written() {
     let directory = scratch();
