@@ -349,10 +349,11 @@ impl File<'_, '_> {
         }
     }
 
-    /// Take the file that `fixture!` names, which is one literal.
+    /// Take the file that `fixture!` names, which is one literal. A macro of a
+    /// crate's own can have the same name and take more, so all of it is read.
     fn fixture(&mut self, tokens: TokenStream) {
         let shown = tokens.to_string();
-        let file = first_text(tokens).and_then(|name| resolve("", &name));
+        let file = first_text(tokens.clone()).and_then(|name| resolve("", &name));
         let Some(file) = file else {
             panic!(
                 "{}: cannot tell what {FIXTURE}!({shown}) reads. Give it a literal.",
@@ -360,6 +361,7 @@ impl File<'_, '_> {
             );
         };
         self.walk.inputs.insert(file);
+        self.tokens(tokens);
     }
 
     /// A macro may supply the filename after a fixed directory in concat!.
@@ -814,9 +816,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             _ => None,
         };
         if let (Some(name), Some(place)) = (&name, place) {
-            if self.walk.reads_from.is_some()
-                && let Some(init) = &local.init
-            {
+            if let Some(init) = &local.init {
                 self.visit_path_parts(&init.expr);
             }
             self.places.insert(name.clone(), place);
@@ -844,12 +844,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             && let Some(place) = self.place(expression)
         {
             self.open(&place);
-            if self.walk.reads_from.is_some() {
-                self.visit_path_parts(expression);
-            } else if let Expr::MethodCall(call) = expression {
-                let made = call.args.iter().filter(|given| text_of(given).is_none());
-                made.for_each(|given| self.visit_expr(given));
-            }
+            self.visit_path_parts(expression);
             return;
         }
         visit::visit_expr(self, expression);

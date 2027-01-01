@@ -806,6 +806,45 @@ fn a_fixture_that_cannot_be_told_is_refused() {
     }
 }
 
+/// The real `fixture!` takes one literal, a crate's own can take more.
+#[test]
+fn all_that_a_macro_named_fixture_is_given_is_read() {
+    let library = r#"
+        macro_rules! fixture { ($name:literal, $text:expr) => { $text }; }
+        const A: &str = fixture!("Cargo.toml", include_str!("data.txt"));
+        const B: &[&str] = &wrapped![fixture!("Cargo.toml", include_str!("more.txt"))];
+    "#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    for found in [
+        sources::compiled(&tree, "a", "a/src/lib.rs", false),
+        sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra"),
+    ] {
+        assert!(found.contains("a/src/data.txt"), "{found:?}");
+        assert!(found.contains("a/src/more.txt"), "{found:?}");
+    }
+}
+
+#[test]
+fn a_fixture_inside_a_path_is_found() {
+    let base = r#"Path::new(env!("CARGO_MANIFEST_DIR"))"#;
+    let fixture = r#"hgl_test_paths::fixture!("extra/name.txt")"#;
+    for body in [
+        format!("let p = {base}.join({fixture});"),
+        format!("let p = {base}.join({fixture}).join(\"in.txt\");"),
+        format!("fs::read({base}.join({fixture}));"),
+        format!("fs::read({base}.join({fixture}).join(\"in.txt\"));"),
+        format!("fs::read(&{base}.join({fixture}));"),
+    ] {
+        let (_root, tree) = crate_with(&format!("fn t() {{ {body} }}"), "fn main() {}");
+        for found in [
+            sources::compiled(&tree, "a", "a/src/lib.rs", true),
+            sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", true, "extra"),
+        ] {
+            assert!(found.contains("extra/name.txt"), "{body}: {found:?}");
+        }
+    }
+}
+
 /// Only the rules of the real `fixture!` are passed over, not its attributes.
 #[test]
 fn the_definition_of_fixture_is_passed_over_in_its_own_file_alone() {
