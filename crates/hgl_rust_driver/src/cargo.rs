@@ -11,6 +11,8 @@ use hgl_rust::runtime::OLDEST_RUST;
 use hgl_rust::{PROGRAM, TARGET};
 use serde_json::Value;
 
+use crate::profile::Profile;
+
 /// A successful build.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Built {
@@ -21,10 +23,14 @@ pub(crate) struct Built {
 }
 
 /// Builds the workspace in `directory`, with `jobs` at once where that is
-/// given.
-pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Built, String> {
+/// given. `profile` is the one that the workspace's manifest has.
+pub(crate) fn build(
+    directory: &Path,
+    jobs: Option<NonZeroUsize>,
+    profile: Profile,
+) -> Result<Built, String> {
     progress::begin(Phase::Compiling);
-    let output = command(directory, jobs)
+    let output = command(directory, jobs, profile)
         .output()
         .map_err(|error| not_started(&error))?;
     let said = Said::read(&output.stdout, &output.stderr);
@@ -63,8 +69,8 @@ pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Buil
 /// absolute one Cargo would read a `{` as the start of a variable.
 pub(crate) const OWN_BUILD_DIRECTORY: [&str; 2] = ["--config", "build.build-dir='target'"];
 
-/// `cargo build` of the workspace in `directory`.
-pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
+/// `cargo build` of the workspace in `directory` with `profile`.
+pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>, profile: Profile) -> Command {
     let mut command = Command::new("cargo");
     command
         .current_dir(directory)
@@ -74,15 +80,11 @@ pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
         .args(["--message-format", "json", "--target-dir"])
         .arg(directory.join("target"))
         .args(OWN_BUILD_DIRECTORY)
-        // We run the executable here, and the engine needs unwinding.
-        .args([
-            "--target",
-            "host-tuple",
-            "--config",
-            "profile.dev.panic='unwind'",
-        ])
-        // Even empty, the highest-priority flags mask Cargo's build and target flags.
-        .env("CARGO_ENCODED_RUSTFLAGS", "");
+        // We run the executable here.
+        .args(["--target", "host-tuple"])
+        .args(profile.arguments())
+        // The highest-priority flags mask Cargo's build and target flags.
+        .env("CARGO_ENCODED_RUSTFLAGS", profile.flags());
     if let Some(jobs) = jobs {
         command.args(["--jobs", &jobs.to_string()]);
     }
@@ -280,6 +282,8 @@ fn numbers(version: &str) -> Option<Vec<u32>> {
 mod tests {
     use std::fs;
 
+    use hgl_driver::target::Optimisation;
+
     use super::*;
 
     /// The first two rows of the issue's table, and an old Cargo that reads no
@@ -417,27 +421,61 @@ mod tests {
     /// The user's flags for their own crates do not reach the engine, and the
     /// number of jobs does reach Cargo.
     #[test]
-    fn cargo_is_started_offline_with_the_jobs_and_without_the_flags() {
-        let command = command(Path::new("/w"), NonZeroUsize::new(3));
-        let arguments: Vec<_> = command.get_args().map(|part| part.to_str()).collect();
-        let arguments: Vec<_> = arguments.into_iter().flatten().collect();
-        assert_eq!(arguments[..2], ["build", "--offline"]);
-        assert_eq!(arguments[arguments.len() - 2..], ["--jobs", "3"]);
-        assert!(arguments.windows(2).any(|two| two == OWN_BUILD_DIRECTORY));
-        assert!(
-            arguments
-                .windows(2)
-                .any(|two| two == ["--target", "host-tuple"])
-        );
-        assert!(
-            arguments
-                .windows(2)
-                .any(|two| two == ["--config", "profile.dev.panic='unwind'"])
-        );
-        assert!(command.get_envs().any(|(key, value)| {
-            key == "CARGO_ENCODED_RUSTFLAGS" && value.is_some_and(|flags| flags.is_empty())
-        }));
-        assert_eq!(command.get_current_dir(), Some(Path::new("/w")));
+    fn cargo_is_started_offline_with_the_jobs_and_without_the_users_flags() {
+        let dev = "-Coverflow-checks=on\x1f-Cdebug-assertions=on";
+        let release = "-Coverflow-checks=on\x1f-Cdebug-assertions=off\x1f-Copt-level=3\x1f\
+                       -Ccodegen-units=1";
+        for (optimisation, name, settings, flags) in [
+            (
+                Optimisation::None,
+                "dev",
+                ["opt-level=0", "lto=false", "debug-assertions=true"],
+                dev,
+            ),
+            (
+                Optimisation::Normal,
+                "dev",
+                ["opt-level=2", "lto=false", "debug-assertions=true"],
+                dev,
+            ),
+            (
+                Optimisation::Full,
+                "release",
+                ["opt-level=3", "lto=true", "debug-assertions=false"],
+                release,
+            ),
+        ] {
+            let profile = Profile::of(optimisation);
+            let command = command(Path::new("/w"), NonZeroUsize::new(3), profile);
+            let arguments: Vec<_> = command.get_args().map(|part| part.to_str()).collect();
+            let arguments: Vec<_> = arguments.into_iter().flatten().collect();
+            assert_eq!(arguments[..2], ["build", "--offline"]);
+            assert_eq!(arguments[arguments.len() - 2..], ["--jobs", "3"]);
+            for expected in [
+                OWN_BUILD_DIRECTORY,
+                ["--target", "host-tuple"],
+                ["--profile", name],
+            ] {
+                assert!(
+                    arguments.windows(2).any(|two| two == expected),
+                    "{expected:?}"
+                );
+            }
+            let shared = ["panic=\"unwind\"", "overflow-checks=true"];
+            for setting in settings.into_iter().chain(shared) {
+                let setting = format!("profile.{name}.{setting}");
+                let expected = ["--config", setting.as_str()];
+                assert!(
+                    arguments.windows(2).any(|two| two == expected),
+                    "{expected:?}"
+                );
+            }
+            // Only the driver's own flags, which a package's settings cannot undo.
+            assert!(command.get_envs().any(|(key, value)| {
+                key == "CARGO_ENCODED_RUSTFLAGS" && value.is_some_and(|value| value == flags)
+            }));
+            assert_eq!(command.get_current_dir(), Some(Path::new("/w")));
+        }
     }
 
     #[test]
@@ -456,7 +494,8 @@ mod tests {
     }
 
     /// Both the environment and ancestor configuration can set options
-    /// that would stop the locally launched program from building or running.
+    /// that would stop the locally launched program from building or running,
+    /// or take away its level or its checks.
     #[test]
     #[ignore = "needs Cargo, which builds a crate"]
     fn cargo_builds_for_the_host_with_unwinding_despite_ambient_settings() {
@@ -465,17 +504,36 @@ mod tests {
         fs::create_dir_all(directory.join("src")).unwrap();
         fs::write(
             directory.join("Cargo.toml"),
-            "[package]\nname = \"hgl_program\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+            "[workspace]\n[package]\nname = \"hgl_program\"\nversion = \"0.0.0\"\n\
+             edition = \"2024\"\n[dependencies]\nhgl_engine = { path = \"engine\" }\n",
+        )
+        .unwrap();
+        fs::create_dir_all(directory.join("engine/src")).unwrap();
+        fs::write(
+            directory.join("engine/Cargo.toml"),
+            "[package]\nname = \"hgl_engine\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .unwrap();
+        fs::write(
+            directory.join("engine/src/lib.rs"),
+            "#[inline(never)] pub fn add(left: u8, right: u8) -> u8 { left + right }\n\
+             #[inline(never)] pub fn asserts() -> bool { cfg!(debug_assertions) }\n",
         )
         .unwrap();
         fs::write(
             directory.join("src/main.rs"),
-            "#[cfg(not(panic = \"unwind\"))] compile_error!(\"unwinding required\");\nfn main() {}\n",
+            r#"#[cfg(not(panic = "unwind"))] compile_error!("unwinding required");
+use std::{hint::black_box, panic::catch_unwind};
+fn main() {
+    let own = catch_unwind(|| black_box(255_u8) + black_box(1)).is_err();
+    let engine = catch_unwind(|| hgl_engine::add(black_box(255), black_box(1))).is_err();
+    print!("{own} {engine} {} {}", cfg!(debug_assertions), hgl_engine::asserts());
+}
+"#,
         )
         .unwrap();
         fs::create_dir(scratch.path().join(".cargo")).unwrap();
-        fs::write(
-            scratch.path().join(".cargo/config.toml"),
+        let mut ambient = String::from(
             r#"[build]
 target = "not-a-target"
 rustflags = ["--invalid-build-flag"]
@@ -485,27 +543,79 @@ rustflags = ["--invalid-target-flag"]
 
 [profile.dev]
 panic = "abort"
+opt-level = 1
+overflow-checks = false
+debug-assertions = false
+
+[profile.release]
+panic = "abort"
+opt-level = 1
+lto = "off"
+overflow-checks = false
+debug-assertions = true
 "#,
-        )
-        .unwrap();
-        for by_variable in [false, true] {
-            let mut command = command(&directory, None);
+        );
+        // Cargo takes a package's own settings before the profile's. It may be
+        // named with its version or without.
+        for (name, asserts) in [("dev", false), ("release", true)] {
+            for package in ["hgl_program@0.0.0", "hgl_engine"] {
+                ambient.push_str(&format!(
+                    "\n[profile.{name}.package.\"{package}\"]\ncodegen-units = 7\n\
+                     overflow-checks = false\ndebug-assertions = {asserts}\n"
+                ));
+            }
+        }
+        fs::write(scratch.path().join(".cargo/config.toml"), ambient).unwrap();
+        for (by_variable, optimisation, level) in [
+            (false, Optimisation::None, "0"),
+            (true, Optimisation::None, "0"),
+            (false, Optimisation::Normal, "2"),
+            (true, Optimisation::Normal, "2"),
+            (false, Optimisation::Full, "3"),
+            (true, Optimisation::Full, "3"),
+        ] {
+            let mut command = command(&directory, None, Profile::of(optimisation));
             if by_variable {
                 command
                     .env("CARGO_BUILD_TARGET", "also-not-a-target")
                     .env("CARGO_BUILD_RUSTFLAGS", "--invalid-env-build-flag")
-                    .env("CARGO_PROFILE_DEV_PANIC", "abort")
                     .env("RUSTFLAGS", "--invalid-env-flag");
+                for (setting, value) in [
+                    ("PANIC", "abort"),
+                    ("OPT_LEVEL", "1"),
+                    ("OVERFLOW_CHECKS", "false"),
+                ] {
+                    for name in ["DEV", "RELEASE"] {
+                        command.env(format!("CARGO_PROFILE_{name}_{setting}"), value);
+                    }
+                }
+                command
+                    .env("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false")
+                    .env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true");
             }
             let output = command.output().unwrap();
             let printed = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{printed}");
+            // Cargo says the level of each crate, and the program what it was
+            // compiled with.
+            let messages = String::from_utf8(output.stdout.clone()).unwrap();
+            let messages = messages.lines().map(serde_json::from_str::<Value>);
+            let made: Vec<_> = messages
+                .map(Result::unwrap)
+                .filter(|message| message["reason"] == "compiler-artifact")
+                .collect();
+            assert_eq!(made.len(), 2);
+            for made in made {
+                assert_eq!(made["profile"]["opt_level"], level, "{made}");
+            }
             let said = Said::read(&output.stdout, &output.stderr);
-            assert!(
-                Command::new(said.executable.unwrap())
-                    .status()
-                    .unwrap()
-                    .success()
+            let ran = Command::new(said.executable.unwrap()).output().unwrap();
+            assert!(ran.status.success());
+            let asserts = optimisation != Optimisation::Full;
+            assert_eq!(
+                String::from_utf8_lossy(&ran.stdout),
+                format!("true true {asserts} {asserts}"),
+                "{optimisation:?}, {by_variable}"
             );
         }
     }
@@ -542,7 +652,7 @@ panic = "abort"
                 (name, directory)
             });
             let build = |directory: &Path| {
-                let mut command = command(directory, None);
+                let mut command = command(directory, None, Profile::of(Optimisation::None));
                 if by_variable {
                     command.env("CARGO_BUILD_BUILD_DIR", &shared);
                 } else {
