@@ -181,7 +181,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         };
         let branch = &self.branches[index];
         let region = own.storage.frame.as_mut().expect("the branch is live");
-        let failed_stops = cx.given().failed_stops();
+        let failed_stops = cx.state().failed_stops();
         let stopped = whole::end(
             &branch.plan,
             region,
@@ -190,7 +190,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             own.started_walk,
             &own.storage.unseen,
         );
-        cx.given().stops_inside(failed_stops, || self.step(&key));
+        cx.state().stops_inside(failed_stops, || self.step(&key));
         // A failed stop ends the run (ERR-8). Only save buffers for reuse
         // after every stop completed successfully.
         if stopped.is_ok()
@@ -269,10 +269,10 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         let mut frame = region.write().inside(&up);
         own.storage.hints.reserve_for_flip(plan.nodes(), 1);
         let mut child =
-            Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
-        let failed_stops = cx.given().failed_stops();
+            Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.shared());
+        let failed_stops = cx.state().failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut child) {
-            cx.given().stops_inside(failed_stops, || self.step(key));
+            cx.state().stops_inside(failed_stops, || self.step(key));
             own.storage.hints.retire(InstanceId(0));
             own.unstopped = failed.stop.map(|failure| self.inside(failure, key));
             return Err(self.inside(Box::new(failed.first), key));
@@ -324,7 +324,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             started_walk: own.started_walk,
             walking: &mut own.walking,
         };
-        let failed_stops = cx.given().failed_stops();
+        let failed_stops = cx.state().failed_stops();
         let walked = child.walk(
             plan,
             host,
@@ -338,7 +338,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
                 .first_wake(|at, hint| find(plan, region, at, hint))
                 .unwrap_or(NEVER);
         }
-        cx.given().stops_inside(failed_stops, || self.step(key));
+        cx.state().stops_inside(failed_stops, || self.step(key));
         walked.map_err(|failure| self.inside(failure, key))
     }
 }
