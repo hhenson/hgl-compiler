@@ -38,12 +38,13 @@ use hgl_lower::nodes::{Moment, Next, Node, Output, Stage, Stages, Why};
 
 use super::cells::Cells;
 use super::repr::{BYTES, Repr};
-use super::{KEYED_SETTINGS, Writer, indent};
+use super::{Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
 use crate::composites::{self, Shape};
 use crate::graphs::{Piece, STR};
 use crate::names::{Names, ProgramNames};
 use crate::program::place;
+use crate::roles::MOST_SETTINGS;
 use crate::windows::Window;
 
 /// The field of the piece that holds the engine's `Source`.
@@ -181,7 +182,7 @@ pub(super) fn source(
         };
         writer.decline(refusal.at, what);
     }
-    if settings.len() > KEYED_SETTINGS && settings.iter().any(|(_, ty)| *ty == STR) {
+    if settings.len() > MOST_SETTINGS && settings.iter().any(|(_, ty)| *ty == STR) {
         writer.decline(
             node.at,
             "a source with a text and more than twelve settings",
@@ -702,7 +703,7 @@ impl Writer<'_> {
     ) -> String {
         let delta = publication.is_delta();
         match publishes {
-            Publishes::Parts(shape) => self.entry_change(shape, value, DEPTH),
+            Publishes::Parts(shape) => self.entry_change(shape, value, true, DEPTH),
             Publishes::Keyed(keyed) => {
                 let held = |ty| Box::new(Repr::Scalar(ty));
                 let (form, repr) = match *keyed {

@@ -107,6 +107,7 @@ fn leaves(ty: &str, trace: &str) -> Vec<Option<String>> {
                     None => "null".to_owned(),
                 },
                 Leaf::LeftOut => "left out".to_owned(),
+                Leaf::Lost => "lost".to_owned(),
             };
             format!("{}={value}", path.join("."))
         };
@@ -115,8 +116,8 @@ fn leaves(ty: &str, trace: &str) -> Vec<Option<String>> {
 }
 
 /// TST-5, TYPE-16, EXPR-9: a tuple and a fixed list give each position, and the
-/// delta of either those that it updates. A null in a tuple's is no update. One that takes a value away is not
-/// written out.
+/// delta of either those that it updates, and after them those that it takes away (TYPE-16i).
+/// A null in a tuple's is no update.
 #[test]
 fn a_cell_of_a_tuple_or_a_list_gives_its_positions() {
     let some = |text: &str| Some(text.to_string());
@@ -128,17 +129,37 @@ fn a_cell_of_a_tuple_or_a_list_gives_its_positions() {
         leaves(
             "tuple<f64, bool>",
             "[(null, true), delta<tuple<f64, bool>>(updated: (2.0, null)), \
-              delta<tuple<f64, bool>>(removed: {1,})]"
+              delta<tuple<f64, bool>>(removed: {1,}), \
+              delta<tuple<f64, bool>>(removed: {1,}, updated: (3.0, null))]"
         ),
-        [some("1=Bool(true)"), some("0=2.0"), None]
+        [
+            some("1=Bool(true)"),
+            some("0=2.0"),
+            some("1=lost"),
+            some("0=3.0 1=lost")
+        ]
     );
     assert_eq!(
         leaves(
             "list<f64, 3>",
             "[[1.0, 2.0, 3.0], delta<list<f64, 3>>(updated: {1: 5.0}), \
-              delta<list<f64, 3>>(removed: {1,})]"
+              delta<list<f64, 3>>(removed: {1, 2}), \
+              delta<list<f64, 3>>(removed: {1 + 1,})]"
         ),
-        [some("0=1.0 1=2.0 2=3.0"), some("1=5.0"), None]
+        [
+            some("0=1.0 1=2.0 2=3.0"),
+            some("1=5.0"),
+            some("1=lost 2=lost"),
+            None
+        ]
+    );
+    // A part that has parts itself loses each of them.
+    assert_eq!(
+        leaves(
+            "list<tuple<f64, bool>, 2>",
+            "[delta<list<tuple<f64, bool>, 2>>(removed: {1,})]"
+        ),
+        [some("1.0=lost 1.1=lost")]
     );
 }
 
@@ -180,6 +201,17 @@ fn a_cell_of_a_struct_gives_its_leaves() {
             "[Pair(round: Round(name: \"a\", radius: 1.0)), delta<Pair>(n: 1 + 1)]"
         ),
         [some("=computed"), some("n=computed")]
+    );
+    // TYPE-16i. A name in `removed` is a field, and a null beside it is no update.
+    assert_eq!(
+        leaves(
+            "Pair",
+            "[delta<Pair>(n: 2, removed: {\"round\",}), delta<Pair>(n: null, removed: {\"n\",})]"
+        ),
+        [
+            some("n=2 round.name=lost round.radius=lost"),
+            some("n=lost")
+        ]
     );
 }
 

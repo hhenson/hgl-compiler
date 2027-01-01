@@ -53,3 +53,5 @@ test control {
     assert eval entry_bound([1, 2]) == [-9, -18]
     assert eval list_bound([1, 2]) == [-9, -18]
 }
+
+# eval-run: compiler, 2 tests: lowering a list written out with the `.value` of a capture in it, on both targets #5365

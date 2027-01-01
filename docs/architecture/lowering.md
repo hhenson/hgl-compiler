@@ -12,6 +12,7 @@ limits are the target's (FN-17); a target's driver supplies them. `Lowered`
 (`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`,
 its `Runs`, `Services`, `Graphs` and `Nodes`.
 A transpiler reads these from `&Lowered`.
+`Lowered::facts` gives a writer the program's declarations without their bodies.
 
 | Module | What it decides | Rules |
 | --- | --- | --- |
@@ -31,6 +32,8 @@ A transpiler reads these from `&Lowered`.
 | `rounds` | By program, which dispatch calls lead back to the graph that they stand in (`Plan::rounds`) and which lead into such a round from outside (`Plan::enters`). The analyser finds both while it checks what a program calls, and this pass looks each lowered call up by its caller's instance and its place (`dispatch_round`). A target opens a table of layouts at each call that enters, `hgl_engine::Layouts` in the engine and `hglrt::Round` on hgraph, with the bound `wire::LAYOUTS`. A layout's key is the arm and `Call::layout_values` | GEN-39g |
 | `simple` | Recognizes ordinary literals, including negated literals, and locals (`Simple`) for `hgl_rust`. It decodes literal trace publications (`literal`, and `entries` of a set or a dictionary) and converts duration offsets or datetime literals to microseconds from the start (`micros`). Ordinary value and trace literal recognition excludes widened expressions. | EXPR-2, LEX-7, UNIT-7, TST-7 |
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
+| `facts` | Nothing: the names, kinds, fields and signatures of declarations (`Facts`), with no body, for the writers to read in place of the analysed program | UNIT-4, FN-1, TYPE-4, TYPE-7, UNIT-13, NATIVE-6 |
+| `vocabulary` | Nothing: the types, constants, literals and endpoint operations that facts and lowered forms are said with, under one path. No expression, statement, body or callee of the analyser is among them | TYPE-2, LEX-11, TIME-9 |
 | `code` | Hook blocks, binding modes, choices, publication and exit, and what a call calls (`Target`) | EXPR-3, EXPR-19, FN-7, FN-13, GEN-5, CTRL-10, TIME-7 |
 | `operations` | The checked list of core's native functions, each by its name, form and declared types (a function's type parameters by position, GEN-8). Analysis and the selected target body determine failure and effects. `Operations` finds the row of a declaration, and `code::Target::Operation` names it. A row marked `ahead` is one that a runtime may have before the pinned core declares it | NATIVE-1, NATIVE-5, NATIVE-7, OPS-4, ERR-5 |
 | `store` | `Keys::of` expresses store keys in a node's or source's configuration for checks at attachment. It follows fixed arguments through value helpers, using the selected instances and defaults. It identifies core's recorder separately. Keys that change around a cycle are left to the operation | CAP-6, TIME-8, TIME-12, CRUN-8 |
