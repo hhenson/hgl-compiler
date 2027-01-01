@@ -208,15 +208,14 @@ fn the_changed_tests_start_for_each_file_they_read() {
         inputs: read,
     } in READERS
     {
-        let (file, name) = if let Some((_, krate)) = program.split_once("-lib-") {
-            let (module, name) = test.rsplit_once("::").unwrap();
-            let module = module.replace("::", "/");
-            (format!("crates/{krate}/src/{module}.rs"), name)
-        } else {
-            // A test target of a crate beside the engine.
-            let (krate, target) = program.split_once("-test-").unwrap();
-            (format!("runtime/rust/{krate}/tests/{target}.rs"), *test)
+        // A program is named after the folder of its crate.
+        let folder = match program.split_once("-lib-").unwrap().0 {
+            "rust" => "runtime/rust".to_owned(),
+            "io" => "runtime/rust/io".to_owned(),
+            krate => format!("crates/{krate}"),
         };
+        let (module, name) = test.rsplit_once("::").unwrap_or(("lib", test));
+        let file = format!("{folder}/src/{}.rs", module.replace("::", "/"));
         let text = tree.text(&file);
         assert!(
             text.contains(&format!("#[test]\nfn {name}()")),

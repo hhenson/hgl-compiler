@@ -299,7 +299,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `rustix` | `hgl_net_tcp`, `hgl_build_tool`, `hgl_hgraph_driver` on Linux and macOS | polls a running application's output and counts what is left of it at its end; safe nonblocking connect, socket limits, readiness, process CPU time, packed harness signals, host clock ticks and inotify in the Linux gate tests |
 | `tempfile`, `rustix`, `libc` | `hgl_engine` decisions bench on macOS and Linux | create a private temporary file, check and map its extent, detect a closed results pipe and read the raw monotonic clock for [D4](design/hgl-rust/DECISIONS.md) |
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
-| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39) |
+| `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower`, `hgl_rust` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39); the functions that call each other, which are written in one crate |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `strsim` | `hgl_cli` | the rule or code nearest to one that `hgl explain` does not know |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
@@ -314,7 +314,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |
 | `which` | `hgl_hgraph_driver`, `hgl_cli`'s tests | the programs the hgraph target builds with, found on the `PATH` |
 | `object` | `hgl_hgraph_driver` | checks that hgraph's ELF and Mach-O libraries built for debugging are whole before a debug build links them; reads the names a provider's object defines |
-| `proc-macro2` | `hgl_analyser`, `hgl_hgraph`, `hgl_rust`, `hgl_net` and `hgl_io` tests, `hgl_build_tool` | lexes Rust source for the boundary checks (#1552, #1656, #3097), the layers of `hgl_net` and the audit of `unsafe` (#5687) and supplies source line positions for edited test functions (#4461) |
+| `proc-macro2` | `hgl_analyser`, `hgl_hgraph` and `hgl_rust` tests, `hgl_build_tool` | lexes Rust source for the boundary checks (#1552, #1656, #3097) and supplies source line positions for edited test functions (#4461) |
 | `syn` | `hgl_analyser`'s tests, `hgl_build_tool` | parses Rust source to find items that would hide a `WrittenForm` tag (#1552), locates test function bodies for Ready (#4461), tells tests from source in a changed file (#5287) and follows test modules across packages (#4900) |
 
 The hgraph target's build driver runs programs, not crates: GCC 15 or
@@ -330,6 +330,9 @@ Missing bases and uncertain selections keep the full pack. The manifest
 records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
+It runs no ignored test, and its log names each edited one that it leaves out (#5821).
+Where such a test's place in the source is not known, the log lists it apart,
+as one that may be edited, if an edited function has its name.
 A test that reads a changed or removed HGL program and needs no Cargo counts as edited, as does
 the audit of `unsafe` for a changed source of the engine or `hgl_io`:
 `READERS` in `test_pack/changed/inputs.rs` lists them (#5637, #5687).

@@ -22,7 +22,8 @@ pub(crate) struct Reader {
 }
 
 const DRIVER: &str = "hgl_rust_driver-lib-hgl_rust_driver";
-const AUDIT: &str = "io-test-source_audit";
+/// What reads the sources for the audit of `unsafe`.
+const AUDIT: &str = "runtime/rust/tests/common/source_audit.rs";
 
 /// Each such test.
 pub(crate) const READERS: &[Reader] = &[
@@ -47,14 +48,14 @@ pub(crate) const READERS: &[Reader] = &[
         inputs: &["crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"],
     },
     Reader {
-        program: AUDIT,
-        test: "unsafe_stays_in_kernel",
-        inputs: &["runtime/rust/io/src/"],
+        program: "rust-lib-hgl_engine",
+        test: "memory::tests::unsafe_stays_in_memory_and_stored",
+        inputs: &["runtime/rust/src/", AUDIT],
     },
     Reader {
-        program: AUDIT,
-        test: "unsafe_stays_in_the_engines_memory_and_stored",
-        inputs: &["runtime/rust/src/"],
+        program: "io-lib-hgl_io",
+        test: "unsafe_stays_in_kernel",
+        inputs: &["runtime/rust/io/src/", AUDIT],
     },
 ];
 
@@ -95,7 +96,7 @@ mod tests {
         };
         let records = "the_record_fixtures_are_written_whole";
         let pricing = "the_pricing_example_is_written_as_its_readme_says";
-        let engine = "unsafe_stays_in_the_engines_memory_and_stored";
+        let engine = "unsafe_stays_in_memory_and_stored";
         let kernel = "unsafe_stays_in_kernel";
         for (diff, expected) in [
             (&b"examples/pricing/pricing.hgl\0"[..], &[pricing][..]),
@@ -117,7 +118,11 @@ mod tests {
             // #5687: the audit starts for a source that it reads, in a folder of its own too.
             (b"runtime/rust/src/memory/slab.rs\0", &[engine]),
             (b"runtime/rust/io/src/readiness.rs\0", &[kernel]),
-            (b"runtime/rust/io/tests/source_audit.rs\0", &[]),
+            (
+                b"runtime/rust/tests/common/source_audit.rs\0",
+                &[engine, kernel],
+            ),
+            (b"runtime/rust/tests/common/mod.rs\0", &[]),
         ] {
             assert_eq!(names(diff), expected);
         }

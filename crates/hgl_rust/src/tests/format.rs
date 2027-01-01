@@ -1,7 +1,7 @@
 //! Calls of `format` as text (`nodes::format`). The driver's
 //! `generated::format` compiles and runs a program of them.
 
-use crate::tests::{module, refusals, written};
+use crate::tests::{module, written};
 
 /// FMT-3, FMT-4: a specifier is a constant of the generated code, with the
 /// fields it gives, and the text beside its place is written as it is.
@@ -221,6 +221,8 @@ const fn listed(x: list<Lot>) -> str => convert<str>(x)
         assert!(text.contains(&expected), "{expected}\n{text}");
     }
     assert_eq!(text.matches("called_at").count(), 2, "{text}");
+    // UNIT-11: nor is an instance of core here that nothing calls.
+    assert!(!text.contains("fn core_"), "{text}");
 }
 
 /// OPS-7, OPS-8, ERR-5, ERR-17: a conversion that fails does so where its result is read.
@@ -432,22 +434,25 @@ const fn two(x: tuple<i64, bool>) -> str => format("{}", x)
     }
 }
 
-/// DBG-2, DBG-3, UNIT-11: core's `debug_print` cannot call a `convert` of the program's, so
-/// it is refused at its call. A `write` of the text is not.
+/// DBG-2, DBG-3, GEN-16: a `debug_print` of core that calls a `convert` of the program's
+/// stands in the program's crate. So does a `write` of the text, which is of the graph.
 #[test]
-fn a_line_of_a_type_of_the_programs_is_refused_at_its_call() {
-    let source = r#"module m
+fn a_line_of_a_type_of_the_programs_is_written_in_its_crate() {
+    let (text, said) = module(
+        r#"module m
 struct Lot { size: i64 }
 impl const fn convert(value: Lot) -> str => "lot"
 const fn value(x: Lot) { debug_print("{}", x) }
 fn graph(book: dict<str, Lot>) { debug_print("{}", book) }
 fn written(book: dict<str, Lot>) { write(format("{}", book)) }
-"#;
-    let said = refusals(source);
-    let name = Some("CORE_CALLS_BACK");
-    let refused = "a core specialization that calls back into the program";
-    assert_eq!(
-        said,
-        [4, 5].map(|line| (name, format!("{line}: {refused}")))
+"#,
     );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "fn core_debug_print_",
+        "crate::core_debug_print_",
+        "crate::convert(",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
 }

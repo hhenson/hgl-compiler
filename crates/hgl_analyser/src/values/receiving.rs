@@ -131,7 +131,7 @@ impl Typer<'_> {
     /// has none rejects as `delta<R>` written does (TYPE-16)."
     fn burst_type(&mut self, call: &Expr) -> Type {
         if call.ty.is_untold() {
-            return Type::Unknown;
+            return call.ty.clone();
         }
         if crate::type_values::holds_or_report(
             self.env.program,

@@ -23,6 +23,10 @@ mod drain;
 )]
 mod kernel;
 mod readiness;
+// The engine's tests share this file.
+#[cfg(test)]
+#[path = "../../tests/common/source_audit.rs"]
+mod source_audit;
 mod turns;
 
 pub use admitted::Admitted;
@@ -224,6 +228,12 @@ fn refused_ordinary_enter_after_timed_success_selects_readiness() {
 fn the_kernel_boundary_is_at_most_650_lines() {
     let lines = include_str!("kernel.rs").lines().count();
     assert!(lines <= 650, "{lines} lines");
+}
+
+/// Audit source as well as the crate lint, which a local attribute can override.
+#[test]
+fn unsafe_stays_in_kernel() {
+    source_audit::unsafe_stays_in(&["src/kernel.rs"]);
 }
 
 /// Immediate results and results of the wait share one FIFO. Even with a

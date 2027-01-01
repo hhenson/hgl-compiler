@@ -59,6 +59,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "memory::tests::the_module_is_at_most_1150_lines",
             "memory::tests::registrations_are_at_most_150_lines",
+            "memory::tests::unsafe_stays_in_memory_and_stored",
         ],
     },
     Check {
@@ -69,14 +70,9 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_io",
         program: Program::Lib,
-        tests: &["the_kernel_boundary_is_at_most_650_lines"],
-    },
-    Check {
-        krate: "hgl_io",
-        program: Program::Test("source_audit"),
         tests: &[
+            "the_kernel_boundary_is_at_most_650_lines",
             "unsafe_stays_in_kernel",
-            "unsafe_stays_in_the_engines_memory_and_stored",
         ],
     },
     Check {

@@ -20,6 +20,7 @@ use super::{
     Called, Frame, In, Layout, Link, Lower, Node, Off, Out, Records, Room, Slab, Stamped, Start,
     Stored, Time,
 };
+use crate::common::source_audit::line_of_unsafe;
 use crate::config::Settings;
 use crate::flow::{Flow, Job};
 use crate::hints::Hints;
@@ -1415,4 +1416,59 @@ fn the_module_is_at_most_1150_lines() {
 fn registrations_are_at_most_150_lines() {
     let lines = include_str!("../stored.rs").lines().count();
     assert!(lines <= 150, "{lines} lines");
+}
+
+/// Audit source as well as the crate lint, which a local attribute can override.
+#[test]
+fn unsafe_stays_in_memory_and_stored() {
+    crate::common::source_audit::unsafe_stays_in(&[
+        "src/memory.rs",
+        "src/memory/link.rs",
+        "src/memory/records.rs",
+        "src/memory/slab.rs",
+        "src/memory/tests.rs",
+        "src/stored.rs",
+    ]);
+}
+
+/// hgl-compiler#5687: the word in a comment, a literal or another identifier is not the keyword.
+#[test]
+fn a_source_without_the_keyword_passes() {
+    for source in [
+        "mod readiness; // no unsafe here",
+        "/* one /* unsafe */ unsafe */ mod turns;",
+        "/// Writes no unsafe code.\nmod turns;",
+        r#"const SAID: &str = "an \" unsafe // word";"#,
+        r##"const SAID: &[u8] = br#"an " unsafe word"#;"##,
+        r#"const SAID: &str = r"\"; const NEXT: &str = "unsafe";"#,
+        r#"const QUOTE: char = '\''; const NEXT: &str = "unsafe";"#,
+        "#![deny(unsafe_code)]",
+        "fn r#unsafe() {}",
+        "fn unsafe\u{301}() {}",
+        "#!/usr/bin/env unsafe\nmod turns;",
+    ] {
+        assert_eq!(line_of_unsafe(source), None, "{source}");
+    }
+}
+
+/// hgl-compiler#5687: nothing before the keyword hides it, a first line for the shell included.
+#[test]
+fn the_keyword_is_found_at_its_line() {
+    for source in [
+        "// safe\nunsafe fn read() {}",
+        "const LINK: &str = \"http://a\";\nunsafe fn read() {}",
+        "/* safe\n*/ unsafe fn read() {}",
+        "const QUOTE: char = '\"';\nunsafe fn read() {} // \"",
+        "const QUOTE: u8 = b'\\'';\nunsafe fn read() {} // '",
+        "const SLASH: char = '\\\\';\nunsafe fn read() {} // '",
+        "const SAID: &str = r\"\\\";\nunsafe fn read() {} // \"",
+        "fn of<'a>(r: &'a str) {\nunsafe { read(r) } }",
+        "fn r#in() {}\n\u{2028}unsafe\u{2028}fn read() {}",
+        "#!/bin/echo \"\nfn f() { unsafe { core::ptr::read_volatile(&0); } }",
+        "#![allow(unsafe_code)]\nfn f() { call!(unsafe { read() }); }",
+        "#! /* of the file */ [allow(unsafe_code)]\nunsafe fn read() {}",
+        "\u{feff}#!/bin/echo '\nunsafe fn read() {}",
+    ] {
+        assert_eq!(line_of_unsafe(source), Some(2), "{source}");
+    }
 }
