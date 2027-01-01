@@ -24,8 +24,10 @@ hgraph: partial
 - Uses hgraph reference ports to follow endpoint rebinding without re-evaluating the
   designating node. Supports sampled, whole-input, fixed-list and growing-list child,
   dictionary entry, struct field and tuple position designations, of an ordinary input or
-  a `ref` parameter. The follower refresh runs as the node ends, so a reader observes only
-  the final designation of a wake.
+  a `ref` parameter. The follower refresh runs as the node ends, also where a handler
+  fails, so a reader observes only the final designation of a wake (ERR-8, #5263).
+- Several designations in one evaluation are one change, and none where they restore the live one held before.
+  The first write after expiry is a change also through an index that the list does not reach (#5263).
 - An executed return or assignment of an ordinary input to a `ref` result
   publishes a valid empty designation if the source holds no reference.
   The selected path also publishes an empty designation on loss and follows
