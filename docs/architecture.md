@@ -40,11 +40,11 @@ Rules for every stage:
 - Total: bad input is reported and processing continues. A stage does not
   panic or stop at the first error.
 - Everything carries a span, so any later stage can report against source.
-- No stage before a transpiler is told which target it works for. Two
-  parameters of lowering come from the command and affect what it gives: the
-  `CallableLimits`, which bound the instances it collects (FN-17), and how
-  many passes of a loop that returns are written (CTRL-5). See
-  [Transpilers](#transpilers) for the commands that name no target.
+- No stage before a transpiler is told which target it works for. Lowering
+  takes its `Limits` from its caller: the `CallableLimits`, which bound the
+  instances it collects (FN-17), and how many passes of a loop that returns
+  are written (CTRL-5). See [Transpilers](#transpilers) for the commands that
+  name no target.
 
 ## Crates
 
@@ -186,16 +186,19 @@ does not make instances or readers itself.
 
 `hgl check`, and `hgl test` without `--target`, emit no target code, but some
 rules are judged as lowering makes the graphs (ERR-10, SVC-11, MESH-10). Both
-call `hgl_lower::check_program` with the default values of these limits:
+call `hgl_lower::limits::check` with the command's
+[limits](architecture/cli.md#limits-of-lowering):
 
 - `hgl check` reports the errors of lowering and its warnings, so it rejects a
   program with a run that is not admitted.
 - `hgl test` shows the warnings of lowering and drops its errors: it runs no
   executable case.
 
-No target has limits of its own. The test `every_target_has_the_same_limits` in
-`crates/hgl_targets/src/lib.rs` compares what each driver gives these two
-commands with the defaults, and not what the commands report.
+No target has limits of its own: a command for one lowers under the same
+options, so what `check` accepts under some limits a target lowers under the
+same ones. The test `every_target_has_the_same_limits` in
+`crates/hgl_targets/src/lib.rs` compares the defaults that each driver names
+with lowering's, and not what the commands report.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category
@@ -304,7 +307,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `shlex` | `hgl_hgraph_driver`, tests of `hgl_cli` and `hgl_build_tool` | split CMake link flags, checked document commands, and commands read by the native exclusion check into shell arguments |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
 | `tempfile` | `hgl_net_shm` on macOS, `hgl_cli`, `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_build_tool`, `hgl_fetch`, `hgl_driver`, `hgl_manifest`'s and `hgl_release_notes`'s tests | private unlinked ring storage on macOS, temporary files and atomic staging for JSON results, documentation, builds, releases, fetched library trees, the lock and tests |
-| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, `hgl_cli`'s tests | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery and the CLI source guard |
+| `walkdir` | `hgl_fetch`, `hgl_driver`, `hgl_hgraph_driver`, `hgl_build_tool`, the tests of `hgl_cli` and `hgl_rust_driver` | library inventories, source discovery, SDK and release-tree inspection, checked-document discovery, the CLI source guard and the list of hgraph's records |
 | `same-file` | `hgl_driver` on Windows, `hgl_hgraph_driver` outside Unix | compares open test records with host results and checks outputs for aliases of discovered inputs. The hgraph driver uses device and inode numbers on Unix. |
 | `shared_child` | `hgl_driver` | waits for a test executable in one thread while its time limit or the interrupt handler can end it from another. Its timed wait is left out: it needs SIGCHLD unblocked |
 | `dirs` | `hgl_hgraph_driver`, `hgl_rust_driver`, `hgl_fetch` | the user's cache directory, where the targets' builds and the fetched library trees are kept |
@@ -326,15 +329,19 @@ Missing bases and uncertain selections keep the full pack. The manifest
 records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
+A test that reads a changed or removed HGL program and needs no Cargo counts as edited:
+`READERS` in `test_pack/changed/inputs.rs` lists them (#5637).
 A change of source in `crates/*/src` adds that crate's own unit tests, those of
 the nearest modules first (#5287).
+Unit tests that left `src` for a program of their own count too: `UNIT_PROGRAMS`
+in `test_pack/selection.rs` names it, as `tests/lower/` of `hgl_lower` (#5601).
 A change under `runtime/` can start the step too, but adds no such tests:
 editing `runtime/rust/src/capture.rs` does not select those in `capture/tests.rs`.
 `HGL_CHANGED_CRATE_TESTS` bounds the unit tests when the pack is built: 2,000 by
 default, and the step counts those left out. With 0 none is looked for, so none
 is counted. A test passes only with a result under its name (#5874). The step
 fails without a base, where a program's tests were not listed in time, and where
-a planned test has no result at its limit of three minutes (#5598).
+a planned test has no result at its limit of seven minutes (#5877).
 After the temporary pause, restore `train` on the full producer, list checks
 and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their

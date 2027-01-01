@@ -19,20 +19,24 @@ use proc_macro2::{TokenStream, TokenTree};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use syn::visit::{self, Visit};
+use tempfile::NamedTempFile;
 
+use super::times::DEPRECATED;
 use super::{
     Harness, HarnessResult, Pack, Program, Report, Result, children, documents, relocate, step_jobs,
 };
 
 mod crate_tests;
+pub(crate) mod inputs;
 mod runner;
 
 pub(super) use crate_tests::case_limit;
 
-/// The limit of the step, within the ten minutes of `tests.toml`. It chooses no
-/// tests: the plan does that by count, and a planned test that the limit stops
-/// fails the step (#5598).
-const LIMIT: Duration = Duration::from_secs(180);
+/// The limit of the step, for a busy host too (#5877). Even with
+/// [`DISCOVERY_BUDGET`] added it is within the ten minutes of `tests.toml`. It
+/// chooses no tests: the plan does that by count, and a planned test that the
+/// limit stops fails the step (#5598).
+const LIMIT: Duration = Duration::from_secs(420);
 const DISCOVERY_BUDGET: Duration = Duration::from_secs(120);
 const DEFAULT_LIST_SECONDS: u64 = 20;
 const CHANGED_PATHS: &str = "target/debug/changed-test-paths";
@@ -75,7 +79,7 @@ struct PlannedCase {
 /// Why a case is in the plan. The groups start in this order.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 enum Group {
-    /// The change edits the test.
+    /// The change edits the test, or a program in HGL that it reads ([`inputs`]).
     Edited,
     /// Another test of a changed file.
     File,
@@ -335,14 +339,24 @@ impl Case {
     }
 }
 
-/// List the program's cases of changed files and, where modules of its own
-/// changed, the rest with their distance from those (`near`).
+/// What is asked of one program of the pack.
+struct Wanted<'a> {
+    /// Its index in the pack.
+    program: usize,
+    /// Its changed modules, where it has any: the cases of no changed file are then
+    /// taken too, with their distance from those.
+    near: Option<&'a Vec<Vec<String>>>,
+    /// The cases that read a changed program in HGL.
+    readers: BTreeSet<&'static str>,
+}
+
+/// List the program's cases that are [`Wanted`], those of changed files among them.
 fn discover(
     tree: &Path,
     program: &Program,
     source: &Path,
     files: &ChangedFiles,
-    (index, near): (usize, Option<&Vec<Vec<String>>>),
+    wanted: &Wanted<'_>,
     deadline: Instant,
 ) -> Result<Option<Vec<PlannedCase>>> {
     let expired = || Instant::now() >= deadline;
@@ -380,21 +394,28 @@ fn discover(
         return Ok(None);
     };
     let mut selected = Vec::new();
+    let mut unlisted = wanted.readers.clone();
     for case in cases(&output)? {
         if case.ignore {
             continue;
         }
-        let group = match (case.in_changed_file(files, source, &krate)?, near) {
+        let reads = unlisted.remove(case.name.as_str());
+        let group = match (case.in_changed_file(files, source, &krate)?, wanted.near) {
+            _ if reads => Group::Edited,
             (Some(true), _) => Group::Edited,
             (Some(false), _) => Group::File,
             (None, Some(near)) => Group::Crate(crate_tests::distance(&case.name, near)),
             (None, None) => continue,
         };
         selected.push(PlannedCase {
-            program: index,
+            program: wanted.program,
             name: case.name,
             group,
         });
+    }
+    // Without this a renamed test would leave its programs unchecked and say nothing.
+    if !unlisted.is_empty() {
+        return Err(format!("READERS names tests that are not there: {unlisted:?}").into());
     }
     Ok(Some(selected))
 }
@@ -462,9 +483,18 @@ fn filename_filter(
     )?))
 }
 
-/// The NUL-delimited paths of a raw diff, without those whose mode alone changed.
-fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
-    let mut paths = Vec::new();
+/// The paths of a diff, NUL-delimited. Those whose mode alone changed are in neither.
+#[derive(Debug, Default, PartialEq)]
+struct ContentPaths {
+    /// The files that are there after the change.
+    written: Vec<u8>,
+    /// Those that it took away: a renamed file is here with its old path.
+    removed: Vec<u8>,
+}
+
+/// Read a raw diff.
+fn content_paths(raw: &[u8]) -> Result<ContentPaths> {
+    let mut found = ContentPaths::default();
     let mut fields = raw
         .split(|&byte| byte == 0)
         .filter(|field| !field.is_empty());
@@ -475,11 +505,16 @@ fn content_paths(raw: &[u8]) -> Result<Vec<u8>> {
             return Err("unread raw diff entry".into());
         };
         if old != new || status == b"T" {
+            let paths = if status == b"D" {
+                &mut found.removed
+            } else {
+                &mut found.written
+            };
             paths.extend_from_slice(path);
             paths.push(0);
         }
     }
-    Ok(paths)
+    Ok(found)
 }
 
 /// The change of one file, without context.
@@ -533,13 +568,13 @@ pub(super) fn pack_cases(
         "--no-abbrev",
         "-z",
         "--no-renames",
-        "--diff-filter=AMT",
+        "--diff-filter=AMTD",
         base,
         "HEAD",
     ]))?;
     let diff = content_paths(&diff.stdout)?;
-    let files = changed_files(&diff, source, |path| patch(base, path))?;
-    documents::pack(tree, source, &diff, |path| patch(base, path))?;
+    let files = changed_files(&diff.written, source, |path| patch(base, path))?;
+    documents::pack(tree, source, &diff.written, |path| patch(base, path))?;
     pack_cases_for_diff(tree, source, pack, &diff, &files, case_limit()?)
 }
 
@@ -547,7 +582,7 @@ fn pack_cases_for_diff(
     tree: &Path,
     source: &Path,
     pack: &Pack,
-    diff: &[u8],
+    diff: &ContentPaths,
     files: &ChangedFiles,
     crate_limit: usize,
 ) -> Result<()> {
@@ -568,12 +603,18 @@ fn pack_cases_for_diff(
     } else {
         crate_tests::changed_modules(source, pack, files)
     };
+    // A test that reads a program has to see that it is gone.
+    let readers = inputs::tests(&[&diff.written[..], &diff.removed].concat(), pack);
     let mut list = |index: usize, program: &Program| -> Result<()> {
         // Each harness gets a fresh allowance within the packer's budget.
         // Both listing commands share that allowance.
         let deadline = listing_deadline(Instant::now(), list_limit, discovery_end);
-        let wanted = (index, near.get(&index));
-        let listed = discover(tree, program, source, files, wanted, deadline)
+        let wanted = Wanted {
+            program: index,
+            near: near.get(&index),
+            readers: readers.get(&index).cloned().unwrap_or_default(),
+        };
+        let listed = discover(tree, program, source, files, &wanted, deadline)
             .map_err(|error| format!("could not discover tests in {}: {error}", program.id()))?;
         if let Some(cases) = listed {
             plan.extend(cases);
@@ -588,7 +629,8 @@ fn pack_cases_for_diff(
     for (index, program) in pack.programs.iter().enumerate() {
         // A bench has a `main` of its own, which lists nothing.
         let listed = !matches!(program.kind.as_str(), "doc" | "bench");
-        if files.is_empty() || !listed || !has_cases(&program.crate_dir) {
+        let reads = readers.contains_key(&index);
+        if (files.is_empty() && !reads) || !listed || !has_cases(&program.crate_dir) {
             continue;
         }
         if Instant::now() >= discovery_end {
@@ -597,7 +639,7 @@ fn pack_cases_for_diff(
         }
         // A source path in a compiled descriptor must contain the file name.
         // This prefilter avoids listing unrelated harnesses, even across crates.
-        if let Some(filter) = &filter {
+        if !reads && let Some(filter) = &filter {
             let binary = fs::read(tree.join(&program.path))
                 .map_err(|error| format!("could not read {}: {error}", program.id()))?;
             if !filter.is_match(&binary) {
@@ -627,7 +669,7 @@ fn pack_cases_for_diff(
         plan.len() - changed,
         start.elapsed()
     );
-    fs::write(tree.join(CHANGED_PATHS), diff)?;
+    fs::write(tree.join(CHANGED_PATHS), &diff.written)?;
     Plan::Compared {
         cases: plan,
         deferred_harnesses,
@@ -649,28 +691,59 @@ pub(super) fn fixture_paths(tree: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
+/// A harness that runs exact cases, and the file of their results (#5874).
+///
+/// The exit code does not say that a case ran: no case at all is a success too.
+/// Nor does the transcript say whose a result is, as a harness that a case
+/// starts writes to it too, perhaps under the same names. So the results are
+/// read from what libtest writes with `--logfile`, which only the launched
+/// process is given. The option is deprecated, and `times` rests on it too:
+/// where a later Rust has dropped it, every case fails.
+struct Cases<'a, S> {
+    harness: Harness<'a, S>,
+    results: NamedTempFile,
+}
+
 /// Start a libtest process with exact filters and the worker's thread share.
-/// It reports in JSON, which gives each case its result by name. The exit code
-/// does not say that a case ran: no case at all is a success too (#5874).
+/// Its transcript is JSON, which also says which cases began.
 fn start_cases<'a>(
     tree: &Path,
     program: &'a Program,
     names: &[&str],
     threads: usize,
-) -> HarnessResult<Harness<'a, Child>> {
+) -> HarnessResult<Cases<'a, Child>> {
+    let results = NamedTempFile::new()?;
     let threads = threads.to_string();
     let single = (names.len() == 1).then_some(names[0]);
-    Harness::start(tree, program, single, |command| {
+    let harness = Harness::start(tree, program, single, |command| {
         command
             .process_group(0)
             .env("RUST_TEST_THREADS", &threads)
             .env("CARGO_BUILD_JOBS", &threads)
             .env("RUSTC_BOOTSTRAP", "1")
             .args(["--exact", "--color=never"])
-            .args(["-Z", "unstable-options", "--format=json"])
+            .args(["-Z", "unstable-options", "--format=json", "--logfile"])
+            .arg(results.path())
             .arg("--")
             .args(names);
-    })
+    })?;
+    Ok(Cases { harness, results })
+}
+
+/// The transcript without libtest's warning that `--logfile` is deprecated. The
+/// tester would count one for each process.
+fn without_warning(mut log: fs::File) -> io::Result<fs::File> {
+    log.rewind()?;
+    let mut start = Vec::new();
+    (&mut log)
+        .take(DEPRECATED.len() as u64)
+        .read_to_end(&mut start)?;
+    if start != DEPRECATED {
+        return Ok(log);
+    }
+    let mut plain = tempfile::tempfile()?;
+    io::copy(&mut log, &mut plain)?;
+    Ok(plain)
 }
 
 /// The libtest events of a line. A process that the case started can write to
@@ -701,62 +774,49 @@ fn events(mut line: &[u8]) -> Vec<Value> {
     events
 }
 
-/// Read terminal events even when the process did not finish. Hold a
-/// separate completeness flag for deciding whether to retry the batch. A case
-/// can run a harness of its own, whose events come into the same log, also
-/// under the name of the case. Its suite starts and ends within that of the
-/// launched harness, so only what stands in no inner suite is a result (#5874).
+/// The results in libtest's file, also of a process that did not finish, and
+/// whether they are all there and agree with its exit code. A line is `ok NAME`
+/// or `failed NAME`. The message of a failure can stand before its name, with
+/// any lines in it. Where one of them ends with the name of another case, the
+/// failure is that case's: it is never lost, and the first case has no result.
 fn batch_results(
-    log: impl BufRead,
+    written: &[u8],
     names: &[&str],
     status: Option<ExitStatus>,
-) -> io::Result<(Vec<Option<u8>>, bool)> {
+) -> (Vec<Option<u8>>, bool) {
     let mut results = vec![None; names.len()];
-    let mut failed_inside = vec![false; names.len()];
-    let mut completed = false;
     let mut valid = true;
-    // How many suites have started and not ended.
-    let mut open = 0_usize;
-    for line in log.split(b'\n') {
-        for event in events(&line?) {
-            let outcome = event["event"].as_str();
-            match (event["type"].as_str(), outcome) {
-                (Some("suite"), Some("started")) => open += 1,
-                (Some("suite"), Some("ok" | "failed")) => {
-                    completed |= open == 1;
-                    open = open.saturating_sub(1);
-                }
-                (Some("test"), Some("ok" | "failed")) => {
-                    let name = event["name"].as_str();
-                    let Some(index) = names.iter().position(|asked| name == Some(*asked)) else {
-                        continue;
-                    };
-                    let failed = outcome == Some("failed");
-                    if open > 1 {
-                        failed_inside[index] |= failed;
-                        continue;
-                    }
-                    valid &= results[index].is_none();
-                    let code = if failed { 101 } else { 0 };
-                    results[index] = Some(results[index].unwrap_or(0).max(code));
-                }
-                _ => {}
-            }
-        }
-    }
-    let code = status.and_then(|status| status.code());
-    // A case of a batch can fail while another one runs a harness. The exit
-    // code then tells of a failure that no retry may hide.
-    if code == Some(101) && !results.contains(&Some(101)) {
-        for (result, failed) in results.iter_mut().zip(failed_inside) {
-            if failed {
-                *result = Some(101);
-            }
+    // Whether the lines are of a failure's message, up to one with a name.
+    let mut message = false;
+    for line in written.split_inclusive(|&byte| byte == b'\n') {
+        // The process was stopped while it wrote a line without an end.
+        let Some(line) = line.strip_suffix(b"\n") else {
+            break;
+        };
+        let (code, named) = if message || line.starts_with(b"failed") {
+            let named = names.iter().position(|name| {
+                line.strip_suffix(name.as_bytes())
+                    .is_some_and(|before| before.ends_with(b" "))
+            });
+            message = named.is_none();
+            (101, named)
+        } else {
+            let passed = line.strip_prefix(b"ok ");
+            let named = names
+                .iter()
+                .position(|name| passed == Some(name.as_bytes()));
+            (0, named)
+        };
+        if let Some(index) = named {
+            valid &= results[index].is_none();
+            results[index] = Some(results[index].unwrap_or(0).max(code));
         }
     }
     let exit = if results.contains(&Some(101)) { 101 } else { 0 };
-    let complete = completed && valid && results.iter().all(Option::is_some) && code == Some(exit);
-    Ok((results, complete))
+    let complete = valid
+        && results.iter().all(Option::is_some)
+        && status.and_then(|status| status.code()) == Some(exit);
+    (results, complete)
 }
 
 /// Whether the log shows that the case began. A program can fail before its
@@ -777,23 +837,30 @@ fn began(log: impl BufRead, name: &str) -> io::Result<bool> {
 
 /// Wait, using the same deadline for a batch and its individual retries.
 fn wait_cases(
-    harness: Harness<'_, Child>,
+    started: Cases<'_, Child>,
     deadline: Instant,
-) -> Harness<'_, Result<Option<ExitStatus>>> {
-    harness.wait(|child| children::wait_until(child, || Instant::now() >= deadline))
+) -> Cases<'_, Result<Option<ExitStatus>>> {
+    let wait = |child| children::wait_until(child, || Instant::now() >= deadline);
+    Cases {
+        harness: started.harness.wait(wait),
+        results: started.results,
+    }
 }
 
 /// Record the transcript and let the scheduler launch any retries.
 fn record_cases(
-    mut ended: Harness<'_, Result<Option<ExitStatus>>>,
+    ended: Cases<'_, Result<Option<ExitStatus>>>,
     names: &[&str],
     group: Group,
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
+    let written = fs::read(ended.results.path())?;
+    let mut ended = ended.harness;
+    ended.log = without_warning(ended.log)?;
     let report = Report::default();
     // No status means that the limit stopped the process.
     if matches!(group, Group::Crate(_)) && matches!(ended.state, Ok(Ok(None))) {
-        return record_stopped(ended, names, out);
+        return record_stopped(ended, &written, names, out);
     }
     if matches!(ended.state, Ok(Err(_))) || children::stopped() {
         let ran = ended.state.is_ok();
@@ -802,7 +869,6 @@ fn record_cases(
             ..vec![ended.record(&report, out)?].into()
         });
     }
-    ended.log.rewind()?;
     let status = ended
         .state
         .as_ref()
@@ -815,7 +881,7 @@ fn record_cases(
         Ok(_) => status.map(|status| status.to_string()),
         Err(error) => Some(format!("could not start: {error}")),
     };
-    let (mut codes, complete) = batch_results(BufReader::new(&ended.log), names, status)?;
+    let (mut codes, complete) = batch_results(&written, names, status);
     if names.len() == 1 {
         ended.log.rewind()?;
         // A case that the limit stopped has no result, and is counted as that.
@@ -823,7 +889,7 @@ fn record_cases(
             matches!(ended.state, Ok(Ok(None))) || began(BufReader::new(&ended.log), names[0])?;
         let code = ended.record(&report, &mut *out)?;
         if code == Some(0) && !complete {
-            // A result without the end of its suite is of a case that ran.
+            // It can have failed, and have ended its process with 0 after that.
             ran = codes[0].is_some();
             writeln!(
                 out,
@@ -866,11 +932,11 @@ fn record_cases(
 /// process finished here, so a case that reported `ok` has not passed alone.
 fn record_stopped(
     mut ended: Harness<'_, Result<Option<ExitStatus>>>,
+    written: &[u8],
     names: &[&str],
     out: &mut fs::File,
 ) -> HarnessResult<runner::BatchResult> {
-    ended.log.rewind()?;
-    let (codes, _) = batch_results(BufReader::new(&ended.log), names, None)?;
+    let (codes, _) = batch_results(written, names, None);
     if codes.contains(&Some(101)) {
         ended.log.rewind()?;
         writeln!(out, "{}", ended.header)?;
@@ -955,7 +1021,7 @@ pub(super) fn run(root: &Path, pack: &Pack) -> Result<u8> {
             Ok(Some(move || {
                 let ended = wait_cases(harness, deadline);
                 // The runner needs an error of the wait before the record is written.
-                let waited = match &ended.state {
+                let waited = match &ended.harness.state {
                     Ok(Err(error)) => Err(error.to_string().into()),
                     _ => Ok(()),
                 };
@@ -1030,16 +1096,11 @@ mod tests {
         assert_eq!(batch.codes, [Some(0), None]);
         let unknown = run(&[missing], &mut record)?;
         assert_eq!((unknown.codes, unknown.ran), (vec![Some(1)], false));
-        // A case with a result has run, also where the end of its suite is missing.
+        // A case that failed has run, also where its process then ends with 0.
         let passing = &names[..1];
         let child = start_cases(tree, &program, passing, 1)?;
-        let mut ended = wait_cases(child, deadline);
-        ended.log = tempfile::tempfile()?;
-        writeln!(
-            ended.log,
-            r#"{{ "type": "test", "name": "{}", "event": "ok" }}"#,
-            names[0]
-        )?;
+        let ended = wait_cases(child, deadline);
+        fs::write(ended.results.path(), format!("failed {}\n", names[0]))?;
         let cut = record_cases(ended, passing, group, &mut record)?;
         assert_eq!((cut.codes, cut.ran, cut.retry), (vec![Some(1)], true, true));
         // A program that cannot start has run no case, and neither has one that
@@ -1063,17 +1124,17 @@ mod tests {
         let failing = [names[1]];
         let child = start_cases(tree, &program, &failing, 1)?;
         let mut ended = wait_cases(child, deadline);
-        ended.state = Ok(Ok(None));
+        ended.harness.state = Ok(Ok(None));
         let stopped = record_cases(ended, &failing, group, &mut record)?;
         assert_eq!(stopped.codes, [Some(101)]);
         for partial in [
-            &br#"{ "type": "test", "event": "failed", "name": "early" }"#[..],
-            br#"{ "type": "test", "name": "early", "event": "failed", "stdout": "thread 'ear"#,
-            // Cut after the first byte of a character of three.
-            b"{ \"type\": \"test\", \"name\": \"early\", \"event\": \"failed\", \"stdout\": \"\xe2",
+            "failed early\n",
+            "failed early\nok la",
+            "failed: note: it did not panic as expected early\n",
+            "failed: it has other lines\nok other\n in it early\n",
         ] {
             assert_eq!(
-                batch_results(partial, &["early", "late"], None)?,
+                batch_results(partial.as_bytes(), &["early", "late"], None),
                 (vec![Some(101), None], false)
             );
         }
@@ -1094,14 +1155,14 @@ mod tests {
         fs::create_dir_all(tree.join(&analyser.crate_dir))?;
         for (program, group) in [(&program, group), (&analyser, Group::Edited)] {
             let mut stopped = |names: &[&str]| {
-                let ended = start_cases(tree, program, names, 1)?
-                    .wait(|child| children::wait(child).map(|_| None));
-                record_cases(ended, names, group, &mut record)
+                let Cases { harness, results } = start_cases(tree, program, names, 1)?;
+                let harness = harness.wait(|child| children::wait(child).map(|_| None));
+                record_cases(Cases { harness, results }, names, group, &mut record)
             };
             let batch = stopped(&names)?;
             assert!(batch.retry);
             assert_eq!(batch.crash, None);
-            // An `ok` event alone does not show that a single case passed.
+            // An `ok` alone does not show that a single case passed.
             let single = stopped(&names[..1])?;
             assert_eq!(single.codes, [Some(0)]);
             assert!(single.retry);
@@ -1136,6 +1197,19 @@ mod tests {
         fs::write(inputs.join("crash-changed-case"), "")?;
         let (code, ran) = run(case)?;
         assert!(ran && code.is_some_and(|code| code != 0), "{code:?}");
+        fs::remove_file(inputs.join("crash-changed-case"))?;
+        // The case runs itself in a harness of its own, which passes, fails or
+        // stops with its suite open. Only the result of the outer one counts.
+        let inner = inputs.join("inner");
+        fs::create_dir(&inner)?;
+        for input in ["none", "fail-changed-case", "crash-changed-case"] {
+            fs::write(inner.join(input), "")?;
+            fs::write(inputs.join("nested-changed-case"), "")?;
+            assert_eq!(run(case)?, (Some(0), true), "{input}");
+            fs::write(inputs.join("nested-changed-case"), "exit")?;
+            assert_eq!(run(case)?, (Some(1), false), "{input}");
+            fs::remove_file(inner.join(input))?;
+        }
         Ok(())
     }
 
@@ -1158,46 +1232,6 @@ mod tests {
         assert!(events(b"test a ... ok").is_empty());
     }
 
-    /// #5874: a case that runs a harness of its own passes by its own result,
-    /// also where the inner harness runs a case of the same name.
-    #[test]
-    fn the_events_of_a_harness_inside_a_case_are_not_its_result() -> io::Result<()> {
-        use std::os::unix::process::ExitStatusExt as _;
-
-        let start = r#"{ "type": "suite", "event": "started", "test_count": 1 }"#;
-        let end = |event: &str| format!(r#"{{ "type": "suite", "event": "{event}" }}"#);
-        let test = |name: &str, event: &str| {
-            format!(r#"{{ "type": "test", "name": "{name}", "event": "{event}" }}"#)
-        };
-        let read = |lines: &[String], names: &[&str], code: i32| {
-            // The exit code is in the high byte of a wait status.
-            let status = Some(ExitStatus::from_raw(code << 8));
-            batch_results(lines.join("\n").as_bytes(), names, status)
-        };
-        for name in ["inner", "outer"] {
-            for event in ["ok", "failed"] {
-                let mut lines = vec![start.into(), test("outer", "started")];
-                lines.extend([start.into(), test(name, event), end(event)]);
-                // The case ends its process with 0 before it reports.
-                assert_eq!(read(&lines, &["outer"], 0)?, (vec![None], false));
-                lines.extend([test("outer", "ok"), end("ok")]);
-                assert_eq!(read(&lines, &["outer"], 0)?, (vec![Some(0)], true));
-            }
-        }
-        // `late` fails while the harness of `early` runs: a retry cannot hide it.
-        let lines = [
-            start.into(),
-            start.into(),
-            test("late", "failed"),
-            end("ok"),
-            test("early", "ok"),
-            end("failed"),
-        ];
-        let (codes, _) = read(&lines, &["early", "late"], 101)?;
-        assert_eq!(codes, [Some(0), Some(101)]);
-        Ok(())
-    }
-
     /// #5287: the log of a batch that the limit stopped while `late` ran.
     #[test]
     fn a_stopped_crate_batch_shows_its_failures_and_names_no_case_left_over() -> HarnessResult<()> {
@@ -1213,11 +1247,14 @@ mod tests {
         for (first, code) in [(passed, 0), (failed, 101)] {
             for names in [&["early", "late"][..], &["late"]] {
                 let mut log = tempfile::tempfile()?;
+                let results = NamedTempFile::new()?;
                 if names.len() > 1 {
                     writeln!(log, "{first}")?;
+                    let word = if code == 0 { "ok" } else { "failed" };
+                    fs::write(results.path(), format!("{word} early\n"))?;
                 }
                 writeln!(log, "{started}")?;
-                let ended = Harness {
+                let harness = Harness {
                     program: &program,
                     path: PathBuf::new(),
                     case: String::new(),
@@ -1226,6 +1263,7 @@ mod tests {
                     state: Ok(Ok(None)),
                 };
                 let mut record = tempfile::tempfile()?;
+                let ended = Cases { harness, results };
                 let result = record_cases(ended, names, Group::Crate(0), &mut record)?;
                 record.rewind()?;
                 let mut text = String::new();
@@ -1328,12 +1366,16 @@ mod tests {
         let raw = b":100644 100755 aa aa M\0crates/mode.hgl\0\
                     :100644 100755 aa bb M\0crates/both.hgl\0\
                     :000000 100644 00 cc A\0crates/a new.hgl\0\
-                    :100644 120000 dd dd T\0crates/link.hgl\0";
+                    :100644 120000 dd dd T\0crates/link.hgl\0\
+                    :100644 000000 ee 00 D\0crates/old.hgl\0";
         assert_eq!(
             content_paths(raw)?,
-            b"crates/both.hgl\0crates/a new.hgl\0crates/link.hgl\0"
+            ContentPaths {
+                written: b"crates/both.hgl\0crates/a new.hgl\0crates/link.hgl\0".to_vec(),
+                removed: b"crates/old.hgl\0".to_vec(),
+            }
         );
-        assert!(content_paths(b"")?.is_empty());
+        assert_eq!(content_paths(b"")?, ContentPaths::default());
         assert!(content_paths(b":100644 100644 aa bb M\0").is_err());
         Ok(())
     }
@@ -1380,6 +1422,14 @@ mod tests {
             .join("../..")
             .canonicalize()?;
         Ok((pack, source))
+    }
+
+    /// A change that takes no file away.
+    fn written(paths: &[u8]) -> ContentPaths {
+        ContentPaths {
+            written: paths.to_vec(),
+            removed: Vec::new(),
+        }
     }
 
     fn pack_without_harnesses() -> Pack {
@@ -1442,7 +1492,7 @@ mod tests {
         // HGL paths survive even when no Rust file needs hunk discovery.
         let paths = b"README.md\0crates/hgl_build_tool/tests/fixtures/changed/main.hgl\0";
         let files = changed_files(paths, root.path(), |_| unreachable!())?;
-        pack_cases_for_diff(&tree, root.path(), &pack, paths, &files, 2_000)?;
+        pack_cases_for_diff(&tree, root.path(), &pack, &written(paths), &files, 2_000)?;
         assert_eq!(fixture_paths(&tree)?.as_deref(), Some(paths.as_slice()));
         assert_eq!(
             Plan::read(&tree)?,
@@ -1478,7 +1528,7 @@ mod tests {
                 b"@@ -0,0 +1,6 @@\n".to_vec()
             })
         })?;
-        pack_cases_for_diff(&tree, &source, &pack, edited, &files, 2_000)?;
+        pack_cases_for_diff(&tree, &source, &pack, &written(edited), &files, 2_000)?;
         let Plan::Compared { cases, .. } = Plan::read(&tree)? else {
             panic!("expected a compared plan");
         };
@@ -1539,6 +1589,65 @@ mod tests {
         Ok(())
     }
 
+    /// #5637: a change of HGL alone plans the test that reads it, which no changed Rust
+    /// file leads to. A name that the program does not list fails the pack.
+    #[test]
+    fn a_reader_of_a_changed_program_is_planned_by_its_name() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().canonicalize()?.join("tree");
+        let (pack, source) = pack_of_this_program(&tree)?;
+        let planned = |readers: &[&'static str]| {
+            let wanted = Wanted {
+                program: 0,
+                near: None,
+                readers: readers.iter().copied().collect(),
+            };
+            let files = ChangedFiles::new();
+            let deadline = Instant::now() + LIMIT;
+            discover(&tree, &pack.programs[0], &source, &files, &wanted, deadline)
+        };
+        let reader = "test_pack::changed::fixture::earlier_in_discovery_order";
+        assert_eq!(
+            planned(&[reader])?,
+            Some(vec![PlannedCase {
+                program: 0,
+                name: reader.into(),
+                group: Group::Edited,
+            }])
+        );
+        let error = planned(&[reader, "gone"]).unwrap_err().to_string();
+        assert!(error.contains(r#"{"gone"}"#), "{error}");
+        Ok(())
+    }
+
+    /// #5637: a program that a change deletes, or moves and so deletes at its old path, has
+    /// the planner ask for the test that reads it.
+    #[test]
+    fn a_removed_program_asks_for_the_test_that_reads_it() -> Result<()> {
+        let reader = &inputs::READERS[0];
+        let root = tempfile::tempdir()?;
+        let tree = root.path().canonicalize()?.join("tree");
+        let (mut pack, source) = pack_of_this_program(&tree)?;
+        // This program has the name of the reader's, and does not list the reader.
+        let named = Path::new("target/debug").join(reader.program);
+        fs::rename(tree.join(&pack.programs[0].path), tree.join(&named))?;
+        pack.programs[0].path = named;
+
+        let old = ":100644 000000 aa 00 D\0\
+                   crates/hgl_rust_driver/tests/goldens/recordings/recordings.hgl\0";
+        let new = ":000000 100644 00 aa A\0crates/hgl_rust_driver/tests/moved.hgl\0";
+        for raw in [old.to_owned(), format!("{old}{new}")] {
+            let diff = content_paths(raw.as_bytes())?;
+            let files = changed_files(&diff.written, &source, |_| unreachable!())?;
+            let planned = pack_cases_for_diff(&tree, &source, &pack, &diff, &files, 0);
+            let error = planned.unwrap_err().to_string();
+            assert!(error.contains(&format!("{{{:?}}}", reader.test)), "{error}");
+        }
+        // Nothing else of such a change does.
+        let diff = content_paths(new.as_bytes())?;
+        pack_cases_for_diff(&tree, &source, &pack, &diff, &ChangedFiles::new(), 0)
+    }
+
     /// #5287: a source file without tests, alone and with an edited test.
     #[test]
     fn a_source_change_plans_the_tests_of_its_crate_nearest_first() -> Result<()> {
@@ -1547,7 +1656,7 @@ mod tests {
         let (pack, source) = pack_of_this_program(&tree)?;
         let plan = |paths: &[u8], limit| {
             let files = changed_files(paths, &source, |_| Ok(b"@@ -0,0 +1,6 @@\n".to_vec()))?;
-            pack_cases_for_diff(&tree, &source, &pack, paths, &files, limit)?;
+            pack_cases_for_diff(&tree, &source, &pack, &written(paths), &files, limit)?;
             let Plan::Compared {
                 cases,
                 beyond_count,

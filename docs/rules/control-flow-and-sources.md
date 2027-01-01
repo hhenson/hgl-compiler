@@ -182,6 +182,9 @@ lowering: partial
   assignment to a local or return takes its consumer and the remaining graph
   into the continuing path (#3833, CTRL-10). An anonymous graph, including
   a `map` callback, owns its own returns (FN-14).
+- The passes of a graph's loops that return, and apart from them its extra copies
+  of a continuation (CTRL-14), are bounded by the command's
+  `--returning-passes-limit`, with a target and with none.
 - A wiring-time exit in an operand returns before the call runs.
 - A block that stands as a statement of a hook has a plan beside its typed form, with a
   return in it and a tail whose value is dropped (#5247). So has one in a value function,

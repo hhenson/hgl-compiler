@@ -7,6 +7,7 @@
 
 use super::{KeyChange, Set};
 use crate::collections::SetDelta;
+use crate::keep::After;
 use crate::memory::Stamped;
 use crate::piece::{Fault, Place};
 use crate::table::endpoint::{Dict, Key};
@@ -39,12 +40,16 @@ impl<K: Key> Set<K> {
 impl<K: Stored + Eq + Hash + Default> Out<'_, Set<K>> {
     /// The set, in an evaluation that the first call begins.
     pub(super) fn edit(&mut self) -> &mut Set<K> {
-        if self.finish.is_none() {
+        if !self.edits() {
             let now = self.now();
             self.inside().begin(now);
-            self.finish = Some(|set| {
-                set.finish();
-            });
+            self.after = Some(
+                const {
+                    &After::Finish(|set: &mut Set<K>| {
+                        set.finish();
+                    })
+                },
+            );
         }
         self.inside()
     }
