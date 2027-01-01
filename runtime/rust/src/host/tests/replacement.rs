@@ -83,6 +83,63 @@ fn a_replacement_can_reuse_the_slot_for_another_key() {
     split_replacement(2, "1 {10: {2: 20002} -1}");
 }
 
+/// The members of a set, as the decimal digits of a number in their order.
+struct Digits;
+
+crate::stored::registered! {
+    [] Digits { Self }
+}
+
+impl Piece for Digits {
+    const DESC: &'static NodeDesc = &desc("digits", 2);
+    type Consts = ();
+    type In = (crate::Set<i64>,);
+    type Out = i64;
+
+    fn init(_: &()) -> Result<Self, Fault> {
+        Ok(Digits)
+    }
+
+    fn run(
+        &mut self,
+        _: &(),
+        (set,): (In<'_, crate::Set<i64>>,),
+        out: &mut Out<'_, i64>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        let mut members: Vec<_> = set.value().unwrap().members().collect();
+        members.sort_unstable();
+        out.write(members.iter().fold(0, |digits, key| digits * 10 + key));
+        Ok(())
+    }
+}
+
+/// SET-1, TYPE-16. The keys of an entry that is replaced are those of the new dictionary
+/// alone, whichever of them its last evaluation touched.
+fn keys_of_a_replacement(key: i64, expected: &str) {
+    let mut graph = Wiring::new();
+    let tick = value(&mut graph, vec![(0, 1), (1, key)]);
+    let books = graph.node::<Books>((), (tick,));
+    let result = graph.map(OUTER, Join::Inner, (books,), |outer, (book,)| {
+        let keys = outer.keys(book);
+        outer.node::<Digits>((), (keys,))
+    });
+    graph.result(result);
+    gives::<Dict<i64, i64>>(graph, &["0 {10: 1}", expected]);
+}
+
+#[test]
+fn an_empty_replacement_has_no_keys() {
+    keys_of_a_replacement(0, "1 {10: 0}");
+}
+
+#[test]
+fn a_replacement_has_its_own_keys() {
+    keys_of_a_replacement(2, "1 {10: 2}");
+    // Key 1 is held in both, and not touched by the last evaluation of the second.
+    keys_of_a_replacement(5, "1 {10: 15}");
+}
+
 /// MAP-7, ERR-8. The writer failed after replacing the entry. The host
 /// never gathered its new slots, but the stop hook still sees the loss.
 #[test]

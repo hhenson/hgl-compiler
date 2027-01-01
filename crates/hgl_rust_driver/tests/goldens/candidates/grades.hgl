@@ -1,0 +1,9 @@
+module grades
+
+use lower::{score}
+
+export struct Grade {
+    rank: i64
+    note: str
+}
+impl fn score(x: Grade) -> i64 => x.rank

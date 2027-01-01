@@ -25,6 +25,7 @@ use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, WithKeys};
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
+use crate::table::slots::Seen;
 use crate::types::Value;
 use crate::views::Edited;
 
@@ -133,10 +134,14 @@ impl<K: Key> Piece for Members<K> {
 }
 
 /// The keys of a dictionary ([`Wiring::keys`]).
-struct KeySet<K, V>(PhantomData<Follows<K, V>>);
+struct KeySet<K, V> {
+    /// A dictionary can be replaced by another in the same place.
+    seen: Seen,
+    of: PhantomData<Follows<K, V>>,
+}
 
 registered! {
-    [K: Key, V: Stored] KeySet<K, V> { Self(of) }
+    [K: Key, V: Stored] KeySet<K, V> { Self { seen, of } }
 }
 
 impl<K: Key, V: Stored> Piece for KeySet<K, V> {
@@ -146,7 +151,10 @@ impl<K: Key, V: Stored> Piece for KeySet<K, V> {
     type Out = Set<K>;
 
     fn init((): &()) -> Result<Self, Fault> {
-        Ok(KeySet(PhantomData))
+        Ok(KeySet {
+            seen: Seen::default(),
+            of: PhantomData,
+        })
     }
 
     fn run(
@@ -156,7 +164,7 @@ impl<K: Key, V: Stored> Piece for KeySet<K, V> {
         out: &mut Out<'_, Set<K>>,
         _: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        out.follow_keys(dict);
+        out.follow_keys(dict, &mut self.seen);
         Ok(())
     }
 }

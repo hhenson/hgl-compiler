@@ -1,0 +1,10 @@
+module client
+
+use lower::{scored}
+use grades::{Grade}
+
+fn through(rank: i64, note: str) -> i64 => scored(Grade(rank: rank, note: note))
+
+test far { assert eval through([1, 2], ["a", _]) == [1, 2] }
+
+# eval-run: compiler, 1 test: an instance that calls a candidate of a module it does not import

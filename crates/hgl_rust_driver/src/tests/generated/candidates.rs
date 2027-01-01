@@ -14,34 +14,19 @@ fn passes(files: &[(&str, &str)]) {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn the_candidate_selected_is_the_one_that_runs() {
-    let lower = "module lower
-export operator score<T>(x: T) -> i64
-impl fn score(x: i64) -> i64 { when { return x + 1 } }
-impl fn score(x: bool) -> i64 => 7
-impl fn score<T>(x: set<T>) -> i64 { when { return len(x) } }
-export fn scored<T>(x: T) -> i64 requires score(T) -> i64 => score(x)
-test number { assert eval scored([1, _, 2]) == [2, _, 3] }
-test flag { assert eval scored([true]) == [7] }
-test members { assert eval scored([{\"a\", \"b\"}]) == [2] }
-";
-    let grades = "module grades
-use lower::{score}
-export struct Grade {
-    rank: i64
-    note: str
-}
-impl fn score(x: Grade) -> i64 => x.rank
-";
-    let client = "module client
-use lower::{scored}
-use grades::{Grade}
-fn through(rank: i64, note: str) -> i64 => scored(Grade(rank: rank, note: note))
-test far { assert eval through([1, 2], [\"a\", _]) == [1, 2] }
-";
     passes(&[
-        ("lower.hgl", lower),
-        ("grades.hgl", grades),
-        ("client.hgl", client),
+        (
+            "lower.hgl",
+            include_str!("../../../tests/goldens/candidates/lower.hgl"),
+        ),
+        (
+            "grades.hgl",
+            include_str!("../../../tests/goldens/candidates/grades.hgl"),
+        ),
+        (
+            "client.hgl",
+            include_str!("../../../tests/goldens/candidates/client.hgl"),
+        ),
     ]);
 }
 

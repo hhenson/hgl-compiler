@@ -11,6 +11,7 @@ use crate::memory::Stamped;
 use crate::piece::{Fault, Place};
 use crate::table::endpoint::{Dict, Key};
 use crate::table::reads::walked;
+use crate::table::slots::Seen;
 use crate::table::{Hash, Stored};
 use crate::views::{In, Out};
 
@@ -116,22 +117,26 @@ impl<K: Key> Out<'_, Set<K>> {
     /// entries with no value among them (MAP-10). A change of a value alone is no tick.
     ///
     /// A graph may be walked again at one time. What an earlier walk did is here already,
-    /// so only the latest counts, and not the net change of the cycle (CTRL-13).
-    pub(crate) fn follow_keys<V: Stored>(&mut self, input: In<'_, Dict<K, V>>) {
+    /// so only the latest counts, and not the net change of the cycle (CTRL-13). `seen` is
+    /// what the reader has read: of another dictionary in the same place it takes the keys
+    /// as they are (TYPE-16, END-10).
+    pub(crate) fn follow_keys<V: Stored>(&mut self, input: In<'_, Dict<K, V>>, seen: &mut Seen) {
         const FRESH: &str = "nothing invalidated the keys in this evaluation";
         let now = self.now();
         let dict = input.place().map(Stamped::inside);
         let Some(dict) = dict.filter(|dict| input.valid() || dict.has_keys(now)) else {
+            *seen = Seen::default();
             return self.invalidate();
         };
-        // CTRL-2. A reader that is new to the dictionary takes its keys as they are.
-        let whole = input.first_seen() || !self.valid();
         let keys = dict.slots();
+        let (replaced, touched) = seen.gather(keys, now);
+        // CTRL-2. So does a reader that is new to the dictionary.
+        let whole = replaced || input.first_seen() || !self.valid();
         let table = &mut self.edit().table;
         // A dictionary with no key gives the empty set, which has a value (TIME-9).
         table.write_keys().expect(FRESH);
         let count = if whole { keys.count() } else { 0 };
-        let walked: &[u32] = if whole { &[] } else { keys.walked(now) };
+        let walked: &[u32] = if whole { &[] } else { touched };
         for at in (0..count).chain(walked.iter().copied()) {
             let look = keys.look(at);
             if look.held {
@@ -180,22 +185,26 @@ mod tests {
     use crate::views::{Evaluation, Time};
 
     type Book = Stamped<Dict<i64, i64>>;
-    type Keys = Stamped<Set<i64>>;
+    /// The set, and what its node has read.
+    type Keys = (Stamped<Set<i64>>, Seen);
 
     fn made() -> (Book, Keys) {
         let (book, keys) = (Dict::default(), Set::default());
-        (Stamped::never(book), Stamped::never(keys))
+        (
+            Stamped::never(book),
+            (Stamped::never(keys), Seen::default()),
+        )
     }
 
     /// One walk at `now` of a dictionary, edited by `edit`, and of its keys after it. Gives
     /// the members that came and those that left, in order, or `None` for no tick.
     fn walk(
-        (book, keys): &mut (Book, Keys),
+        (book, (keys, seen)): &mut (Book, Keys),
         now: Time,
         edit: impl FnOnce(&mut Out<'_, Dict<i64, i64>>),
     ) -> Option<(Vec<i64>, Vec<i64>)> {
         edit(&mut Evaluation::new(book, now));
-        Evaluation::new(keys, now).follow_keys(In::new(book, now));
+        Evaluation::new(keys, now).follow_keys(In::new(book, now), seen);
         let mut delta = In::new(keys, now).delta()?;
         delta.added.sort_unstable();
         delta.removed.sort_unstable();
@@ -208,7 +217,7 @@ mod tests {
     fn only_a_change_of_membership_ticks() {
         let mut of = made();
         assert_eq!(walk(&mut of, 1, |_| {}), None);
-        assert!(!In::new(&of.1, 1).valid());
+        assert!(!In::new(&of.1.0, 1).valid());
         let came = walk(&mut of, 2, |out| {
             out.set(1, 10);
             out.set(2, 20);
@@ -237,7 +246,7 @@ mod tests {
             Some((vec![1], vec![]))
         );
         assert_eq!(walk(&mut of, 3, |out| out.invalidate()), None);
-        assert!(In::new(&of.1, 3).lost());
+        assert!(In::new(&of.1.0, 3).lost());
         assert_eq!(
             walk(&mut of, 4, |out| out.set(1, 10)),
             Some((vec![1], vec![]))
@@ -251,7 +260,7 @@ mod tests {
         walk(&mut of, 1, |out| out.set(1, 10));
         walk(&mut of, 2, |out| out.set(2, 20));
         walk(&mut of, 2, |out| out.remove(2));
-        let held: Vec<_> = of.1.inside().members().collect();
+        let held: Vec<_> = of.1.0.inside().members().collect();
         assert_eq!(held, [1]);
     }
 }

@@ -60,47 +60,34 @@ fn of_a_set(x: set<str>) -> i64 => score(x)
     );
 }
 
-const LOWER: &str = "module lower
-export operator score<T>(x: T) -> i64
-export fn scored<T>(x: T) -> i64 requires score(T) -> i64 => score(x)
-";
+/// The driver's `generated::candidates` builds and runs the same files.
+const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/lower.hgl");
+const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/grades.hgl");
+const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/client.hgl");
 
 /// GEN-2, GEN-16: an instance calls the candidate of a module that its own does not import,
 /// where that one's crate does not use it. Where it does, the call is refused.
 #[test]
 fn a_candidate_of_a_module_that_is_not_imported() {
-    let grades = "module grades
-use lower::{score}
-export struct Grade {
-    rank: i64
-    note: str
-}
-impl fn score(x: Grade) -> i64 => x.rank
-";
-    let client = "module client
-use lower::{scored}
-use grades::{Grade}
-fn through(rank: i64, note: str) -> i64 => scored(Grade(rank: rank, note: note))
-test far { assert eval through([1], [\"a\"]) == [1] }
-";
     let files = [
         ("lower.hgl", LOWER),
-        ("grades.hgl", grades),
-        ("client.hgl", client),
+        ("grades.hgl", GRADES),
+        ("client.hgl", CLIENT),
     ];
     let (output, said) = written(&files);
     assert_eq!(said, [""; 0]);
-    assert_eq!(blocked(&output), [None]);
+    assert_eq!(blocked(&output), [None; 4]);
     assert!(uses(&output, "lower", "grades") && !uses(&output, "grades", "lower"));
     holds(krate(&output, "lower"), &["::grades::score(wiring, x"]);
 
     // The crate of `grades` now uses that of `lower`.
-    let more = format!("{grades}fn here(x: Grade) -> i64 => scored(x)\n")
-        .replace("{score}", "{score, scored}")
-        + "test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }\n";
+    let more = GRADES.replacen("{score}", "{score, scored}", 1)
+        + "fn here(x: Grade) -> i64 => scored(x)
+test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }
+";
     let (output, _) = written(&[("lower.hgl", LOWER), ("grades.hgl", &more)]);
     let back = "a specialization that calls back into a crate that uses its own";
-    assert_eq!(blocked(&output), [Some(back)]);
+    assert_eq!(blocked(&output), [None, None, None, Some(back)]);
 }
 
 /// FN-17: a candidate that is given a function is refused by its own name.

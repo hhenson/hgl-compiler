@@ -14,6 +14,10 @@ hgraph: done
 
 - A drop leaves the node's output as it is, with no tick.
 
+hgl-rust: partial
+
+- A null that `not_null` of a scalar drops writes nothing to the output (#5303). The other filters are not checked here.
+
 ## FILT-3
 
 hgraph: done

@@ -21,3 +21,7 @@ analyser: partial
 hgraph: done
 
 - An HGL candidate has a separate name in its declaring module, using its declared parameter types and declaration identity (`emit::names::placed`). Its generic instances are named below that candidate's own namespace. The state of its node or source is registered with hgraph under that name too (`Placed::state_name`).
+
+hgl-rust: partial
+
+- An operator has no code of its own, and its declaration blocks nothing. Each temporal candidate with a body has a Rust name of its own in its module, and each instance one below that (#5303).

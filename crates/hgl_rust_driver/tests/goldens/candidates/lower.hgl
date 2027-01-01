@@ -1,0 +1,14 @@
+module lower
+
+export operator score<T>(x: T) -> i64
+impl fn score(x: i64) -> i64 { when { return x + 1 } }
+impl fn score(x: bool) -> i64 => 7
+impl fn score<T>(x: set<T>) -> i64 { when { return len(x) } }
+
+export fn scored<T>(x: T) -> i64 requires score(T) -> i64 => score(x)
+
+test number { assert eval scored([1, _, 2]) == [2, _, 3] }
+test flag { assert eval scored([true]) == [7] }
+test members { assert eval scored([{"a", "b"}]) == [2] }
+
+# eval-run: compiler, 3 tests: the Rust function of each temporal candidate of one operator
