@@ -1061,6 +1061,54 @@ export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool req
     }
 }
 
+/// FN-8b, GEN-7a.1, GEN-17 (#5544): a tail whose types only the caller's pack
+/// knows is checked at the input it stands at, in whatever order the call
+/// writes the names. The pack has the callback's order too.
+#[test]
+fn a_forwarded_tail_is_checked_at_its_own_input() {
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    let parameters = "<...Us{1}>(g: const fn(a: f64, ...{Us}) -> bool, xs: tuple<...Us>)";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        for (arguments, admitted) in [
+            ("a: 1.0, tail: xs[0]", true),
+            ("tail: xs[0], a: 1.0", true),
+            ("tail: xs[0], a: 1", true),
+            ("a: 1.0, tail: 2", false),
+            ("tail: 2, a: 1.0", false),
+            ("tail: 1.0, a: xs[0]", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}\nexport const fn probe{parameters} -> bool => sample(g, {arguments})"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+    let ordered = "const fn rows_of<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>> => []
+const fn starts_with_a<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true";
+    for arguments in ["a: 1.0, tail: xs[0]", "tail: xs[0], a: 1.0"] {
+        let checked = module(&format!(
+            "{ordered}
+export const fn probe{parameters} -> bool {{
+    let rows = rows_of(g, {arguments})
+    return starts_with_a(rows)
+}}"
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{arguments}: {}",
+            checked.report
+        );
+    }
+}
+
 /// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
 #[test]
 fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {

@@ -170,6 +170,18 @@ test callback_arguments_by_name {
     assert passes(less, b: 2.0, a: 1.0) == -1.0
 }
 
+# GEN-7a.1, GEN-17: a forwarded tail keeps its input when it is written first (#5544).
+const fn plainly<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64 => f(...xs)
+const fn tail_last<...Us{1}>(g: const fn(a: f64, ...{Us}) -> f64, xs: tuple<...Us>) -> f64 =>
+    plainly(g, a: 1.0, b: xs[0])
+const fn tail_first<...Us{1}>(g: const fn(a: f64, ...{Us}) -> f64, xs: tuple<...Us>) -> f64 =>
+    plainly(g, b: xs[0], a: 1.0)
+
+test forwarded_tail_by_name {
+    assert tail_last(less, (3.0,)) == -2.0
+    assert tail_first(less, (3.0,)) == -2.0
+}
+
 # EXPR-5: each entry, a literal too, has the type of the parameter it names.
 test callback_arguments_of_two_types_by_name {
     assert by_name(scaled, b: 2, a: 1.5) == 15.0

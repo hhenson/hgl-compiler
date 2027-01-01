@@ -1381,6 +1381,8 @@ impl<'a> Typer<'a> {
             .map(|whole| whole.generics);
         if reflects(tried.declared_in, tried.signature) {
             self.take_reflected_packs(reading, tried, &mut taken)?;
+        } else {
+            taken.bound = packs::keyed_places(tried.signature, &taken.type_packs, given, bound);
         }
         // Context may leave a pack entry open during inference, but
         // only a complete reading can admit the candidate.

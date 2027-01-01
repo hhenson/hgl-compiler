@@ -15,6 +15,9 @@ use super::*;
 /// in declared parameter order." An argument whose type is not known
 /// all the way down, `null`, `.member` or `[]`, says nothing.
 ///
+/// The arguments keep the places the call wrote. The caller gives them their
+/// entries once it knows the packs that callbacks reflect (FN-8b).
+///
 /// `defaults` gives the constant a generic value parameter's default
 /// comes to, with what is found for the others, and whether it fails for
 /// the call (GEN-2). The typer reads the constants the call supplies
@@ -165,7 +168,6 @@ pub(super) fn instance<'s>(
         .ok()?;
     trial.signature = Cow::Owned(taken);
     trial.generics = resolved;
-    trial.bound = packs::keyed_places(signature, &type_packs, given, bound);
     trial.type_packs = type_packs;
     trial.defaulted = defaulted;
     trial.nullable_result_fallback = nullable_result_fallback;
