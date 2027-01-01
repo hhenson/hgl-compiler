@@ -100,6 +100,7 @@ const WRITTEN: &[&[Native]] = &[
     temporal::WRITTEN,
     tenors::WRITTEN,
     later::WRITTEN,
+    temporal::AHEAD,
 ];
 
 /// An unwritten declaration's signature and why it waits.

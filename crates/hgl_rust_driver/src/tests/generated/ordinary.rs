@@ -257,6 +257,12 @@ test numbers { assert eval number([Side.buy, Side.last]) == [-4, 7] }
 test names { assert eval name([Side.sell]) == ["sell"] }
 test members { assert eval forced([7]) == [Side.last] }
 test heads { assert eval head(["née", "x", ""]) == ["n", "x", ""] }
+test times {
+    assert day_time(0us) == @00:00 && day_time(9h + 30m) == @09:30
+    assert day_time(24h - 1us) == @23:59:59.999999
+    assert raises("numeric.out_of_range") { day_time(24h) }
+    assert raises("numeric.out_of_range") { day_time(-1us) }
+}
 "#;
     let expected = r#"target hgl-rust
 test m::enums
@@ -296,7 +302,16 @@ cell 1 "x"
 cell 2 ""
 ended
 passed
+test m::times
+passed
 "#;
+    // TYPE-2 (#5738): a native that the pinned core does not declare yet.
+    let times = "module core part times
+native const fn time_after_midnight(since: duration) -> time
+
+export const fn day_time(since: duration) -> time => time_after_midnight(since)
+";
     let directory = scratch();
-    assert_eq!(record(directory.path(), &[("m.hgl", source)]), expected);
+    let files = [("m.hgl", source), ("times.hgl", times)];
+    assert_eq!(record(directory.path(), &files), expected);
 }

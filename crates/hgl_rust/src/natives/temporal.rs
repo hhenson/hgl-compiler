@@ -44,6 +44,14 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("convert", &["datetime"], "date", "hgl_value_rules::temporal::DateTime::date(value)"),
 ];
 
+/// Bodies of natives that the pinned core does not declare yet (NATIVE-1). Each has an
+/// `ahead` row in `hgl_lower::operations`. Move one to [`WRITTEN`] when the pin declares it.
+#[rustfmt::skip]
+pub(super) const AHEAD: &[Native] = &[
+    // TYPE-2 (#5738, hgl_core#1046).
+    Native::new("time_after_midnight", &["duration"], "time", "hgl_value_rules::temporal::Duration::after_midnight(since)").raises(),
+];
+
 /// Every declaration owned by this family has a body.
 #[cfg(test)]
 pub(super) const DEFERRED: &[super::Deferred] = &[];

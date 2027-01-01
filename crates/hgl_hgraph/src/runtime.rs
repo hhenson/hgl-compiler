@@ -75,6 +75,8 @@ const WITHOUT_FUNCTION: &[(&str, &str)] = &[
     ("wire_reduce_fn_V__V_____V_set_V__V_", "reduction"),
     ("wire_reduce_fn_V__V_____V_dict_K__V__V_", "reduction"),
     ("wire_reduce_fn_L__R_____L_list_R__L", "reduction"),
+    // TYPE-2 (#5738): ahead of the pinned core, and only hgl-rust has it. A call is reported.
+    ("fn_time_after_midnight", "nothing yet"),
 ];
 
 /// True where the library defines the function `name`, a native of core as
