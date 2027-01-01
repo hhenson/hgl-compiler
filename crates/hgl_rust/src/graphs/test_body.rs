@@ -36,6 +36,11 @@ pub(super) enum TraceUse {
     Expected,
 }
 
+/// Whether the test works out one of these bounds, which can then fail in it (ERR-1).
+fn computed(given: &[(Field, Operand)]) -> bool {
+    given.iter().any(|(_, of)| simple::bound(of).is_none())
+}
+
 /// The test that is written.
 #[derive(Clone, Copy)]
 struct Test<'a> {
@@ -126,6 +131,19 @@ impl Writer<'_> {
                     self.action(test, inner, statement, depth + 1);
                 }
                 let _ = writeln!(self.piece.text, "{pad}    Ok(())\n{pad}}})?;");
+                return;
+            }
+            TestStatement::Configure { local, given } => {
+                let pad = indent(depth);
+                if computed(given) {
+                    let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
+                }
+                let fields = self.bound_fields(given, at);
+                let name = &self.locals[*local];
+                let _ = writeln!(
+                    self.piece.text,
+                    "{pad}let {name} = ::hgl_engine::RunConfig {{ {fields}..::std::default::Default::default() }};"
+                );
                 return;
             }
             TestStatement::Let { .. } => return self.decline(at, "a `let` of a trace"),
@@ -298,12 +316,7 @@ impl Writer<'_> {
             format!("test.{run}::<{result}>({statement}, {config}, {expected}")
         };
         let pad = indent(depth);
-        if plan
-            .bounds
-            .given
-            .iter()
-            .any(|(_, of)| simple::bound(of).is_none())
-        {
+        if computed(&plan.bounds.given) {
             // ERR-1. A bound that fails is of this statement.
             let _ = writeln!(self.piece.text, "{pad}test.reach({statement});");
         }
@@ -321,36 +334,44 @@ impl Writer<'_> {
         if !plan.bounds.configured() {
             return ("None".to_owned(), start);
         }
-        if plan.bounds.inherited.is_some() {
-            self.decline(plan.at, "an inherited run configuration");
-        }
-        let mut fields = String::new();
         for (field, operand) in &plan.bounds.given {
-            match simple::bound(operand) {
-                Some(value) => {
-                    if *field == Field::Start
-                        && let Some(time) = value
-                    {
-                        start = time;
-                    }
-                    let _ = write!(fields, "{}: {value:?}, ", field.name());
-                }
-                None => {
-                    self.unknown_start |= *field == Field::Start;
-                    let value = self.computed_bound(operand, plan.at);
-                    let _ = write!(fields, "{}: {value}, ", field.name());
+            if *field == Field::Start {
+                match simple::bound(operand) {
+                    Some(time) => start = time.unwrap_or(start),
+                    None => self.unknown_start = true,
                 }
             }
         }
+        // RUN-6. A field that the run does not name is that of the configuration.
+        let rest = match plan.bounds.inherited {
+            Some(local) => {
+                let mut given = plan.bounds.given.iter();
+                self.unknown_start |= !given.any(|(field, _)| *field == Field::Start);
+                self.locals[local].clone()
+            }
+            None => "::std::default::Default::default()".to_owned(),
+        };
+        let fields = self.bound_fields(&plan.bounds.given, plan.at);
         // ERR-17.5: bounds are checked before there is a node to report.
         self.piece.engine.insert("Place");
         let at = place(self.lowered, self.module, plan.at);
         (
-            format!(
-                "Some((::hgl_engine::RunConfig {{ {fields}..::std::default::Default::default() }}, {at}))"
-            ),
+            format!("Some((::hgl_engine::RunConfig {{ {fields}..{rest} }}, {at}))"),
             start,
         )
+    }
+
+    /// RUN-6. The fields of a `RunConfig` that are given, in the order written (EXPR-2).
+    fn bound_fields(&mut self, given: &[(Field, Operand)], at: Location) -> String {
+        let mut fields = String::new();
+        for (field, operand) in given {
+            let value = match simple::bound(operand) {
+                Some(value) => format!("{value:?}"),
+                None => self.computed_bound(operand, at),
+            };
+            let _ = write!(fields, "{}: {value}, ", field.name());
+        }
+        fields
     }
 
     /// RUN-6, UNIT-13. A bound that the test works out, in microseconds or null.

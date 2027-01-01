@@ -34,12 +34,12 @@ fn scaled(x: i64, const by: i64) -> i64 { when { return x * by } }
 fn from_store(x: i64, const by: i64) -> i64 {
     inject global_state
     put(global_state, "by", by)
-    let twice = get<i64>(global_state, "by") * 2
+    let twice: i64 = get<i64>(global_state, "by") * 2
     return scaled(scaled(x, twice), get<i64>(global_state, "by"))
 }
 fn absent(x: i64) -> i64 {
     inject global_state
-    let by = get<i64>(global_state, "nothing")
+    let by: i64 = get(global_state, "nothing")
     return scaled(x, by)
 }
 
@@ -54,8 +54,8 @@ fn kept(x: i64) -> i64 {
         put(global_state, "last", x)
         put(global_state, "quote", Quote(bid: x, ask: x + 1))
         put(global_state, "seen", more)
-        let quote = get<Quote>(global_state, "quote")
-        let seen = get<list<i64>>(global_state, "seen")
+        let quote: Quote = get(global_state, "quote")
+        let seen: list<i64> = get(global_state, "seen")
         return quote.ask * 100 + seen[1] * 10 + (if before != null { before } else { 0 })
     }
 }

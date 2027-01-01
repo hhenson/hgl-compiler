@@ -229,7 +229,7 @@ pub(super) fn woken(
         _ => woke.join(" || "),
     };
     let timer_name = context.local_names.local(&body.locals, timer_local);
-    let timer_woke = match timer {
+    let due = match timer {
         // CAP-4: "`is_scheduled_now` is whether a wake asked of the
         // scheduler is due in the current evaluation, whether or not an
         // input has ticked in it". The library's scheduler, made above,
@@ -237,8 +237,13 @@ pub(super) fn woken(
         Timer::Scheduler => format!("{timer_name}.is_scheduled_now()"),
         // Branch entry (CTRL-2), a designation follower (FN-16) or a
         // failure watch (ERR-12, ERR-15) can evaluate the node without
-        // a wake. TIME-11: an input wake takes precedence over a due alarm.
-        Timer::Alarm => format!("{timer_name}.was_due() && !{INPUT_WOKE}"),
+        // a wake.
+        Timer::Alarm => format!("{timer_name}.was_due()"),
+    };
+    let timer_woke = if timer.yields_to_input() {
+        format!("{due} && !{INPUT_WOKE}")
+    } else {
+        due
     };
     let indent = INDENT.repeat(2);
     format!(

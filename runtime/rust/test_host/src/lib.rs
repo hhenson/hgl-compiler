@@ -52,8 +52,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use hgl_engine::{
-    Bounds, ClockSource, Driver, FOREVER, Failure, Failures, Given, NEVER, Next, Place, Plan, Run,
-    RunConfig, Stored, Time, Wiring,
+    Bounds, ClockSource, Driver, FOREVER, Failure, Failures, Given, Level, LogRecord, NEVER, Next,
+    Place, Plan, Run, RunConfig, Said, Stored, Time, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
@@ -511,11 +511,31 @@ enum Mode {
 
 impl Mode {
     fn given(self) -> Given {
-        match self {
+        let given = match self {
             Mode::Simulated => Given::simulation(),
             Mode::Real => Given::real_time(),
-        }
+        };
+        given.log(Level::Info, |record| eprintln!("{}", log_line(record)))
     }
+}
+
+/// A log record as the host writes it to the standard error stream, apart from the results:
+/// what a program logs is no part of a run's output (CAP-2). The time is in microseconds from
+/// 1970.
+fn log_line(record: &LogRecord<'_>) -> String {
+    let level = match record.level {
+        Level::Debug => "debug",
+        Level::Info => "info",
+        Level::Warning => "warning",
+        Level::Error => "error",
+    };
+    let said = match record.said {
+        Said::Text(text) => escaped(text),
+        // CAP-4, TIME-8.
+        Said::Dropped(time) => format!("dropped a wake asked for at {time}us"),
+        Said::MoreDropped(more) => format!("dropped {more} more wakes"),
+    };
+    format!("{}us {level} {}: {said}", record.time, record.node.name)
 }
 
 /// The longest sleep of a run in real time. Its clock can be set while it waits (CRUN-5).

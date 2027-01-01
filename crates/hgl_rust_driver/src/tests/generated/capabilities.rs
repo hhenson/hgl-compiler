@@ -31,6 +31,31 @@ fn baseline_record(module: &str, source: &str, waiting: &[&str]) {
     assert_eq!(cases(&record), expected);
 }
 
+/// The record of the integration test `name` of `source`, which passes. Such a test runs only
+/// where it is named (TST-17).
+fn integration_record(source: &str, name: &str) -> String {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, source).unwrap();
+    let keep = directory.path().join("w");
+    shared_runtime::write_to(&keep);
+    let record = directory.path().join("record.txt");
+    let selection = Selection {
+        tests: vec![name.to_owned()],
+        ..Selection::default()
+    };
+    let status = test(
+        &arguments(&file, &keep),
+        &selection,
+        None,
+        Some(RecordFile::create(&record, TARGET).unwrap()),
+    );
+    let made = fs::read_to_string(&record).unwrap();
+    let status = format!("{:?}", status.unwrap());
+    assert_eq!(status, format!("{:?}", ExitCode::SUCCESS), "{made}");
+    made
+}
+
 /// TIME-8, FN-9, CAP-2, CAP-4, CAP-6: what a value function is lent, a timer in a branch,
 /// the store in a graph, and values of other types than a scalar's in it. The test
 /// `capabilities_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
@@ -93,8 +118,7 @@ fn beats() -> i64 {
 @timeout(20s)
 integration_test live { run{length: 2s} beats() }
 ";
-    let directory = scratch();
-    let made = record(directory.path(), &[("m.hgl", source)]);
+    let made = integration_record(source, "live");
     let cells: Vec<(i64, i64)> = made
         .lines()
         .filter_map(|line| line.strip_prefix("cell ")?.split_once(' '))
@@ -107,6 +131,84 @@ integration_test live { run{length: 2s} beats() }
         assert!(pair[1].0 - pair[0].0 >= 5_000, "{made}");
     }
     assert!(made.ends_with("ended\npassed\n"), "{made}");
+}
+
+/// RUN-6, TST-17, CAP-7: an integration test reads the configuration that it injects, a run
+/// takes each bound that it leaves out from that, and one that it names replaces it.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_run_inherits_the_configuration_of_its_test() {
+    let source = "module m
+fn each(x: i64) -> i64 { when { return x } }
+integration_test configured {
+    inject run_config{length: 1us + 2us}
+    assert run_config.length == 3us
+    assert run_config.start == null
+    assert eval each(x: [1, 2, _, 4]) == [1, 2]
+    assert eval{length: 1us} each(x: [1, 2]) == [1]
+    assert raises(\"run.end_and_length\") { eval{end: latest_end} each(x: [1]) }
+}
+";
+    let made = integration_record(source, "configured");
+    assert!(
+        made.ends_with("broke run.end_and_length\npassed\n"),
+        "{made}"
+    );
+}
+
+/// CAP-2, CAP-4, TIME-8: what a program logs, and each node's dropped wakes, go to the error
+/// stream of the executable and not into its results.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn records_are_logged_apart_from_the_results() {
+    let source = "module m
+fn drops(x: i64) -> i64 {
+    inject scheduler, clock
+    when { schedule(scheduler, clock.evaluation_time - 1us * x)
+        return x }
+}
+fn logs(x: i64) -> i64 {
+    inject logger
+    when {
+        log_debug(logger, \"a debug record\")
+        log_warning(logger, \"a warning record\")
+        return x
+    }
+}
+test dropped { eval drops(x: [1, 0, 2]) }
+test logged { eval logs(x: [1]) }
+";
+    let directory = scratch();
+    let checked = Checked::from_source(directory.path(), source);
+    let keep = directory.path().join("built");
+    shared_runtime::write_to(&keep);
+    let workspace = Workspace::open(Some(&keep), &[]).unwrap();
+    let plain = hgl_driver::target::Optimisation::None;
+    let built = workspace.build(&checked.output, None, plain).unwrap();
+    let results = directory.path().join("results.txt");
+    let ran = std::process::Command::new(built.executable)
+        .arg(&results)
+        .args(["m::dropped", "m::logged"])
+        .output()
+        .unwrap();
+    assert!(ran.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stderr),
+        "1us warning drops: dropped a wake asked for at 0us\n\
+         3us info drops: dropped 2 more wakes\n\
+         1us warning logs: a warning record\n"
+    );
+    let results = fs::read_to_string(results).unwrap();
+    assert_eq!(results, "start 0\npassed 0\nstart 1\npassed 1\n");
+}
+
+/// FN-9, CAP-6: the part of the pricing example that seeds a setting from the store.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_pricing_example_seeds_its_scale_from_the_store() {
+    let example = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/pricing");
+    let source = fs::read_to_string(example.join("opening_scale.hgl")).unwrap();
+    record(scratch().path(), &[("opening_scale.hgl", &source)]);
 }
 
 /// A node that asks nothing of its run has no mark and no field for it, and each mark comes
@@ -129,6 +231,13 @@ fn dated(x: i64) -> i64 {
 }
 fn once(x: i64) -> i64 { when { passivate(x)
     return x } }
+const fn checked(clock: Clock, x: i64) -> i64
+    expect clock.now >= clock.evaluation_time raises \"numeric.out_of_range\"
+{ return x }
+fn guarded(x: i64) -> i64 {
+    inject clock
+    when { return checked(clock, x) }
+}
 ";
     let output = Checked::from_source(directory.path(), source).output;
     let text = &output.files[0].text;
@@ -145,5 +254,8 @@ fn once(x: i64) -> i64 { when { passivate(x)
         "{text}"
     );
     assert_eq!(marks("dated"), [true, true, false, true, false], "{text}");
+    // FN-20: the check of a helper reads the clock, and its body does not.
+    let clocked = [false, true, false, false, false];
+    assert_eq!(marks("guarded"), clocked, "{text}");
     assert_eq!(marks("once"), [false, false, true, false, true], "{text}");
 }

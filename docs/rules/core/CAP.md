@@ -25,7 +25,8 @@ hgraph: done
 hgl-rust: partial
 
 - Writes core's helpers, its native `log` and `logger.level`. The engine keeps no text: the
-  host of a run takes the records (`Given::log`), and that of the tests keeps none.
+  host of a run takes the records (`Given::log`), and that of the tests writes each
+  to its error stream.
 
 ## CAP-3
 
@@ -179,6 +180,11 @@ hgraph: done
 
 - Exposes the supplied start, end and length as nullable properties, distinct from the
   bounds resolved for execution.
+
+hgl-rust: partial
+
+- An integration test injects it, with computed entries too, and reads each property.
+- Left: that of an application.
 
 ## CAP-8
 

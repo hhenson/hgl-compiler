@@ -450,6 +450,38 @@ const fn tick_label(price: i64) -> str =>
     if price > 100 { "high" } else { "regular" }
 ```
 
+A backup venue is of use while it shows the same market as the primary one.
+Either may withdraw its quote, which is then null. The comparison waits while
+a quote has only one of its sides, and two withdrawn quotes are equal
+([OPS-2][core-scalar], [FN-11][functions], [TIME-9][temporal]). It runs on
+hgraph.
+
+```hgl
+/** Whether two venues show the same market. A venue that withdraws its quote shows null. */
+export fn same_market(primary: Quote?, backup: Quote?) -> bool => primary == backup
+
+test two_venues_are_compared_once_their_quotes_are_whole {
+    assert eval same_market(
+        primary: [delta<Quote>(bid: 99.0), delta<Quote>(ask: 101.0), null, _],
+        backup:  [Quote(bid: 99.0, ask: 101.0), _, _, null],
+    ) == [_, true, false, true]
+}
+```
+
+A desk can keep a setting in the run's store, where each part of a program
+finds it. A graph that injects `global_state` puts a value there, and reads
+it, as the graph is built, before any node starts ([FN-9][functions],
+[TIME-12][temporal]). `opening_scale.hgl` does so on both hgraph and hgl-rust.
+
+```hgl
+/** Prices in the units of a desk. The scale is put in the run's store once, as the graph is built. */
+export fn desk_prices(price: f64, const lot: f64) -> f64 {
+    inject global_state
+    put(global_state, "scale", lot)
+    return rescaled(price, get<f64>(global_state, "scale"))
+}
+```
+
 A trade carries a size and an indication names a venue. Both carry a price.
 Each tick of `atomic<Mark>` supplies the whole trade or indication, so
 `marked_price` can read the price even as the source changes from one kind

@@ -38,6 +38,17 @@ impl Timer {
             _ => None,
         }
     }
+
+    /// TIME-9, TIME-11, CAP-4, CAP-5. Whether an evaluation that an active input woke is the
+    /// input's alone, so that `scheduled()` is false in it though a wake is due. The scheduler
+    /// shares such an evaluation, and the alarm gives it up. An active input wakes by a tick
+    /// or by a loss.
+    pub fn yields_to_input(self) -> bool {
+        match self {
+            Timer::Scheduler => false,
+            Timer::Alarm => true,
+        }
+    }
 }
 
 mod plan;

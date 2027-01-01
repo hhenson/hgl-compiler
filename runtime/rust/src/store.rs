@@ -17,23 +17,11 @@ trait Slot: Any + Send + Sync {
     fn is_there(&self) -> bool;
     fn copied(&self) -> Box<dyn Slot>;
     /// The type in HGL, where its Rust type does not say it: see [`Typed`].
-    fn of(&self) -> &'static str {
-        ""
-    }
+    fn of(&self) -> &'static str;
 }
 
-impl<T: Clone + Send + Sync + 'static> Slot for Option<T> {
-    fn is_there(&self) -> bool {
-        self.is_some()
-    }
-
-    fn copied(&self) -> Box<dyn Slot> {
-        Box::new(self.clone())
-    }
-}
-
-/// A value of a type that shares its Rust type with others, as a set does with a list. `of`
-/// is its type in HGL, so that the key is bound to that (TIME-12).
+/// The value of a key, or none yet. `of` is its type in HGL where others share the Rust type,
+/// as a set does with a list, so that the key is bound to that (TIME-12). Else it is empty.
 #[derive(Clone)]
 struct Typed<T> {
     of: &'static str,
@@ -81,25 +69,9 @@ fn check_key(key: &str, place: Place) -> Result<(), Fault> {
 }
 
 impl Entries {
-    /// The place of a key, bound to `T` now if it was to nothing. It fails at `place`
-    /// where the key has another type.
-    fn slot<T>(&mut self, key: &str, place: Place) -> Result<&mut Option<T>, Fault>
-    where
-        T: Clone + Send + Sync + 'static,
-    {
-        check_key(key, place)?;
-        if !self.0.contains_key(key) {
-            self.0.insert(key.into(), Box::new(None::<T>));
-        }
-        let slot = self.0.get_mut(key).expect("it was put there");
-        // Through the trait's own box, which is a `Slot` too, would be another type.
-        let slot: &mut dyn Any = &mut **slot;
-        slot.downcast_mut()
-            .ok_or(Fault::new("store.key_type", place))
-    }
-
-    /// The same for a value of the HGL type `of`.
-    fn typed<T>(
+    /// The place of a key, bound now to `T`, of the HGL type `of`, if it was to nothing. It
+    /// fails at `place` where the key has another type.
+    fn slot<T>(
         &mut self,
         key: &str,
         of: &'static str,
@@ -114,6 +86,7 @@ impl Entries {
             self.0.insert(key.into(), Box::new(Typed { of, value }));
         }
         let slot = self.0.get_mut(key).expect("it was put there");
+        // Through the trait's own box, which is a `Slot` too, would be another type.
         let slot: &mut dyn Any = &mut **slot;
         match slot.downcast_mut::<Typed<T>>() {
             Some(held) if held.of == of => Ok(&mut held.value),
@@ -172,9 +145,7 @@ impl Store {
     where
         T: Clone + Send + Sync + 'static,
     {
-        let mut entries = self.entries.borrow_mut();
-        let value = entries.slot::<T>(key, place)?.clone();
-        value.ok_or(Fault::new("value.missing_key", place))
+        self.get_of(key, "", place)
     }
 
     /// `has(global_state, key)`: whether the key has a value, whatever its type. A null
@@ -190,9 +161,7 @@ impl Store {
     where
         T: Clone + Send + Sync + 'static,
     {
-        let mut entries = self.entries.borrow_mut();
-        *entries.slot(key, place)? = Some(value);
-        Ok(())
+        self.put_of(key, "", value, place)
     }
 
     /// [`get`](Self::get) of a value of the HGL type `of`, whose Rust type `T` another HGL
@@ -202,7 +171,7 @@ impl Store {
         T: Clone + Send + Sync + 'static,
     {
         let mut entries = self.entries.borrow_mut();
-        let value = entries.typed::<T>(key, of, place)?.clone();
+        let value = entries.slot::<T>(key, of, place)?.clone();
         value.ok_or(Fault::new("value.missing_key", place))
     }
 
@@ -218,7 +187,7 @@ impl Store {
         T: Clone + Send + Sync + 'static,
     {
         let mut entries = self.entries.borrow_mut();
-        *entries.typed(key, of, place)? = Some(value);
+        *entries.slot(key, of, place)? = Some(value);
         Ok(())
     }
 

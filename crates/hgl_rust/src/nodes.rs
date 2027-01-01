@@ -185,17 +185,7 @@ pub(crate) fn write(
         wakes = "        fn wakes(&mut self) -> Option<&mut ::hgl_engine::Wakes> { Some(&mut self.temp6) }\n";
         // TIME-3, END-9. An exit alone skips the handlers. A simultaneous loss
         // wakes them even though the withdrawn input no longer reports modified.
-        let active = node
-            .inputs
-            .iter()
-            .filter(|input| input.active)
-            .map(|input| {
-                let view = writer.view(input.local);
-                format!("{}::Seen::changed(&{view})", composites::PATH)
-            })
-            .collect::<Vec<_>>()
-            .join(" || ");
-        let active = if active.is_empty() { "false" } else { &active };
+        let active = writer.input_woke(node);
         let _ = writeln!(
             expire,
             "            if self.temp6.delivered() {{ temp0.update_window(None, &mut self.temp6); if !({active}) {{ return Ok(()); }} }}"

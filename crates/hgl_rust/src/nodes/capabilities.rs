@@ -31,14 +31,15 @@ use crate::composites::PATH;
 use crate::graphs::scalar_type;
 use crate::program::place;
 
-/// The run, as the body of a hook asks it. No argument of a call has so high a number.
-const CONTEXT: &str = "temp90";
+/// The run, as the body of a hook asks it. `names` keeps this name and the next three from
+/// those of a program.
+const CONTEXT: &str = "_run";
 /// Whether an active input woke the evaluation, as it was entered (TIME-3).
-const INPUT_WOKE: &str = "temp91";
+const INPUT_WOKE: &str = "_input_woke";
 /// Whether the node's timer did (TIME-9, TIME-11).
-const TIMER_WOKE: &str = "temp92";
+const TIMER_WOKE: &str = "_timer_woke";
 /// The field that has the activity of the inputs.
-const ACTIVITY: &str = "temp93";
+const ACTIVITY: &str = "_activity";
 
 /// The Rust of a `datetime`.
 const DATETIME: &str = "::hgl_value_rules::temporal::DateTime";
@@ -62,6 +63,8 @@ pub(super) enum Capability {
     Store,
     Scheduler,
     Alarm,
+    /// The configuration of an integration test (RUN-6).
+    Config,
 }
 
 impl Capability {
@@ -79,6 +82,7 @@ impl Capability {
             "GlobalState" => Self::Store,
             "Scheduler" => Self::Scheduler,
             "Alarm" => Self::Alarm,
+            "RunConfig" => Self::Config,
             _ => return None,
         })
     }
@@ -92,10 +96,11 @@ impl Capability {
             Self::Store => "&::hgl_engine::Store",
             Self::Scheduler => "(&mut ::hgl_engine::Scheduler, &::hgl_engine::Cx<'_>)",
             Self::Alarm => "(&mut ::hgl_engine::Alarm, &::hgl_engine::Cx<'_>)",
+            Self::Config => "::hgl_engine::RunConfig",
         }
     }
 
-    fn is_timer(self) -> bool {
+    pub(super) fn is_timer(self) -> bool {
         matches!(self, Self::Scheduler | Self::Alarm)
     }
 }
@@ -142,7 +147,8 @@ impl Writer<'_> {
         let program = self.lowered.program;
         for supplied in &node.injected {
             let binding = &self.bindings[supplied.local];
-            if Capability::of(program, &binding.ty).is_none() {
+            let kind = Capability::of(program, &binding.ty);
+            if matches!(kind, None | Some(Capability::Config)) {
                 let what = format!("the capability `{}`", binding.name);
                 self.decline(supplied.at, what);
             }
@@ -225,6 +231,23 @@ impl Writer<'_> {
         text
     }
 
+    /// Whether an active input woke the evaluation, by a tick or a loss (TIME-3). An input
+    /// that is switched is asked for as the last evaluation left it.
+    pub(super) fn input_woke(&self, node: &Node) -> String {
+        if switches(node) {
+            return format!("self.{ACTIVITY}.input_woke()");
+        }
+        let active = node.inputs.iter().filter(|input| input.active);
+        let changed: Vec<_> = active
+            .map(|input| format!("{PATH}::Seen::changed(&{})", self.view(input.local)))
+            .collect();
+        if changed.is_empty() {
+            "false".to_owned()
+        } else {
+            changed.join(" || ")
+        }
+    }
+
     /// What a hook has before its statements: the run, and what woke the node. That is read
     /// once: a handler can ask for another wake or switch an input (TIME-9).
     pub(super) fn run_entry(&self, node: &Node, edits: bool) -> String {
@@ -236,23 +259,16 @@ impl Writer<'_> {
         let Some((timer, local)) = node.timer.filter(|_| self.within == Within::Handler) else {
             return text;
         };
-        let input_woke = if switches(node) {
-            format!("self.{ACTIVITY}.input_woke()")
-        } else {
-            let active = node.inputs.iter().filter(|input| input.active);
-            let changed = active
-                .map(|input| format!("{PATH}::Seen::changed(&{})", self.view(input.local)))
-                .collect::<Vec<_>>();
-            if changed.is_empty() {
-                "false".to_owned()
-            } else {
-                changed.join(" || ")
-            }
-        };
+        let input_woke = self.input_woke(node);
         let name = &self.locals[local];
-        let timer_woke = match timer {
+        let due = match timer {
             Timer::Scheduler => format!("self.{name}.is_scheduled_now()"),
-            Timer::Alarm => format!("self.{name}.is_due() && !{INPUT_WOKE}"),
+            Timer::Alarm => format!("self.{name}.is_due()"),
+        };
+        let timer_woke = if timer.yields_to_input() {
+            format!("{due} && !{INPUT_WOKE}")
+        } else {
+            due
         };
         let _ = writeln!(
             text,
@@ -453,6 +469,13 @@ impl Writer<'_> {
             (Capability::Clock, "now") => {
                 let site = place(self.lowered, self.module, at);
                 format!("{DATETIME}::from_micros({from}.now({site})?).unwrap()")
+            }
+            // CAP-7. As it was supplied, and not the bounds that come of it.
+            (Capability::Config, "start" | "end") => {
+                format!("{from}.{name}.map(|time| {DATETIME}::from_micros(time).unwrap())")
+            }
+            (Capability::Config, "length") => {
+                format!("{from}.length.map(::hgl_value_rules::temporal::Duration::from_micros)")
             }
             (Capability::Clock, "cycle_time") => {
                 format!("::hgl_value_rules::temporal::Duration::from_micros({from}.cycle_time())")

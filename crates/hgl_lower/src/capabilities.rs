@@ -12,7 +12,7 @@
 use std::collections::HashSet;
 
 use hgl_analyser::hir::{
-    Body, Callee, Expr, ExprKind, Local as HirLocal, LocalId, Stmt, walk_statements,
+    Body, Callee, Expectations, Expr, ExprKind, Local as HirLocal, LocalId, Stmt, walk_statements,
 };
 use hgl_analyser::{DeclarationKind, Detail, LocalKind, Program, Role, Scalar, Type};
 
@@ -108,7 +108,8 @@ pub struct Reach<'a> {
     instances: &'a Instances,
     test: Test,
     seen: HashSet<*const Body>,
-    pending: Vec<&'a Body>,
+    /// Each with the `expect` lines that run before it (FN-20).
+    pending: Vec<(&'a Body, Option<&'a Expectations>)>,
     found: bool,
 }
 
@@ -157,26 +158,30 @@ impl<'a> Reach<'a> {
         ) {
             return;
         }
-        let body = if self.instances.instanced_call(self.program, callee) {
+        let called = if self.instances.instanced_call(self.program, callee) {
             self.instances
                 .find_call(self.program, callee, arguments)
-                .map(|instance| &instance.body)
+                .map(|instance| (&instance.body, instance.expectations.as_ref()))
         } else {
-            module.bodies.get(index).and_then(Option::as_ref)
+            let body = module.bodies.get(index).and_then(Option::as_ref);
+            body.map(|body| (body, module.expectations.get(index)))
         };
-        if let Some(body) = body
-            && self.seen.insert(std::ptr::from_ref(body))
+        if let Some(called) = called
+            && self.seen.insert(std::ptr::from_ref(called.0))
         {
-            self.pending.push(body);
+            self.pending.push(called);
         }
     }
 
     /// Whether it is in what was given, or in a function that this reaches.
     pub fn found(mut self) -> bool {
         while !self.found {
-            let Some(body) = self.pending.pop() else {
+            let Some((body, checks)) = self.pending.pop() else {
                 break;
             };
+            for check in checks.into_iter().flat_map(|checks| &checks.lines) {
+                check.condition.walk(&mut |expr| self.expression(expr));
+            }
             self.statements(&body.statements);
         }
         self.found

@@ -166,8 +166,8 @@ Of 2c.3, generated nodes have `scheduler`, `alarm`, `clock`, `logger` and the st
 function that is lent one, in a branch and in a member of a `map`, and they switch their inputs. Lowering says what
 woke a node and what it uses (`hgl_lower::capabilities`), and the marks `DROPS`, `CLOCKED` and `SWITCHED` come from
 that. A graph puts values in the store and reads it as it is built. A bound of an `eval` is any ordinary value, and an
-integration test makes a `run` in real time. Reported with their place: a capability under another name, a text
-setting (so a key that one gives), `run_config`, `buffer_pool`, a `let` of a trace, and a switched `ref` input.
+integration test has its `run_config` and makes a `run` in real time. Reported with their place: a capability under another name, a text
+setting (so a key that one gives), `buffer_pool`, a `let` of a trace, and a switched `ref` input.
 
 Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
 of 4a need one to show that they start fresh. Cells of other types are left.

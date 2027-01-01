@@ -30,7 +30,7 @@ hgl-rust: partial
 
 - Checks simulation bounds, literal or computed, before wiring. A length gives an exclusive end and conflicts with a supplied end.
   The engine and test host share the exclusive ceiling even with no end (#3797).
-  A bare `run` of an integration test keeps its bounds by the clock. Inheritance remains unsupported.
+  A bare `run` of an integration test keeps its bounds by the clock. A bound that a run leaves out is that of the `run_config` its integration test injects (RUN-6).
 
 ## CRUN-3
 

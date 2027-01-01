@@ -811,12 +811,17 @@ impl Writer<'_> {
         }
         let mut before = String::new();
         let mut lent = Vec::new();
+        let mut lends_timer = false;
         for (index, argument) in evaluation(call) {
             let Some(parameter) = function.locals.get(argument.parameter) else {
                 return self.missing(call.site, "an incomplete value call");
             };
             // TIME-8. Naming a capability evaluates nothing, and the call borrows it.
             if let Some(kind) = Capability::of(self.lowered.program, &parameter.ty) {
+                // A node has one timer, and Rust lends it once at a time.
+                if kind.is_timer() && std::mem::replace(&mut lends_timer, true) {
+                    return self.missing(argument.value.at, "a timer given twice in one call");
+                }
                 lent.push((index, self.lent(kind, &argument.value)));
                 continue;
             }

@@ -460,3 +460,29 @@ fn a_run_in_real_time_waits() {
     let cells = "eval 0 1\ncell 0 0 1\ncell 0 10000 2\nended 0\npassed 0\n";
     assert!(text.ends_with(cells), "{text}");
 }
+
+/// CAP-2, CAP-4: one line a record, whatever its text holds.
+#[test]
+fn a_log_record_is_one_line() {
+    const NODE: &NodeDesc = &NodeDesc {
+        name: "asks",
+        at: Place {
+            file: "log.hgl",
+            line: 1,
+        },
+    };
+    let line = |level, said| {
+        log_line(&LogRecord {
+            level,
+            node: NODE,
+            time: 7,
+            said,
+        })
+    };
+    let text = line(Level::Error, Said::Text("one\ntwo"));
+    assert_eq!(text, "7us error asks: one\\ntwo");
+    let first = line(Level::Warning, Said::Dropped(3));
+    assert_eq!(first, "7us warning asks: dropped a wake asked for at 3us");
+    let more = line(Level::Info, Said::MoreDropped(2));
+    assert_eq!(more, "7us info asks: dropped 2 more wakes");
+}

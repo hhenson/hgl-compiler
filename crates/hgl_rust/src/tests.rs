@@ -949,11 +949,41 @@ fn saved(probe: i64) -> i64 {
     );
     assert_eq!(said, [""; 0]);
     for read in [
-        r#"({ temp90.global_state().get::<i64>("last", crate::at(5)) }).ok()"#,
-        r#"{ ({ temp90.global_state().get::<i64>("a", crate::at(6)) })? }"#,
+        r#"({ _run.global_state().get::<i64>("last", crate::at(5)) }).ok()"#,
+        r#"{ ({ _run.global_state().get::<i64>("a", crate::at(6)) })? }"#,
     ] {
         assert!(text.contains(read), "{read}\n{text}");
     }
+}
+
+/// TIME-8, TIME-3, END-9. The engine lends a node's timer once at a time. An exit of a window
+/// that the node keeps itself asks which inputs are active now.
+#[test]
+fn a_timer_is_lent_once_and_an_exit_asks_the_activity() {
+    let (_, said) = module(
+        "module m
+const fn both(a: Scheduler, b: Scheduler) { reset(a)
+    reset(b) }
+fn twice(x: i64) -> i64 {
+    inject scheduler
+    when { both(scheduler, scheduler)
+        return x }
+}
+",
+    );
+    assert_eq!(said, ["6: a timer given twice in one call"]);
+    let (text, said) = module(
+        "module m
+fn recent(x: i64) -> rolling_window<i64, 2us, 0us> {
+    inject out
+    when { passivate(x)
+        out = x }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let left = "if !(self._activity.input_woke()) { return Ok(()); }";
+    assert!(text.contains(left), "{text}");
 }
 
 /// RUN-6, CRUN-3, TST-7. A bound is any ordinary value of the test. An instant in a trace
