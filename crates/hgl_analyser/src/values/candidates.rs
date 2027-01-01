@@ -14,6 +14,7 @@ use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
+use crate::services::callable_value_pattern;
 use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;

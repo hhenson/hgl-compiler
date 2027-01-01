@@ -947,3 +947,154 @@ const fn inside(c: bool) -> i64 => deep([[], [[], if c { [] } else { [1] }]])",
     );
     assert!(checked.summary().is_empty(), "{}", checked.report);
 }
+
+/// Checks `text` after the struct of the #4170 cases against its marks.
+#[track_caller]
+fn placed(text: &str) {
+    let text = format!("module m\nstruct Held<T, const n: T> {{ v: T }}\n{text}");
+    common::marked(&[("m.hgl", &text)]);
+}
+
+/// GEN-8, GEN-13a, EXPR-5: a struct in an operator's signature gives its
+/// plain value parameter a type, as one in a function's does (#4170).
+#[test]
+fn an_operators_written_value_fits_its_place_in_the_signature() {
+    placed(
+        r#"operator made<N>() -> Held<i64, N>?
+impl const fn made<N>() -> Held<i64, N>? => null
+const fn good() -> bool => made<1>() == null
+const fn bad() -> bool => made<"bad">() == null #! type/type.mismatch EXPR-5
+"#,
+    );
+}
+
+/// GEN-8c, GEN-13a, EXPR-5: so where the value is given by name (#4170).
+#[test]
+fn an_operators_named_value_fits_its_place_in_the_signature() {
+    placed(
+        r#"operator made<N>() -> Held<i64, N>?
+impl const fn made<N>() -> Held<i64, N>? => null
+const fn good() -> bool => made{N: 1}() == null
+const fn bad() -> bool => made{N: "bad"}() == null #! type/type.mismatch EXPR-5
+"#,
+    );
+}
+
+/// GEN-13a, EXPR-5: the `1` of an operator's call is an `f64` where the
+/// signature places it in one, so the result is the type written (#4170).
+#[test]
+fn an_operators_written_value_takes_the_type_of_its_place() {
+    placed(
+        r#"operator real<N>() -> Held<f64, N>?
+impl const fn real<N>() -> Held<f64, N>? => null
+const fn direct<N>() -> Held<f64, N>? => null
+const fn by_function() -> Held<f64, 1>? => direct<1>()
+const fn by_operator() -> Held<f64, 1>? => real<1>()
+const fn large() -> bool => real<9223372036854775807 + 1>() == null
+"#,
+    );
+}
+
+/// GEN-8, GEN-13a, EXPR-5: an `instantiate` request holds its value to the
+/// place in the signature (#4170).
+#[test]
+fn an_instantiated_value_fits_its_place_in_the_signature() {
+    placed(
+        r#"const fn made<N>() -> Held<i64, N>? => null
+instantiate made<1>
+instantiate made<"bad"> #! type/type.mismatch EXPR-5
+"#,
+    );
+}
+
+/// GEN-8, GEN-13a, EXPR-5: and reads it in that type, as a call does (#4170).
+#[test]
+fn an_instantiated_value_is_computed_in_the_type_of_its_place() {
+    placed(
+        r#"const fn real<N>() -> Held<f64, N>? => null
+const fn called() -> bool => real<9223372036854775807 + 1>() == null
+instantiate real<9223372036854775807 + 1>
+"#,
+    );
+}
+
+/// GEN-3c, GEN-13a, EXPR-5: also where the request leaves out the parameter
+/// that types the place, and its `requires` or its default gives it (#4170).
+#[test]
+fn an_instantiated_value_fits_a_place_typed_by_an_omitted_parameter() {
+    placed(
+        r#"const fn made<N, T>() -> Held<T, N>? requires T == i64 => null
+instantiate made<1>
+instantiate made<"bad"> #! type/type.mismatch EXPR-5
+const fn marked<const N: T, T>() -> i64 requires T == i64 => 1
+instantiate marked<1>
+instantiate marked<"bad"> #! type/type.mismatch EXPR-5
+const fn real<N, T>() -> Held<T, N>? requires T == f64 => null
+instantiate real<9223372036854775807 + 1>
+const fn marked_real<const N: T, T>() -> i64 requires T == f64 => 1
+instantiate marked_real<9223372036854775807 + 1>
+instantiate marked<9223372036854775807 + 1> #! type/constant.failure GEN-8
+"#,
+    );
+}
+
+/// GEN-3c, GEN-13a, EXPR-5: so does one of an operator, whose own `requires`
+/// gives the type (#4170).
+#[test]
+fn an_operators_instantiated_value_fits_a_place_typed_by_its_requires() {
+    placed(
+        r#"operator made<N, T>() -> Held<T, N>? requires T == i64
+impl const fn made<N, T>() -> Held<T, N>? requires T == i64 => null
+instantiate made<1>
+instantiate made<"bad"> #! type/type.mismatch EXPR-5
+operator marked<const N: T, T>() -> i64 requires T == i64
+impl const fn marked<const N: T, T>() -> i64 requires T == i64 => 1
+instantiate marked<1>
+instantiate marked<"bad"> #! type/type.mismatch EXPR-5
+operator real<N, T>() -> Held<T, N>? requires T == f64
+impl const fn real<N, T>() -> Held<T, N>? requires T == f64 => null
+instantiate real<9223372036854775807 + 1>
+operator marked_real<const N: T, T>() -> i64 requires T == f64
+impl const fn marked_real<const N: T, T>() -> i64 requires T == f64 => 1
+instantiate marked_real<9223372036854775807 + 1>
+"#,
+    );
+}
+
+/// TYPE-10, EXPR-5: a size is an integer constant, and an `i64` is no value of
+/// an `f64` place, so no one constant is both (#4170).
+#[test]
+fn a_size_is_no_value_of_a_place_of_another_type() {
+    placed(
+        r#"const fn whole<N>() -> tuple<list<i64, N>, Held<i64, N>>? => null
+const fn mixed<N>() -> tuple<list<i64, N>, Held<f64, N>>? => null
+const fn good() -> bool => whole<2>() == null
+const fn bad() -> bool => mixed<2>() == null #! type/list.size TYPE-10
+"#,
+    );
+}
+
+/// GEN-7, GEN-13a, TYPE-10: the size of a list is an `i64`, whoever passes
+/// it on, called or not (#4170).
+#[test]
+fn a_forwarded_value_fits_the_size_of_a_list() {
+    placed(
+        r#"const fn sized<N>() -> list<i64, N>? => null
+const fn good<const M: i64>() -> bool => sized<M>() == null
+const fn bad<const M: str>() -> bool => sized<M>() == null #! type/type.mismatch EXPR-5
+"#,
+    );
+}
+
+/// GEN-13a, TYPE-14: an `i64` fits an `i64?` and an `i64`, whichever place
+/// the signature has first (#4170).
+#[test]
+fn the_order_of_signature_placements_does_not_matter() {
+    placed(
+        r#"const fn nonnull_first<N>() -> tuple<Held<i64, N>, Held<i64?, N>>? => null
+const fn nullable_first<N>() -> tuple<Held<i64?, N>, Held<i64, N>>? => null
+const fn first() -> bool => nonnull_first<1>() == null
+const fn second() -> bool => nullable_first<1>() == null
+"#,
+    );
+}

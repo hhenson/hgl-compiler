@@ -2,6 +2,7 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
+use crate::services::callable_value_pattern;
 use crate::type_values::TypeStorageLimit;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
@@ -1612,9 +1613,11 @@ impl<'a> Typer<'a> {
             };
             found[index] = Some(match &public.generics[index].kind {
                 GenericKind::Type => Argument::Type(argument.ty().clone()),
-                GenericKind::Value(ty) => {
+                GenericKind::Value(_) => {
+                    // GEN-13a: a plain one has the type of its place.
+                    let ty = callable_value_pattern(self.env.program, public, index);
                     let value = self
-                        .given_constant(argument.node.as_ref()?, Some(ty))
+                        .given_constant(argument.node.as_ref()?, ty.as_ref())
                         .unwrap_or(ConstantValue::Unknown);
                     Argument::Constant(Constant {
                         text: crate::values::operands::constant_text(argument.node.as_ref()?),
