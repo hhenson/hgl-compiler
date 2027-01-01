@@ -487,6 +487,45 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator only<const v: i64>(x: i64) -> i64\nimpl const fn only<const v: i64?>(x: i64) -> i64 => 1\n",
             "3:26",
         ),
+        // GEN-3c: the condition says what the pack in the value's type is (#5649).
+        (
+            "operator only<const v: tuple<i64, str>>(x: i64) -> i64\nimpl const fn only<const v: tuple<...Ts>, ...Ts>(x: i64) -> i64 requires tuple<...Ts> == tuple<i64, bool> => 1\n",
+            "3:26",
+        ),
+        // GEN-13b: a condition that states the type of a generic value, by its
+        // name or built, from either side, and of several types none (#5649).
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == str => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires str == type(N) => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N, U>(x: U) -> i64 requires U == i64 && type(N) in {str} => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == list<i64> => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: list<i64>>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == list<str> => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) in {str, f64} => 1\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: i64>(x: i64) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == Mode => 1\nenum Mode { fast, slow }\n",
+            "3:20",
+        ),
+        (
+            "operator only<const N: T, T>(x: T) -> i64\nimpl const fn only<N>(x: i64) -> i64 requires type(N) == str => 1\n",
+            "3:20",
+        ),
         // A nullable that the operator does not declare.
         (
             "operator p(value: i64) -> i64\nimpl const fn p(value: i64?) -> i64 => 1\n",
@@ -790,6 +829,35 @@ fn a_generic_value_keeps_the_type_its_operator_writes() {
         "impl const fn boxed<const v: any>(x: i64) -> i64 => 1\n",
         "operator left_out<const v: i64>(x: i64) -> i64\n",
         "impl const fn left_out<const own: f64 = 1.0>(x: i64) -> i64 => x\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-3c, GEN-6b.1, GEN-13b (#5649): what the candidate's `requires` states
+/// for a pack in the type of a generic value, or for the type of a value
+/// written without one, is read before the value is compared.
+#[test]
+fn a_generic_value_has_the_type_its_requires_states() {
+    let checked = module(concat!(
+        "operator p<const v: tuple<i64, str>>(x: tuple<i64, str>) -> i64\n",
+        "impl const fn p<const v: tuple<...Ts>, ...Ts>(x: tuple<...Ts>) -> i64 requires tuple<...Ts> == tuple<i64, str> => 1\n",
+        "operator equal<const N: i64>(x: i64) -> i64\n",
+        "impl const fn equal<N>(x: i64) -> i64 requires type(N) == i64 => 1\n",
+        "operator listed<const N: i64>(x: i64) -> i64\n",
+        "impl const fn listed<N>(x: i64) -> i64 requires type(N) in {str, i64} => 1\n",
+        "operator built<const N: list<i64>>(x: i64) -> i64\n",
+        "impl const fn built<N>(x: i64) -> i64 requires type(N) == list<i64> => 1\n",
+        "operator required<const N: i64?>(x: i64) -> i64\n",
+        "impl const fn required<N>(x: i64) -> i64 requires type(N) == i64 => 1\n",
+        "operator stripped<const N: i64>(x: i64) -> i64\n",
+        "impl const fn stripped<N>(x: i64) -> i64 requires type(N) == strip_null(i64?) => 1\n",
+        "operator bound<const N: T, T>(x: T) -> i64\n",
+        "impl const fn bound<N>(x: str) -> i64 requires type(N) == str => 1\n",
+        // A term that need not hold, and one that says nothing of `N`'s type.
+        "operator either<const N: i64>(x: i64) -> i64\n",
+        "impl const fn either<N>(x: i64) -> i64 requires type(N) == str || type(N) == i64 => 1\n",
+        "operator bare<const N: i64>(x: i64) -> i64\n",
+        "impl const fn bare<N>(x: i64) -> i64 requires N == 1 => 1\n",
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }

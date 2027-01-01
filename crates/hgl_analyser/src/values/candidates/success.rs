@@ -108,6 +108,9 @@ pub(in crate::values) struct Typed<'a> {
     pub(in crate::values) name: &'a str,
     pub(in crate::values) at: Location,
     pub(in crate::values) ty: &'a Type,
+    /// GEN-13b: where `ty` is not known, the types that the `requires` lists
+    /// for a generic value, `type(N) in {i64, str}`. Empty where it lists none.
+    pub(in crate::values) choices: &'a [Type],
 }
 
 impl<'a> Typed<'a> {
@@ -116,6 +119,7 @@ impl<'a> Typed<'a> {
             name: &parameter.name,
             at: parameter.at,
             ty: &parameter.ty,
+            choices: &[],
         }
     }
 
@@ -128,6 +132,10 @@ impl<'a> Typed<'a> {
             name: &generic.name,
             at: generic.at,
             ty,
+            choices: match (ty, &generic.stated_types) {
+                (Type::Unknown, Some(types)) => types,
+                _ => &[],
+            },
         })
     }
 }

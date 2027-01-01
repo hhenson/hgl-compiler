@@ -643,7 +643,9 @@ fn language_members(ty: &Type) -> bool {
 /// and a `var` (FN-15), and may state one that its operator does not. An
 /// endpoint stands only for a parameter that the operator marks `var`, as a
 /// `var` `endpoint<L>` (condition 5). For another, marked or plain, it would
-/// bind a generic parameter of the operator to the endpoint.
+/// bind a generic parameter of the operator to the endpoint. An option of the
+/// candidate alone (GEN-6a.4) stands for no parameter of the operator, and
+/// takes an endpoint as any parameter of a native value function (TYPE-12).
 fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
         .parameters
@@ -763,11 +765,81 @@ fn bound_parameters<'a>(
     })
 }
 
+/// GEN-13b: the types that the `condition` of a candidate states for each of
+/// its generic values that is written without one: `str` for the `N` of
+/// `type(N) == str`, and the types that every such term lists for a
+/// `type(N) in {i64, str}`. A value that no term speaks of has no entry.
+fn queried_types(
+    program: &Program,
+    condition: &super::SourceUse,
+    signature: &Signature,
+) -> Vec<(Location, Vec<Type>)> {
+    let mut terms = Vec::new();
+    conjoined_terms(condition, &|term| term.relation(), &mut terms);
+    let mut found: Vec<(Location, Vec<Type>)> = Vec::new();
+    for term in &terms {
+        let Some((left, right)) = term.predicate_pair() else {
+            continue;
+        };
+        let listed: Vec<_> = match term.predicate() {
+            Some(Predicate::Equal) => vec![right],
+            Some(Predicate::Membership) if right.constraint_set() => right.parts().collect(),
+            _ => continue,
+        };
+        // `str == type(N)` and `str in {type(N)}` say what `type(N) == str` does.
+        let (name, members) = if let Some(name) = left.queried_name() {
+            (name, listed)
+        } else if let [one] = listed.as_slice()
+            && let Some(name) = one.queried_name()
+        {
+            (name, vec![left])
+        } else {
+            continue;
+        };
+        let Some(crate::program::Binding::Local { at, .. }) =
+            program.binding_of(name.owner, name.used)
+        else {
+            continue;
+        };
+        let untyped = |generic: &GenericParameter| {
+            generic.at == *at && generic.kind == GenericKind::Value(Type::Unknown)
+        };
+        if !signature.generics.iter().any(untyped) {
+            continue;
+        }
+        // One member that is not read leaves the whole term open.
+        let types: Option<Vec<Type>> = members
+            .iter()
+            .map(|member| {
+                let member = member.ungrouped();
+                let written = program.written_of(member.owner, member.used)?;
+                Some(crate::substitution::strip_null_where_resolved(
+                    written.ty.clone(),
+                ))
+            })
+            .collect();
+        let Some(types) = types else {
+            continue;
+        };
+        match found.iter_mut().find(|(known, _)| known == at) {
+            Some((_, known)) => known.retain(|ty| {
+                types
+                    .iter()
+                    .any(|other| crate::declared::same_type(ty, other) != Some(false))
+            }),
+            None => found.push((*at, types)),
+        }
+    }
+    found
+}
+
 /// GEN-3c, GEN-7a.1: the signature of an operator's candidate with the entries
 /// that its own `requires` states for its type packs in place of them, as
-/// `tuple<...Qs> == tuple<str>` does. A member that counts from the end of a
-/// pack of one width counts from its start (GEN-10c, GEN-17a). `None` where
-/// there is neither.
+/// `tuple<...Qs> == tuple<str>` does, in its inputs, its generic values and its
+/// result. A generic value written without a type has the one that the
+/// `requires` states (GEN-13b, [`queried_types`]). A member that counts from
+/// the end of a pack of one width counts from its start (GEN-10c, GEN-17a).
+/// `None` where there is none of these.
 fn stated_signature(
     choice: Option<dispatch::Choice>,
     program: &Program,
@@ -775,7 +847,11 @@ fn stated_signature(
     (candidate, signature): (&Declaration, &Signature),
 ) -> Option<Signature> {
     let mut stated: Vec<(Location, Vec<Type>)> = Vec::new();
-    if choice.is_none() && candidate.written_condition(program).is_some() {
+    let mut queried = Vec::new();
+    if choice.is_none()
+        && let Some(condition) = candidate.written_condition(program)
+    {
+        queried = queried_types(program, &condition, signature);
         let mut diagnostics = Diagnostics::default();
         let typer = module.signature_reader(candidate, signature, &mut diagnostics);
         let packs = signature
@@ -795,9 +871,16 @@ fn stated_signature(
             &|_| false,
         )
     };
-    let mut types = signature.parameters.iter().map(|input| &input.ty);
-    if stated.is_empty() && !types.any(from_end) && !signature.result.as_ref().is_some_and(from_end)
-    {
+    let values = signature
+        .generics
+        .iter()
+        .filter_map(|generic| match &generic.kind {
+            GenericKind::Value(ty) => Some(ty),
+            _ => None,
+        });
+    let inputs = signature.parameters.iter().map(|input| &input.ty);
+    let mut types = inputs.chain(values).chain(&signature.result);
+    if stated.is_empty() && queried.is_empty() && !types.any(from_end) {
         return None;
     }
     let entries = |at: Location| {
@@ -847,6 +930,18 @@ fn stated_signature(
         .filter(|input| input.pack.is_none())
     {
         parameter.ty = place(&parameter.ty);
+    }
+    // GEN-6b.1: a generic value is compared as an input is.
+    for generic in &mut signature.generics {
+        let GenericKind::Value(ty) = &mut generic.kind else {
+            continue;
+        };
+        let types = queried.iter().find(|(at, _)| *at == generic.at);
+        match types.map_or(&[][..], |(_, types)| types.as_slice()) {
+            [] => *ty = place(ty),
+            [one] => *ty = place(one),
+            several => generic.stated_types = Some(several.iter().map(place).collect()),
+        }
     }
     signature.result = signature.result.as_ref().map(place);
     Some(signature)

@@ -853,6 +853,21 @@ fn a_candidate_takes_no_plain_endpoint() {
     );
 }
 
+/// GEN-6a.4, GEN-6e.2, TYPE-12: a candidate "may declare further options of
+/// its own", and an endpoint is the type of a parameter of any native value
+/// function. GEN-6c.5 speaks of the operator's parameters alone, so an option
+/// that the operator does not declare may borrow one (#5649).
+#[test]
+fn an_option_of_a_native_candidate_may_be_an_endpoint() {
+    let checked = module(concat!(
+        "operator probe(x: i64) -> bool\n",
+        "native impl const fn probe(x: i64, other: endpoint<i64>) -> bool\n",
+        "operator put(x: i64) -> bool\n",
+        "native impl const fn put(x: i64, var target: endpoint<i64>) -> bool\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
 /// EXPR-18: a compound assignment "may carry configuration after its token,
 /// `count //={zero: .fail} step`, bound as a symbol's is (EXPR-10)". Core's
 /// ASG-2 puts the options "in braces after the token"; one that is not

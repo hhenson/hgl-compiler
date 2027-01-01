@@ -79,13 +79,20 @@ pub(in crate::values) fn compared_inputs<'a>(
         if !boxed {
             comparison.sees(input.parameter.ty);
         }
-        let fits = !missing
-            && comparison.takes(
-                &(scope.project)(&expected),
-                &(scope.project)(input.given.ty),
-            )
-            && (boxed || comparison.admits());
-        (!fits).then_some((*input, expected))
+        let projected = (scope.project)(&expected);
+        let takes = |ty: &Type| comparison.takes(&projected, &(scope.project)(ty));
+        // GEN-13b: a value of one of several types is for the operator's where
+        // that is among them. Where none is, the first stands for them.
+        let other = match input.given.choices {
+            [] => (!takes(input.given.ty)).then_some(input.given.ty),
+            choices @ [first, ..] => (!choices.iter().any(takes)).then_some(first),
+        };
+        let fits = !missing && other.is_none() && (boxed || comparison.admits());
+        (!fits).then(|| {
+            let mut input = *input;
+            input.given.ty = other.unwrap_or(input.given.ty);
+            (input, expected)
+        })
     });
     if let Some(mismatch) = mismatch {
         return Err(Box::new(mismatch));
