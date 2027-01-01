@@ -240,6 +240,82 @@ fn short(x: f64) -> Quote { when { return Quote(bid: x) } }
     assert!(returned("short").make.is_none());
 }
 
+/// TIME-8, TIME-9, END-5, CAP-4, CAP-8: what a hook asks of its run has a plan beside the
+/// typed form, and the node says what it uses, through a value function too.
+#[test]
+fn what_a_hook_asks_of_its_run_has_a_plan() {
+    use crate::capabilities::Uses;
+    use crate::code::Waking;
+    let program = program(&[(
+        "m.hgl",
+        "module m
+const fn late(scheduler: Scheduler, clock: Clock) { schedule(scheduler, clock.now) }
+fn asks(x: i64) -> bool {
+    inject scheduler
+    when valid([]) {
+        passivate(x)
+        schedule(scheduler, 1us)
+        if valid(x) { schedule(scheduler, 2us) }
+        let pending = scheduler.is_scheduled
+        return scheduled()
+    }
+}
+fn lends(x: i64) -> i64 {
+    inject scheduler, clock
+    when { late(scheduler, clock)
+        return x }
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let node = |name: &str| {
+        let id = (module, declaration(&program.modules[module], name));
+        &lowered.nodes.declared(id, None)[0]
+    };
+    let Work::Handlers(handlers) = &node("asks").work else {
+        panic!("a node has handlers");
+    };
+    let [switch, call, choice, pending, asked, ..] = &*handlers[0].body.code.statements else {
+        panic!("five statements");
+    };
+    let Some(StatementKind::Do { value, .. }) = switch.plan.as_deref() else {
+        panic!("{switch:?}");
+    };
+    assert_eq!(value.waking, Some(Waking::Switch(false, vec![0])));
+    assert!(matches!(
+        call.plan.as_deref(),
+        Some(StatementKind::Do {
+            effect: Effect::Void,
+            ..
+        })
+    ));
+    let StatementKind::If(choice) = &choice.kind else {
+        panic!("{choice:?}");
+    };
+    assert!(choice.then.statements[0].plan.is_some());
+    let StatementKind::Let { value, .. } = &pending.kind else {
+        panic!("{pending:?}");
+    };
+    let property = value.member.as_ref().unwrap();
+    assert_eq!(property.of.local(), Some(1));
+    assert!(matches!(property.step, Step::Member(1)));
+    let StatementKind::Publish {
+        change: Change::Whole(value),
+        ..
+    } = &asked.kind
+    else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(value.waking, Some(Waking::Scheduled));
+    assert_eq!(node("asks").uses, Uses::default());
+    let all = Uses {
+        dated: true,
+        clocked: true,
+    };
+    assert_eq!(node("lends").uses, all);
+}
+
 /// What the first handler of the node `name` of the module `m` does.
 fn hook_statements<'l>(lowered: &'l crate::Lowered<'_>, name: &str) -> &'l [Statement] {
     let module = lowered.program.module_index("m").unwrap();
@@ -539,6 +615,10 @@ fn since(book: dict<str, i64>, k: str) -> bool {
 }
 fn passed(ids: set<str>) -> atomic<set<str>> { when { return delta_value(ids).added } }
 fn whole(k: str) -> set<str> { when { return {k,} } }
+fn cleared(x: i64) -> i64 {
+    inject out
+    when { invalidate(out) }
+}
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
@@ -583,6 +663,7 @@ fn whole(k: str) -> set<str> { when { return {k,} } }
         }
     };
     assert_eq!(cleared(clear.plan.as_deref()), Some(0));
+    assert_eq!(cleared(statements("cleared")[0].plan.as_deref()), None);
     let StatementKind::If(choice) = &choice.kind else {
         panic!("{choice:?}");
     };
