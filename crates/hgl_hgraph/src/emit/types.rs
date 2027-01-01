@@ -258,13 +258,14 @@ fn scalar_type(scalar: Scalar) -> Option<&'static str> {
 
 pub(super) use hgl_lower::code::by_value;
 
-/// True where enum `declaration` of `module` is core's own and the runtime
-/// library declares it. An enum that a test or an example of core declares
-/// belongs to that test (TST-1), whatever its name.
+/// True where enum `declaration` of `module` is one that core exports and the
+/// runtime library declares. An enum private to core, or of its test scope or
+/// of one test or example (TST-1), is its declarer's own, whatever its name.
 fn of_library(program: &Program, module: usize, declaration: usize) -> bool {
     let declared = &program.modules[module].declarations[declaration];
     Some(module) == program.core()
-        && declared.test_owner.is_none()
+        && declared.is_public()
+        && !declared.test_only
         && runtime::declares_enum(&declared.name)
 }
 

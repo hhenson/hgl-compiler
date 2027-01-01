@@ -123,8 +123,8 @@ const ENUMS: &[&str] = &[
 ];
 
 /// True where the library declares core's public enum `name` (TYPE-7). It
-/// answers for a declaration of core's module itself: a program's enum, or
-/// one that a test of core declares, is never the library's.
+/// answers for a declaration that core exports: a program's enum, or one that
+/// is private to core or to its tests, is never the library's.
 pub fn declares_enum(name: &str) -> bool {
     available() && ENUMS.contains(&name)
 }
@@ -173,7 +173,9 @@ mod tests {
     /// TYPE-7: the library names each of core's enums that it declares,
     /// `"core::ZeroPolicy"`, and none of its private ones (#5341). Generated
     /// code names the library's in place of core's, and includes [`HEADER`]
-    /// alone (#2570).
+    /// alone (#2570). That each stands in the library's own namespace, the C++
+    /// compiler checks: the SDK fixture `values/demo.library_enums.hgl` names
+    /// them all.
     #[test]
     fn the_listed_enums_are_those_of_core_that_the_common_header_declares() {
         let mut included = BTreeSet::new();

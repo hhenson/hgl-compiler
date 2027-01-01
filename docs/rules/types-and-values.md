@@ -272,7 +272,7 @@ hgraph: done
 - Emits enum members and constructs members from names or numbers. Supplies enum
   payload, constant and trace forms.
 - Names the runtime library's enum only for one that core exports and the library declares for it.
-  An enum of a program, or of a test of core, is written as its own, whatever its name (#5341).
+  An enum of a program, or one private to core or to its tests, is written as its own, whatever its name (#5341).
 - Supplies the enum's source names and numbers to Core's conversion natives.
 - Writes scalar and nullable ports for empty enums. In a lifted conversion
   a number gives an Err in a checked result, raises `convert.invalid` with
@@ -1031,8 +1031,9 @@ hgl-rust: partial
   of `size_modified`, a change that names what a struct lost, a change of a dictionary of
   anything else, and one of a list that grows in a node.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
-- Count window reads distinguish a null arrival or departure from none. Emitting
-  window deltas and propagating them to parents remain open.
+- Count window reads distinguish a null arrival or departure from none. A node passes a
+  window input on by its arrival, a null too (TIME-7, #5252). Written deltas of a window and
+  propagating its deltas to parents remain open (#5316).
 
 ## TYPE-17
 

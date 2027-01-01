@@ -1,7 +1,7 @@
 //! Which enum a name stands for: the runtime library's, for core's own that
 //! the library declares, and one the target writes for any other (TYPE-7).
 
-use super::unlisted_natives::emitted;
+use super::{fs, unlisted_natives::emitted};
 
 /// TYPE-7: a program's enum is its own, though the library has a private one
 /// of the name. Core's `ZeroPolicy` is still the library's.
@@ -41,8 +41,9 @@ fn an_enum_of_a_test_of_core_is_the_tests() {
 }
 
 /// UNIT-12: a module takes no name that core exports. Where a core has no
-/// `Stream`, an enum of that name is still its declarer's, a module's or a
-/// test's of core, and not the one that the library declares.
+/// public `Stream`, an enum of that name is still its declarer's, and not the
+/// one that the library declares: a module's, one private to core, or one of
+/// a test or of the test scope of core (TST-1).
 #[test]
 fn an_enum_with_a_listed_name_is_the_librarys_only_as_cores_own() {
     let renamed = [("Stream", "Sink")];
@@ -54,10 +55,40 @@ fn an_enum_with_a_listed_name_is_the_librarys_only_as_cores_own() {
 enum Stream { out, err }
 test streams { assert Stream.out != Stream.err }
 ";
-    for (extra, user) in [("", user), (test, "module m\n")] {
+    let private = "enum Stream { up, down }
+test streams { assert Stream.up != Stream.down }";
+    let scope = "test {
+    enum Stream { up, down }
+    test streams { assert Stream.up != Stream.down }
+}";
+    let none = "module m\n";
+    for (extra, user) in [("", user), (test, none), (private, none), (scope, none)] {
         let (text, reported) = emitted(&renamed, extra, user, &[]);
         assert_eq!(reported, Vec::<String>::new());
         assert!(text.contains("// enum Stream (TYPE-7)\nenum class "));
         assert!(!text.contains("::hglrt::Stream"));
     }
+}
+
+/// TYPE-7: the C++ compiler checks that each enum taken for the library's
+/// stands in the library's own namespace, so an SDK fixture names them all.
+#[test]
+fn the_sdk_fixture_names_each_enum_of_the_library() {
+    let fixture = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+        .join("../hgl_cli/tests/hgraph/fixtures/values/demo.library_enums.hgl");
+    let fixture = fs::read_to_string(fixture).unwrap();
+    let mut listed = 0;
+    for (_, source) in hgl_analyser::CORE_FILES {
+        for line in source.lines() {
+            let Some(rest) = line.strip_prefix("export enum ") else {
+                continue;
+            };
+            let name = rest.split(' ').next().unwrap();
+            if hgl_hgraph::runtime::declares_enum(name) {
+                listed += 1;
+                assert!(fixture.contains(&format!("() -> {name} => .")), "{name}");
+            }
+        }
+    }
+    assert!(listed > 0);
 }
