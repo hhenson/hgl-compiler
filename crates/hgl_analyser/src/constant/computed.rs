@@ -29,7 +29,7 @@ use super::{
 use crate::body::terms::{
     Arm, Binder, CoreName, Head, Input, Match, Operand, Passing, Policy, ReturnScope, Role,
 };
-use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, WrittenForm, walk};
+use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::default_of;
 use crate::hir::{BinaryOperator, UnaryOperator};
 use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
@@ -590,12 +590,12 @@ fn fields_fail(
 /// for any other expression.
 fn read_operands<'s>(at: At<'s>, scope: &Scope<'s>) -> Option<parts::Inside<'s>> {
     if let Term::Apply {
-        head: Head::Identity(CoreName::GetItem | CoreName::GetAttr | CoreName::Slice),
+        head: Head::Identity(read @ (CoreName::GetItem | CoreName::GetAttr | CoreName::Slice)),
         inputs,
     } = at.term()
     {
         // The name of a member is no expression.
-        let member = at.form() == WrittenForm::Member;
+        let member = *read == CoreName::GetAttr;
         return Some(
             inputs
                 .iter()

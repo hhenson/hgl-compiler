@@ -1585,8 +1585,6 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::Member => computed::or_failed(at, scope, qualified_member(at, scope)),
         // FN-1: "an entry at a constant index of, a constant".
         WrittenForm::Index => computed::or_failed(at, scope, parts::part(at, scope)),
-        // ERR-9: a slice is not worked out here, and what it reads can fail.
-        WrittenForm::Slice => computed::or_failed(at, scope, Err(Fault::NotConstant)),
         WrittenForm::Call => match constructed_member(at, scope) {
             Err(Fault::NotConstant) => computed::or_failed(at, scope, computed::call(at, scope)),
             read => read,
@@ -1617,7 +1615,15 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         // TYPE-10: "`unbounded` is the size sentinel."
         WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
-        _ => Err(Fault::NotConstant),
+        _ => match at.term() {
+            // ERR-9: a slice, and a call that writes its generic arguments
+            // (GEN-8), are not worked out here, and what they read can fail.
+            Term::Apply {
+                head: Head::Callable(_) | Head::Identity(CoreName::Slice),
+                ..
+            } => computed::or_failed(at, scope, Err(Fault::NotConstant)),
+            _ => Err(Fault::NotConstant),
+        },
     }
 }
 
@@ -3735,7 +3741,7 @@ fn operand_hints(
             // GEN-5: an operation inside another is an operand, and is asked
             // for no type: `(1 - 2) * 0.5` is an `i64` beside an `f64`.
             let hint = |at: At, own: &OperandType, peer: &OperandType| {
-                if numeric_base(at).form() == WrittenForm::Binary {
+                if operands(numeric_base(at)).is_ok() {
                     Plain
                 } else {
                     own.hint(peer)
