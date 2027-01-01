@@ -202,6 +202,40 @@ fn graphs_nested_100_deep_run() {
     );
 }
 
+/// FN-3, RUN-4. What the body of a test holds on the stack counts: with 10 MiB of the 16 in
+/// use the first graph fails, and with 2 MiB it is wired.
+#[test]
+fn the_stack_that_a_test_body_holds_counts() {
+    fn holding<const BYTES: usize>(test: &mut Running<'_>) -> TestResult {
+        let held = [0_u8; BYTES];
+        std::hint::black_box(&held);
+        let ended = test.eval::<()>(1, |wiring| {
+            wiring.node::<Counts>(0, ());
+            drop(wiring.enter_graph(at(8)));
+        });
+        // The body holds it until here.
+        std::hint::black_box(&held);
+        ended
+    }
+    const HOLDING: &[Test] = &[
+        Test {
+            name: "demo::much",
+            body: holding::<{ 10 * 1024 * 1024 }>,
+        },
+        Test {
+            name: "demo::little",
+            body: holding::<{ 2 * 1024 * 1024 }>,
+        },
+    ];
+    let thread = std::thread::Builder::new().stack_size(Settings::default().host_stack_bytes);
+    let ran = thread.spawn(|| results_of("held", None, &["demo::much", "demo::little"], HOLDING));
+    assert_eq!(
+        ran.unwrap().join().unwrap(),
+        "start 0\nfailed 0 1 demo.hgl:8: graph.depth_limit, in build of `graph`\n\
+         start 1\npassed 1\n"
+    );
+}
+
 #[test]
 fn a_record_has_the_runs_of_each_test() {
     let all: Vec<_> = TESTS.iter().map(|test| test.name).collect();

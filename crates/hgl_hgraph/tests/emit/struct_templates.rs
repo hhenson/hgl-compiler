@@ -462,7 +462,7 @@ fn a_value_typed_by_another_parameter_has_the_type_it_is_given() {
             "module m\n",
             "struct Rated<T, const rate: T> { lots: T }\n",
             "struct One<T> requires T in {i64, f64} { inner: Rated<T, 1> }\n",
-            "test t { assert One<f64>(inner: Rated<f64, 1.0>(lots: 2.5)).inner.lots == 2.5 }\n",
+            "test t { assert One<i64>(inner: Rated<i64, 1>(lots: 2)).inner.lots == 2 }\n",
         ),
     )]);
     assert_eq!(
