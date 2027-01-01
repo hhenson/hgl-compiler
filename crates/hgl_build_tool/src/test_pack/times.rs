@@ -423,7 +423,9 @@ struct Places<'a> {
     /// at this place.
     times: [HashMap<&'a str, Vec<u64>>; 3],
     /// Each heading of the output of tests that a harness prints at its end.
-    outputs: Vec<Heading>,
+    outputs: Vec<Heading<'a>>,
+    /// The tests that are listed right under the last heading.
+    listed: Vec<&'a str>,
     /// Of the name of a test that a cut program did not end.
     unfinished: Option<u64>,
     /// How many tests the first harness in it runs: the program's own.
@@ -434,29 +436,14 @@ struct Places<'a> {
     warned: bool,
     /// The tests that failed, where the program is whole and lists them. A harness
     /// has that list under its last heading.
-    failed: Option<Vec<String>>,
+    failed: Option<Vec<&'a str>>,
 }
 
 /// The line `failures:` or `successes:` of a harness.
-struct Heading {
+struct Heading<'a> {
     at: u64,
-    /// The test whose output is the first under it.
-    first: Option<String>,
-    /// The tests that are listed under it.
-    listed: Vec<String>,
-}
-
-impl Heading {
-    /// Take a line that comes after the heading and before the next one.
-    fn read(&mut self, line: &[u8]) {
-        let name = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
-        let output = line.strip_prefix(b"---- ");
-        if let Some(test) = output.and_then(|rest| rest.strip_suffix(b" stdout ----")) {
-            self.first.get_or_insert_with(|| name(test));
-        } else if let Some(test) = line.strip_prefix(b"    ") {
-            self.listed.push(name(test));
-        }
-    }
+    /// The test whose output is the first under it, if libtest's file has it.
+    first: Option<&'a str>,
 }
 
 impl<'a> Places<'a> {
@@ -466,6 +453,7 @@ impl<'a> Places<'a> {
             names: keys(|test| &test.name).collect(),
             times: [(); 3].map(|()| keys(|test| &test.time).collect()),
             outputs: Vec::new(),
+            listed: Vec::new(),
             unfinished: None,
             running: None,
             summary: None,
@@ -478,6 +466,8 @@ impl<'a> Places<'a> {
         }
         let mut begin = 0;
         let mut after_empty = false;
+        // The lines since the last heading.
+        let mut under = 0;
         let mut line = Vec::new();
         while log.read_until(b'\n', &mut line)? != 0 {
             let text = line.strip_suffix(b"\n").unwrap_or(&line);
@@ -486,10 +476,12 @@ impl<'a> Places<'a> {
                 places.outputs.push(Heading {
                     at: begin,
                     first: None,
-                    listed: Vec::new(),
                 });
-            } else if let Some(heading) = places.outputs.last_mut() {
-                heading.read(text);
+                places.listed.clear();
+                under = 0;
+            } else {
+                under += 1;
+                places.read_under_heading(under, text);
             }
             after_empty = text.is_empty();
             if !text.is_empty() {
@@ -528,10 +520,35 @@ impl<'a> Places<'a> {
         Ok(places)
     }
 
+    /// Take the line that is `under` lines below the last heading, if there is one.
+    /// A harness lists tests from the first line on, or has an empty line and then
+    /// the output of a test. That output can have any size and any lines, so
+    /// nothing is kept but names that are in libtest's file, each list no longer
+    /// than that.
+    fn read_under_heading(&mut self, under: usize, line: &[u8]) {
+        let Some(heading) = self.outputs.last_mut() else {
+            return;
+        };
+        let known = |name: &[u8]| {
+            let (name, _) = self.names.get_key_value(str::from_utf8(name).ok()?)?;
+            Some(*name)
+        };
+        if let Some(name) = line.strip_prefix(b"    ") {
+            let goes_on = under == self.listed.len() + 1 && under <= self.names.len();
+            self.listed.extend(known(name).filter(|_| goes_on));
+        } else if under == 2
+            && let Some(rest) = line.strip_prefix(b"---- ")
+        {
+            heading.first = rest.strip_suffix(b" stdout ----").and_then(known);
+        }
+    }
+
     /// Of each result that can be the test's own one, by its outcome and time.
     fn results(&self, test: &Timed) -> &[u64] {
         let outcome = match (test.outcome, &self.failed) {
-            (Outcome::Unknown, Some(failed)) if failed.contains(&test.name) => Outcome::Failed,
+            (Outcome::Unknown, Some(failed)) if failed.contains(&test.name.as_str()) => {
+                Outcome::Failed
+            }
             (Outcome::Unknown, Some(_)) => Outcome::Passed,
             (outcome, _) => outcome,
         };
@@ -568,10 +585,7 @@ impl<'a> Places<'a> {
         let Some(failed) = &self.failed else {
             return later.next().map(|heading| heading.at);
         };
-        let own = |heading: &&Heading| {
-            let first = heading.first.as_ref();
-            first.is_some_and(|test| failed.contains(test))
-        };
+        let own = |heading: &&Heading| heading.first.is_some_and(|test| failed.contains(&test));
         let last = self.outputs.last();
         later.find(own).or(last).map(|heading| heading.at)
     }
@@ -678,9 +692,10 @@ fn find(log: impl BufRead, written: &Written, exited: bool) -> io::Result<Found>
     let mut places = Places::of(log, entries)?;
     let whole = exited && places.whole(written.counts);
     let summary = places.summary.filter(|_| whole);
-    if let (Some([_, failed, _]), Some(last)) = (summary, places.outputs.last_mut()) {
-        let listed = std::mem::take(&mut last.listed);
-        places.failed = Some(listed).filter(|listed| listed.len() == failed);
+    if let Some([_, failed, _]) = summary
+        && places.listed.len() == failed
+    {
+        places.failed = Some(std::mem::take(&mut places.listed));
     }
     let output = match summary {
         Some([_, 0, _]) => None,
@@ -1127,6 +1142,24 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 6.00s
                 assert_eq!(str::from_utf8(&plain).unwrap(), log(inside, "", ""));
             }
         }
+    }
+
+    /// What a failed test printed can have any size. Only names of the program's
+    /// own tests are kept of it.
+    #[test]
+    fn the_output_of_a_failed_test_is_not_kept() {
+        let results = b"failed a <1.000s>\nfailed b <2.000s>\n";
+        let written = entries(BufRead::split(&results[..], b'\n')).unwrap();
+        let dump = "    a line\n    a\n".repeat(50);
+        let same = "    a\n".repeat(50);
+        let output = format!("\nfailures:\n\n---- b stdout ----\n{dump}\nfailures:\n{same}");
+        let places = Places::of(output.as_bytes(), &written.tests).unwrap();
+        let first: Vec<_> = places.outputs.iter().map(|heading| heading.first).collect();
+        assert_eq!(first, [Some("b"), None]);
+        assert_eq!(places.listed, ["a", "a"]);
+        let output = format!("{output}\nfailures:\n    a\n    b\n\n{dump}");
+        let places = Places::of(output.as_bytes(), &written.tests).unwrap();
+        assert_eq!(places.listed, ["a", "b"]);
     }
 
     /// A process that a test left behind can print into the result of the test.
