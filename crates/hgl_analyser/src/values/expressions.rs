@@ -180,6 +180,15 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// EXPR-34.9, FN-19: whether `cast`, or the binding that holds it, is a
+    /// connection. That of a pack's entry is one whatever entries the
+    /// instance gives, though its general category waits for them.
+    pub(super) fn casts_connection(&self, cast: &Expr) -> bool {
+        self.composes(cast)
+            || self.in_composition()
+                && self.constant_place_category(cast) == ValueCategory::Connection
+    }
+
     /// EXPR-34.9: ask the connection once, without reading its payload.
     pub(super) fn cast_presence(&self, kind: ExprKind) -> ExprKind {
         if let ExprKind::Binary {
@@ -194,7 +203,7 @@ impl<'a> Typer<'a> {
                 (ExprKind::Literal(Value::Null), _) => right,
                 _ => return kind,
             };
-            if self.build_time_cast(tested) && self.composes(tested) {
+            if self.build_time_cast(tested) && self.casts_connection(tested) {
                 return ExprKind::CastPresence {
                     value: tested.clone(),
                     present: *operator == BinaryOperator::NotEqual,
