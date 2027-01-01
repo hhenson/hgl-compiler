@@ -240,7 +240,7 @@ test changes {
     eval kept(ids: [delta<set<i64>>(removed: {twice(1),}, added: {twice(2),})])
     eval kept(ids: [delta<set<i64>>(added: {twice(1),}, removed: {twice(2),})])
     eval grown(xs: [delta<list<i64>>(removed: {twice(1),}, updated: {0: twice(2)})])
-    eval priced(book: [delta<dict<i64, Quote>>(removed: {twice(1),}, updated: {7: Quote(bid: twice(2))})])
+    eval priced(book: [delta<dict<i64, Quote>>(removed: {twice(1),}, updated: {7: delta<Quote>(bid: twice(2))})])
 }
 ",
     );
