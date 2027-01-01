@@ -361,7 +361,8 @@ impl Writer<'_> {
                     Some(Simple::Int(index)) => index,
                     // FN-3, CTRL-15: a value of the graph, such as the name of a loop.
                     Some(Simple::Local(local)) => {
-                        return Ok(self.part_at(&base(), length, local, at));
+                        let of = base();
+                        return Ok(self.part_at(&of, length, local, at));
                     }
                     _ => return Err("a part of a connection at an index that is no literal"),
                 };
