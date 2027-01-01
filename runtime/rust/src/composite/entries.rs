@@ -35,6 +35,28 @@ pub enum Moved<T> {
     Lost,
 }
 
+impl<T: Clone> Moved<T> {
+    /// What a struct's change has for the field: the value given, or null (TYPE-16c).
+    pub fn update(&self) -> Option<T> {
+        match self {
+            Moved::Given(value) => Some(value.clone()),
+            Moved::Kept | Moved::Lost => None,
+        }
+    }
+}
+
+/// The places of the leaves that `change` takes the value of, in their order (TYPE-16i).
+/// `P` is what the entry is made of.
+pub fn lost<P: EntryParts>(change: &P::Change) -> Vec<usize> {
+    let mut places = Vec::new();
+    P::visit(change, 0, &mut |place, given| {
+        if !given {
+            places.push(place);
+        }
+    });
+    places
+}
+
 impl<T> From<Option<T>> for Moved<T> {
     /// A property of a struct's change, which is null where the field has none
     /// (TYPE-16c).

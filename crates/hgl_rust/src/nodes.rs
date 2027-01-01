@@ -25,6 +25,7 @@ mod format;
 mod functions;
 mod keyed;
 mod lists;
+mod moves;
 mod ordinary;
 mod parts;
 mod repr;

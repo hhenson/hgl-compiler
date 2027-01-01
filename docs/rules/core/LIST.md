@@ -10,7 +10,8 @@ hgraph: done
 
 hgl-rust: partial
 
-- `append` to a local (#5199). A place inside one remains unsupported.
+- `append` to a local (#5199) and to a place inside one (#5212). One that a nullable
+  leads to remains unsupported.
 
 ## LIST-2
 
@@ -24,7 +25,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- `extend` of a local (#5199). A place inside one remains unsupported.
+- `extend` of a local (#5199) and of a place inside one (#5212), as `append`.
 
 ## LIST-3
 
@@ -36,4 +37,4 @@ hgraph: done
 hgl-rust: partial
 
 - `append` and `extend` change the local itself. A value taken from it before is a
-  copy of its own (#5199). A place inside a local remains unsupported.
+  copy of its own (#5199). So they do a place inside a local (#5212).

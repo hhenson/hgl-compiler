@@ -165,7 +165,7 @@ fn delta_text<K: Value, P: EntryParts>(delta: &DictDelta<K, P::Change>, names: &
 mod tests {
     use super::*;
     use crate::common::composites::{Quote, quote};
-    use crate::composite::{Both, Kind, Leaf, Row};
+    use crate::composite::{Both, Kind, Leaf, Row, lost};
     use crate::memory::Stamped;
     use crate::views::{Evaluation, Time};
 
@@ -236,6 +236,21 @@ mod tests {
         let seen = published(&mut place, 3, &bid(5));
         assert!(!seen.to_text().contains("holding"), "{}", seen.to_text());
         assert!(!seen.meets(&EntriesCell::new(whole(2))));
+    }
+
+    /// TYPE-16c, TYPE-16i: a change has the value of a part that it gives, and the place
+    /// of each that it takes away.
+    #[test]
+    fn a_change_says_what_became_of_a_part() {
+        let moved = change(Moved::Given(2), Moved::Lost);
+        assert_eq!(moved.first.update(), Some(2));
+        assert_eq!(moved.rest.first.update(), None);
+        assert_eq!(lost::<Quote>(&moved), [1]);
+        let kept = change(Moved::Kept, Moved::Kept);
+        assert_eq!(kept.first.update(), None);
+        assert!(lost::<Quote>(&kept).is_empty());
+        let row = Row([Moved::Lost, Moved::Given(5), Moved::Lost]);
+        assert_eq!(lost::<Row<Leaf<i64>, 3>>(&row), [0, 2]);
     }
 
     /// TYPE-16c, TYPE-16i: what each kind of composite says of a part that it was
