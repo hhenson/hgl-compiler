@@ -125,6 +125,13 @@ test written_value {
     assert read_units(count_units<4>) == 1
 }
 
+# GEN-6b: what a candidate's requires states is the type of its generic value.
+operator tagged_lots<const tag: tuple<i64, str>>(lots: i64) -> i64
+impl const fn tagged_lots<const tag: tuple<...Ts>, ...Ts>(lots: i64) -> i64 requires tuple<...Ts> == tuple<i64, str> => lots
+operator capped_lots<const N: i64>(lots: i64) -> i64
+# expect-error(operator, "impl.parameter")
+impl const fn capped_lots<N>(lots: i64) -> i64 requires type(N) == str => lots
+
 # GEN-6, GEN-8d: no parameter and no result names Level, so only a call says
 # what it is, and a candidate takes it by its name.
 struct Client { level: i64 }

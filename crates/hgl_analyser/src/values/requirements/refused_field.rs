@@ -337,7 +337,7 @@ impl Typer<'_> {
     ) -> Option<Found> {
         let operands: Option<Vec<Place>> = call
             .requirement_operands()
-            .map(|operand| self.supplied(asked, &operand, bound))
+            .map(|operand| self.operand_place(asked, &operand, bound))
             .collect();
         let mut operands = operands?;
         let here = operands.pop()?;
@@ -444,7 +444,12 @@ impl Typer<'_> {
     /// The type that `operand` of a named operator requirement supplies, with
     /// what `asked` is given and the name of the `each` around it in place, and
     /// where that is. `None` for a type that the condition makes itself.
-    fn supplied(&self, asked: Asked<'_>, operand: &SourceUse, bound: Bound<'_>) -> Option<Place> {
+    fn operand_place(
+        &self,
+        asked: Asked<'_>,
+        operand: &SourceUse,
+        bound: Bound<'_>,
+    ) -> Option<Place> {
         let program = self.env.program;
         let (parameters, _) = required(program, asked.owner)?;
         let written = &program.written_of(operand.owner, operand.used)?.ty;
