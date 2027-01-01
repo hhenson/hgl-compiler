@@ -1084,7 +1084,7 @@ pub(in crate::values) fn argument_fails(
                 &constant.value,
                 &given,
                 known,
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
             );
             let Some(unvalued) = unvalued else {
                 continue;
@@ -1606,7 +1606,7 @@ pub(in crate::values) fn given_in(
         Argument::Constant(constant) => Argument::Constant(Constant {
             text: constant.text.clone(),
             value: program.specialize_constant(
-                Some(crate::values::part_equalities::core_equality),
+                Some(crate::values::part_equalities::compare_constants),
                 constants,
                 &constant.value,
                 map,
