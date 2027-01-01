@@ -1,6 +1,6 @@
 //! TST-12, TST-13, TST-14: the commands that check or build a program
 //! leave each rejection owner out of it and check its case, as `hgl test`
-//! does (owner report on #1940; hgl_spec#504 asks TST-14 to say so).
+//! does (owner report on #1940).
 //!
 //! The programs mix a library, an application and a module of rejection
 //! cases, written by each test into a scratch directory of its own.
@@ -352,24 +352,30 @@ fn build_leaves_matched_cases_out_and_rejects_a_failed_one() {
     );
 }
 
+/// `hgl run` of `application` in the tree at `root`, with an SDK named that
+/// is not there: an accepted program gets as far as its build, status 2.
+fn run_without_sdk(root: &std::path::Path, application: &str) -> std::process::Output {
+    let missing = argument(&root.join("no-such-sdk"));
+    hgl_with(
+        &[
+            "run",
+            &argument(root),
+            "--application",
+            application,
+            "--target",
+            "hgraph",
+        ],
+        &[("HGL_HGRAPH_SDK", &missing)],
+    )
+}
+
 /// TST-13: one rejection case on the path does not reject an unrelated
 /// application (#1940): `hgl run` gets as far as its build, which here
 /// has no SDK, status 2, and does not say the program is rejected.
 #[test]
 fn run_is_not_stopped_by_a_matched_case_elsewhere() {
     let (root, _) = tree("run_matches", CASES);
-    let missing = argument(&root.join("no-such-sdk"));
-    let output = hgl_with(
-        &[
-            "run",
-            &argument(&root),
-            "--application",
-            "demo.ticks.backtest",
-            "--target",
-            "hgraph",
-        ],
-        &[("HGL_HGRAPH_SDK", &missing)],
-    );
+    let output = run_without_sdk(&root, "demo.ticks.backtest");
     assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "");
     assert!(
@@ -1071,6 +1077,96 @@ fn build_and_emit_check_cases_with_the_examples() {
     let emitted = root.join("emitted");
     let output = hgl(&["emit", &argument(&root), "--out", &argument(&emitted)]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+}
+
+/// TST-23, TST-19: a case is checked beside every module of the source,
+/// though no `use` connects its file to one. Here a module has the path that
+/// the annotated application takes (`examples.shared_path`).
+#[test]
+fn a_case_meets_a_module_that_no_use_connects() {
+    let (status, stdout, stderr) = check_files(
+        "case_beside_an_unconnected_module",
+        &[
+            (
+                "module.hgl",
+                "module examples.shared_path\n\nexport const fn one() -> i64 => 1\n",
+            ),
+            (
+                "application.hgl",
+                concat!(
+                    "# expect-error(module, \"application.duplicate_path\")\n",
+                    "application examples.shared_path\n\n",
+                    "fn started() -> i64 => 1\n\n",
+                    "eval started()\n",
+                ),
+            ),
+        ],
+    );
+    assert_eq!(status, Some(0), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("rejection cases: 1 passed, 0 failed; 1 error expected\n"),
+        "{stdout}"
+    );
+}
+
+/// TST-25: a file whose annotation no error matches rejects the run of an
+/// application whose program does not have that file
+/// (`examples.unrelated_application`).
+#[test]
+fn a_failed_file_rejects_the_run_of_an_unrelated_application() {
+    let root = scratch("failed_file_elsewhere");
+    write(
+        &root,
+        "case.hgl",
+        concat!(
+            "module examples.unrelated_case\n\n",
+            "# expect-error(type, \"type.mismatch\")\n",
+            "const fn wrong() -> i64 => 1\n",
+        ),
+    );
+    write(
+        &root,
+        "application.hgl",
+        concat!(
+            "application examples.unrelated_application\n\n",
+            "fn started() -> i64 => 1\n\n",
+            "eval started()\n",
+        ),
+    );
+    let output = run_without_sdk(&root, "examples.unrelated_application");
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("error[type/annotation.unmet]"), "{stderr}");
+}
+
+/// TST-24, SDOC-6: an example that the analyser rejects, here an assertion
+/// that is no `bool` (TST-4), rejects `hgl check` and not `hgl emit`
+/// (`examples.test_outside_run`).
+#[test]
+fn an_example_of_the_wrong_type_rejects_check_and_not_emit() {
+    let root = scratch("example_outside_run");
+    write(
+        &root,
+        "one.hgl",
+        concat!(
+            "module examples.test_outside_run\n\n",
+            "/**\nGive one.\n\nExamples:\n    ~~~hgl\n    assert one()\n    ~~~\n*/\n",
+            "export const fn one() -> i64 => 1\n\n",
+            "test fails { assert one() == 2 }\n",
+        ),
+    );
+    let checked = hgl(&["check", &argument(&root)]);
+    assert_eq!(checked.status.code(), Some(1), "{}", text(&checked.stdout));
+    let stderr = text(&checked.stderr);
+    // The fence is parsed, and its assertion is what rejects.
+    assert!(stderr.contains("error[type/type.mismatch]"), "{stderr}");
+    assert!(
+        stderr.contains("an `assert` takes a `bool`, and this is `i64`"),
+        "{stderr}"
+    );
+    let out = argument(&root.join("emitted"));
+    let emitted = hgl(&["emit", &argument(&root), "--out", &out]);
+    assert_eq!(emitted.status.code(), Some(0), "{}", text(&emitted.stderr));
 }
 
 /// `hgl check --json` keeps one source order, expected entries among the

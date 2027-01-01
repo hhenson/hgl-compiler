@@ -1100,6 +1100,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     let Parsed {
         sources,
         files: parsed,
+        kept,
         diagnostics: front_end,
         example_diagnostics,
         supplied,
@@ -1120,6 +1121,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     } = checked::check(
         &sources,
         &parsed,
+        &kept,
         &front_end,
         &example_diagnostics,
         Analysis::Tests,
@@ -1156,7 +1158,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         if diagnostics.has_errors() {
             return report(&sources, diagnostics);
         }
-        let calls = hgl_runner::open_calls(&sources, &parsed, &front_end);
+        let calls = hgl_runner::open_calls(&sources, &parsed, &kept, &front_end);
         let output = BufWriter::new(hgl_driver::stdout::lock());
         if let Err(error) = open_calls_json::write(output, &sources, &calls) {
             eprintln!("hgl: cannot write the open calls: {error}");
@@ -1237,6 +1239,7 @@ impl DumpArgs {
         let Parsed {
             sources,
             files: parsed,
+            kept,
             mut diagnostics,
             ..
         } = match parse_program_as_written(&self.roots, self.limits.limits(), !self.production) {
@@ -1244,9 +1247,9 @@ impl DumpArgs {
             Err(status) => return status,
         };
         let program = if self.production {
-            hgl_analyser::analyse_production(&parsed, &mut diagnostics)
+            hgl_analyser::analyse_production(&parsed, &kept, &mut diagnostics)
         } else {
-            hgl_analyser::analyse(&parsed, &mut diagnostics)
+            hgl_analyser::analyse_with(&parsed, &kept, &mut diagnostics)
         };
         dump(&program, &mut diagnostics);
         report(&sources, diagnostics)
@@ -1382,6 +1385,7 @@ fn accepted(roots: &[SourcePath], limits: Limits, denied: &[Denied]) -> Result<A
     let Parsed {
         sources,
         files: parsed,
+        kept,
         diagnostics: front_end,
         example_diagnostics,
         trees,
@@ -1397,6 +1401,7 @@ fn accepted(roots: &[SourcePath], limits: Limits, denied: &[Denied]) -> Result<A
     } = checked::check(
         &sources,
         &parsed,
+        &kept,
         &front_end,
         &example_diagnostics,
         Analysis::TestsWithoutExamples,
@@ -1524,6 +1529,7 @@ fn test(arguments: TestArgs) -> ExitCode {
     let Parsed {
         sources,
         files,
+        kept,
         diagnostics,
         ..
     } = match parsed {
@@ -1536,6 +1542,7 @@ fn test(arguments: TestArgs) -> ExitCode {
     } = hgl_runner::prepare(
         &sources,
         &files,
+        &kept,
         &diagnostics,
         &selection,
         &arguments.deny.denied,

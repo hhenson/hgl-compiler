@@ -1312,7 +1312,9 @@ impl<'a> Printer<'a> {
             Operand::Temp { name } => format!("%{}", name.0),
             Operand::Input { index } => format!("in#{index}"),
             Operand::Value { value } => format!("value {}", self.ordinary(line, "value", value)),
-            Operand::Default { parameter, value } => {
+            Operand::Default {
+                parameter, value, ..
+            } => {
                 format!("default p{parameter} {}", line.payload("default", value))
             }
             Operand::Null {} => "null".to_string(),

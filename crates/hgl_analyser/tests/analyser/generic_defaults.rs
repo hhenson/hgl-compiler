@@ -1384,7 +1384,7 @@ fn a_struct_default_that_a_call_computes_is_its_value() {
     }
 }
 
-/// GEN-2d.8, TST-1 (#5324): a struct's default has the value its declaration
+/// GEN-2d.8, TST-26 (#5324): a struct's default has the value its declaration
 /// gives it, where a test that declares a candidate of its own names the
 /// struct bare and where it constructs one.
 #[test]
