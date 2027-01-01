@@ -833,23 +833,23 @@ impl Typer<'_> {
             return;
         }
         let Type::Tuple(wanted) = pattern else { return };
-        // Only a place with one pack says which entries the pack takes.
-        let mut packs = (wanted.iter().enumerate())
-            .filter_map(|(place, ty)| Some((place, expanded_pack(ty, generics)?)));
-        let (Some((start, index)), None) = (packs.next(), packs.next()) else {
-            return;
-        };
         let node = node.ungrouped();
-        let entries = written_entries(&node);
-        if index != capture.parameter
-            || !matches!(wanted[start], Type::Parameter { .. })
-            || !matches!(node.view().aggregate(), Some(Aggregate::Product))
-            || entries.len() + 1 != wanted.len() + capture.types.len()
-        {
+        if !matches!(node.view().aggregate(), Some(Aggregate::Product)) {
             return;
         }
+        let marker = wanted.iter().position(|ty| {
+            matches!(ty, Type::Parameter { .. })
+                && expanded_pack(ty, generics) == Some(capture.parameter)
+        });
+        let entries = written_entries(&node);
+        let Some(span) = marker
+            .and_then(|index| expansion(wanted, index, entries.len(), generics))
+            .filter(|span| span.len() == capture.types.len())
+        else {
+            return;
+        };
         let mut restored = capture.clone();
-        for (ty, entry) in restored.types.iter_mut().zip(&entries[start..]) {
+        for (ty, entry) in restored.types.iter_mut().zip(&entries[span]) {
             if *ty == Type::Unknown
                 && let Some(member) = self.type_pack_member(entry)
             {

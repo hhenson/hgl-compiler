@@ -1655,6 +1655,70 @@ mod tests {
     }
 
     #[test]
+    fn a_forwarded_sequence_keeps_its_keys_in_order() {
+        // GEN-17a.2 (#5283): `total(scale: f64, values: ...f64)` has the
+        // keys `scale, 0, 1, 2`, and only a position moves a position.
+        let program = analyse_callback(
+            "module m\nconst fn relay<...Us>(g: const fn(...{Us}) -> bool) -> bool => true\n",
+        );
+        let module = program.module("m").unwrap();
+        let Detail::Callable(signature) = &module.details[module.scope["relay"][0]] else {
+            panic!("relay is not callable");
+        };
+        let name = || PackKey::Name("scale".to_string());
+        let at = PackKey::Position;
+        let real = Type::Scalar(Scalar::F64);
+        let keyed = |keys: &[PackKey]| {
+            let entries = keys.iter().map(|key| (key.clone(), real.clone()));
+            TypePackArgument::keyed(0, entries.collect())
+        };
+        let reflected = |fixed: usize, prefix: &[Option<PackKey>]| {
+            Some(ReflectedInputs {
+                fixed,
+                prefix: (prefix.iter().map(|key| (key.clone(), real.clone()))).collect(),
+                forwarded: None,
+            })
+        };
+        let forward = |given: &TypePackArgument, mut pack: TypePackArgument| {
+            pack.forwarded_from = Some(signature.generics[0].at);
+            PackTypes::new(&signature.generics, std::slice::from_ref(given))
+                .place_forwarded(&mut pack);
+            assert_eq!(pack.types, vec![real.clone(); pack.keys.len()]);
+            pack
+        };
+
+        let mixed = [name(), at(0), at(1), at(2)];
+        // The inputs in front of the given pack, its keys, the fixed inputs
+        // of the function type that takes them, and the keys left for it.
+        for (prefix, keys, fixed, expected) in [
+            (vec![], &mixed[..], 0, &mixed[..]),
+            (vec![Some(name())], &mixed[1..], 0, &mixed[..]),
+            (vec![], &mixed[..], 1, &mixed[1..]),
+            (vec![], &mixed[..], 2, &mixed[1..3]),
+            // An input with no name takes position 0.
+            (vec![None], &[at(0)][..], 0, &[at(0), at(1)][..]),
+            (vec![None], &[at(0)][..], 1, &[at(0)][..]),
+            (vec![], &[at(0), at(1)][..], 1, &[at(0)][..]),
+        ] {
+            let mut given = keyed(keys);
+            given.reflected = reflected(prefix.len(), &prefix);
+            let mut pack = keyed(&[]);
+            pack.reflected = reflected(fixed, &[]);
+            let pack = forward(&given, pack);
+            assert_eq!(pack.keys, expected, "{prefix:?} {keys:?} {fixed}");
+            assert_eq!(pack.reflected.unwrap().prefix.len(), fixed);
+        }
+        // A pack that reflects no function takes the entries after its own.
+        for (own, keys, expected) in [
+            (&mixed[..0], &mixed[..], &mixed[..]),
+            (&mixed[..1], &mixed[1..], &mixed[..]),
+            (&mixed[..2], &mixed[1..3], &mixed[..]),
+        ] {
+            assert_eq!(forward(&keyed(keys), keyed(own)).keys, expected);
+        }
+    }
+
+    #[test]
     fn fixed_slots_match_as_a_call_and_keep_source_types_and_order() {
         // GEN-17: the fixed template prefix does not belong to Ps, which
         // still keeps the defaulted slot. FN-8: As keeps the arguments'

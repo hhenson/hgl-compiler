@@ -17,13 +17,21 @@ use crate::types::{
     Parameter, Signature, Type,
 };
 
-/// The key of the entry at `position` of a pack: its name, or else the
-/// position, whatever position it had in the pack that it comes from.
-fn key_at(position: usize, key: Option<PackKey>) -> PackKey {
+/// GEN-17a: `key` with its position `placed`. A name stays as it is.
+fn renumbered(key: &PackKey, placed: impl FnOnce(usize) -> usize) -> PackKey {
     match key {
-        Some(name @ PackKey::Name(_)) => name,
-        _ => PackKey::Position(position),
+        PackKey::Position(position) => PackKey::Position(placed(*position)),
+        name @ PackKey::Name(_) => name.clone(),
     }
+}
+
+/// The position after the last one in `keys`, 0 where all are names.
+fn next_position(keys: &[PackKey]) -> usize {
+    let positions = keys.iter().filter_map(|key| match key {
+        PackKey::Position(position) => Some(position + 1),
+        PackKey::Name(_) => None,
+    });
+    positions.max().unwrap_or(0)
 }
 
 /// Generic type packs read in the scope of one specialization.
@@ -166,27 +174,32 @@ impl<'p> PackTypes<'p> {
             if let (Some(receiving), Some(original)) = (&mut pack.reflected, &given.reflected) {
                 // The original fixed inputs and the reflected suffix are
                 // one sequence. GEN-17 takes the suffix left by this template.
-                let mut inputs = original.prefix.iter().cloned().chain(
-                    given
-                        .keys
-                        .iter()
-                        .cloned()
-                        .zip(given.types.iter().cloned())
-                        .map(|(key, ty)| (Some(key), ty)),
+                // GEN-17a: a fixed input with no name is known by its
+                // position. Only positions in front move those of the
+                // suffix. Names do not count.
+                let prefix = &original.prefix;
+                let mut keys: Vec<_> = (prefix.iter().enumerate())
+                    .map(|(position, (key, _))| key.clone().unwrap_or(PackKey::Position(position)))
+                    .collect();
+                let before = next_position(&keys);
+                keys.extend(
+                    (given.keys.iter().take(given.types.len()))
+                        .map(|key| renumbered(key, |position| position + before)),
                 );
+                let suffix = keys[prefix.len()..].iter().cloned().map(Some);
+                let mut inputs =
+                    (prefix.iter().cloned()).chain(suffix.zip(given.types.iter().cloned()));
                 receiving.prefix = inputs.by_ref().take(receiving.fixed).collect();
-                // GEN-17: an input with no name is reached by its position
-                // in this suffix, which can begin before the given one.
-                (pack.keys, pack.types) = inputs
-                    .enumerate()
-                    .map(|(position, (key, ty))| (key_at(position, key), ty))
-                    .unzip();
+                pack.types = inputs.map(|(_, ty)| ty).collect();
+                let (fixed, left) = keys.split_at(receiving.fixed.min(keys.len()));
+                let before = next_position(fixed);
+                pack.keys = (left.iter())
+                    .map(|key| renumbered(key, |position| position.saturating_sub(before)))
+                    .collect();
             } else {
-                let start = pack.keys.len();
+                let before = next_position(&pack.keys);
                 pack.keys.extend(
-                    (start..)
-                        .zip(&given.keys)
-                        .map(|(position, key)| key_at(position, Some(key.clone()))),
+                    (given.keys.iter()).map(|key| renumbered(key, |position| position + before)),
                 );
                 pack.types.extend(given.types.iter().cloned());
             }
