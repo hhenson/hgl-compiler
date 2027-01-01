@@ -100,8 +100,9 @@ test snapshots_in_errors_and_equality {
     assert !(boxed == update_box(boxed))
 }
 
-# LIST-1, COLL-4, EXPR-2, FN-15. An argument that reads the place is evaluated
-# before the native changes it, and is held in the type of the call (#5364).
+# LIST-1, LIST-2, LIST-3, COLL-4, EXPR-2, FN-15. An argument that reads the
+# place is evaluated before the native changes it, and is held in the type of
+# the call (#5364). A row taken before its list grows is as it was.
 const fn grown(a: i64) -> list<i64> {
     var l: list<i64> = [a]
     append(l, l[0] + 1)
