@@ -1,6 +1,6 @@
 module demo.left_out_places
 
-# eval-run: compiler, 10 tests: how the target writes a null to a field of `out` whose `?` only marks omission (#5278)
+# eval-run: compiler, 11 tests: how the target writes a null to a field of `out` whose `?` only marks omission (#5278)
 # TYPE-5, TYPE-14, TIME-7: the null leaves the field out, so the field loses its value.
 struct Trade {
     id: i64
@@ -161,3 +161,24 @@ fn order(n: i64) -> Order {
 fn holds(x: Order) -> tuple<bool, bool> { when modified(x) { return (valid(x.leg), valid(x.sizes)) } }
 fn order_holds(n: i64) -> tuple<bool, bool> => holds(order(n))
 test other_atomics { assert eval order_holds([1, 2, 3]) == [(true, true), (false, false), (true, true)] }
+
+# END-4, TYPE-16: a list that lost every value keeps its size, and a null for it
+# is no change: position 0 comes back without a new size.
+struct Grid {
+    id: i64
+    legs: list<atomic<Leg>>?
+}
+fn grid(step: i64) -> Grid {
+    inject out
+    when {
+        if step == 1 { out = delta<Grid>(id: 1, legs: delta<list<atomic<Leg>>>(updated: {0: Leg(id: "a"), 1: Leg(id: "b")})) }
+        if step == 2 { out = delta<Grid>(legs: delta<list<atomic<Leg>>>(removed: {0, 1})) }
+        if step == 3 { out.legs = null }
+        if step == 4 { out = delta<Grid>(legs: delta<list<atomic<Leg>>>(updated: {0: Leg(id: "c")})) }
+    }
+}
+fn resized(x: Grid) -> i64? {
+    when modified(x.legs) && valid(x.legs) { return delta_value(x.legs).size_modified }
+}
+fn grid_resized(step: i64) -> i64? => resized(grid(step))
+test a_list_with_no_value { assert eval grid_resized([1, 2, 3, 4]) == [2, _, _, null] }

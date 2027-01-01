@@ -1455,10 +1455,13 @@ impl Family for Structs {
             let published = emitter.temporal_publish(&ty, &view, &admitted, *at);
             let steps: Vec<String> = path.iter().map(ToString::to_string).collect();
             let withdrawn = withdrawn(emitter, OUT, &steps, *at);
+            let lib = runtime::NAMESPACE;
+            // END-4, TYPE-16: a field with no value has none to lose, and a growing
+            // list that lost every value keeps its size.
             text.push_str(&format!(
-                "{indent}::{}::give_or_withdraw({written}, \
-                 [&](const auto& {held}) {{ {published} }}, [&] {{ {withdrawn} }});\n",
-                runtime::NAMESPACE
+                "{indent}::{lib}::give_or_withdraw({written}, \
+                 [&](const auto& {held}) {{ {published} }}, \
+                 [&] {{ if (::{lib}::fn_valid({view})) {{ {withdrawn} }} }});\n"
             ));
             return true;
         }
