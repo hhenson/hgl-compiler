@@ -1217,9 +1217,9 @@ test t { assert !hit<i64?>(7) }
 
 /// MAP-2, TYPE-14, FN-11, hgl-compiler#1564: a fixed-size `map` gives a whole
 /// tuple, struct or fixed list to a value function's `T?` as the connection it
-/// is, as a call written out does, so the helper waits for its parts. A node
-/// would see which parts are valid, which hgraph's one endpoint of a `T?` does
-/// not keep (TYPE-9, #1605), so one given there is reported.
+/// is, as a call written out does, so the helper waits for its parts. A node or a
+/// graph is given it beside a null mark, and sees which parts are valid (TYPE-9,
+/// #2501).
 #[test]
 fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
     let program = |callback: &str| {
@@ -1246,15 +1246,11 @@ fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
          fn quote_or(a: i64, quote: Quote?) -> i64 { when { return a } }\n\
          const fn row_or(a: i64, row: list<i64, 2>?) -> i64 => a",
     );
-    let refused = emit(&[("m.hgl", &node)]);
-    for expected in [
-        "a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected",
-        "a connection of `Quote` where `Quote?` is expected",
-    ] {
-        assert!(
-            refused.reported.iter().any(|line| line.contains(expected)),
-            "no `{expected}` in {:?}",
-            refused.reported
-        );
+    let widened = emit(&[("m.hgl", &node)]);
+    assert!(widened.reported.is_empty(), "{:?}", widened.reported);
+    let unit = widened.module_cpp("m");
+    for form in ["UnNamedTSB", "NativeTSB"] {
+        let written = format!("::hglrt::as_nullable<::hgraph::{form}<");
+        assert!(unit.contains(&written), "{written} in\n{unit}");
     }
 }

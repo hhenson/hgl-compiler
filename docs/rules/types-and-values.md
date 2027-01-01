@@ -842,7 +842,13 @@ hgraph: partial
 - Writes `set<T>?`, `dict<K, V>?` and both `list<T>?` and `list<T, N>?` as `hglrt::null_or<S>`, a
   mark that a null is held beside the collection's own form, whose parts stay
   endpoints (TYPE-9, TIME-9). They replay, record, take a value, a delta and a
-  null, and refine and widen in a graph with no node (ERR-12, #2587, #2351).
+  null, and refine and widen in a graph with no copy (ERR-12, #2587, #2351).
+- A connection of a struct or a tuple given where its `T?` is expected is the same
+  connection beside a null mark that is never valid, so each part keeps its validity
+  and delta (TYPE-9, TIME-9, #2501). One given for the `S?` of an abstract struct is
+  held whole, and waits for every field of the struct given (TIME-9a). Test:
+  `demo.nullable_widened.hgl`. A value function's `T?` takes a struct or a tuple as it
+  is (FN-11), also from a fixed-size `map` (MAP-2, #1564).
 - Writes `Asked?` with a required `requestor_id`, `request_id` or
   `tuple<requestor_id, request_id>` field in the same form
   (TYPE-9, CSVC-6, #2854). The service fixture builds a present request
@@ -871,11 +877,9 @@ hgraph: partial
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
-  including behind an atomic field), and a
-  connection of a struct given where its `S?` is expected (hgraph widens only a
-  `TS` source) are declined, as is a connection of a tuple given where its
-  `T?` is expected (#5140). A value function's `T?` takes either as it is
-  (FN-11), also from a fixed-size `map` (MAP-2, #1564). A tuple input with an atomic struct position can be
+  including behind an atomic field) are declined, also where a connection of the
+  struct or the tuple itself is given for one. The `S?` of an abstract struct does
+  not keep the validity of each part (TYPE-9, #5243). A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, and its `timezone`, `zoned_time` and `any`
@@ -999,8 +1003,10 @@ hgl-rust: partial
   So it does of a dictionary of structs, tuples or fixed lists, whose entries change by
   their parts (`composite::entries`, #4608).
   A node reads `added`, `removed` and `updated` of such a change, and `updated` at a key.
-  Of a dictionary of structs, tuples or fixed lists it reads `removed` (#5199).
-  Left: `updated` of the latter, a change that names what a struct lost, and a change of
+  Of a dictionary of structs, tuples or fixed lists it reads `removed` (#5199), and where
+  each part is a scalar `updated`, whose entries have the properties of their own change
+  (#5212).
+  Left: `updated` of one with a part that has parts itself, `size_modified`, a change that names what a struct lost, and a change of
   a dictionary of anything else.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
 - Count window reads distinguish a null arrival or departure from none. Emitting
