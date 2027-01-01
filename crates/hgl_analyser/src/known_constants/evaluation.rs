@@ -540,8 +540,10 @@ impl<'a> Reader<'a> {
                 (Type::List { .. }, Type::List { .. }) | (Type::Tuple(_), Type::Tuple(_))
             )
         {
-            let left = self.read(&left.value, depth, generics)?;
-            let right = self.read(&right.value, depth, generics)?;
+            let swapped = given_in_reverse(left, right)?;
+            let first = self.read(&left.value, depth, generics)?;
+            let second = self.read(&right.value, depth, generics)?;
+            let (left, right) = in_slots(swapped, first, second);
             let (left, right, repeated) = match (left.kind, right.kind) {
                 (ExprKind::Sequence(left), ExprKind::Sequence(right)) => {
                     match left.len().cmp(&right.len()) {
@@ -601,8 +603,10 @@ impl<'a> Reader<'a> {
             )
             && let [left, right] = arguments.as_slice()
         {
-            let left = self.scalar(&left.value, depth, generics)?;
-            let right = self.scalar(&right.value, depth, generics)?;
+            let swapped = given_in_reverse(left, right)?;
+            let first = self.scalar(&left.value, depth, generics)?;
+            let second = self.scalar(&right.value, depth, generics)?;
+            let (left, right) = in_slots(swapped, first, second);
             let number = |value: &ConstantValue| {
                 matches!(value, ConstantValue::Int(_) | ConstantValue::Float(_))
             };
@@ -969,6 +973,25 @@ impl<'a> Reader<'a> {
         self.frame = Some(Vec::new());
         self.value_calls = Some(calls);
         self.read(argument, INPUT_DEPTH, &[])
+    }
+}
+
+/// EXPR-2, FN-8: whether the two arguments of a `compare_` of Core, in the
+/// order written, give `rhs` before `lhs`, as `compare_(rhs: a, lhs: b)` does.
+fn given_in_reverse(first: &Argument, second: &Argument) -> Result<bool, ConstInputFault> {
+    match (first.parameter, second.parameter) {
+        (Some(0), Some(1)) => Ok(false),
+        (Some(1), Some(0)) => Ok(true),
+        _ => Err(ConstInputFault::Unread),
+    }
+}
+
+/// The values of two arguments, read in the order written, as `lhs` and `rhs`.
+fn in_slots<T>(swapped: bool, first: T, second: T) -> (T, T) {
+    if swapped {
+        (second, first)
+    } else {
+        (first, second)
     }
 }
 

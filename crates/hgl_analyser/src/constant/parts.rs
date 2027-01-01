@@ -601,7 +601,8 @@ fn compare(
     if constants.defer_comparisons
         || !operator.is_comparison()
         || operator == BinaryOperator::Membership
-        || !operands.into_iter().any(super::has_comparison_operand)
+        || operator != BinaryOperator::Compare
+            && !operands.into_iter().any(super::has_comparison_operand)
     {
         return None;
     }

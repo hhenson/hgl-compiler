@@ -100,7 +100,7 @@ pub(crate) use computed::{
 };
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
-use operator_calls::declared_result;
+use operator_calls::{declared_result, may_compare};
 pub(crate) use parts::{ConstantParts, position};
 use scalars::{
     displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
@@ -3816,7 +3816,7 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
         return Ok(apart(read, mistyped, declared(), unchecked));
     }
     if operator == BinaryOperator::Compare
-        && let Some(read) = scalar_outcome(&left.value, &right.value, scope.program)
+        && let Some(read) = scalar_outcome(&left.value, &right.value, scope)
     {
         return Ok(Typed { mistyped, ..read });
     }
@@ -3899,10 +3899,13 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
 
 /// OPS-2, OPS-3: what `<=>` of two known scalars gives, a member of core's
 /// `CmpResult`. NUM-5: a NaN is `unordered` beside any number. `None` where
-/// the reader has no order for the two.
-fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, program: &Program) -> Option<Typed> {
+/// the reader has no order for the two. GEN-5, OPS-12: where a program declares
+/// a `compare_` that may take them, the comparison is held for the typing pass,
+/// which selects the candidate ([`compared_read`]).
+fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) -> Option<Typed> {
     use ConstantValue as V;
     use std::cmp::Ordering;
+    let program = scope.program;
     let number = |value: &V| matches!(value, V::Int(_) | V::Float(_));
     let nan = |value: &V| matches!(value, V::Float(value) if value.is_nan());
     let name = if number(left) && number(right) && (nan(left) || nan(right)) {
@@ -3919,7 +3922,21 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, program: &Program
         declared.kind == DeclarationKind::Enum && declared.name == "CmpResult"
     })?;
     let of = (core, declaration);
-    let value = member_named(program, of, name).ok()?;
+    let types = (given_type(program, left)?, given_type(program, right)?);
+    let declared = may_compare(
+        program,
+        [&types.0, &types.1],
+        scope.constants.left_out.borrow().candidates(),
+    );
+    let value = if declared {
+        V::Binary(
+            BinaryOperator::Compare,
+            Box::new(left.clone()),
+            Box::new(right.clone()),
+        )
+    } else {
+        member_named(program, of, name).ok()?
+    };
     Some(Typed::of(value, Some(enum_type(program, of))))
 }
 
@@ -4596,6 +4613,12 @@ pub(crate) fn combined(
     {
         return V::Bool(operator == Op::NotEqual);
     }
+    // GEN-5, OPS-12: `<=>` has the value that its selected candidate gives,
+    // which a fold without a scope cannot know ([`scalar_outcome`]).
+    if operator == Op::Compare && (number(left) && number(right) || ordered(left, right).is_some())
+    {
+        return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
+    }
     let worked_out = match (operator, left, right) {
         // OPS-2: "Numbers compare as the numeric contract says, an
         // `i64` with an `f64` included", and exactly (NUM-2).
@@ -5080,12 +5103,15 @@ fn constructed<'m>(
 pub(crate) use computed::selected_comparison;
 pub(crate) use parts::struct_argument;
 
-/// Compare constructed or named values only after candidate selection.
+/// Compare constructed or named values only after candidate selection, and
+/// two scalars whose `<=>` is still held ([`scalar_outcome`]).
 fn has_comparison_operand(value: &ConstantValue) -> bool {
     computed::copied_parts(value).any(|part| {
         matches!(
             part,
-            ConstantValue::Named { .. } | ConstantValue::Struct(..)
+            ConstantValue::Named { .. }
+                | ConstantValue::Struct(..)
+                | ConstantValue::Binary(BinaryOperator::Compare, _, _)
         )
     })
 }
@@ -5130,12 +5156,26 @@ pub(crate) fn compared_read(
 
 /// GEN-8c: whether `value`, a generic argument read with the comparisons its
 /// scope selects ([`compared_read`]), still holds one that names no generic
-/// parameter, itself or in a part. It then has no value to give a call.
+/// parameter, itself or in a part. It then has no value to give a call. Each
+/// part of a collection is evaluated, so one that waits for a parameter does
+/// not excuse another: `[b, (A == B)]`.
 pub(crate) fn unsettled_comparison(value: &ConstantValue) -> bool {
-    holds_operation(value)
-        && has_comparison_operand(value)
-        && !crate::type_facts::symbolic(value)
-        && !has_deferred_type_query(value)
+    match value {
+        ConstantValue::List(parts)
+        | ConstantValue::Tuple(parts)
+        | ConstantValue::Set(parts, _)
+        | ConstantValue::Dict(parts, _) => parts.iter().any(unsettled_comparison),
+        ConstantValue::Struct(_, fields) => {
+            fields.iter().any(|(_, value)| unsettled_comparison(value))
+        }
+        ConstantValue::Boxed(_, value, _) => unsettled_comparison(value),
+        _ => {
+            holds_operation(value)
+                && has_comparison_operand(value)
+                && !crate::type_facts::symbolic(value)
+                && !has_deferred_type_query(value)
+        }
+    }
 }
 
 /// [`compared_read`] with the comparison that the typing pass gave the
@@ -5211,7 +5251,12 @@ pub(crate) fn unvalued_when_given(
     if fails_when_given(&read, &|_| None) {
         return Some(repeated().unwrap_or(Unvalued::Fails));
     }
-    repeated()
+    // GEN-8c: what waited for a parameter, `b && A == B`, can still hold a
+    // comparison that has no value once the parameter is given.
+    repeated().or_else(|| {
+        (select.is_some() && unsettled_comparison(&read.substituted(&|_| None)))
+            .then_some(Unvalued::Unworked)
+    })
 }
 
 /// What a call has `found` for the generic value parameter declared at a

@@ -197,12 +197,16 @@ const LN: list<M> = [M(amount: 1, note: "b")]
 }
 
 /// OPS-2, OPS-3, NUM-5: `<=>` of two scalars has a value, by symbol and by
-/// name, in a `compare_` that a comparison of constants selects.
+/// name, in a `compare_` that a comparison of constants selects. EXPR-2: its
+/// operands, and those of two lists or tuples, are bound by their names.
 #[test]
 fn a_comparison_written_with_the_full_comparison_has_a_value() {
     for body in [
         "lhs.amount <=> rhs.amount",
         "compare_(lhs.amount, rhs.amount)",
+        "compare_(rhs: rhs.amount, lhs: lhs.amount)",
+        "compare_(rhs: [rhs.amount], lhs: [lhs.amount])",
+        "compare_(rhs: (rhs.amount, 0), lhs: (lhs.amount, 0))",
     ] {
         compare(
             &format!(
@@ -261,6 +265,57 @@ const fn first<const all: list<bool>>() -> bool => all[0]
         let text = format!("{text}const fn bad() -> bool => {call}\n");
         assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
     }
+}
+
+/// GEN-8c: a part that waits for a generic parameter excuses no other part,
+/// and a comparison that waited with it is reported for the call that gives it.
+#[test]
+fn a_comparison_beside_a_parameter_is_reported() {
+    let text = format!(
+        "{SHARED}{}",
+        r#"
+struct M { at: datetime }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if lhs.at + 1s == rhs.at { .equivalent } else { .less }
+const M1: M = M(at: @2026-01-01T00:00Z)
+const M2: M = M(at: @2026-01-01T00:00Z)
+const fn told<const same: bool>() -> bool => same
+const fn first<const all: list<bool>>() -> bool => all[0]
+"#
+    );
+    let outer = |body: &str, given: &str| {
+        format!(
+            "{text}const fn outer<const b: bool>() -> bool => {body}\n\
+             const fn call() -> bool => outer<{given}>()\n"
+        )
+    };
+    for body in ["first<[b, (M1 == M2)]>()", "told<(b && M1 == M2)>()"] {
+        let text = outer(body, "true");
+        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    }
+    // EXPR-6: `false &&` does not evaluate the comparison.
+    let skipped = outer("told<(b && M1 == M2)>()", "false");
+    assert_eq!(codes(&skipped), NONE, "{skipped}");
+}
+
+/// GEN-5, OPS-12, TST-1: `<=>` of two scalars has the value of the candidate
+/// that its scope selects, which is core's only where none is more specific.
+#[test]
+fn a_scalar_comparison_has_the_value_of_its_scoped_candidate() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        r#"
+const fn holds(x: Flag<true>) -> bool => true
+const fn outside() -> Flag<false> => flag<((2 <=> 1) == .less)>()
+test scoped {
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less
+    assert holds(flag<((2 <=> 1) == .less)>())
+    assert holds(flag<(compare_(2, 1) == .less)>())
+    assert holds(flag<((2.0 <=> 1.0) == .greater)>())
+}
+"#
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-8c: a comparison inside a list has its value there.
@@ -352,6 +407,36 @@ const SB: Two = Two(a: TWO, b: ZERO)
         &["LA != LB", "TA != TB", "SA != SB"],
         &["LA == LB", "TA == TB", "SA == SB"],
     );
+}
+
+/// OPS-2, CTRL-12, ERR-9: a dictionary has no order, so where one entry differs
+/// and the comparison of another fails there is no one answer, in either order
+/// of the entries. Where every other entry is equal the comparison fails.
+#[test]
+fn a_dictionary_with_a_failing_and_a_different_entry_has_no_value() {
+    let text = format!(
+        "{SHARED}{}",
+        r#"
+struct M { amount: i64 }
+impl const fn compare_(lhs: M, rhs: M) -> CmpResult =>
+    if 6 // rhs.amount > 0 && lhs.amount == rhs.amount { .equivalent } else { .less }
+const ONE: M = M(amount: 1)
+const TWO: M = M(amount: 2)
+const ZERO: M = M(amount: 0)
+const ONES: dict<str, M> = {"a": ONE, "b": ONE}
+const DIFFERS_FIRST: dict<str, M> = {"a": TWO, "b": ZERO}
+const FAILS_FIRST: dict<str, M> = {"a": ZERO, "b": TWO}
+const FAILS_ALONE: dict<str, M> = {"a": ONE, "b": ZERO}
+"#
+    );
+    for (other, code) in [
+        ("DIFFERS_FIRST", "type/generic.argument_constant"),
+        ("FAILS_FIRST", "type/generic.argument_constant"),
+        ("FAILS_ALONE", "type/constant.failure"),
+    ] {
+        let text = format!("{text}const fn bad() -> i64 => flag<(ONES == {other})>().value\n");
+        assert_eq!(codes(&text), [code], "{text}");
+    }
 }
 
 /// UNIT-13, GEN-13: a struct constant in a written type is the value that the

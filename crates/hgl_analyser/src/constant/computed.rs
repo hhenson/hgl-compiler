@@ -1095,7 +1095,7 @@ fn core_comparison(at: At, scope: &Scope) -> Option<Typed> {
         return None;
     }
     let read = |input: &Input| value(at.to(input.value), None, scope).ok();
-    super::scalar_outcome(&read(left)?.value, &read(right)?.value, scope.program)
+    super::scalar_outcome(&read(left)?.value, &read(right)?.value, scope)
 }
 
 /// Bind the explicit and omitted parameters and charge the same budget

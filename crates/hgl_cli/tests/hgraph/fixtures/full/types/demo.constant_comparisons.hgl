@@ -79,3 +79,11 @@ test full_comparisons {
     assert flag<(M1 < M3)>()
     assert !flag<(M1 == M3)>()
 }
+
+# GEN-5, TST-1: a candidate in scope gives `<=>` of two scalars its value.
+test scoped_scalar_comparison {
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less
+
+    assert (2 <=> 1) == .less
+    assert flag<((2 <=> 1) == .less)>()
+}

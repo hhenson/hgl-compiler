@@ -223,6 +223,41 @@ pub(super) fn declared_result(
         })
 }
 
+/// GEN-5, OPS-12: whether `a <=> b` of two scalars of the types `operands` may
+/// select a candidate that a program declares, in place of core. One with a
+/// parameter of another type that the source tells apart does not take them;
+/// what its `requires` says is left to the typing pass.
+pub(super) fn may_compare(
+    program: &Program,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+) -> bool {
+    comparison_operators(program, BinaryOperator::Compare, false).any(|operator| {
+        candidates
+            .of(program, operator)
+            .iter()
+            .filter(|id| id.0 != operator.0)
+            .any(|id| {
+                let Some(of) = program.modules[id.0].declarations[id.1].owner else {
+                    return true;
+                };
+                let body = program.body_tree.owner(of);
+                let parameters = &body.declaration.parameters;
+                parameters.iter().zip(operands).all(|(parameter, ty)| {
+                    let taken = parameter
+                        .annotation
+                        .and_then(|used| written_type(program, (of, body), used));
+                    match (taken, ty) {
+                        (Some(taken), Type::Scalar(scalar)) => {
+                            taken.shape == Shape::Scalar(*scalar)
+                        }
+                        _ => true,
+                    }
+                })
+            })
+    })
+}
+
 /// OPS-12: a comparison can also use core's compare_ fallback.
 fn comparison_operators(
     program: &Program,
