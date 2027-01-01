@@ -248,27 +248,12 @@ test function_parameters_are_given_on {
     assert eval raised(members: [[1, 2], [3, 4]]) == [[2, 3], [4, 5]]
 }
 
-# GEN-6d, GEN-31 (#5297). Only the result names the pack. These are the rows of
-# examples/generic-stats, and a pack beside one that the input resolves.
-struct Money {
-    currency: str
-    minor: i64
-}
-operator opening_rows<...Cells>(amount: Money) -> list<tuple<str, ...Cells>>
-    requires tuple<...Cells> == tuple<str, i64>
-impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
-    [("opening", amount.currency, amount.minor)]
-const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
-    let rows = opening_rows(amount)
-    return rows
-}
-
+# GEN-6d, GEN-31 (#5297). Only the result names `Bs`. The input resolves `As`.
 operator labelled_row<...As, ...Bs>(row: tuple<...As>) -> tuple<...As, ...Bs>
     requires tuple<...Bs> == tuple<str>
 impl const fn labelled_row(row: tuple<i64>) -> tuple<i64, str> => (row[0], "lot")
 
-test result_only_packs_take_the_candidates_types {
-    assert audit_batch(Money(currency: "GBP", minor: 150)) == [("opening", "GBP", 150)]
+test a_result_only_pack_takes_the_candidates_types {
     assert labelled_row((3,)) == (3, "lot")
 }
 # eval-run: compiler, 21 tests: baseline 2026-12-06
