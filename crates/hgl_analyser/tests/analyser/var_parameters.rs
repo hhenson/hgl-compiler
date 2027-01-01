@@ -855,8 +855,10 @@ fn a_candidate_takes_no_plain_endpoint() {
 
 /// EXPR-18: a compound assignment "may carry configuration after its token,
 /// `count //={zero: .fail} step`, bound as a symbol's is (EXPR-10)". Core's
-/// ASG-7: "For a place that holds the plain type, and for one that holds a
-/// nullable, `.error` has no candidate (`operator.no_candidate`)".
+/// ASG-2 puts the options "in braces after the token"; one that is not
+/// declared is `argument.unknown`. Core's ASG-7: "For a place that holds the
+/// plain type, and for one that holds a nullable, `.error` has no candidate
+/// (`operator.no_candidate`)".
 #[test]
 fn a_compound_assignment_is_configured_as_its_symbol() {
     let checked = module(concat!(

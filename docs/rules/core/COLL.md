@@ -94,7 +94,7 @@ hgraph: done
 hgl-rust: partial
 
 - Value code asks a list, a set, and a dictionary by its key and by its entry. Tests:
-  `a_dictionary_read_gives_a_result`.
+  `a_dictionary_read_gives_a_result`, `a_set_is_asked_for_a_member`.
 - Left: a lifted `in_` (#5517).
 
 ## COLL-7
