@@ -537,10 +537,10 @@ impl File<'_, '_> {
                         "--regexp" | "--file" => explicit_pattern = true,
                         "--after-context" | "--before-context" | "--context" | "--max-count"
                         | "--exclude" | "--exclude-dir" | "--exclude-from" | "--include"
-                        | "--binary-files" | "--directories" | "--devices" | "--label" => {
-                            if !long.contains('=') {
-                                arguments.next();
-                            }
+                        | "--binary-files" | "--directories" | "--devices" | "--label"
+                            if !long.contains('=') =>
+                        {
+                            arguments.next();
                         }
                         _ => {}
                     }
