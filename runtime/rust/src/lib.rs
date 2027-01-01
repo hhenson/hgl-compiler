@@ -111,6 +111,7 @@ mod refs;
 mod refused;
 mod replay;
 mod reserve;
+mod roles;
 mod run;
 mod sched;
 mod scheduler;

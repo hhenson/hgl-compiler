@@ -65,25 +65,30 @@ macro_rules! stored {
 /// A part must meet the safety requirements of [`Stored`].
 pub(crate) unsafe trait Part: 'static + Send + Sync {}
 
-/// Claims for types whose fields the registration macro cannot check.
-macro_rules! given {
-    (scalars: $($ty:ty),*) => {
-        given!(Stored: $($ty),*);
-        $(impl crate::mesh::Moving for $ty {})*
+/// Writes [`Stored`] for each `frame` of `roles!`.
+macro_rules! role {
+    ($ty:tt frame) => {
+        // SAFETY: a scalar changes only through `&mut` and owns nothing.
+        unsafe impl Stored for $ty {}
+        impl crate::mesh::Moving for $ty {}
     };
-    ($of:ident: $($name:ty),*) => {$(
-        // SAFETY: these values change only through `&mut`, and any owned
-        // allocation has a destructor.
-        unsafe impl $of for $name {}
-    )*};
+    ($ty:tt $other:ident) => {};
 }
-
 // TYPE-2. Calendar values contain only an integer. Like the other scalars,
 // they can move between frames without retaining a reference to either.
 // TYPE-17. A tenor has two integers. No connection carries one: a node keeps it.
-given!(scalars: (), CmpResult, bool, i64, f64, Date, DateTime, CivilDateTime, Time, Duration, Tenor);
-given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
-    std::sync::Arc<dyn crate::refs::AnyKey>, std::collections::BTreeSet<(i64, u32)>);
+crate::roles!(role);
+
+/// Claims for types whose fields the registration macro cannot check.
+macro_rules! given {
+    ($($name:ty),*) => {$(
+        // SAFETY: these values change only through `&mut`, and any owned
+        // allocation has a destructor.
+        unsafe impl Part for $name {}
+    )*};
+}
+given! {u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'static str,
+std::sync::Arc<dyn crate::refs::AnyKey>, std::collections::BTreeSet<(i64, u32)> }
 
 // SAFETY: the same requirements as `Stored`.
 unsafe impl<T: Stored> Part for T {}

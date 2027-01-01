@@ -159,7 +159,7 @@ host put there for this walk; values are made only by the start routine, whose g
 a failure or an unwind; native code gets `&T` and `&mut T`, never an offset.
 
 The four files that implement `memory` have the 1070-line limit. The other file
-that writes `unsafe`, `stored.rs`, has its own 150-line limit. It defines
+that writes `unsafe`, `stored.rs`, has its own 160-line limit. It defines
 `registered!`, which implements `Stored` for engine types beside their
 definitions. An exhaustive match checks every variant and field, and each field
 must be a `Part`. The same file records the primitive and container guarantees
@@ -544,11 +544,9 @@ layout. Beside them some features keep a list of types of their own, and a new s
 
 | List | For |
 | --- | --- |
-| `given!(scalars: ..)`, `stored.rs` | What may lie in a frame, and move between the members of a mesh |
-| `Scalar`, `wiring/lifted.rs` | The identity of a node's configuration (FN-3) |
-| `scalars!`, `branch/result.rs` | The scalars that a branch gives |
-| `Selector`, `wiring/branch.rs` | What a `switch` selects by |
-| `recorded!`, `runtime/rust/test_host/src/lib.rs` | What a test records and compares |
+| `roles!`, `runtime/rust/src/roles.rs` | What may lie in a frame and move between the members of a mesh, be a setting in the identity of a call (FN-3), select a `switch`, be given by a branch, and be recorded by a test. One line for each scalar |
+| `scalars!`, `composite/told.rs` | The text of a scalar within a value that has parts |
+| `alike!`, `composite/forms.rs` | The scalars that are the same in value code and in an endpoint |
 | The names in `crates/hgl_rust/src/program.rs` | Which instances of generic nodes and graphs the target writes. Lowering has made them all; one for another type is left out. Value functions are not held to this list |
 
 So the row "a native value type" below is the aim, not what one costs today.
