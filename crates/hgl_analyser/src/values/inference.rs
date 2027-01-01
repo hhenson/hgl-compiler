@@ -3273,7 +3273,7 @@ impl<'a> Typer<'a> {
         let before = self.results.diagnostics.len();
         let value = read(self);
         let waits = match &self.results.diagnostics.as_slice()[before..] {
-            [] => matches!(value.kind, ExprKind::Call { .. }) && self.needs_sibling(&value),
+            [] => self.call_needs_result(&value),
             [report] => matches!(&value.kind, ExprKind::If { otherwise: Some(other), .. }
                 if report.primary == other.at
                     && report.code.as_str() == codes::TYPE_MISMATCH

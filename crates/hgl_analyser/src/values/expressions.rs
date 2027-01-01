@@ -1279,7 +1279,18 @@ impl<'a> Typer<'a> {
             // fitting later literals, e.g. [1] after a pending list<f64>.
             let entries = &known[side];
             let first = if needs_context[side] {
-                entries.iter().position(|ty| whole(ty)).unwrap_or(0)
+                // GEN-8, TYPE-14: when no entry is whole yet, a call
+                // waiting for its result cannot supply even the nullable
+                // wrapper. Keep the first independent input and real nulls.
+                entries
+                    .iter()
+                    .position(|ty| whole(ty))
+                    .or_else(|| {
+                        read[side]
+                            .iter()
+                            .position(|entry| !self.call_needs_result(entry))
+                    })
+                    .unwrap_or(0)
             } else {
                 0
             };
@@ -1330,7 +1341,7 @@ impl<'a> Typer<'a> {
     /// EXPR-8, EXPR-9, TYPE-14: follow only the places a sibling can
     /// supply. A null already given a nullable place by its own collection
     /// waits for that collection to settle its payload.
-    pub(super) fn needs_sibling(&self, entry: &Expr) -> bool {
+    fn needs_sibling(&self, entry: &Expr) -> bool {
         if whole(&entry.ty) {
             return false;
         }
@@ -1342,14 +1353,7 @@ impl<'a> Typer<'a> {
         }
         let needs = |part: &Expr| self.needs_sibling(part);
         match &entry.kind {
-            // GEN-2b: an open result can take its type from the sibling
-            // when none of the call's inputs can still decide it.
-            ExprKind::Call { arguments, .. } => {
-                super::lifting::pending_function_inference(&entry.kind)
-                    && !arguments.iter().any(|argument| {
-                        super::shared_packs::waiting_for_input(self, &argument.value)
-                    })
-            }
+            ExprKind::Call { .. } => self.call_needs_result(entry),
             ExprKind::Tuple(parts) | ExprKind::Sequence(parts) => parts.iter().any(needs),
             ExprKind::Pairs(pairs) => pairs.iter().any(|(key, value)| needs(key) || needs(value)),
             ExprKind::Construct { arguments, .. } => {
@@ -1361,6 +1365,19 @@ impl<'a> Typer<'a> {
                 .branch_values()
                 .is_some_and(|parts| parts.into_iter().any(needs)),
         }
+    }
+
+    /// GEN-2b, GEN-8: a call with no pending input needs its place
+    /// to decide its open result. It cannot itself supply that place.
+    pub(super) fn call_needs_result(&self, entry: &Expr) -> bool {
+        let ExprKind::Call { arguments, .. } = &entry.kind else {
+            return false;
+        };
+        !whole(&entry.ty)
+            && super::lifting::pending_function_inference(&entry.kind)
+            && !arguments
+                .iter()
+                .any(|argument| super::shared_packs::waiting_for_input(self, &argument.value))
     }
 
     /// GEN-7, EXPR-9: whether an entry of each of a dictionary's `columns`
@@ -1388,7 +1405,9 @@ impl<'a> Typer<'a> {
         }
         columns.map(|column| {
             column.iter().any(|entry| {
-                !whole(&entry.ty) && super::shared_packs::waiting_for_input(self, entry)
+                !whole(&entry.ty)
+                    && !self.call_needs_result(entry)
+                    && super::shared_packs::waiting_for_input(self, entry)
             })
         })
     }

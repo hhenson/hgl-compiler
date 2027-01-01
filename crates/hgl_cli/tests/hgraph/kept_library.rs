@@ -10,7 +10,7 @@ use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 const SOURCE: &str = "module demo.kept\n\
     export fn pulse(const value: i64) -> i64 { yield 1s: value }\n\
-    test sums { assert 2 + 3 == 5 }\n";
+    test publishes { assert eval pulse(value: 5) == [1s: 5] }\n";
 
 /// Records each build that CMake is asked for. The runtime library's is
 /// the only one: the description of a program is configured alone.
@@ -21,8 +21,8 @@ fi
 exec "$HGL_TEST_REAL_TOOL" "$@"
 "#;
 
-/// The first run compiles the library and keeps it. After removal, the
-/// same cache restores the library. A second cache also takes the copy
+/// The first run compiles the library with a poisoned CPATH and keeps it.
+/// After removal, the same cache restores the library. A second cache also takes the copy
 /// without compiling the library. The third cache has other
 /// flags, and so another key. Where the directory is marked read-only, it
 /// builds the library in its own cache and leaves none there. The records
@@ -35,6 +35,12 @@ fn a_second_cache_takes_the_kept_runtime_library() {
     }
     let root = scratch("kept-library");
     let source = write(&root, "kept.hgl", SOURCE);
+    write(
+        &root,
+        "shadow/fmt/chrono.h",
+        "#include <hgl_test_cpath_header_was_selected.h>\n",
+    );
+    let shadow = argument(&root.join("shadow"));
     let bin = root.join("bin");
     publish_executable(
         &bin.join("cmake"),
@@ -86,19 +92,19 @@ fn a_second_cache_takes_the_kept_runtime_library() {
         let records = root.join(format!("{name} records"));
         fs::create_dir(&records).unwrap();
         let timing = argument(&records);
-        let output = hgl_in(
-            &["test", &source, "--target", "hgraph"],
-            &[
-                ("PATH", path),
-                ("HGL_TEST_REAL_TOOL", &real),
-                ("HGL_TEST_CMAKE_TRACE", &traced),
-                ("HGL_NATIVE_CACHE", &cache),
-                ("HGL_NATIVE_LIBRARIES", &libraries),
-                ("HGL_CPP_FLAGS", flags),
-                ("HGL_PACKED_SDK_TIMING", &timing),
-            ],
-            &[],
-        );
+        let mut environment = vec![
+            ("PATH", path),
+            ("HGL_TEST_REAL_TOOL", &real),
+            ("HGL_TEST_CMAKE_TRACE", &traced),
+            ("HGL_NATIVE_CACHE", &cache),
+            ("HGL_NATIVE_LIBRARIES", &libraries),
+            ("HGL_CPP_FLAGS", flags),
+            ("HGL_PACKED_SDK_TIMING", &timing),
+        ];
+        if name == "first" {
+            environment.push(("CPATH", &shadow));
+        }
+        let output = hgl_in(&["test", &source, "--target", "hgraph"], &environment, &[]);
         let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
         assert_eq!(output.status.code(), Some(0), "{name}: {said}");
         assert!(

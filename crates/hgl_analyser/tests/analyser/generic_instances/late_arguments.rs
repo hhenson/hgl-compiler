@@ -1865,6 +1865,35 @@ fn a_late_place_decides_open_results_and_disagreeing_branches() {
     }
 }
 
+/// GEN-8, EXPR-9 (#4693): an open result cannot be its own witness.
+#[test]
+fn a_dictionary_without_a_result_witness_reports_the_missing_type() {
+    for checked in both_readings(&[("1.5", "let d = {1: lost(1)}")]) {
+        assert_unresolved(&checked, "W");
+    }
+}
+
+/// EXPR-9, TYPE-14 (#4693): the open result's question mark belongs
+/// to the call. Only an actual null here makes the column nullable.
+#[test]
+fn an_open_result_does_not_make_the_dictionary_nullable() {
+    for (entries, expected) in [
+        ("1: chosen, 2: lost(1)", "dict<i64, f64>"),
+        ("1: lost(1), 2: chosen", "dict<i64, f64>"),
+        ("1: lost(1), 2: chosen, 3: null", "dict<i64, f64?>"),
+    ] {
+        let statements = format!("let d = {{{entries}}}");
+        let [direct, graph] = both_readings(&[("1.5", &statements)]);
+        for checked in [&direct, &graph] {
+            assert_eq!(checked.summary(), NONE, "{entries}\n{}", checked.report);
+        }
+        assert_dictionary(body(&direct, "direct_0"), entries, expected);
+        let instance = instance_called_by(&graph, body(&graph, "run_0"));
+        assert_dictionary(&instance, entries, expected);
+        assert_settled(&instance, entries);
+    }
+}
+
 /// GEN-8, CTRL-13: replay still checks an incompatible generic argument
 /// and a parameter that cannot be inferred from the result.
 #[test]
