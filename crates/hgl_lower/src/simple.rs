@@ -13,10 +13,10 @@
 use hgl_analyser::hir::{
     Argument, Expr, ExprKind, Form, LocalId, Node, Stmt, UnaryOperator, Value,
 };
-use hgl_analyser::{NamedKind, Program, Type};
+use hgl_analyser::{ConstantValue, NamedKind, Program, Type};
 
 use crate::statement::Ordinary;
-use crate::types::{fields_of, fixed_list_size};
+use crate::types::{fields_of, fixed_list_size, parts_of};
 use crate::wire::Operand;
 
 /// An ordinary value that is evaluated by naming it: it cannot fail, and it
@@ -107,7 +107,14 @@ pub enum Leaf<'a> {
     Nullable(&'a Expr),
     /// TYPE-5. The null of an optional field that the constructor leaves out.
     LeftOut,
+    /// TYPE-16d, TYPE-16i. The part loses its value: a change names it in `removed`, or
+    /// names there what it is a part of.
+    Lost,
 }
+
+/// The most leaves that one cell takes away by the names of what they are parts of. A
+/// struct can hold another twice at each of many depths.
+const LOST: usize = 1024;
 
 /// The leaves of one cell, each with the way that leads to it, the outermost
 /// step first: a field by its name, and a position of a tuple or a list by its
@@ -143,10 +150,10 @@ fn unsettled_null(value: &Expr) -> bool {
 /// The leaves that `value`, a cell of the trace of a struct, a tuple or a fixed
 /// list, publishes. `of` is the type of the trace. A whole value gives every leaf
 /// of `of`, and the fields of its own struct beside them (TIME-9a.1, TYPE-5), and
-/// a delta those that it names (TYPE-16). A part that is no literal is a
-/// [`Leaf::Computed`], and so is a whole `value` that is none, whose way is empty.
-/// `None` for a delta that takes a value away or has a computed value that can be null,
-/// and for a null where a scalar is.
+/// a delta those that it names (TYPE-16), what it takes away after what it gives. A part
+/// that is no literal is a [`Leaf::Computed`], and so is a whole `value` that is none,
+/// whose way is empty. `None` for a delta that has a computed value that can be null or
+/// takes away a computed part, and for a null where a scalar is.
 pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellLeaves<'a>> {
     let parts: Vec<Part<'a>> = match (&value.kind, of) {
         (ExprKind::Tuple(entries), Type::Tuple(positions)) if entries.len() == positions.len() => {
@@ -165,7 +172,8 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
         (ExprKind::Delta { arguments }, Type::List { element, size }) => {
             fixed_list_size(size.as_ref())?;
             let mut updated = Vec::new();
-            for argument in arguments {
+            let slot = removed_slot(program, of);
+            for argument in arguments.iter().filter(|given| given.parameter != slot) {
                 // TYPE-16: `updated` is the first property of a list's delta.
                 let (Some(0), ExprKind::Pairs(entries)) =
                     (argument.parameter, &argument.value.kind)
@@ -198,7 +206,9 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
         }
         (ExprKind::Delta { arguments }, _) => {
             // TYPE-16c. Null in a struct delta means no update to that field.
-            let mut fields = named(fields_of(program, of)?, arguments)?;
+            let slot = removed_slot(program, of);
+            let given = arguments.iter().filter(|given| given.parameter != slot);
+            let mut fields = named(fields_of(program, of)?, given)?;
             fields.retain(|(_, _, field)| !field.is_some_and(null));
             fields
         }
@@ -243,7 +253,86 @@ pub fn leaves<'a>(program: &Program, of: &Type, value: &'a Expr) -> Option<CellL
         };
         found.paths.push((vec![name], leaf));
     }
+    if let ExprKind::Delta { arguments } = &value.kind {
+        let mut left = LOST;
+        for (name, ty) in removed_parts(program, of, arguments)? {
+            lost_leaves(program, &ty, &mut vec![name], &mut found.paths, &mut left)?;
+        }
+    }
     Some(found)
+}
+
+/// TYPE-16d. The place of `removed` among the properties of the delta of `of`, a struct, a
+/// tuple or a list. A struct has it after its fields.
+pub(crate) fn removed_slot(program: &Program, of: &Type) -> Option<usize> {
+    match of {
+        Type::Tuple(_) | Type::List { .. } => Some(1),
+        _ => fields_of(program, of).map(|fields| fields.len()),
+    }
+}
+
+/// TYPE-16i. The fields or the positions that a change of `of` takes away, each with its
+/// type. `None` where one of them is not written out.
+fn removed_parts(
+    program: &Program,
+    of: &Type,
+    arguments: &[Argument],
+) -> Option<Vec<(String, Type)>> {
+    let slot = removed_slot(program, of);
+    let Some(removed) = arguments.iter().find(|given| given.parameter == slot) else {
+        return Some(Vec::new());
+    };
+    let ExprKind::Sequence(names) = &removed.value.kind else {
+        return None;
+    };
+    let parts = few_parts(program, of)?;
+    let part = |name: &Expr| {
+        let name = match scalar_literal(name) {
+            Some(Value::Str(name)) => name.clone(),
+            _ => match literal(name)? {
+                Simple::Int(place) => place.to_string(),
+                _ => return None,
+            },
+        };
+        parts.iter().find(|(part, _)| *part == name).cloned()
+    };
+    names.iter().map(part).collect()
+}
+
+/// The parts of the composite `of` ([`parts_of`]). `None` for a list of more than [`LOST`]
+/// elements.
+fn few_parts(program: &Program, of: &Type) -> Option<Vec<(String, Type)>> {
+    if let Type::List { size, .. } = of {
+        let ConstantValue::Int(length) = fixed_list_size(size.as_ref())?.value else {
+            return None;
+        };
+        usize::try_from(length)
+            .ok()
+            .filter(|length| *length <= LOST)?;
+    }
+    parts_of(program, of)
+}
+
+/// Each leaf of a part of the type `ty`, to which `path` leads, as lost. `None` where there
+/// are more than are `left`.
+fn lost_leaves(
+    program: &Program,
+    ty: &Type,
+    path: &mut Vec<String>,
+    found: &mut Leaves<'_>,
+    left: &mut usize,
+) -> Option<()> {
+    *left = left.checked_sub(1)?;
+    if !composite(ty) {
+        found.push((path.clone(), Leaf::Lost));
+        return Some(());
+    }
+    for (name, ty) in few_parts(program, ty)? {
+        path.push(name);
+        lost_leaves(program, &ty, path, found, left)?;
+        path.pop();
+    }
+    Some(())
 }
 
 /// `value` as a leaf, where it is a literal or a member of an enum and no null.
@@ -490,9 +579,9 @@ type Part<'a> = (String, Type, Option<&'a Expr>);
 /// The fields that `arguments` give, each with its name and its type.
 fn named<'a>(
     fields: Vec<(&hgl_analyser::Member, Type)>,
-    arguments: &'a [Argument],
+    arguments: impl IntoIterator<Item = &'a Argument>,
 ) -> Option<Vec<Part<'a>>> {
-    let given = arguments.iter().map(|argument| {
+    let given = arguments.into_iter().map(|argument| {
         let (field, ty) = fields.get(argument.parameter?)?;
         Some((field.name.clone(), ty.clone(), Some(&argument.value)))
     });
@@ -500,17 +589,16 @@ fn named<'a>(
 }
 
 /// What a tuple's change gives for each position, null where it has no update
-/// (TYPE-16c). `None` where that is not written out, and where the change takes a
-/// value away.
+/// (TYPE-16c). `None` where that is not written out. What the change takes away is its
+/// other property.
 pub(crate) fn updated_positions(arguments: &[Argument]) -> Option<&[Expr]> {
-    let argument = match arguments {
-        [] => return Some(&[]),
-        [argument] => argument,
-        _ => return None,
-    };
     // TYPE-16d: `updated` is the first property.
-    match (argument.parameter?, &argument.value.kind) {
-        (0, ExprKind::Tuple(entries)) => Some(entries),
+    let mut given = arguments.iter();
+    let Some(updated) = given.find(|argument| argument.parameter == Some(0)) else {
+        return Some(&[]);
+    };
+    match &updated.value.kind {
+        ExprKind::Tuple(entries) => Some(entries),
         _ => None,
     }
 }

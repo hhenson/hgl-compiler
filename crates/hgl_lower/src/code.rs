@@ -18,7 +18,7 @@ pub use call::{
     Pending, Scoped, Source, Stop, Target, entries_list,
 };
 pub(crate) use call::{isolated, isolated_statements};
-pub use collection::{Changes, Collection};
+pub use collection::{Changes, Collection, Move};
 pub use element::{Element, ElementHold};
 pub use format::{
     Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,

@@ -11,6 +11,7 @@ mod core_examples;
 mod format;
 mod graph_code;
 mod hooks;
+mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
