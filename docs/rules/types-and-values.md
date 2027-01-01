@@ -847,14 +847,17 @@ hgraph: partial
   null, and refine and widen in a graph with no copy (ERR-12, #2587, #2351).
 - A connection of a struct or a tuple given where its `T?` is expected is the same
   connection beside a null mark that is never valid, so each part keeps its validity
-  and delta (TYPE-9, TIME-9, #2501). One given for the `S?` of an abstract struct is
-  held whole, and waits for every field of the struct given (TIME-9a). Test:
+  and delta (TYPE-9, TIME-9, #2501). One given for the `S?` of an abstract struct
+  has the fields that S declares, and a graph keeps the struct given (TIME-9a, #5243). Test:
   `demo.nullable_widened.hgl`. A value function's `T?` takes a struct or a tuple as it
   is (FN-11), also from a fixed-size `map` (MAP-2, #1564).
 - Writes `Asked?` with a required `requestor_id`, `request_id` or
   `tuple<requestor_id, request_id>` field in the same form
   (TYPE-9, CSVC-6, #2854). The service fixture builds a present request
   from a delta and routes its reply by that key.
+- Writes `Shape?`, `Shape` a plain abstract struct, in the same form, with the fields that
+  `Shape` declares (TYPE-9, TIME-9a). A graph keeps the struct it was given, and a lifted call,
+  a comparison and a lifted test read its whole value, or the null. Tests: `given.nullables` (#5243).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - Widens a struct or its nullable to a recursive abstract parent's nullable
@@ -875,13 +878,14 @@ hgraph: partial
   (TYPE-16, #1605).
 - A delta that removes a field or a position withdraws it alone, and the last one
   takes the value with it (TYPE-16i, END-7, #3908). Tests: `review.lost_children`.
-- Left: a standalone nullable tuple with service ID positions, a nullable
+- Left: a `Shape?` connection given to or by a `capture` or an ordered `reduce`, or given to a
+  `dispatch` (#5250), and the nullable of an abstract struct with no field;
+  a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field) are declined, also where a connection of the
-  struct or the tuple itself is given for one. The `S?` of an abstract struct does
-  not keep the validity of each part (TYPE-9, #5243). A tuple input with an atomic struct position can be
+  struct or the tuple itself is given for one. A tuple input with an atomic struct position can be
   omitted. Its `?` marks omission, and hgraph still declines a comparison
   of that input with null (OPS-2). A nullable of a tuple with a collection or an atomic
   position, and its `timezone`, `zoned_time` and `any`

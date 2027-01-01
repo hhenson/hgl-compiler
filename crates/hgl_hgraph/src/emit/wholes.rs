@@ -25,7 +25,7 @@
 //! a trace of either names that delta beside the value it holds
 //! (`tests::held_and_delta`).
 
-use hgl_analyser::hir::{EndpointOperation, Expr, ExprKind, Publication};
+use hgl_analyser::hir::{Expr, Publication};
 use hgl_analyser::{NamedKind, Type};
 use hgl_diagnostics::Location;
 
@@ -35,7 +35,7 @@ use super::graphs::WIRING;
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
-use super::structs::{abstract_atomic, bundled, carried, endpoint_type, recursive_whole};
+use super::structs::{abstract_atomic, bundled, carried, recursive_whole};
 use crate::runtime;
 
 /// The family of whole collections and distinct delta values.
@@ -45,11 +45,7 @@ pub(super) struct Wholes;
 /// family's: a collection or a tuple, or a `std::optional` of one or of a
 /// struct hgraph holds as a bundle.
 fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
-    // TYPE-14, EXPR-34.9: a complete nullable abstract value holds the
-    // same descendant as its non-null payload.
-    if matches!(ty, Type::Delta(_))
-        || matches!(ty, Type::Nullable(inner) if abstract_atomic(emitter.program, inner))
-    {
+    if matches!(ty, Type::Delta(_)) {
         return emitter.named_type(ty);
     }
     let Type::Atomic(payload) = ty else {
@@ -85,8 +81,7 @@ fn held(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 
 /// True where `ty` is an atomic of a nullable composite.
 fn optional(ty: &Type) -> bool {
-    matches!(ty, Type::Nullable(_))
-        || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Nullable(_)))
+    matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Nullable(_)))
 }
 
 impl Emitter<'_> {
@@ -189,24 +184,6 @@ impl Family for Wholes {
         scope: &mut Scope<'_>,
         value: &Expr,
     ) -> Option<String> {
-        // TIME-9, TIME-9a: each publication of an abstract struct's nullable is
-        // a complete value or a null, so it is all valid where it is valid.
-        if let ExprKind::Endpoint {
-            operation: EndpointOperation::AllValid,
-            inputs: Some(inputs),
-        } = &value.kind
-        {
-            let &[local] = inputs.as_slice() else {
-                return None;
-            };
-            let ty = endpoint_type(emitter, &scope.body.locals, local)?;
-            if !matches!(ty, Type::Nullable(_)) {
-                return None;
-            }
-            held(emitter, &ty)?;
-            let view = emitter.view(&scope.body.locals, local)?;
-            return Some(format!("::{}::fn_valid({view})", runtime::NAMESPACE));
-        }
         let local = value.local_read()?;
         if !matches!(emitter.kind(), Some(Kind::Hook(_) | Kind::Lifted))
             || emitter.role(local) != Role::Input
@@ -215,11 +192,10 @@ impl Family for Wholes {
         }
         let declared = scope.body.locals[local].ty.omission_removed().clone();
         held(emitter, &declared)?;
-        let payload = match &declared {
-            Type::Atomic(inner) => &**inner,
-            Type::Nullable(_) => &declared,
-            _ => return None,
+        let Type::Atomic(payload) = &declared else {
+            return None;
         };
+        let payload = &**payload;
         // ERR-12: "a binding a test has proved is not null is read as its
         // payload's type there".
         let proved = matches!(payload, Type::Nullable(inner) if **inner == value.ty);
