@@ -93,7 +93,11 @@ call is equal to one given the nullable by its producer (FN-3).
 
 `Lowered::nodes` holds one `Node` per concrete body and input variant.
 `NodeId` names its declaration, optional instance suffix (GEN-2) and
-optional reader number (ERR-15). Sources and native nodes stay separate.
+optional reader number (ERR-15). Native nodes stay separate. The work of a
+source is `Work::Source`: its body as stages that run without a stop, cut at
+each `yield` (SOURCE-1 to SOURCE-4). Each `yield` says what its time counts
+from and whether it gives a whole value or a delta. hgl-rust writes the stages,
+and hgraph the typed body as a coroutine.
 Locals keep their body indices and roles. Settings and inputs follow
 the signature. The output may be a reference (FN-16). State and cache
 cells keep their initialisers in source order, before the start hook

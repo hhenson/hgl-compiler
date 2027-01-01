@@ -89,7 +89,7 @@ struct impl_
         // when, line 48 (TIME-3)
         if (::hglrt::fn_all_valid(pairs_hgl))
         {
-            ::hglrt::publish(out_, ::hglrt::checked_whole(pairs_hgl));
+            ::hglrt::pass_on(out_, pairs_hgl, ::std::source_location::current(), nullptr, ::hglrt::fn_taking(input_observer_0_, input_held_0_));
             return;
         }
     }

@@ -55,7 +55,7 @@ impl Writer<'_> {
     /// that. The engine's form of a composite, or of a dictionary of some, stands in a node
     /// alone, where lowering plans what is read of it. A dictionary has no other form to
     /// expect.
-    fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
+    pub(super) fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
         if let Some(repr) = self.repr(ty) {
             let text = repr.text();
             return Some((Some(repr), text));
@@ -171,7 +171,7 @@ impl Writer<'_> {
                 }
                 StatementKind::Leave => {
                     // FN-7. A bare return and a publishing return both leave.
-                    let _ = writeln!(text, "{tab}return Ok(());");
+                    let _ = writeln!(text, "{tab}return {};", self.leaves);
                 }
                 StatementKind::Give(value) => {
                     let result = self.result.and_then(|ty| self.repr(ty));
@@ -556,7 +556,7 @@ impl Writer<'_> {
             K::Typed(_) | K::Element(_)
                 if self.updated.as_ref().is_some_and(|part| part.at == at) =>
             {
-                self.updated_part(at)
+                self.updated_part()
             }
             K::Element(of) => self.element(of, value, depth),
             K::Typed(_)
@@ -655,11 +655,10 @@ impl Writer<'_> {
             unreachable!("a resolved call has a signature");
         };
         if call.stop.is_none()
-            && !declared.exported
-            && !declared.test_only
-            && matches!(call.target, Ok(Target::Operation(id)) if id.get().name == "_set_insert")
+            && let Ok(Target::Operation(id)) = call.target
+            && let Some(mutation) = natives::mutation(id)
         {
-            return self.insert_set_member(call, depth);
+            return self.change_place(call, mutation, name, depth);
         }
         for argument in &call.arguments {
             let form = match argument.pass {
@@ -699,6 +698,9 @@ impl Writer<'_> {
         }
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_membership(*id)) {
             return self.membership(call, depth);
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_keys(*id)) {
+            return self.key_set(call, value, depth);
         }
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::native_boolean_equality(

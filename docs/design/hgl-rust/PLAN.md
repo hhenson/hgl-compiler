@@ -152,9 +152,11 @@ the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
 one by key, whole or as a change, and a graph follows one entry. A dictionary of structs, tuples or fixed
-lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). Left of
-slice 3b on generated code: a dictionary of sets, of dictionaries or of growing lists, a key that is an `atomic` struct or has chosen
-fields (TYPE-25, #3966), a read of a change's properties, and a lifted call over a collection.
+lists keeps each entry as an `InPlace`, whose parts are written, stamped and followed alone (#4608). A node reads
+the properties of a change, a call lifts over a set or a dictionary, and value code changes a local in place and has
+keys with parts (#5199). Left of slice 3b on generated code: a connection of a list that grows or of a dictionary of
+sets, of dictionaries or of such lists, a key of a connection that has parts or is an enum, a key that has chosen
+fields (TYPE-25, #3966), and the `updated` of a dictionary of structs.
 
 Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in value functions, hooks
 and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a
@@ -182,11 +184,26 @@ targets. Reported with their place: a `map` over a set or a list, a struct or a 
 a value, a result or a shared connection, `keys`, the join `.left`, more than two dictionaries, and a function with
 no result. The many-member workload is left too.
 
+Of 4c, generated code has `reduce` over the values of a dictionary of scalars, also one that a `map` made, and the
+tree and ordered forms over a list of a fixed size (#5193). The function is a value function, a node or a graph, with
+what it captures, and with or without an identity. A value function takes at most 16 B a key where a
+value has 8 bytes. A text has 24 in each result. A node or a graph has a frame for each step. hgraph does not fold a dictionary (#370), so the programs of one run on hgl-rust alone. Reported
+with their place: a `reduce` over a set or a list that grows, a struct or a collection as a member or a result, a
+function that takes each position as null, and a collection that the function captures. A `reduce` by a graph has no
+place in a member of a mesh. The reduce programs of the many-member workload are left too.
+
 R2's scalar graph and node wiring is complete through R2.7. The first part
 of 2b writes the value functions `step` and `mixed` and the piece that lifts
-`step` in the scalar example from #3071. The stateful `check` node (2b)
-and the `ticks` source (3d) still need hand-written Rust. R2.5 tracks operations and their failure
+`step` in the scalar example from #3071. R2.5 tracks operations and their failure
 locations inside handlers.
+
+Of 3d, generated code has sources (#5194): lowering cuts a body into stages and the Rust writer makes a
+state machine of them, with `state`, `cache`, `start`, `stop`, loops, scalar settings and each type of
+result that a node gives but one: a window of a duration over lists, sets or dictionaries. The scalar
+example runs whole from it. Reported with their place: that window, a capability, an `expect` line, a cell
+or a setting that is no scalar, and a result that is a list that grows. Of 3e,
+core's `replay` waits for a list as an argument in a graph. `record` waits for a list in a `state`, `clock`
+and `global_state` in a node, `stop` in a node, and `delta_value` as a result.
 
 ## 6. Side by side
 
