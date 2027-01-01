@@ -160,14 +160,24 @@ Three memories. **Plan**, per template per call site, fixed after start: one `Re
 instance: header, then the pieces' structs. **Sched**, per run: all that crosses instances. No thread-local state, and three
 globals, each a counter of the process that gives a number once: of layouts (`places.rs`), of the tables of sets and
 dictionaries (`table.rs`), and of `Sched`s (`sched.rs`). Nothing that a program can see depends on these numbers. Nothing holds an
-address across a call: a holder keeps a slot and a generation, a path, or an offset.
-**The unsafe core** (at most 1070 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
+address in a frame across a call, with one exception: a holder keeps a slot and a generation, a path, or an offset.
+
+The exception is the way from a member of a `mesh` to a selection in it (`host/mesh/path.rs`, #5542). The selection's edge in the
+mesh has the address of each frame on that way, as a number that is only compared: nothing is read through it. It is taken as the
+selection asks, and serves to find the slot of a `map`'s member when the selection is first woken. From then on the edge has
+the slot. This is sound for three reasons. The blocks of a slab never move, so a frame stays where it is while it lives. The slab
+itself confirms that the slot it finds begins at that address. And the mesh wakes only a selection that lives, and so do the
+frames around it. One that stops says so in the journal of its member's walk, and the mesh removes the edge right after that
+walk, before it wakes anything. Only on a circle does the edge stay until the turn ends (`mend`). It was asked for in that turn, on a
+circle already confirmed in it, so nothing wakes by it.
+
+**The unsafe core** (at most 1150 lines with its comments, one module of four files; Miri in CI): a word range seen as a `T`. Its rules
 are types and checks: `place<T: Stored>`; private fields; a view is made only by the walk, which holds a frame with the
 records of its own plan; a member frame is compared with its plan's id in every build; a link upward leads only to what the
 host put there for this walk; values are made only by the start routine, whose guard counts them and drops exactly those on
 a failure or an unwind; native code gets `&T` and `&mut T`, never an offset.
 
-The four files that implement `memory` have the 1070-line limit. The other file
+The four files that implement `memory` have the 1150-line limit. The other file
 that writes `unsafe`, `stored.rs`, has its own 150-line limit. It defines
 `registered!`, which implements `Stored` for engine types beside their
 definitions. An exhaustive match checks every variant and field, and each field
