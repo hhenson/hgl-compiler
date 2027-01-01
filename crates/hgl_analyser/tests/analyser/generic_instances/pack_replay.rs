@@ -1567,6 +1567,23 @@ fn a_late_value_decides_the_pack() {
     );
 }
 
+/// EXPR-9, CTRL-10, CTRL-13: branches must agree before a conditional
+/// can supply an inferred value pack entry, including beside a partial tuple.
+#[test]
+fn value_pack_rejects_conditional_branches_of_two_types() {
+    for (declaration, prefix) in [
+        ("const fn f<...Ps>(xs: ...Ps) -> bool => true", "1"),
+        (TUPLE_AND_VALUES, "(1, []), 1"),
+    ] {
+        let bad = format!("f({prefix}, if true {{ [1.5] }} else {{ [chosen] }})");
+        let good = format!("f({prefix}, if true {{ [1] }} else {{ chosen }})");
+        check_both_codes(
+            declaration,
+            &[("1", &bad, &[MISMATCH]), ("[1]", &good, &[])],
+        );
+    }
+}
+
 /// EXPR-9, GEN-2b, TYPE-10: a connected entry fixes the length when
 /// the graph settles. The other tuple must then have that same length.
 #[test]
