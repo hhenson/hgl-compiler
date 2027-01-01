@@ -42,7 +42,7 @@ fn wires_the_graph() {
     let mut wiring = Wiring::new();
     let ended = wiring.replay(vec![(0, false)]);
     let x = wiring.replay(vec![(0, 7_i64)]);
-    let result = m::copied(&mut wiring, ended, x);
+    let result = printed_once::copied(&mut wiring, ended, x);
     assert!(wiring.failure().is_none());
     wiring.result(result);
     let _plan = wiring.plan();
