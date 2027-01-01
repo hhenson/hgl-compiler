@@ -325,6 +325,14 @@ const fn apply_to(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
 const fn passed_on<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R =>
     apply_packed(f, ...args)
 
+# FN-17e. The pack gives on a function that the caller was itself given.
+const fn give_on(f: const fn(i64) -> i64, x: i64) -> i64 => passed_on(apply_to, f, x)
+
+# GEN-6d, GEN-31. Only the result names the pack, so the candidate's result
+# gives its types.
+operator labelled_rows<...Rs>(x: i64) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<i64, str>
+impl const fn labelled_rows(x: i64) -> list<tuple<i64, str>> => [(x, "lot")]
+
 # FN-8b. A name gives an argument to the callback's parameter of that name.
 const fn price_gap(bid: f64, ask: f64) -> f64 => ask - bid
 operator apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64
@@ -554,6 +562,8 @@ test operators_and_packs {
     assert combined(1, 2) == 3 && combined("a", "b") == "ab"
     assert regrouped(combined, 1, 2) == 3
     assert passed_on(apply_to, one_more, 2) == 3
+    assert give_on(one_more, 2) == 3
+    assert labelled_rows(3) == [(3, "lot")]
     assert apply_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
