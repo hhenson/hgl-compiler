@@ -15,7 +15,7 @@ analyser: partial
 - Meshes bind in their named test (MESH-1).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
-- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A parameter default is part of the function or operator, so a call in one selects so where a test's call leaves it out (#771). A module constant's initialiser and a field default keep the production candidate. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
+- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant's initialiser keeps the production candidate. TST-26 has the defaults. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
 - Production commands diagnose test bodies. The application and its artifacts use the production candidate view.
 
 ## TST-2
@@ -93,6 +93,7 @@ hgl-rust: partial
 - Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results.
 - Compares two recordings of scalars, enums or nullables of them by their instants, each an `eval` or a `let` of one. Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
 - A failed comparison and a record write a `date`, a `time` and a `datetime` as its literal at any depth (LEX-11, LEX-12), and a set and a dictionary in the order of that text. Tested in `temporal_records.hgl`.
+- A failed comparison names the updated and the removed positions of a list's delta in the order of their numbers, in the record and in the trace written out. Tests: `listed::tests::a_written_change_names_its_positions_in_order`, `listed::tests::a_shrink_names_the_tail_that_it_drops`.
 - Left: tolerances, and two recordings of any other type.
 
 ## TST-5
@@ -457,7 +458,8 @@ runner: done
 runner: partial
 
 - Proposed: the surviving source of a case holds its named tests and documentation examples, in a run of tests and in every other command. An example's own error rejects neither `build` nor `emit`. Tests: `rejection_owners`.
-- Left: an error that an owner causes in an example still fails its case for `build` and `emit` (#5660)
+- Left: an error that an owner causes in an example still fails its case for `build`, `run` and `emit` (#5660)
+- Left: `build` and `run` check the named tests, but pass over an error that only the candidates of tests cause, such as `impl.option_kind` (#5707)
 
 ## TST-25
 
@@ -467,6 +469,8 @@ driver: done
 
 ## TST-26
 
-analyser: planned
+analyser: partial
 
-- Proposed: a module's defaults and its constant arguments have the values they have without the candidates of tests, also where a test's call leaves the argument out (#5575)
+- Proposed: a field default, and the default of a struct's generic value parameter, keep the production candidate in a test. Tests: `generic_defaults`, of the generic value parameter alone.
+- Left: a call in the default of a parameter, or of a function's generic value parameter, still selects a test's candidate where a test's call leaves the argument out (#771, #5706). Tests: `parameter_defaults`.
+- Left: the const expressions that the rule names are not looked at yet (#5706)

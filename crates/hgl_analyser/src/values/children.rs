@@ -473,7 +473,10 @@ impl<'a> Typer<'a> {
                             kind: NamedKind::Struct,
                             ..
                         } => None,
-                        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+                        Type::Unknown
+                        | Type::Hole
+                        | Type::Parameter { .. }
+                        | Type::PackMember { .. } => None,
                         _ => return None,
                     }
                 } else {
@@ -1538,9 +1541,12 @@ impl<'a> Typer<'a> {
                 let front = element(*front);
                 match front {
                     None
-                    | Some(Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown) => {
-                        element(*back).or(front)
-                    }
+                    | Some(
+                        Type::Parameter { .. }
+                        | Type::PackMember { .. }
+                        | Type::Unknown
+                        | Type::Hole,
+                    ) => element(*back).or(front),
                     _ => front,
                 }
             }

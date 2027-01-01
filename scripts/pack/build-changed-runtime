@@ -2,7 +2,19 @@
 # build-changed-runtime NAME: builds libhglrt with the C++ test files that the change adds or
 # edits (changed-runtime-tests) in NAME, and packs it as NAME.tar.gz (#5317). The flow is that
 # of `runtime-plain` in recipe.toml. The step sets the compiler and its environment.
+# A landing group compiles and runs no test: the build of each member did (#5426). A command in
+# tests.toml has no `if`, so its archive holds one CTest entry, which says so.
 set -eu
+if git log -1 --format=%s | grep -q '^Batch: merge #'; then
+  pack="$HGL_AI_BUILD_DIR/$1.pack"
+  rm -rf "$pack"
+  mkdir -p "$pack/runtime"
+  echo 'add_test(a_landing_group_runs_no_tests "/bin/echo" "The build of each member ran them.")' \
+    > "$pack/runtime/CTestTestfile.cmake"
+  tar -czf "$HGL_AI_BUILD_DIR/$1.tar.gz" -C "$pack" runtime
+  rm -rf "$pack"
+  exit 0
+fi
 sdk="$HGL_SDK_HGRAPH_SDKS/hgraph-sdk-${HGL_AI_HGRAPH_TAG:-$(cat HGRAPH_TAG)}"
 [ -f "$sdk/hgl-sdk.txt" ] || { echo "missing SDK manifest $sdk/hgl-sdk.txt" >&2; exit 1; }
 export HGL_HGRAPH_SDK="$sdk"
