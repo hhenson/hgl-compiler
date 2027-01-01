@@ -65,7 +65,10 @@ pub(crate) fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
                 &|part| {
                     matches!(
                         part,
-                        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                        Type::Parameter { .. }
+                            | Type::PackMember { .. }
+                            | Type::Unknown
+                            | Type::Hole
                     )
                 },
                 &|_| false,
@@ -445,7 +448,8 @@ fn substitute_in(
             // the absence of a result. Another type parameter is a binding.
             function.result_admits_none &= match &function.result {
                 Some(Type::Parameter { at, .. }) => !map.iter().any(|(parameter, argument)| {
-                    parameter == at && !matches!(argument, Argument::Type(Type::Unknown))
+                    parameter == at
+                        && !matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                 }),
                 Some(Type::Unknown | Type::Hole) => true,
                 _ => false,
@@ -1161,7 +1165,7 @@ impl Program {
             self.fold_entries(&mut ty);
         }
         if ty.any_part(&|_| false, &|constant| {
-            crate::constant::awaits_selection(&constant.value)
+            crate::constant::awaits_instance(&constant.value)
         }) {
             self.settle_comparisons(&mut ty);
         }
@@ -1192,8 +1196,8 @@ impl Program {
         });
     }
 
-    /// GEN-5, OPS-12: compare the scalars in each constant of `ty` whose
-    /// parameters an instance has supplied, by the candidate selected.
+    /// GEN-5, OPS-12: compare the scalars and collections in each constant of
+    /// `ty` whose parameters an instance has supplied, by the candidate selected.
     pub(crate) fn settle_comparisons(&self, ty: &mut Type) {
         rewrite_constants(ty, &|value| crate::constant::settled_in_type(value, self));
     }
@@ -3217,7 +3221,10 @@ pub(crate) fn is_unsaid(constant: &Constant) -> bool {
 /// GEN-2: a type with an open type or value anywhere in it. It cannot
 /// decide a parameter on its own.
 pub(crate) fn incomplete(ty: &Type) -> bool {
-    ty.any_part(&|part| matches!(part, Type::Unknown), &is_unsaid)
+    ty.any_part(
+        &|part| matches!(part, Type::Unknown | Type::Hole),
+        &is_unsaid,
+    )
 }
 
 /// The types of a struct's generic arguments, where each is a type.
@@ -3347,7 +3354,7 @@ pub(crate) fn constants_agree_as(
 /// once its unknown payload is resolved.
 fn unread_form(ty: &Type) -> bool {
     matches!(ty, Type::Atomic(_) | Type::Delta(_))
-        && ty.any_part(&|part| *part == Type::Unknown, &|_| false)
+        && ty.any_part(&|part| part.is_untold(), &|_| false)
 }
 
 /// Compare the known parts, deciding whether an unresolved constant

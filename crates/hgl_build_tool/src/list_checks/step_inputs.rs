@@ -421,7 +421,9 @@ fn a_change_runs_each_rust_case_that_it_can_reach() {
     // A module's filter names its tests alone, as long as no other file uses it. Any other path
     // below the folder runs every case.
     let folder = "crates/hgl_rust_driver/src/tests/generated/";
-    let readers = tree.files("crates/hgl_rust_driver/src");
+    // A fixture beside the sources is no Rust, and may not even have tokens.
+    let mut readers = tree.files("crates/hgl_rust_driver/src");
+    readers.retain(|path| path.ends_with(".rs"));
     let mut modules = 0;
     for file in tree.files(folder) {
         let name = file.strip_prefix(folder).unwrap().strip_suffix(".rs");
@@ -1015,6 +1017,62 @@ fn a_fixture_that_cannot_be_told_is_refused() {
             let refused = std::panic::catch_unwind(search).unwrap_err();
             let said = refused.downcast_ref::<String>().unwrap();
             assert!(said.contains("cannot tell what fixture!"), "{said}");
+        }
+    }
+}
+
+/// The real `fixture!` takes one literal, a crate's own can take more.
+#[test]
+fn all_that_a_macro_named_fixture_is_given_is_read() {
+    let library = r#"
+        macro_rules! fixture {
+            ($name:literal, $text:expr) => { $text };
+            ($name:literal; $text:expr) => { $text };
+        }
+        const A: &str = fixture!("Cargo.toml", include_str!("data.txt"));
+        const B: &[&str] = &wrapped![fixture!("Cargo.toml", include_str!("more.txt"))];
+        const C: &str = fixture!("Cargo.toml"; include_str!("last.txt"));
+    "#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    for found in [
+        sources::compiled(&tree, "a", "a/src/lib.rs", false),
+        sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra"),
+    ] {
+        assert!(found.contains("a/src/data.txt"), "{found:?}");
+        assert!(found.contains("a/src/more.txt"), "{found:?}");
+        assert!(found.contains("a/src/last.txt"), "{found:?}");
+    }
+}
+
+/// The name of a fixture is a path, also where it looks like a command.
+#[test]
+fn the_name_of_a_fixture_is_no_command() {
+    let library = r#"const A: &str = fixture!("cat extra/in.txt");"#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra");
+    assert!(found.contains("cat extra/in.txt"), "{found:?}");
+    assert!(!found.contains("extra/in.txt"), "{found:?}");
+}
+
+#[test]
+fn a_fixture_inside_a_path_is_found() {
+    let base = r#"Path::new(env!("CARGO_MANIFEST_DIR"))"#;
+    let fixture = r#"hgl_test_paths::fixture!("extra/name.txt")"#;
+    for body in [
+        format!("let p = {base}.join({fixture});"),
+        format!("let p = {base}.join({fixture}).join(\"in.txt\");"),
+        format!("fs::read({base}.join({fixture}));"),
+        format!("fs::read({base}.join({fixture}).join(\"in.txt\"));"),
+        format!("fs::read(&{base}.join({fixture}));"),
+        format!("let p = Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture}));"),
+        format!("fs::read(Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture})).join(\"in.txt\"));"),
+    ] {
+        let (_root, tree) = crate_with(&format!("fn t() {{ {body} }}"), "fn main() {}");
+        for found in [
+            sources::compiled(&tree, "a", "a/src/lib.rs", true),
+            sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", true, "extra"),
+        ] {
+            assert!(found.contains("extra/name.txt"), "{body}: {found:?}");
         }
     }
 }

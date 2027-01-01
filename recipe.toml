@@ -1,6 +1,7 @@
 # How the unit `repository` of hgl-compiler, the whole repository, is built on hgl-ai v3
 # (file.builder.recipe.v1). It builds, checks the source, lists the compiled tests and packs.
-# Only `hgl-rust-cargo` and `kept-engine` run test bodies here because those tests need Cargo.
+# Only `hgl-rust-cargo`, `pr-rust-cases` and `kept-engine` run test bodies here because those
+# tests need Cargo.
 # tests.toml runs the packed tests on a host with no checkout. v2 does not read this file: its recipe is
 # recipes/hgl-compiler.toml of hgl-ai. Written from that recipe's active revision 804362.
 # Until v3 replaces v2, a change there comes here too.
@@ -44,6 +45,7 @@ inert = [
     "runtime/rust/tests/counts/alarms.rs",
     "runtime/rust/tests/counts/branches.rs",
     "runtime/rust/tests/counts/given.rs",
+    "runtime/rust/tests/counts/mesh.rs",
     "runtime/rust/tests/counts/reduce.rs",
     "runtime/rust/tests/graph/activity.rs",
     "runtime/rust/tests/graph/branch_parts.rs",
