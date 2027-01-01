@@ -14,8 +14,8 @@ const MODULE: &str = "crates/m/src/lib.rs";
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn captures_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/captures.hgl"),
-        include_str!("../../../tests/goldens/captures.txt"),
+        include_str!("../../../tests/goldens/captures/captures.hgl"),
+        include_str!("../../../tests/goldens/captures/captures.txt"),
     );
 }
 

@@ -265,7 +265,7 @@ fn a_nullable_struct_refined_in_a_graph_is_selected() {
 /// TYPE-3, TYPE-9, hgl-compiler#2778 (part 1): `atomic<Shape>`, alone, in a
 /// dictionary, as `atomic<Shape?>`, and inside `atomic<Box>` (where `Box` has a
 /// `Shape` field), emits cleanly, converts `atomic<Round>` connections via
-/// `atomic_parent`. TIME-9a: a plain `Shape`, and a `Box` that has one, have
+/// `atomic_parent`, and `atomic<Round?>` ones to `atomic<Shape?>` (TYPE-14). TIME-9a: a plain `Shape`, and a `Box` that has one, have
 /// the declared fields alone (#3967).
 #[test]
 fn atomic_and_plain_abstract_structs_emit() {
@@ -281,6 +281,7 @@ fn atomic_and_plain_abstract_structs_emit() {
         "fn keyed(book: dict<str, atomic<Shape>>) -> bool { when { return true } }\n",
         "fn boxed(box: atomic<Box>) -> str { when { return box.shape.name } }\n",
         "fn opt(shape: atomic<Shape?>) -> bool { when { return shape == null } }\n",
+        "fn round_opt(round: atomic<Round?>) -> bool => opt(round)\n",
     ));
     let shape = "::hgl::m_hgl::m_::Shape_hgl";
     let low = "::hgl::m_hgl::m_::Low_hgl";
@@ -297,6 +298,7 @@ fn atomic_and_plain_abstract_structs_emit() {
         format!("static constexpr auto members = ::std::tuple{{&{shape}::name_hgl}};"),
         format!("::hgraph::TS<{shape}>"),
         format!("::hglrt::atomic_parent<::hgraph::TS<{shape}>>(wiring_,"),
+        format!("::hglrt::atomic_parent<::hgraph::TS<::std::optional<{shape}>>>(wiring_,"),
         format!("::hgraph::TSD<::hgraph::Str, ::hgraph::TS<{shape}>>"),
         format!("::hgraph::TS<{boxed}>"),
         format!("::hgraph::TS<::std::optional<{shape}>>"),
@@ -1202,7 +1204,8 @@ fn inferred_packs_respect_cardinality_and_repeated_bindings() {
 
 /// TYPE-3, TYPE-9, TYPE-14: a null field can hide an applied parent two
 /// modules away, and neither module has a unit of its own. What a program
-/// links must still register the parent's leaf.
+/// links must still register the parent's leaf. No default makes a
+/// `GenericBox`, as one would name the parent where `Outer` is made.
 #[test]
 fn a_leaf_behind_modules_of_types_is_registered_where_it_is_linked() {
     let emitted = super::emit_with(
@@ -1217,7 +1220,8 @@ fn a_leaf_behind_modules_of_types_is_registered_where_it_is_linked() {
             (
                 "outer.hgl",
                 "module outer\nuse shapes::{GenericBox}\n\
-             export struct Outer { box: GenericBox = GenericBox() }\n",
+             export struct Mid { box: GenericBox }\n\
+             export struct Outer { mid: Mid? = null }\n",
             ),
             (
                 "nodes.hgl",

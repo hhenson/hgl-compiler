@@ -132,15 +132,8 @@ mod scalars {
     use hgl_engine::types::{Member, Str, Value};
     use hgl_value_rules::compare::CmpResult;
     use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
-    use hgl_value_rules::text::{date_literal, datetime_literal, time_literal};
 
     use super::{Cell, Recorded};
-
-    fn written(write: impl FnOnce(&mut String)) -> String {
-        let mut out = String::new();
-        write(&mut out);
-        out
-    }
 
     /// The [`Recorded::text`] of a value of the type.
     macro_rules! text {
@@ -162,19 +155,10 @@ mod scalars {
             Member::text(*$value).to_owned()
         };
         // TST-4. A record and a failure show the literal, `@2026-11-22T09:30Z`, as
-        // hgraph's do. The engine's own text of these three is that of `convert<str>`
-        // (FMT-5), which has no `@`.
-        (Date, $value:expr) => {
-            written(|out| date_literal(out, *$value))
-        };
-        (Time, $value:expr) => {
-            written(|out| time_literal(out, *$value))
-        };
-        (DateTime, $value:expr) => {
-            written(|out| datetime_literal(out, *$value))
-        };
+        // hgraph's do. What that is, the engine says for each type, also inside a
+        // collection.
         ($other:tt, $value:expr) => {
-            written(|out| Value::write_text($value, out, true))
+            Value::literal($value)
         };
     }
 
@@ -627,15 +611,29 @@ fn log_line(record: &LogRecord<'_>) -> String {
 /// The longest sleep of a run in real time. Its clock can be set while it waits (CRUN-5).
 const NAP: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// Runs `plan` by the clock of the computer, and sleeps until each wake in real time.
 fn run_with(
     mode: Mode,
     plan: &Arc<Plan>,
     bounds: Bounds,
+    cycled: impl FnMut(Time, &Run),
+) -> Result<(), Failures> {
+    let given = (mode.given(), ClockSource::System);
+    drive(given, std::thread::sleep, plan, bounds, cycled)
+}
+
+/// Makes the cycles of a run, by the clock that `source` takes from what it is `given`.
+/// `wait` lets at most so much time pass: a test gives one that moves its own clock.
+fn drive(
+    (given, source): (Given, ClockSource),
+    mut wait: impl FnMut(std::time::Duration),
+    plan: &Arc<Plan>,
+    bounds: Bounds,
     mut cycled: impl FnMut(Time, &Run),
 ) -> Result<(), Failures> {
-    let mut run = Run::start_with(plan, bounds, mode.given())?;
+    let mut run = Run::start_with(plan, bounds, given)?;
     loop {
-        let clock = run.wall_clock(ClockSource::System)?;
+        let clock = run.wall_clock(source)?;
         let driver = clock.map_or(Driver::Simulation, |clock| Driver::RealTime {
             clock,
             arrival: false,
@@ -649,7 +647,7 @@ fn run_with(
             Next::Wait(until) => {
                 let left = until.saturating_sub(clock.unwrap_or(until));
                 let left = std::time::Duration::from_micros(u64::try_from(left).unwrap_or(0));
-                std::thread::sleep(left.min(NAP));
+                wait(left.min(NAP));
             }
             Next::End | Next::Refused(_) => break,
         }

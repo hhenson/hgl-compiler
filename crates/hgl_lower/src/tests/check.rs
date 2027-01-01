@@ -664,9 +664,13 @@ fn lower_nodes(program: &Program, limits: CallableLimits) -> crate::nodes::Nodes
 }
 
 fn checked_node(source: &str, name: &str) -> crate::nodes::Node {
-    let program = program(&[("m.hgl", source)]);
+    checked_node_of(&program(&[("m.hgl", source)]), name)
+}
+
+/// [`checked_node`], of a program that is analysed already.
+fn checked_node_of(program: &Program, name: &str) -> crate::nodes::Node {
     let nodes = lower_nodes(
-        &program,
+        program,
         CallableLimits {
             size: 128,
             total: usize::MAX,
@@ -989,20 +993,7 @@ fn priced(x: i64) -> i64 {
             let native = declarations.iter_mut().find(|one| one.name == "set_price");
             native.expect("the native").kind = DeclarationKind::NativeCandidate(Role::Value, None);
         }
-        let limits = CallableLimits {
-            size: 128,
-            total: usize::MAX,
-            depth: 16,
-            growth: 16,
-        };
-        let nodes = lower_nodes(&program, limits);
-        let node = nodes
-            .iter()
-            .find(|node| {
-                let (module, index) = node.of.declaration;
-                program.modules[module].declarations[index].name == "priced"
-            })
-            .expect("the node");
+        let node = checked_node_of(&program, "priced");
         let crate::nodes::Work::Handlers(handlers) = &node.work else {
             panic!("a node with handlers")
         };

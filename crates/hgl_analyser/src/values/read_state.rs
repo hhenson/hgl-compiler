@@ -907,7 +907,7 @@ pub(super) type OuterReads = (Vec<Type>, Option<Type>);
 pub(super) struct Readings<'a> {
     pub(super) by_node: HashMap<Site, Vec<Reading<'a>>>,
     /// How many readings for trials that will be taken back are under
-    /// way ([`Typer::trial_expression`]).
+    /// way ([`Typer::trial_reading`]).
     pub(super) trials: u32,
     /// How many times a reading was used again whose effects were not
     /// applied: an impure one, in a trial. A reading around such a use
