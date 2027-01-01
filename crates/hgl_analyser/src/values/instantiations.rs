@@ -8,8 +8,10 @@
 //! matching generic operator candidates that lowering should instantiate
 //! without generating a call or an export. A value parameter the request does
 //! not write takes its default, as in a call (GEN-2d), and one whose default
-//! fails rejects the request. Open `_` slots, and omitted parameters without a
-//! default, retain their generic parameters and only materialize candidates
+//! fails rejects the request. One that only types the place of a written value
+//! can take its type from `requires` or that value, as in a call (GEN-3c,
+//! GEN-13a). Open `_` slots, and other omitted parameters without a default,
+//! retain their generic parameters and only materialize candidates
 //! whose own generic parameters are completely fixed.
 
 use crate::constant::NoDefault;
@@ -19,17 +21,20 @@ use std::cell::RefCell;
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity};
 
-use crate::body::Site;
-use crate::declared::substitute_within;
+use crate::body::{Site, Use};
+use crate::declared::{names_parameter, substitute_within};
 use crate::hir;
 use crate::program::{Declaration, DeclarationKind, OperatorRef, Program};
+use crate::services::callable_value_patterns;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, InstantiationRequest,
     Scalar, Signature, Type,
 };
+use crate::written_use::OperandUses;
 use crate::{codes, error};
 
 use super::Env;
+use super::calls::DependentValues;
 use super::candidates::{Implementation, Read, TakenDefault, bind_written_types};
 use super::dependent_packs::PackTypes;
 use super::fit::{known_same, placed, whole};
@@ -178,11 +183,23 @@ fn trial_request(
     };
     let entries = crate::read::generic_entries(body, check.request);
     let written = |index| crate::read::entry_location(body, &entries, index, check.at);
-    let arguments = resolve_arguments(typer, check.at, signature, &check.arguments, &written);
-    if typer.results.diagnostics.as_slice()[before..]
-        .iter()
-        .any(|report| report.severity == Severity::Error)
-    {
+    let failed = |typer: &Typer<'_>| {
+        typer.results.diagnostics.as_slice()[before..]
+            .iter()
+            .any(|report| report.severity == Severity::Error)
+    };
+    let mut arguments = resolve_arguments(typer, check.at, signature, &check.arguments, &written);
+    if failed(typer) {
+        return Vec::new();
+    }
+    let waiting = place_values(
+        typer,
+        check,
+        (callee_decl, signature),
+        &entries,
+        &mut arguments,
+    );
+    if failed(typer) {
         return Vec::new();
     }
     // GEN-8, TYPE-3: check inheritance and applied structs
@@ -204,18 +221,34 @@ fn trial_request(
         | DeclarationKind::NativeFunction(_)
         | DeclarationKind::Mesh
         | DeclarationKind::Dispatch => {
-            materialize_function(typer, check.at, check.callee, signature, &arguments)
+            let values = DependentValues {
+                callee: callee_decl.name.as_str().into(),
+                supplied: waiting,
+            };
+            materialize_function(
+                typer,
+                check.at,
+                check.callee,
+                signature,
+                (&arguments, values),
+            )
         }
-        DeclarationKind::Operator => materialize_operator(
-            typer,
-            check.at,
-            OperatorRef {
-                module: check.callee.0,
-                declaration: check.callee.1,
-            },
-            signature,
-            &arguments,
-        ),
+        DeclarationKind::Operator => {
+            fit_operator_values(typer, (callee_decl, signature), &mut arguments, waiting);
+            if failed(typer) {
+                return Vec::new();
+            }
+            materialize_operator(
+                typer,
+                check.at,
+                OperatorRef {
+                    module: check.callee.0,
+                    declaration: check.callee.1,
+                },
+                signature,
+                &arguments,
+            )
+        }
         _ => Judged::default(),
     };
     // GEN-8a.3, ERR-9: only admitted, closed arguments can expose a
@@ -334,6 +367,160 @@ fn resolve_arguments(
         .collect()
 }
 
+/// GEN-13a, EXPR-5: reads each value given to a plain parameter of `callee`
+/// in the type of its places in the signature, as a call does, and holds it
+/// to every one of them. One whose places wait for an open `_` has its own
+/// type. Returns each value whose place names a parameter that the request
+/// leaves out, with its slot: it is read when that one is known
+/// ([`with_defaults`], [`fit_operator_values`]).
+fn place_values(
+    typer: &mut Typer<'_>,
+    check: &crate::types::InstantiationCheck,
+    (callee, signature): (&Declaration, &Signature),
+    entries: &[Use],
+    arguments: &mut [Argument],
+) -> Vec<(usize, SourceUse)> {
+    let program = typer.env.program;
+    let body = program.body_tree.owner(check.owner);
+    let slots = signature.written_generics();
+    let given = arguments.to_vec();
+    let map: Vec<_> = (slots.iter())
+        .map(|&slot| signature.generics[slot].at)
+        .zip(&given)
+        .collect();
+    let omitted: Vec<_> = (signature.generics.iter())
+        .filter(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| generic.at)
+        .filter(|at| map.iter().all(|(given, _)| given != at))
+        .collect();
+    let mut waiting = Vec::new();
+    for (index, (&slot, argument)) in slots.iter().zip(arguments).enumerate() {
+        let generic = &signature.generics[slot];
+        let (GenericKind::Value(marked), Argument::Constant(constant), Some(&entry)) =
+            (&generic.kind, argument, entries.get(index))
+        else {
+            continue;
+        };
+        let mut types: Vec<_> = callable_value_patterns(program, signature, slot)
+            .iter()
+            .map(|ty| substitute_within(ty, &map))
+            .collect();
+        // GEN-3c, GEN-2d: `requires` or a default can still give the type.
+        if !matches!(constant.value, ConstantValue::Unknown)
+            && types.iter().any(|ty| mentions(ty, &omitted))
+        {
+            waiting.push((slot, program.operand_use(check.owner, entry).retain()));
+            continue;
+        }
+        if *marked != Type::Unknown {
+            continue;
+        }
+        types.retain(|ty| whole(ty) && !names_parameter(ty));
+        if types.is_empty() && crate::constant::worked_out(&constant.value) {
+            continue;
+        }
+        let at = crate::read::entry_location(body, entries, index, check.at);
+        let node = program.operand_use(check.owner, entry);
+        let place = format!("`{}` of `{}`", generic.name, callee.name);
+        constant.value =
+            typer.resolve_deferred_constant(at, Some(node), types.first(), Some(&place));
+        if matches!(constant.value, ConstantValue::Unknown) {
+            continue;
+        }
+        for ty in types.iter().skip(1) {
+            if let Err(fault) = typer.read_value(node, Some(ty))
+                && let Some(report) = fault.report(at, &place, ty)
+            {
+                typer.results.diagnostics.emit(report);
+            }
+        }
+    }
+    waiting
+}
+
+/// GEN-3c, GEN-13a, EXPR-5: reads each of `waiting`, values that a request of
+/// the operator `callee` writes, in the type that its `requires` gives its
+/// place, and puts it in `arguments`. One that nothing there types has its own.
+fn fit_operator_values(
+    typer: &mut Typer<'_>,
+    (callee, signature): (&Declaration, &Signature),
+    arguments: &mut [Argument],
+    waiting: Vec<(usize, SourceUse)>,
+) {
+    if waiting.is_empty() {
+        return;
+    }
+    let Closed {
+        fixed,
+        mut type_packs,
+    } = Closed::written(signature, arguments);
+    type_packs.retain(|pack| !pack.types.is_empty() && !pack.types.contains(&Type::Unknown));
+    let mut held = Vec::new();
+    let mut found: Vec<_> = (signature.generics.iter().enumerate())
+        .map(|(index, generic)| {
+            let (_, given) = fixed.iter().find(|(at, _)| *at == generic.at)?;
+            if is_resolved_argument(given) || waiting.iter().any(|(slot, _)| *slot == index) {
+                return Some(given.clone());
+            }
+            held.push(generic.at);
+            None
+        })
+        .collect();
+    let mut values = DependentValues {
+        callee: callee.name.as_str().into(),
+        supplied: waiting.clone(),
+    };
+    let packs = (type_packs.as_slice(), held.as_slice());
+    if !typer.fit_by_requirement(callee, signature, packs, &mut found, &mut values) {
+        return;
+    }
+    read_unfitted(typer, (&callee.name, signature), &waiting, &mut found);
+    for (slot, argument) in signature.written_generics().into_iter().zip(arguments) {
+        if waiting.iter().any(|(given, _)| *given == slot)
+            && let Some(value) = &found[slot]
+        {
+            argument.clone_from(value);
+        }
+    }
+}
+
+/// ERR-9, GEN-8: reads each of `written` that has no value in `found` yet, in
+/// the type of its place as far as that is known and in its own otherwise. One
+/// that is no constant, or whose evaluation fails, is reported.
+fn read_unfitted(
+    typer: &mut Typer<'_>,
+    (callee, signature): (&str, &Signature),
+    written: &[(usize, SourceUse)],
+    found: &mut [Option<Argument>],
+) {
+    let own: Vec<_> = signature
+        .generics
+        .iter()
+        .map(|generic| generic.at)
+        .collect();
+    for (slot, source) in written {
+        let Some(Argument::Constant(constant)) = &found[*slot] else {
+            continue;
+        };
+        if crate::constant::worked_out(&constant.value) {
+            continue;
+        }
+        let expected = callable_value_patterns(typer.env.program, signature, *slot)
+            .iter()
+            .map(|ty| generic_value_place(ty, &own, found))
+            .find(whole);
+        let place = format!("`{}` of `{callee}`", signature.generics[*slot].name);
+        let text = constant.text.clone();
+        let value = typer.resolve_deferred_constant(
+            source.at(),
+            Some(source.view()),
+            expected.as_ref(),
+            Some(&place),
+        );
+        found[*slot] = Some(Argument::Constant(Constant { text, value }));
+    }
+}
+
 /// True when `ty` is fully concrete and can identify a lowered instance:
 /// no `Unknown`, no generic parameter or pack member, and no `any`
 /// (TYPE-8, GEN-8).
@@ -403,10 +590,9 @@ fn materialize_function(
     at: Location,
     callee: (usize, usize),
     signature: &Signature,
-    arguments: &[Argument],
+    written: (&[Argument], DependentValues),
 ) -> Judged {
-    let Some((closed, generics)) = admitted_arguments(typer, at, callee, signature, arguments)
-    else {
+    let Some((closed, generics)) = admitted_arguments(typer, at, callee, signature, written) else {
         return Judged::default();
     };
     // GEN-8a.3: only after admission do we ask whether lowering can
@@ -449,7 +635,7 @@ fn admitted_arguments(
     at: Location,
     callee: (usize, usize),
     signature: &Signature,
-    arguments: &[Argument],
+    (arguments, values): (&[Argument], DependentValues),
 ) -> Option<(Closed, Vec<Argument>)> {
     let program = typer.env.program;
     if signature.generics.is_empty() {
@@ -460,7 +646,7 @@ fn admitted_arguments(
         return None;
     }
     let (generics, took_default) =
-        with_defaults(typer, at, callee, signature, (&fixed, &type_packs))?;
+        with_defaults(typer, at, callee, signature, (&fixed, &type_packs), values)?;
     for pack in &type_packs {
         let GenericKind::Pack { minimum, maximum } = signature.generics[pack.parameter].kind else {
             return None;
@@ -510,7 +696,8 @@ fn admitted_arguments(
 /// gives each generic parameter, with what a call that writes the same ones
 /// takes for those left out, one after a pack included (GEN-8b): what
 /// `requires` binds, and then the defaults. `None` where one stays open, or
-/// its default fails or is not of its type here, which is reported.
+/// its default fails or is not of its type here, which is reported. Each of
+/// `values` is held to its places once their types are known (GEN-13a).
 /// The flag records whether any parameter took a default.
 fn with_defaults(
     typer: &mut Typer<'_>,
@@ -518,6 +705,7 @@ fn with_defaults(
     callee: (usize, usize),
     signature: &Signature,
     (fixed, type_packs): (&[(Location, Argument)], &[hir::TypePackArgument]),
+    values: DependentValues,
 ) -> Option<(Vec<Argument>, bool)> {
     let slots = signature.written_generics();
     let mut left_out = false;
@@ -539,9 +727,13 @@ fn with_defaults(
     if left_out {
         let reported = typer.results.diagnostics.len();
         let given = (&[][..], type_packs);
+        let (name, written) = (values.callee.clone(), values.supplied.clone());
         took_default = !typer
-            .complete_function_bindings(at, callee, signature, given, &mut found, None)
+            .complete_function_bindings(at, callee, signature, given, &mut found, Some(values))
             .is_empty();
+        if typer.results.diagnostics.len() == reported {
+            read_unfitted(typer, (&name, signature), &written, &mut found);
+        }
         if typer.results.diagnostics.len() > reported {
             return None;
         }
@@ -842,12 +1034,11 @@ fn operator_arguments<'a>(
     }
     // GEN-8a, GEN-8b: an open suffix leaves the fixed prefix available
     // for candidates that need no types from the pack.
-    supplied.retain(|pack| !matches!(pack.types.as_slice(), [] | [Type::Unknown]));
-    if supplied.iter().any(|pack| {
-        pack.types
-            .iter()
-            .any(|ty| *ty != Type::Unknown && !whole(ty))
-    }) {
+    supplied.retain(|pack| !matches!(pack.types.as_slice(), [] | [Type::Unknown | Type::Hole]));
+    if supplied
+        .iter()
+        .any(|pack| pack.types.iter().any(|ty| !ty.is_untold() && !whole(ty)))
+    {
         return None;
     }
     // The reader gives the entire written suffix to the first pack.
@@ -856,7 +1047,7 @@ fn operator_arguments<'a>(
         && fixed.len() + supplied.len() == slots.len()
         && supplied
             .iter()
-            .all(|pack| !pack.types.contains(&Type::Unknown))
+            .all(|pack| !pack.types.iter().any(Type::is_untold))
         && fixed
             .iter()
             .all(|(_, argument)| is_resolved_argument(argument));
@@ -1138,9 +1329,9 @@ impl<'r> Requested<'r> {
         for (index, generic) in public.generics.iter().enumerate() {
             if matches!(generic.kind, GenericKind::Pack { .. }) {
                 if slots.contains(&index)
-                    && !supplied
-                        .iter()
-                        .any(|pack| pack.parameter == index && !pack.types.contains(&Type::Unknown))
+                    && !supplied.iter().any(|pack| {
+                        pack.parameter == index && !pack.types.iter().any(Type::is_untold)
+                    })
                 {
                     return None;
                 }
@@ -1579,7 +1770,7 @@ fn candidate_pairs<'a>(
             pairs.extend(
                 entries
                     .iter()
-                    .filter(|entry| **entry != Type::Unknown)
+                    .filter(|entry| !entry.is_untold())
                     .map(|entry| (entry, slot)),
             );
             continue;

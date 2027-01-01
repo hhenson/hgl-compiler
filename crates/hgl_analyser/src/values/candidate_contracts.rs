@@ -310,7 +310,7 @@ fn settle_output(
         {
             if !matches!(generic.kind, GenericKind::Pack { .. })
                 && only_output(generic)
-                && matches!(argument, Argument::Type(Type::Unknown))
+                && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                 && let Some(inferred) = inferred
             {
                 *argument = inferred;
@@ -332,7 +332,7 @@ fn settle_absent_result(public: &Signature, candidate: &Signature, arguments: &m
                 .find_map(|(generic, argument)| {
                     (generic.at == *at && generic.result_only).then_some(argument)
                 })
-        && matches!(argument, Argument::Type(Type::Unknown))
+        && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
     {
         *argument = Argument::NoResult;
     }

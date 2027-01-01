@@ -927,7 +927,9 @@ uses that comparison ([OPS-12][core-scalar], [OPS-14][core-scalar],
 The equality in `no_quote` fixes its result to `Quote?`, so the body
 can return `null` ([GEN-7d][generics]). `lots_between` takes a comparison of
 two constants as a generic argument, which `Quote`'s `<=>` decides before the
-program runs ([GEN-8c][generics]).
+program runs ([GEN-8c][generics]). The result type of `trade_at` compares two
+lists, and each call completes it with the quote that it gives
+([GEN-7][generics], [OPS-2][core-scalar]).
 
 ```hgl
 /** Two quotes match on their price, whichever venue sent them. */
@@ -945,6 +947,15 @@ const SOUTH_OPEN: Quote = Quote(venue: "south", price: Money(currency: "GBP", mi
 /** Lots to trade between two venues: none where their prices agree. */
 const fn lots_between<const agree: bool>(lots: i64) -> i64 => if agree { 0 } else { lots }
 
+/** A trade whose type says whether its quote agrees with the south's. */
+struct VenueTrade<const agrees: bool> { lots: i64 }
+
+const fn venue_trade<const agrees: bool>(lots: i64) -> VenueTrade<agrees> => VenueTrade(lots: lots)
+
+/** A trade at `opening`, whichever venue sent that quote. */
+const fn trade_at<const opening: Quote>(lots: i64) -> VenueTrade<([opening] == [SOUTH_OPEN])> =>
+    venue_trade<([opening] == [SOUTH_OPEN])>(lots)
+
 test quotes_compare_by_their_own_equality_inside_values {
     let price = Money(currency: "GBP", minor: 150)
     let first = Quote(venue: "north", price: price)
@@ -958,6 +969,8 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert no_quote() == null
     assert lots_between<(NORTH_OPEN == SOUTH_OPEN)>(10) == 0
     assert lots_between<((150 <=> 151) == .equivalent)>(10) == 10
+    let agreed: VenueTrade<true> = trade_at<NORTH_OPEN>(10)
+    assert agreed.lots == 10
 }
 ```
 
@@ -1280,6 +1293,17 @@ $ hgl check
 checked 3 files in 3 modules: no errors, 1 warning
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
+```
+
+The annotation of `mixed_currencies` names the code `type.mismatch`. The
+compiler itself says what a code means and which rules are behind it,
+with no network:
+
+```console
+$ hgl explain type.mismatch
+type/type.mismatch: the source is rejected
+Category: type
+...
 ```
 
 To try adding a library, work in a copy of this example. The first
