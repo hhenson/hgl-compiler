@@ -4,9 +4,11 @@ use std::fs;
 
 use super::{argument, hgl_in, scratch, text, write};
 
-const SOURCE: &str = include_str!("fixtures/full/places/demo.string_append.hgl");
+const SOURCE: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/full/places/demo.string_append.hgl"
+);
 const OTHER_PLACES: &str =
-    include_str!("../../../../spec/hgl_core/tests/conformance/runtime/string_append.hgl");
+    hgl_test_paths::fixture!("spec/hgl_core/tests/conformance/runtime/string_append.hgl");
 
 /// TYPE-1 and EXPR-3: the loop appends directly, and safe chains do not
 /// build any concatenation. Other places keep their selected operation.
