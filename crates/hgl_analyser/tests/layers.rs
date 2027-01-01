@@ -43,6 +43,8 @@ struct Report {
     /// Each way the table and the sources disagree.
     problems: Vec<String>,
     found: Found,
+    /// The uses that the table's doors allow, together.
+    door_uses: u64,
     /// Uses by the names of the units, for every pair of units.
     uses: BTreeMap<(String, String), u64>,
     units: Vec<String>,
@@ -106,6 +108,7 @@ fn guard(files: &BTreeMap<String, String>, table_text: &str, foreign: &Foreign) 
         problems,
         named,
         found,
+        door_uses: table.doors.iter().map(|door| door.uses).sum(),
         uses,
         units: krate.units.clone(),
         left_out: facts.left_out,
@@ -193,38 +196,42 @@ fn both_crates(manifest: &Path) -> BTreeMap<String, String> {
 }
 
 /// The real analyser against the real table.
-fn real() -> (Report, String) {
+fn real() -> Report {
     let manifest = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
     let table = std::fs::read_to_string(manifest.join("layers.toml")).expect("layers.toml");
-    (guard(&both_crates(manifest), &table, &foreign()), table)
+    guard(&both_crates(manifest), &table, &foreign())
 }
 
+/// Each way the sources break the rule: where they and the table disagree, and an
+/// upward use that is no door's call. Each upward use left is one that a recursion of
+/// the language needs (#1951).
+fn broken(report: &Report) -> Vec<String> {
+    let mut broken = report.problems.clone();
+    // The problems hold each door to its exact number of calls, and a function given
+    // by name is no call.
+    let upward = report.found.exceptions.values().sum::<u64>();
+    if upward != report.door_uses {
+        broken.push(format!(
+            "a use of a higher layer is no door's call: {upward} upward uses, the doors \
+             have {}: {:?}",
+            report.door_uses, report.found.exceptions
+        ));
+    }
+    broken
+}
+
+/// `check-lists` runs this test by its name, so the whole rule is in it.
 #[test]
 fn the_analyser_matches_its_layer_table() {
-    let (report, _) = real();
+    let broken = broken(&real());
     assert!(
-        report.problems.is_empty(),
+        broken.is_empty(),
         "crates/hgl_analyser/layers.toml ({} differences)\n{}\n\
          Lower a dependency, or write the fall down; a rise needs the owner. \
          `cargo test -p hgl_analyser --test layers print_table -- --ignored --nocapture` \
          prints the sections to write.",
-        report.problems.len(),
-        report.problems.join("\n")
-    );
-}
-
-/// Each upward use left is one that a recursion of the language needs (#1951).
-#[test]
-fn every_upward_use_is_the_call_of_a_door() {
-    let (report, text) = real();
-    let doors = Table::parse(&text).expect("the table").doors;
-    // The test above holds each door to its exact number of calls, and a function given
-    // by name is no call.
-    assert_eq!(
-        report.found.exceptions.values().sum::<u64>(),
-        doors.iter().map(|door| door.uses).sum::<u64>(),
-        "a use of a higher layer is no door's call: {:?}",
-        report.found.exceptions
+        broken.len(),
+        broken.join("\n")
     );
 }
 
@@ -232,7 +239,7 @@ fn every_upward_use_is_the_call_of_a_door() {
 #[test]
 #[ignore = "prints the table's sections; run it by name"]
 fn print_table() {
-    let (report, _) = real();
+    let report = real();
     println!("units: {}", report.units.len());
     println!("rows: {}", report.found.exceptions.len());
     println!("uses: {}", report.found.exceptions.values().sum::<u64>());
@@ -470,7 +477,22 @@ fn a_door_does_not_cover_a_function_given_by_name() {
         "up",
         "top",
     );
-    assert_eq!(problems(&both, &table), Vec::<String>::new());
+    // The table matches, and the rule still refuses the use beside the call.
+    let report = guard(&both, &table, &Foreign::default());
+    assert_eq!(report.problems, Vec::<String>::new());
+    let found = broken(&report);
+    assert!(has(&found, "is no door's call: 2 upward uses"), "{found:?}");
+}
+
+#[test]
+fn an_upward_use_that_is_a_doors_call_keeps_the_rule() {
+    let table = table_text(UP_LAYERS, &[("low", "high", 1)], &[]);
+    let report = guard(
+        &up_sources(),
+        &with_door(&table, "up", "top"),
+        &Foreign::default(),
+    );
+    assert_eq!(broken(&report), Vec::<String>::new());
 }
 
 /// The guard reads a call the same in parentheses and among a macro's tokens; a name
@@ -492,6 +514,13 @@ fn a_door_covers_a_call_however_it_is_written() {
         "m!(a => crate::high::top())",
         "m!(a => (crate::high::top)())",
         "m!(a => ((crate::high::top))())",
+        "m!(a => crate::high::top::<i64>())",
+        "m!(a => crate::high::top::<fn() -> Vec<i64>>())",
+        "m!(a => (crate::high::top::<i64>)())",
+        "m!(a => 0..crate::high::top::<i64>())",
+        "m!(a => 0..crate::high::top())",
+        "m!(a => 0..=crate::high::top())",
+        "m!(a => ..crate::high::top())",
         "m!(a => x > (crate::high::top)())",
         "m!(a => x >> (crate::high::top)())",
         "m!(a => x < y, z > (crate::high::top)())",
@@ -508,6 +537,9 @@ fn a_door_covers_a_call_however_it_is_written() {
     }
     for name in [
         "m!(a => crate::high::top)",
+        "m!(a => crate::high::top::<i64>)",
+        "m!(a => 0..crate::high::top)",
+        "m!(a => f(crate::high::top::<i64>)())",
         "m!(a => f(crate::high::top)())",
         "m!(a => f::<T>(crate::high::top)())",
         "m!(a => f::<fn() -> Vec<T>>(crate::high::top)())",
@@ -522,6 +554,45 @@ fn a_door_covers_a_call_however_it_is_written() {
         let found = problems(&files, &table);
         assert!(has(&found, "no such call"), "{name}: {found:?}");
     }
+}
+
+/// The generic arguments of a call among a macro's tokens are uses of their own.
+#[test]
+fn a_type_given_to_a_generic_call_in_a_macro_is_a_use() {
+    let found = uses(&[
+        ("lib.rs", "mod a;\nmod b;\nmod c;\n"),
+        (
+            "a.rs",
+            "pub fn f() { m!(a => crate::b::g::<Vec<crate::c::T>>()); }\n",
+        ),
+        ("b.rs", "pub fn g<T>() {}\n"),
+        ("c.rs", "pub struct T;\n"),
+    ]);
+    assert_eq!(use_count(&found, "a", "b"), 1);
+    assert_eq!(use_count(&found, "a", "c"), 1);
+}
+
+/// After a range's dots `self` is the receiver, as at the start of an expression.
+#[test]
+fn a_method_on_self_after_a_range_in_a_macro_is_charged_to_its_impl() {
+    let found = uses(&[
+        ("lib.rs", "mod a;\nmod b;\nmod c;\npub struct Typer;\n"),
+        (
+            "a.rs",
+            "use crate::Typer;\nimpl Typer { pub fn f(&self) { m!(a => 0..self.end()); } }\n",
+        ),
+        (
+            "b.rs",
+            "use crate::Typer;\nimpl Typer { pub fn end(&self) {} }\n",
+        ),
+        // A second `end`, so the name alone does not tell the unit.
+        (
+            "c.rs",
+            "pub struct Other;\nimpl Other { pub fn end(&self) {} }\n",
+        ),
+    ]);
+    assert_eq!(use_count(&found, "a", "b"), 1);
+    assert_eq!(use_count(&found, "a", "c"), 0);
 }
 
 /// A door inside one unit is told as one that goes to no higher layer.
