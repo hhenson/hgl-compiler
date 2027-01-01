@@ -330,6 +330,52 @@ fn a_sibling_supplies_the_open_result_of_a_call_in_each_collection() {
     assert!(checked.rejected, "{}", checked.report);
 }
 
+/// CTRL-10, EXPR-9, TYPE-14: an `if` with one `null` arm has the type of the
+/// other, `T?`, and supplies it where no other entry has one (#5723).
+#[test]
+fn a_conditional_with_a_null_arm_supplies_the_type_of_a_list() {
+    let uses = |ty: &str, entries: &str| {
+        module(&format!(
+            "const fn empty<T>() -> list<T> => []\n\
+             const fn uses(x: i64, flag: bool) -> {ty} {{\n    let d = {entries}\n    return d\n}}\n"
+        ))
+    };
+    let mut wrong = Vec::new();
+    for (ty, entries) in [
+        (
+            "list<list<i64>?>",
+            "[empty(), if flag { [x] } else { null }]",
+        ),
+        (
+            "list<list<i64>?>",
+            "[if flag { null } else { [x] }, empty()]",
+        ),
+        ("list<list<i64>?>", "[[], if flag { [x] } else { null }]"),
+        ("list<list<i64>?>", "[if flag { [x] } else { null }]"),
+        ("list<list<i64>?>", "[null, if flag { [x] } else { null }]"),
+        // An entry with a type of its own still gives the conditional its type.
+        ("list<f64?>", "[if flag { 1 } else { null }, 2.5]"),
+        (
+            "list<list<i64>?>",
+            "[if flag { empty() } else { null }, [x]]",
+        ),
+    ] {
+        let checked = uses(ty, entries);
+        if checked.summary() != NONE {
+            wrong.push(format!("{entries}: {}", checked.report));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Neither arm has a type to give.
+    for entries in [
+        "[empty(), if flag { empty() } else { null }]",
+        "[if flag { null } else { null }]",
+    ] {
+        let checked = uses("list<list<i64>?>", entries);
+        assert!(checked.rejected, "{entries}: {}", checked.report);
+    }
+}
+
 /// GEN-8: "A call rejects when it leaves a generic parameter
 /// unresolved." A call that is itself an argument is read before its
 /// place is known. A parameter its result names may yet be resolved by
