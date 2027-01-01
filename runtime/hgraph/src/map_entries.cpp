@@ -404,7 +404,27 @@ bool had_value(const hgraph::TSDDataView& dictionary, std::size_t slot, bool cha
     return dictionary.slot_live(slot) && !(changed && dictionary.slot_added(slot)) && dictionary.slot_published(slot);
 }
 
+detail::ListGrowth::Restart dictionary_restart(const hgraph::TSInputView& dictionary) {
+    if (dictionary.is_bindable() && !dictionary.delta_is_sampled_rebind()) {
+        const auto owner = hgraph::resolve_forwarding_source(dictionary.bound_output().borrowed_ref());
+        if (owner.bound() && !owner.forwarding()) {
+            return detail::ListGrowth::restart(owner.data_view(), dictionary.evaluation_time());
+        }
+    }
+    return {};
+}
 } // namespace
+
+std::optional<hgraph::TSInputView> restarted_dictionary(const hgraph::TSInputView& dictionary) {
+    if (const auto terminal = dictionary_restart(dictionary).terminal) {
+        return hgraph::NodeView{*terminal}.input(dictionary.evaluation_time()).indexed_child_at(0);
+    }
+    return std::nullopt;
+}
+
+bool was_vacant_dictionary(const hgraph::TSInputView& dictionary) {
+    return dictionary_restart(dictionary).after_gap;
+}
 
 std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& view) {
     std::vector<hgraph::Value> lost;

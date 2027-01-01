@@ -322,6 +322,33 @@ hgraph::Port<hgraph::TSL<C>> made_list(hgraph::Wiring& wiring, std::vector<detai
     return made;
 }
 
+/// The fixed-size list `held` given to a temporal parameter of an unsized list
+/// (TYPE-10, GEN-5d): the connection of the growing list `To` whose elements are
+/// those of `held`, of the form `From`. Either can be a nullable's: a null stays
+/// one, and a list that is no null is widened (TYPE-14).
+template <class To, class From>
+hgraph::Port<To> unsized_list(hgraph::Wiring& wiring, const std::type_identity_t<hgraph::Port<From>>& held) {
+    if constexpr (detail::null_or_schema<To>::value) {
+        using Grown = typename detail::null_or_schema<To>::held;
+        if constexpr (detail::null_or_schema<From>::value) {
+            using Fixed = typename detail::null_or_schema<From>::held;
+            return made<To>(wiring, field_port<0>(held), unsized_list<Grown, Fixed>(wiring, field_port<1>(held)));
+        } else {
+            return as_nullable<Grown>(wiring, unsized_list<Grown, From>(wiring, held));
+        }
+    } else {
+        using List = detail::list_schema<From>;
+        using C = typename List::element;
+        static_assert(!List::growing && std::is_same_v<To, hgraph::TSL<C>>);
+        std::vector<detail::child_source_t<C>> children;
+        children.reserve(List::size);
+        for (std::size_t at = 0; at < List::size; ++at) {
+            children.push_back(own_source(element_port(held, static_cast<i64>(at))));
+        }
+        return made_list<C>(wiring, std::move(children));
+    }
+}
+
 template <class S, class V>
 hgraph::Port<S> composite_constant(hgraph::Wiring& wiring, const V& value) {
     if constexpr (!detail::holds_abstract<S>) {

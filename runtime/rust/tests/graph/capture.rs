@@ -652,3 +652,116 @@ fn empty_replaces_empty_on_restart() {
     w.result(c.value);
     gives::<Book>(w, &["0 {}", "2 {}"]);
 }
+
+/// Runs `w` and gives what its nodes told.
+fn told(w: Wiring) -> Vec<String> {
+    said();
+    drive::<i64>(w, |_| {}, |_, _| {}).unwrap();
+    said()
+}
+
+/// What the readers of a captured list of `N` tell: one for each part, and one for the
+/// error if it is `read`.
+fn told_of_list<const N: usize>(read: bool) -> Vec<String> {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 2), (1, 0), (2, 3)]);
+    let c = w.capture(CAP, |p| {
+        let x = p.outer(x);
+        [p.node::<Div>((), (x,)); N]
+    });
+    for (number, part) in c.value.into_iter().enumerate() {
+        tell(&mut w, number as i64, part);
+    }
+    if read {
+        w.node::<TellsError>((), (c.error,));
+    }
+    w.result(x);
+    told(w)
+}
+
+/// ERR-7, ERR-8.5, TYPE-5. Each part of `.value` ticks, however many there are, and a
+/// value wakes no reader of the error. The readers of an output with parts are grouped:
+/// a range of that list lost every tick of one or two parts, was out of bounds for three
+/// and told of the first alone for four (#5375).
+#[test]
+fn every_part_of_a_captured_value_ticks() {
+    fn check<const N: usize>() {
+        for read in [false, true] {
+            let mut expected = Vec::new();
+            for (x, value) in [(2, Some(6)), (0, None), (3, Some(4))] {
+                expected.push(format!("div {x}"));
+                match value {
+                    Some(value) => expected.extend((0..N).map(|part| format!("{part} {value}"))),
+                    None if read => expected.push("error".to_owned()),
+                    None => {}
+                }
+            }
+            assert_eq!(told_of_list::<N>(read), expected, "{N} parts, {read}");
+        }
+    }
+    check::<1>();
+    check::<2>();
+    check::<3>();
+    check::<4>();
+    check::<5>();
+}
+
+/// ERR-7, ERR-8. A part that ticks as the other one fails is told with the error.
+#[test]
+fn a_part_of_a_captured_value_ticks_beside_a_failure() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 3), (1, 4)]);
+    let y = w.replay(vec![(0, 0), (1, 2)]);
+    let c = w.capture(CAP, |p| {
+        let y = p.outer(y);
+        [p.outer(x), p.node::<Div>((), (y,))]
+    });
+    let [first, second] = c.value;
+    tell(&mut w, 0, first);
+    tell(&mut w, 1, second);
+    w.node::<TellsError>((), (c.error,));
+    w.result(x);
+    assert_eq!(told(w), ["div 0", "0 3", "error", "div 2", "0 4", "1 6"]);
+}
+
+/// ERR-7. One captured composite feeds another. The mark of a grouped list is no node (#5375).
+#[test]
+fn a_captured_composite_feeds_another() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 2), (1, 0), (2, 3)]);
+    let inner = w.capture(CAP, |p| {
+        let x = p.outer(x);
+        [p.node::<Div>((), (x,)); 2]
+    });
+    let outer = w.capture(CAP, |p| inner.value.map(|part| p.outer(part)));
+    let [first, second] = outer.value;
+    tell(&mut w, 0, first);
+    tell(&mut w, 1, second);
+    w.result(x);
+    assert_eq!(
+        told(w),
+        ["div 2", "0 6", "1 6", "div 0", "div 3", "0 4", "1 4"]
+    );
+}
+
+/// ERR-7, ERR-8. What a part published before its failure ticks with the error.
+#[test]
+fn parts_written_before_a_failure_tick_with_the_error() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 3), (1, 4)]);
+    let c = w.capture(CAP, |p| {
+        let x = p.outer(x);
+        let broken = p.node::<Breaks>(1, (x,));
+        [x, broken]
+    });
+    let [first, second] = c.value;
+    tell(&mut w, 0, first);
+    tell(&mut w, 1, second);
+    w.node::<TellsError>((), (c.error,));
+    w.result(x);
+    fail(&["break 1"]);
+    said();
+    drive::<i64>(w, |_| {}, |_, _| {}).unwrap();
+    fail(&[]);
+    assert_eq!(said(), ["0 3", "1 3", "error", "0 4", "1 4"]);
+}
