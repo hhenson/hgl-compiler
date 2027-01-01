@@ -30,6 +30,8 @@ mod run_output;
 #[cfg(unix)]
 mod test_pack;
 mod unique;
+#[cfg(unix)]
+mod workspace;
 
 use core_target::CoreTarget;
 

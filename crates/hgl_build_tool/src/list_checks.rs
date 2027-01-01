@@ -21,7 +21,7 @@ pub(crate) use checkout::pin_paths;
 #[cfg(unix)]
 mod runtime_readers;
 #[cfg(unix)]
-pub(crate) use runtime_readers::runtime_programs;
+pub(crate) use runtime_readers::{covers, runtime_programs};
 #[cfg(test)]
 mod source_tests;
 // It reads Rust with `syn`, which this crate has on Unix, as `test_pack` does.
@@ -129,6 +129,7 @@ const STATIC: &[Check] = &[
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "list_checks::step_inputs::each_program_that_takes_in_a_runtime_file_is_listed",
+            "list_checks::step_inputs::the_document_steps_start_for_each_file_a_case_reads",
             "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
             "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
@@ -184,7 +185,10 @@ const STATIC: &[Check] = &[
     Check {
         krate: "hgl_cli",
         program: Program::Test("hgraph"),
-        tests: &["documents::every_checked_document_has_an_ignored_test"],
+        tests: &[
+            "documents::each_case_names_the_files_that_it_reads",
+            "documents::every_checked_document_has_an_ignored_test",
+        ],
     },
     Check {
         krate: "hgl_cli",

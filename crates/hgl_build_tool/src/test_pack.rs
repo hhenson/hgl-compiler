@@ -20,16 +20,21 @@ use serde_json::Value;
 use crate::{
     Result, list_checks,
     packed::{self, children, programs::Report},
+    workspace::Workspace,
 };
 
 const MANIFEST: &str = "target/debug/programs.json";
 
 mod changed;
+mod doc_tests;
 mod fixtures;
 mod kept;
 mod order;
 mod sdk_fixtures;
 mod selection;
+
+#[cfg(test)]
+pub(crate) use sdk_fixtures::DOCUMENTS;
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -323,26 +328,34 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
         programs: Vec::new(),
     };
     let command = || cargo(&stage, &source, cargo_options);
+    let workspace = Workspace::of_cargo(&source).and_then(|workspace| {
+        workspace.pack(&source, &tree)?;
+        Ok(workspace)
+    });
     // Why a pull request gets the programs of the whole workspace.
     let mut reason = None;
     let mut documented = None;
     if pull_request {
-        if let Some(base) = base.as_deref() {
-            let choice = selection::choose(&source, base)?;
+        let choice = match (base.as_deref(), &workspace) {
+            (None, _) => selection::Choice::whole("no comparison base"),
+            (_, Err(error)) => selection::Choice::whole(error.to_string()),
+            (Some(base), Ok(workspace)) => selection::choose(&source, base, workspace),
+        };
+        if choice.docs.is_some() {
             pack.kind = Kind::PullRequest;
-            documented = Some(choice.docs);
-            match choice.programs {
-                Ok(plan) => {
-                    for args in plan.commands {
-                        artifacts(command().args(args), &source, &tree, &mut pack)?;
-                    }
-                    reason = difference(&plan.expected, &pack, &tree);
-                }
-                Err(error) => reason = Some(error.to_string()),
-            }
-        } else {
-            reason = Some("no comparison base".to_owned());
         }
+        documented = choice.docs;
+        match choice.programs {
+            Ok(plan) => {
+                for args in plan.commands {
+                    artifacts(command().args(args), &source, &tree, &mut pack)?;
+                }
+                reason = difference(&plan.expected, &pack, &tree);
+            }
+            Err(error) => reason = Some(error.to_string()),
+        }
+    } else {
+        workspace?;
     }
     if !pull_request || reason.is_some() {
         pack.programs.clear();
@@ -382,7 +395,8 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
     fs::rename(staged_archive, archive)?;
     // The step's last line, by which the full packs are counted (#5379).
     if let Some(reason) = reason {
-        eprintln!("Full test pack: {reason}");
+        let reason: Vec<_> = reason.lines().collect();
+        eprintln!("Full test pack: {}", reason.join(" "));
     }
     Ok(())
 }

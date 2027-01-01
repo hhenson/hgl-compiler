@@ -293,7 +293,7 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39) |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
-| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
+| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_build_tool`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the code blocks that rustdoc tests (#5379); the fences, headings, links and tables of a checked document ([examples](examples.md)) |
 | `unicase` | `hgl_doc` | compares the labels of link references with their case folded, as `pulldown-cmark` does with it |
 | `shlex` | `hgl_hgraph_driver`, tests of `hgl_cli` and `hgl_build_tool` | split CMake link flags, checked document commands, and commands read by the native exclusion check into shell arguments |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |
@@ -318,12 +318,16 @@ For a pull request, `pack-tests --pull-request` can select list
 checks and changed harnesses from Cargo metadata and Rust module paths.
 A changed file of `runtime/` selects the programs that embed, carry or open it,
 by the list in `list_checks/runtime_readers.rs`, which a list check compares
-with the sources. Missing bases and uncertain selections keep the programs of
-the whole workspace. The last line of the step then starts with
-`Full test pack:` and names the file or other cause. With a base, doctests are
-packed only for a package that has some and whose `src`, manifest or build
-script changed (#5379). The manifest records the kind. Only pull-request checks accept a small pack. The builder
-does not see author-requested names, so a missing program fails its check.
+with the sources file by file. A runtime package's manifest or build script also
+selects the test programs of the package and of each that depends on it. Missing
+bases and uncertain selections keep the programs of the whole workspace, and
+where the changed paths are not known its doctests too. The last line of the step
+then starts with `Full test pack:` and names the file or other cause. Otherwise
+doctests are packed only for a package that has some and whose `src`, manifest or
+build script changed (#5379). The pack also has Cargo's metadata, for the tester
+has no Cargo. The manifest records the kind. Only pull-request checks accept a
+small pack. The builder does not see author-requested names, so a missing program
+fails its check.
 After the temporary pause, restore `train` on the full producer, list checks
 and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`
 to add the pull-request steps to both recipes. Repeat after editing their

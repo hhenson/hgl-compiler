@@ -37,6 +37,7 @@ ctrlc.workspace = true
 hgl_hgraph.workspace = true
 nix = { version = "0.32", features = ["resource"] }
 proc-macro2.workspace = true
+pulldown-cmark.workspace = true
 rustix = { workspace = true, features = ["param", "process"] }
 syn.workspace = true
 

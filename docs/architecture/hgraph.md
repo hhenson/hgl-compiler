@@ -1165,8 +1165,10 @@ took, from the key to the last copy.
 On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
 leave out, and fails if one does not fit or if the pack has no comparison
-base. Both steps unpack the SDK only if the change leaves them a file, which
-can be a companion module with no case.
+base. Both steps also run the test of each checked document of which the change
+touches a file ([examples](../examples.md)), one harness for each. They unpack
+the SDK only if the change leaves them a file, which can be a companion module
+with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core

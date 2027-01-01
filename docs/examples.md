@@ -130,6 +130,9 @@ where it runs no test, as with no target it runs none. A rejection case
   `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run
   them locally with
   `cargo test -p hgl_cli --test hgraph documents -- --ignored`.
+- A change of a file that one of these tests reads runs that test before it
+  lands (#5379). `crates/hgl_cli/tests/hgraph/document_cases.rs` lists each
+  document's test with its files: a new document gets its line there.
 
 Each item has a case of its own in `documents.rs` that fails: a wrong
 output line, a wrong status, a fence not in the sources, an unknown or

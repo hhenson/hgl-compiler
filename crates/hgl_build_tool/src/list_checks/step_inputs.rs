@@ -14,6 +14,7 @@ use toml::Value;
 use walkdir::WalkDir;
 
 use super::runtime_readers::{READERS, covers};
+use crate::workspace::Workspace;
 
 mod sources;
 
@@ -511,162 +512,205 @@ fn the_filters_leave_out_what_the_steps_cannot_see() {
     }
 }
 
-/// The folders of the workspace's crates.
-fn members(tree: &Tree) -> Vec<String> {
-    let workspace = tree.table("Cargo.toml");
-    let members = workspace["workspace"]["members"].as_array().unwrap();
-    let mut folders = Vec::new();
-    for member in members.iter().map(|member| member.as_str().unwrap()) {
-        let Some(parent) = member.strip_suffix("/*") else {
-            folders.push(member.to_owned());
-            continue;
-        };
-        for entry in fs::read_dir(tree.0.join(parent)).unwrap() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            folders.push(format!("{parent}/{name}"));
-        }
-    }
-    folders.retain(|folder| tree.exists(&format!("{folder}/Cargo.toml")));
-    folders
-}
-
-/// The test programs that Cargo builds of the crate in `folder`, each by its
-/// name in a pack, with the file that it starts from.
-fn test_programs(tree: &Tree, folder: &str) -> BTreeMap<String, String> {
-    let manifest = tree.table(&format!("{folder}/Cargo.toml"));
-    let package = manifest["package"]["name"].as_str().unwrap();
-    let prefix = folder.rsplit('/').next().unwrap();
-    let mut programs = BTreeMap::new();
-    let library = format!("{folder}/src/lib.rs");
-    if tree.exists(&library) {
-        programs.insert(format!("{prefix}-lib-{package}"), library);
-    }
-    // The kinds, where Cargo looks for each, and whether it tests one unasked.
-    for (kind, place, tested) in [
-        ("bin", "src/bin", true),
-        ("test", "tests", true),
-        ("example", "examples", false),
-        ("bench", "benches", false),
+/// #5379: a changed file that a document's case reads starts the steps that run
+/// the case, and the step that they need.
+#[test]
+fn the_document_steps_start_for_each_file_a_case_reads() {
+    let tests = Tree::repository().table("tests.toml");
+    let documents = crate::test_pack::DOCUMENTS.iter();
+    let read: BTreeSet<_> = documents
+        .flat_map(|document| document.reads)
+        // Any file of a folder, also in a folder of its own.
+        .flat_map(|file| ["new.hgl", "a/b"].map(|new| file.replace("**", new)))
+        .collect();
+    for name in [
+        "check-changed-fixtures",
+        "run-changed-fixtures",
+        "macos-run-changed-fixtures",
+        "gate-changed-fixtures",
+        "macos-gate-changed-fixtures",
     ] {
-        let mut found = BTreeMap::new();
-        let main = format!("{folder}/src/main.rs");
-        if kind == "bin" && tree.exists(&main) {
-            found.insert(package.to_owned(), main);
-        }
-        let place = format!("{folder}/{place}");
-        for entry in fs::read_dir(tree.0.join(&place)).into_iter().flatten() {
-            let name = entry.unwrap().file_name().into_string().unwrap();
-            let main = format!("{place}/{name}/main.rs");
-            if let Some(stem) = name.strip_suffix(".rs") {
-                found.insert(stem.to_owned(), format!("{place}/{name}"));
-            } else if tree.exists(&main) {
-                found.insert(name, main);
-            }
-        }
-        let given = manifest.get(kind).and_then(Value::as_array);
-        let mut asked = BTreeMap::new();
-        for target in given.into_iter().flatten() {
-            let name = target["name"].as_str().unwrap();
-            if let Some(path) = target.get("path").and_then(Value::as_str) {
-                let path = resolve(folder, path).unwrap();
-                found.retain(|_, entry| *entry != path);
-                found.insert(name.to_owned(), path);
-            }
-            asked.insert(name, target.get("test").and_then(Value::as_bool));
-        }
-        for (name, entry) in found {
-            if asked
-                .get(name.as_str())
-                .copied()
-                .flatten()
-                .unwrap_or(tested)
-            {
-                programs.insert(format!("{prefix}-{kind}-{name}"), entry);
-            }
+        let filter = Filter::new(&step(&tests, name)["paths"]);
+        filter.covers(name, &read);
+        for other in ["README.md", "docs/rules.md", "examples/README.md"] {
+            assert!(!filter.has(other), "{name}: {other}");
         }
     }
-    programs
 }
 
-/// Whether a source of the crate in `folder` names a place in the runtime.
-fn names_the_runtime(tree: &Tree, folder: &str) -> bool {
-    let place = Regex::new(r#"runtime/(hgraph|rust)\b|join\("runtime"\)"#).unwrap();
-    let sources = tree.files(folder).into_iter();
-    let mut sources = sources.filter(|path| path.ends_with(".rs"));
-    sources.any(|path| {
-        let text = tree.text(&path);
-        let mut code = text.lines().map(str::trim_start);
-        code.any(|line| !line.starts_with("//") && place.is_match(line))
-    })
+/// What a library gives of the files that its build script carries: the library,
+/// the names of its items and the files. A program that has such a name takes
+/// them in, though no source of its own says where they are.
+const CARRIED: &[(&str, &[&str], &str)] = &[
+    ("hgl_hgraph", &["FILES"], "runtime/**"),
+    (
+        "hgl_hgraph",
+        // Each of these asks the headers what the library declares.
+        &[
+            "declares_enum",
+            "provides",
+            "transpile",
+            "transpile_entries",
+            "transpile_for",
+            "transpile_for_debugger",
+            "transpile_project",
+            "transpile_with_positions",
+        ],
+        "runtime/hgraph/include/**",
+    ),
+    ("hgl_rust", &["FILES"], "runtime/**"),
+];
+
+/// The files of `runtime/` that each test program of the workspace takes in, by
+/// its name in a pack. A Rust file that is only its module is none of them.
+fn runtime_reads(tree: &Tree) -> BTreeMap<String, BTreeSet<String>> {
+    let workspace = Workspace::of_tree(&tree.0).unwrap();
+    let inside = |path: &Path| {
+        let path = path.strip_prefix(&tree.0).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let walk = |folder: &str, entry: &str, tests| {
+        sources::walk(tree, folder, entry, tests, Some("runtime"))
+    };
+    let mut carried = BTreeMap::<&str, BTreeSet<String>>::new();
+    for package in &workspace.packages {
+        let folder = inside(package.folder().unwrap());
+        let manifest = tree.table(&format!("{folder}/Cargo.toml"));
+        let files = carried.entry(&package.name).or_default();
+        for script in build_scripts(tree, &folder, &manifest) {
+            files.extend(walk(&folder, &script, false).reads);
+        }
+    }
+    // Each source with the names of its code, where it has the name of a library.
+    let mut named = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut takes = BTreeMap::new();
+    for package in &workspace.packages {
+        let folder = inside(package.folder().unwrap());
+        for target in package.targets.iter().filter(|target| target.test) {
+            let found = walk(&folder, &inside(&target.src_path), true);
+            let mut reads = found.reads;
+            if target.kind == ["lib"] {
+                reads.extend(carried[package.name.as_str()].iter().cloned());
+            }
+            for module in found.modules {
+                let text = tree.text(&module);
+                if !CARRIED.iter().any(|(library, ..)| text.contains(library)) {
+                    continue;
+                }
+                let names = named
+                    .entry(module)
+                    .or_insert_with_key(|module| sources::names(tree, module));
+                for (library, items, files) in CARRIED {
+                    if names.contains(*library) && items.iter().any(|item| names.contains(*item)) {
+                        let given = carried[library].iter().filter(|path| covers(files, path));
+                        reads.extend(given.cloned());
+                    }
+                }
+            }
+            reads.retain(|path| path.starts_with("runtime/"));
+            takes.insert(package.program(target).unwrap(), reads);
+        }
+    }
+    takes
 }
 
 /// #5379: a changed file of `runtime/` builds the programs that take it in, by
-/// the list in `runtime_readers.rs`. A program that is missing there would be
-/// left out of a pull request's pack, and a row too many builds one for nothing.
+/// the list in `runtime_readers.rs`. A file that is missing there would leave its
+/// program out of a pull request's pack, and one too many builds it for nothing.
 #[test]
 fn each_program_that_takes_in_a_runtime_file_is_listed() {
     let tree = Tree::repository();
-    let mut takes = BTreeMap::<String, BTreeSet<String>>::new();
-    for folder in members(&tree) {
-        // A crate of the runtime can name its own files without that folder.
-        let own = folder.starts_with("runtime/");
-        if !own && !names_the_runtime(&tree, &folder) {
-            continue;
-        }
-        let manifest = tree.table(&format!("{folder}/Cargo.toml"));
-        for (program, entry) in test_programs(&tree, &folder) {
-            let read = |entry: &str, tests| {
-                sources::cross_tree_inputs(&tree, &folder, entry, tests, "runtime")
-            };
-            let mut taken = read(&entry, true);
-            if program.contains("-lib-") {
-                for script in build_scripts(&tree, &folder, &manifest) {
-                    taken.extend(read(&script, false));
-                }
-            }
-            // The selection finds a runtime crate's own Rust files by their modules.
-            let inside = format!("{folder}/");
-            taken.retain(|path| {
-                path.starts_with("runtime/")
-                    && !(own && path.starts_with(&inside) && path.ends_with(".rs"))
-            });
-            takes.insert(program, taken);
-        }
-    }
+    let mut takes = runtime_reads(&tree);
+    let files = tree.files("runtime");
 
     // This one joins the folders of a list, which the walk does not follow.
     let corpus = tree.text("crates/hgl_format/tests/corpus.rs");
     assert!(corpus.contains(r#""crates", "runtime"];"#));
-    let programs = tree.files("runtime").into_iter();
+    let programs = files.iter().filter(|path| path.ends_with(".hgl"));
     takes.insert(
         "hgl_format-test-corpus".to_owned(),
-        programs.filter(|path| path.ends_with(".hgl")).collect(),
+        programs.cloned().collect(),
     );
 
     let rows: BTreeMap<_, _> = READERS.iter().copied().collect();
     assert_eq!(rows.len(), READERS.len(), "a program has two rows");
-    let mut missing = BTreeMap::new();
+    let unknown: Vec<_> = rows
+        .keys()
+        .filter(|program| !takes.contains_key(**program))
+        .collect();
+    assert!(unknown.is_empty(), "no test programs: {unknown:?}");
+    let mut wrong = BTreeMap::new();
     for (program, taken) in &takes {
         let patterns = rows.get(program.as_str()).copied().unwrap_or_default();
-        let listed = |path: &&String| patterns.iter().any(|pattern| covers(pattern, path));
-        let left: Vec<_> = taken.iter().filter(|path| !listed(path)).collect();
-        if !left.is_empty() {
-            missing.insert(program, left);
+        let covered = |path: &str| patterns.iter().any(|pattern| covers(pattern, path));
+        let missing: Vec<_> = taken.iter().filter(|path| !covered(path)).collect();
+        let other: Vec<_> = files
+            .iter()
+            .filter(|path| covered(path) && !taken.contains(*path))
+            .collect();
+        let empty: Vec<_> = patterns
+            .iter()
+            .filter(|pattern| !taken.iter().any(|path| covers(pattern, path)))
+            .collect();
+        if !(missing.is_empty() && other.is_empty() && empty.is_empty()) {
+            wrong.insert(program, (missing, other, empty));
         }
     }
     assert!(
-        missing.is_empty(),
-        "READERS in runtime_readers.rs lacks what these programs take in: {missing:#?}"
+        wrong.is_empty(),
+        "READERS in runtime_readers.rs differs from the sources. For each program: the files \
+         that it takes in and the list lacks, those that it does not take in, and the patterns \
+         of no file: {wrong:#?}"
     );
-    for (program, patterns) in rows {
-        let taken = takes.get(program);
-        for pattern in patterns {
-            assert!(
-                taken.is_some_and(|taken| taken.iter().any(|path| covers(pattern, path))),
-                "READERS in runtime_readers.rs: {program} takes in nothing of {pattern}"
-            );
+}
+
+/// #5379: each way in which a program takes in a file, apart from its modules.
+#[test]
+fn a_module_that_is_also_read_is_found_as_both() {
+    let library = r#"
+        mod inner;
+        mod read;
+        const TEXT: &str = include_str!("read.rs");
+        const MADE: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../extra/",
+            "in.txt",
+        ));
+        #[test]
+        fn opens() {
+            for folder in vec![Path::new("shared").to_path_buf()] {}
         }
+    "#;
+    let (_root, tree) = crate_with(library, "");
+    for file in ["inner.rs", "read.rs"] {
+        fs::write(tree.0.join("a/src").join(file), "").unwrap();
     }
+    let found = sources::walk(&tree, "a", "a/src/lib.rs", true, Some("extra"));
+    assert_eq!(
+        Vec::from_iter(found.modules),
+        ["a/src/inner.rs", "a/src/lib.rs", "a/src/read.rs"]
+    );
+    assert_eq!(
+        Vec::from_iter(found.reads),
+        ["a/src/read.rs", "extra/in.txt"]
+    );
+    let found = sources::walk(&tree, "a", "a/src/lib.rs", true, Some("a"));
+    assert!(found.reads.contains("a/shared/part.rs"));
+    assert!(!found.reads.contains("a/src/inner.rs"));
+
+    fs::write(
+        tree.0.join("a/src/inner.rs"),
+        r##"
+            use one::{two as r#three}; // four
+            fn f() { five!("six", seven::EIGHT) }
+        "##,
+    )
+    .unwrap();
+    let names = sources::names(&tree, "a/src/inner.rs");
+    for name in ["one", "three", "EIGHT"] {
+        assert!(names.contains(name), "{names:?}");
+    }
+    assert!(!names.contains("four") && !names.contains("six"));
 }
 
 /// A tree with the crate `a`, whose library and build script are as given.

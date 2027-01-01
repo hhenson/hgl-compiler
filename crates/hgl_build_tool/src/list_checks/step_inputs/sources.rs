@@ -79,13 +79,52 @@ const ACCOUNTED: &[(&str, &str)] = &[
     ("crates/hgl_rust/build.rs", "path"),
 ];
 
-/// The folders of which a build script reads only the files with one ending:
-/// the script, the folder and the ending. Of any other it counts as reading all.
-const SIFTED: &[(&str, &str, &str)] = &[(
-    "crates/hgl_rust/build.rs",
-    "runtime/hgraph/tests",
-    "_cases.inc",
-)];
+/// The folders of which a source reads only the files with some endings: the
+/// source, the folder and the endings. Of any other it counts as reading all.
+const SIFTED: &[(&str, &str, &[&str])] = &[
+    (
+        "crates/hgl_cli/tests/rule_table.rs",
+        "runtime/hgraph",
+        &[".cpp", ".h"],
+    ),
+    (
+        "crates/hgl_cli/tests/rule_table.rs",
+        "runtime/rust",
+        &[".rs"],
+    ),
+    (
+        "crates/hgl_rust/build.rs",
+        "runtime/hgraph/tests",
+        &["_cases.inc"],
+    ),
+    ("crates/hgl_rust/build.rs", "runtime/rust/src", &[".rs"]),
+    (
+        "crates/hgl_rust/build.rs",
+        "runtime/rust/test_host/src",
+        &[".rs"],
+    ),
+    (
+        "crates/hgl_rust/build.rs",
+        "runtime/rust/tests/common",
+        &[".rs"],
+    ),
+    (
+        "runtime/rust/src/memory/tests.rs",
+        "runtime/rust/src",
+        &[".rs"],
+    ),
+];
+
+/// The files that `source` reads of `place`, a file or a folder.
+fn sifted(tree: &Tree, source: &str, place: &str) -> Vec<String> {
+    let mut rows = SIFTED.iter();
+    let row = rows.find(|(by, folder, _)| *by == source && *folder == place);
+    let mut files = tree.files(place);
+    if let Some((_, _, endings)) = row {
+        files.retain(|file| endings.iter().any(|ending| file.ends_with(ending)));
+    }
+    files
+}
 
 /// The arguments of a macro or an attribute.
 type List<T> = Punctuated<T, Token![,]>;
@@ -114,16 +153,59 @@ fn inputs(
     tests: bool,
     reads_from: Option<&str>,
 ) -> BTreeSet<String> {
+    let mut found = walk(tree, krate, entry, tests, reads_from);
+    found.reads.append(&mut found.modules);
+    found.reads
+}
+
+/// What a walk finds. A file can be both.
+pub(super) struct Found {
+    /// The Rust files that are compiled as modules, and the entry itself.
+    pub(super) modules: BTreeSet<String>,
+    /// The files that the program embeds or opens, or takes in by `include!`.
+    pub(super) reads: BTreeSet<String>,
+}
+
+/// Like [`cross_tree_inputs`], with the modules apart from what is read.
+pub(super) fn walk(
+    tree: &Tree,
+    krate: &str,
+    entry: &str,
+    tests: bool,
+    reads_from: Option<&str>,
+) -> Found {
     let mut walk = Walk {
         tree,
         krate,
         tests,
         reads_from,
-        inputs: BTreeSet::new(),
-        walked: BTreeSet::new(),
+        found: Found {
+            modules: BTreeSet::new(),
+            reads: BTreeSet::new(),
+        },
     };
     walk.file(entry, true);
-    walk.inputs
+    walk.found
+}
+
+/// The names that the code of `file` has, and not its comments and texts.
+pub(super) fn names(tree: &Tree, file: &str) -> BTreeSet<String> {
+    fn gather(tokens: TokenStream, names: &mut BTreeSet<String>) {
+        for token in tokens {
+            match token {
+                TokenTree::Ident(name) => {
+                    names.insert(plain(&name));
+                }
+                TokenTree::Group(group) => gather(group.stream(), names),
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+        }
+    }
+    let tokens = tree.text(file).parse::<TokenStream>();
+    let tokens = tokens.unwrap_or_else(|error| panic!("{file}: {error}"));
+    let mut names = BTreeSet::new();
+    gather(tokens, &mut names);
+    names
 }
 
 struct Walk<'a> {
@@ -131,16 +213,14 @@ struct Walk<'a> {
     krate: &'a str,
     tests: bool,
     reads_from: Option<&'a str>,
-    inputs: BTreeSet<String>,
-    walked: BTreeSet<String>,
+    found: Found,
 }
 
 impl Walk<'_> {
     /// Walk one file. `owns_folder` says that its modules lie beside it, as
     /// those of `lib.rs` and `mod.rs` do, and not in a folder of its name.
     fn file(&mut self, path: &str, owns_folder: bool) {
-        self.inputs.insert(path.to_owned());
-        if !self.walked.insert(path.to_owned()) {
+        if !self.found.modules.insert(path.to_owned()) {
             return;
         }
         let syntax = parsed(self.tree, path);
@@ -321,9 +401,11 @@ impl File<'_, '_> {
         let arguments = List::<Expr>::parse_terminated.parse2(tokens.clone()).ok();
         let first = arguments.as_ref().and_then(List::first);
         match first.and_then(|first| self.named(first)) {
-            Some(Named::Here(file)) if kind == "include" => self.walk.file(&file, true),
             Some(Named::Here(file)) => {
-                self.walk.inputs.insert(file);
+                if kind == "include" {
+                    self.walk.file(&file, true);
+                }
+                self.walk.found.reads.insert(file);
             }
             Some(Named::Generated) => {}
             None if self.walk.reads_from.is_some() && self.embed_folder(&tokens) => {}
@@ -427,7 +509,13 @@ impl File<'_, '_> {
                     "workspace" if call.args.is_empty() && self.walk.reads_from.is_some() => {
                         Some(String::new())
                     }
-                    "from" | "new" if call.args.len() == 1 => self.place(call.args.first()?),
+                    "from" | "new" if call.args.len() == 1 => {
+                        let given = call.args.first()?;
+                        let mut names = function.path.segments.iter().rev().skip(1);
+                        let owner = names.next().map(|name| plain(&name.ident));
+                        self.beside(owner.as_deref(), given)
+                            .or_else(|| self.place(given))
+                    }
                     _ => None,
                 }
             }
@@ -456,6 +544,37 @@ impl File<'_, '_> {
         }
     }
 
+    /// The path that `Path::new("src")` makes of a text. Cargo and the packed
+    /// runner start a test in its crate's own folder.
+    fn beside(&self, owner: Option<&str>, given: &Expr) -> Option<String> {
+        self.walk.reads_from?;
+        if !matches!(owner, Some("Path" | "PathBuf")) {
+            return None;
+        }
+        let text = text_of(given).filter(|text| text.contains(char::is_alphanumeric))?;
+        resolve(self.walk.krate, &text).filter(|place| self.walk.tree.exists(place))
+    }
+
+    /// The same path where it is written for a macro, as in `vec![Path::new("src")]`.
+    fn beside_in_macro(&self, tokens: &[TokenTree]) -> Option<String> {
+        let [
+            TokenTree::Ident(owner),
+            TokenTree::Punct(_),
+            TokenTree::Punct(_),
+            TokenTree::Ident(made),
+            TokenTree::Group(given),
+            ..,
+        ] = tokens
+        else {
+            return None;
+        };
+        if !["from", "new"].contains(&plain(made).as_str()) {
+            return None;
+        }
+        let given = syn::parse2::<Expr>(given.stream()).ok()?;
+        self.beside(Some(&plain(owner)), &given)
+    }
+
     /// Take a file that a test opens, or all of a folder.
     fn open(&mut self, place: &str) {
         let place = match self.walk.reads_from {
@@ -467,8 +586,8 @@ impl File<'_, '_> {
             Some(_) => return,
         };
         if self.walk.tree.exists(place) {
-            let files = self.walk.tree.files(place);
-            self.walk.inputs.extend(files);
+            let files = sifted(self.walk.tree, self.path, place);
+            self.walk.found.reads.extend(files);
         }
     }
 
@@ -666,6 +785,9 @@ impl File<'_, '_> {
         let tokens: Vec<_> = tokens.into_iter().collect();
         let mut i = 0;
         while let Some(token) = tokens.get(i) {
+            if let Some(place) = self.beside_in_macro(&tokens[i..]) {
+                self.open(&place);
+            }
             match token {
                 TokenTree::Ident(name) => {
                     let name = plain(name);
@@ -872,12 +994,7 @@ pub(super) fn named_by_build_script(tree: &Tree, krate: &str, script: &str) -> B
             inputs.insert(place);
             continue;
         }
-        let sifted = SIFTED
-            .iter()
-            .find(|(by, folder, _)| *by == script && *folder == place);
-        let ending = sifted.map_or("", |(_, _, ending)| *ending);
-        let files = tree.files(&place).into_iter();
-        inputs.extend(files.filter(|file| file.ends_with(ending)));
+        inputs.extend(sifted(tree, script, &place));
     }
     inputs
 }

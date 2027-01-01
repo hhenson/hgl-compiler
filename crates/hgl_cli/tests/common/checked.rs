@@ -773,15 +773,23 @@ pub fn run_commands(document: &Document, scratch: &Path) -> Vec<String> {
 
 /// Copies every file under `from` to the same place under `to`.
 fn copy_directory(from: &Path, to: &Path) {
-    for entry in WalkDir::new(from) {
-        let entry = entry.expect("a directory entry");
-        let target = to.join(entry.path().strip_prefix(from).expect("under the root"));
-        if entry.file_type().is_dir() {
-            fs::create_dir_all(&target).expect("a directory of the copy");
-        } else {
-            fs::copy(entry.path(), &target).expect("a file of the copy");
-        }
+    fs::create_dir_all(to).expect("the directory of the copy");
+    for file in copied_files(from) {
+        let target = to.join(file.strip_prefix(from).expect("under the root"));
+        let directory = target.parent().expect("a file is in a directory");
+        fs::create_dir_all(directory).expect("a directory of the copy");
+        fs::copy(&file, &target).expect("a file of the copy");
     }
+}
+
+/// The files of the directory `from` that a run of its sources has.
+pub fn copied_files(from: &Path) -> Vec<PathBuf> {
+    WalkDir::new(from)
+        .into_iter()
+        .map(|entry| entry.expect("a directory entry"))
+        .filter(|entry| !entry.file_type().is_dir())
+        .map(|entry| entry.into_path())
+        .collect()
 }
 
 /// Item 4, and the document's own links: each word of its prose that has

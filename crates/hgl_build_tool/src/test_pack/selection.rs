@@ -8,30 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use serde::Deserialize;
 use syn::visit::Visit;
 
-use super::{Result, list_checks};
-
-#[derive(Deserialize)]
-struct Metadata {
-    packages: Vec<Package>,
-}
-
-#[derive(Deserialize)]
-struct Package {
-    name: String,
-    manifest_path: PathBuf,
-    targets: Vec<Target>,
-}
-
-#[derive(Deserialize)]
-struct Target {
-    name: String,
-    kind: Vec<String>,
-    test: bool,
-    src_path: PathBuf,
-}
+use super::{Result, doc_tests, list_checks, sdk_fixtures};
+use crate::workspace::Workspace;
 
 /// Each command holds only the switches for its packages and targets.
 pub(super) struct Plan {
@@ -46,12 +26,23 @@ pub(super) struct Choice {
     /// The programs to build, or why it has to be the whole workspace's: the
     /// error names the file that caused it.
     pub(super) programs: Result<Plan>,
-    /// The changed packages that have documentation tests.
-    pub(super) docs: Vec<String>,
+    /// The changed packages that have documentation tests, or none where the
+    /// changes are not known.
+    pub(super) docs: Option<Vec<String>>,
+}
+
+impl Choice {
+    /// Everything, because of `reason`.
+    pub(super) fn whole(reason: impl Into<Box<dyn std::error::Error>>) -> Self {
+        Self {
+            programs: Err(reason.into()),
+            docs: None,
+        }
+    }
 }
 
 /// Choose from what differs between `base` and the checkout, before any links start.
-pub(super) fn choose(source: &Path, base: &str) -> Result<Choice> {
+pub(super) fn choose(source: &Path, base: &str, workspace: &Workspace) -> Choice {
     // Include removals, mode changes and both ends of a rename, unlike
     // the changed-case plan which only needs surviving edited lines.
     let diff = crate::output(Command::new("git").args([
@@ -62,19 +53,31 @@ pub(super) fn choose(source: &Path, base: &str) -> Result<Choice> {
         base,
         "HEAD",
         "--",
-    ]))?;
-    let diff = std::str::from_utf8(&diff.stdout)?;
-    let metadata = crate::output(Command::new("cargo").args([
-        "metadata",
-        "--locked",
-        "--no-deps",
-        "--format-version=1",
-    ]))?;
-    let workspace: Metadata = serde_json::from_slice(&metadata.stdout)?;
-    Ok(Choice {
-        programs: workspace.plan(source, base, diff),
-        docs: workspace.documented(source, diff)?,
-    })
+    ]));
+    choose_from(source, base, diff.map(|diff| diff.stdout), workspace)
+}
+
+fn choose_from(source: &Path, base: &str, diff: Result<Vec<u8>>, workspace: &Workspace) -> Choice {
+    let diff = match diff.and_then(names) {
+        Ok(diff) => diff,
+        Err(error) => return Choice::whole(error),
+    };
+    Choice {
+        programs: list_checks::pack_programs(source, base)
+            .and_then(|required| workspace.plan(source, &diff, required)),
+        docs: Some(workspace.documented(source, &diff)),
+    }
+}
+
+/// The changed paths, each of which ends with a NUL.
+fn names(diff: Vec<u8>) -> Result<String> {
+    for name in diff.split(|&byte| byte == 0) {
+        if std::str::from_utf8(name).is_err() {
+            let shown = String::from_utf8_lossy(name);
+            return Err(format!("a path that is not UTF-8: {shown}").into());
+        }
+    }
+    Ok(String::from_utf8(diff)?)
 }
 
 /// The programs that the changed files need whatever Rust modules they are.
@@ -83,7 +86,9 @@ fn readers(diff: &str) -> BTreeSet<String> {
     for name in diff.split_terminator('\0') {
         // STATIC already uses the SDK harness. Keep the fixture consumer
         // independent of that overlap if the list checks move.
-        if name.starts_with("crates/hgl_cli/tests/hgraph/fixtures/") {
+        if name.starts_with("crates/hgl_cli/tests/hgraph/fixtures/")
+            || sdk_fixtures::is_read_by_a_document(name)
+        {
             programs.insert("hgl_cli-test-hgraph".into());
         }
         programs.extend(list_checks::runtime_programs(name));
@@ -164,38 +169,6 @@ fn may_hold_tests(source: &Path, file: &Path) -> Result<bool> {
     Ok(tests.0)
 }
 
-/// The first words of a fence whose code rustdoc compiles.
-const COMPILED: [&str; 7] = [
-    "",
-    "compile_fail",
-    "ignore",
-    "no_run",
-    "rust",
-    "should_panic",
-    "standalone_crate",
-];
-
-/// Whether a documentation comment of `text` has a fence with Rust code.
-fn holds_doc_test(text: &str) -> bool {
-    let mut open = false;
-    for line in text.lines().map(str::trim_start) {
-        let doc = line.strip_prefix("///");
-        let Some(doc) = doc.or_else(|| line.strip_prefix("//!")) else {
-            open = false;
-            continue;
-        };
-        let Some(info) = doc.trim_start().strip_prefix("```") else {
-            continue;
-        };
-        let word = info.split([',', ' ']).next().unwrap_or_default();
-        if !open && COMPILED.contains(&word) {
-            return true;
-        }
-        open = !open;
-    }
-    false
-}
-
 // Cargo applies the union of target switches to all named packages.
 // Batch links together unless that would build a target we left out
 // (e.g. another package's test of the same name).
@@ -215,46 +188,83 @@ impl Batch {
     }
 }
 
-impl Metadata {
+impl Workspace {
     /// An error here requests a workspace build.
-    fn plan(&self, source: &Path, base: &str, diff: &str) -> Result<Plan> {
-        let files = changed_sources(source, diff)?;
-        let mut required = list_checks::pack_programs(source, base)?;
+    fn plan(&self, source: &Path, diff: &str, mut required: BTreeSet<String>) -> Result<Plan> {
+        let mut others = String::new();
+        for name in diff.split_terminator('\0') {
+            let programs = self.rebuilt(source, name)?;
+            if programs.is_empty() {
+                others.extend([name, "\0"]);
+            }
+            required.extend(programs);
+        }
+        let files = changed_sources(source, &others)?;
         required.extend(readers(diff));
         self.select(source, &files, required)
     }
 
+    /// The test programs that Cargo builds by the changed file `name`, where
+    /// that is the manifest or the build script of a runtime package: those of
+    /// the package and of each one that depends on it.
+    fn rebuilt(&self, source: &Path, name: &str) -> Result<BTreeSet<String>> {
+        let mut folders = BTreeSet::new();
+        if name.starts_with("runtime/") {
+            let file = source.join(name);
+            for package in &self.packages {
+                let folder = package.folder()?;
+                if file == package.manifest_path || file == folder.join("build.rs") {
+                    folders.insert(folder);
+                }
+            }
+        }
+        let mut known = 0;
+        while known < folders.len() {
+            known = folders.len();
+            for package in &self.packages {
+                let mut uses = package.dependencies.iter();
+                if uses.any(|used| {
+                    used.path
+                        .as_deref()
+                        .is_some_and(|dir| folders.contains(dir))
+                }) {
+                    folders.insert(package.folder()?);
+                }
+            }
+        }
+        let mut programs = BTreeSet::new();
+        for package in &self.packages {
+            if folders.contains(package.folder()?) {
+                for target in package.targets.iter().filter(|target| target.test) {
+                    programs.insert(package.program(target)?);
+                }
+            }
+        }
+        Ok(programs)
+    }
+
     /// The packages with documentation tests whose library is changed (#5379).
-    fn documented(&self, source: &Path, diff: &str) -> Result<Vec<String>> {
+    fn documented(&self, source: &Path, diff: &str) -> Vec<String> {
         let changed: Vec<_> = diff
             .split_terminator('\0')
             .map(|name| source.join(name))
             .collect();
         let mut packages = Vec::new();
         for package in &self.packages {
-            let dir = package
-                .manifest_path
-                .parent()
-                .ok_or("missing crate directory")?;
-            let (src, script) = (dir.join("src"), dir.join("build.rs"));
-            let library = package.targets.iter().any(|target| target.kind == ["lib"]);
-            let touched = changed.iter().any(|file| {
-                file.starts_with(&src) || *file == script || *file == package.manifest_path
-            });
-            if !library || !touched {
+            let mut targets = package.targets.iter();
+            let library = targets.find(|target| target.doctest && target.kind == ["lib"]);
+            let Some(src) = library.and_then(|library| library.src_path.parent()) else {
                 continue;
-            }
-            for entry in walkdir::WalkDir::new(&src) {
-                let entry = entry?;
-                if entry.path().extension().is_some_and(|end| end == "rs")
-                    && holds_doc_test(&fs::read_to_string(entry.path())?)
-                {
-                    packages.push(package.name.clone());
-                    break;
-                }
+            };
+            let script = package.manifest_path.with_file_name("build.rs");
+            let touched = changed.iter().any(|file| {
+                file.starts_with(src) || *file == script || *file == package.manifest_path
+            });
+            if touched && doc_tests::any_below(src) {
+                packages.push(package.name.clone());
             }
         }
-        Ok(packages)
+        packages
     }
 
     fn select(
@@ -267,20 +277,10 @@ impl Metadata {
         let mut needed = expected.clone();
         let mut groups = Vec::<Batch>::new();
         for package in &self.packages {
-            let dir = package
-                .manifest_path
-                .parent()
-                .ok_or("missing crate directory")?;
-            let prefix = dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .ok_or("unknown package layout")?;
             let mut batch = Batch::default();
             for target in &package.targets {
-                let [kind] = target.kind.as_slice() else {
-                    return Err("ambiguous Cargo target".into());
-                };
-                let id = format!("{prefix}-{kind}-{}", target.name);
+                let id = package.program(target)?;
+                let kind = &target.kind[0];
                 let mut selected = needed.remove(&id);
                 // Cargo's tests leave these out, and clippy compiles them: a
                 // change of one is known and needs no program.
@@ -467,6 +467,7 @@ fn children(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::{Package, Target};
 
     // #4900: use the real roots and shared helper, including the driver's
     // cross-package #[path]. The tester has the sources but no Cargo.
@@ -480,6 +481,7 @@ mod tests {
             Package {
                 name: name.into(),
                 manifest_path: dir.join("Cargo.toml"),
+                dependencies: Vec::new(),
                 targets: paths
                     .iter()
                     .map(|path| Target {
@@ -491,6 +493,7 @@ mod tests {
                             .into(),
                         kind: vec!["test".into()],
                         test: true,
+                        doctest: false,
                         src_path: dir.join(path),
                     })
                     .collect(),
@@ -516,7 +519,7 @@ mod tests {
             .collect();
         expected.insert("hgl_analyser-test-endpoint_capture".into());
         expected.insert("hgl_driver-test-shared_core".into());
-        let workspace = Metadata {
+        let workspace = Workspace {
             packages: vec![analyser, package("hgl_driver", &["tests/shared_core.rs"])],
         };
         for path in ["mod.rs", "groups.rs"] {
@@ -562,12 +565,14 @@ mod tests {
             name: name.into(),
             kind: vec![kind.into()],
             test,
+            doctest: false,
             src_path: engine.join(path),
         };
-        let workspace = Metadata {
+        let workspace = Workspace {
             packages: vec![Package {
                 name: "hgl_engine".into(),
                 manifest_path: engine.join("Cargo.toml"),
+                dependencies: Vec::new(),
                 targets: vec![
                     target("test", "window", true, "tests/window.rs"),
                     target("bench", "table", true, "benches/table.rs"),
@@ -588,55 +593,116 @@ mod tests {
         Ok(())
     }
 
-    /// #5379: no other change builds documentation tests.
+    /// #5379: what a real change of the runtime builds, with Cargo's own
+    /// targets. A manifest is also an input of the packages that depend on it.
     #[test]
-    fn documentation_tests_are_those_of_a_changed_library() -> Result<()> {
+    fn a_runtime_change_builds_no_compiler_stage() -> Result<()> {
         let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
             .join("../..")
             .canonicalize()?;
-        let package = |name: &str, folder: &str| {
-            let dir = source.join(folder);
-            Package {
-                name: name.into(),
-                manifest_path: dir.join("Cargo.toml"),
-                targets: vec![Target {
-                    name: name.into(),
-                    kind: vec!["lib".into()],
-                    test: true,
-                    src_path: dir.join("src/lib.rs"),
-                }],
-            }
-        };
-        let workspace = Metadata {
-            packages: vec![
-                package("hgl_engine", "runtime/rust"),
-                package("hgl_lexer", "crates/hgl_lexer"),
-                package("hgl_lower", "crates/hgl_lower"),
-            ],
-        };
-        for (diff, expected) in [
-            ("crates/hgl_lexer/src/lexer.rs\0", &["hgl_lexer"][..]),
-            ("runtime/rust/Cargo.toml\0", &["hgl_engine"]),
-            ("crates/hgl_lower/src/lib.rs\0", &[]),
+        let workspace = Workspace::of_tree(&source)?;
+        let header = "runtime/hgraph/include/hglrt/structs.h";
+        let plan = workspace.plan(&source, header, BTreeSet::new())?;
+        assert_eq!(plan.expected, list_checks::runtime_programs(header));
+        for (path, programs) in [
             (
-                "crates/hgl_lexer/tests/corpus.rs\0runtime/rust/net/src/lib.rs\0",
-                &[],
+                "runtime/rust/Cargo.toml",
+                [
+                    "rust-lib-hgl_engine",
+                    "test_host-lib-hgl_test_host",
+                    "hgl_build_tool-test-baseline",
+                    "hgl_rust-test-runtime",
+                ]
+                .as_slice(),
+            ),
+            (
+                "runtime/rust/test_host/Cargo.toml",
+                &["test_host-lib-hgl_test_host", "hgl_rust-test-runtime"],
+            ),
+            (
+                "runtime/rust/net/Cargo.toml",
+                &["net-test-layers", "net_tcp-lib-hgl_net_tcp"],
             ),
         ] {
-            assert_eq!(workspace.documented(&source, diff)?, expected, "{diff}");
+            let plan = workspace.plan(&source, path, BTreeSet::new())?;
+            for program in programs {
+                assert!(plan.expected.contains(*program), "{path}: {program}");
+            }
+            for stage in ["hgl_analyser-", "hgl_lower-", "hgl_hgraph-", "hgl_cli-lib"] {
+                let other = plan.expected.iter().find(|name| name.starts_with(stage));
+                assert_eq!(other, None, "{path}");
+            }
+        }
+        for path in [
+            "crates/hgl_lower/Cargo.toml",
+            "runtime/rust/gone/Cargo.toml",
+        ] {
+            let error = workspace.plan(&source, path, BTreeSet::new()).err();
+            let error = error.ok_or("a plan")?.to_string();
+            assert!(error.contains(path), "{error}");
         }
         Ok(())
     }
 
+    /// #5379: no other change builds documentation tests.
     #[test]
-    fn a_fence_of_another_language_is_no_documentation_test() {
-        for (text, expected) in [
-            ("/// ```\n/// f();\n/// ```", true),
-            ("    //! ```compile_fail,E0277\n", true),
-            ("/// ```text\n/// a --> b\n/// ```\nfn f() {}", false),
-            ("// ```\n", false),
+    fn documentation_tests_are_those_of_a_changed_library() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path();
+        let mut packages = Vec::new();
+        for (name, doctest, text) in [
+            ("some", true, "/// ```\n/// f();\n/// ```\npub fn f() {}"),
+            ("none", true, "/// Words.\npub fn f() {}"),
+            ("unread", true, "fn f( {"),
+            ("off", false, "/// ```\n/// f();\n/// ```\npub fn f() {}"),
         ] {
-            assert_eq!(holds_doc_test(text), expected, "{text}");
+            let dir = source.join(name);
+            fs::create_dir_all(dir.join("src"))?;
+            fs::write(dir.join("src/lib.rs"), text)?;
+            packages.push(Package {
+                name: name.into(),
+                manifest_path: dir.join("Cargo.toml"),
+                dependencies: Vec::new(),
+                targets: vec![Target {
+                    name: name.into(),
+                    kind: vec!["lib".into()],
+                    test: true,
+                    doctest,
+                    src_path: dir.join("src/lib.rs"),
+                }],
+            });
+        }
+        let workspace = Workspace { packages };
+        for (diff, expected) in [
+            ("some/src/other.rs\0", &["some"][..]),
+            ("some/Cargo.toml\0unread/build.rs\0", &["some", "unread"]),
+            ("none/src/lib.rs\0off/src/lib.rs\0", &[]),
+            ("some/tests/all.rs\0some_more/src/lib.rs\0", &[]),
+        ] {
+            assert_eq!(workspace.documented(source, diff), expected, "{diff}");
+        }
+        // That a source cannot be read does not hide why all is built.
+        let diff = Ok(b"unread/Cargo.toml\0".to_vec());
+        let choice = choose_from(source, "HEAD", diff, &workspace);
+        assert!(choice.programs.is_err());
+        assert_eq!(choice.docs.as_deref(), Some(&["unread".to_owned()][..]));
+        Ok(())
+    }
+
+    /// #5379: where the changes are not known, all is built, and the last line says why.
+    #[test]
+    fn unknown_changes_build_everything() {
+        let workspace = Workspace {
+            packages: Vec::new(),
+        };
+        for (diff, reason) in [
+            (Ok(b"a\0docs/\xff.md\0".to_vec()), "docs/"),
+            (Err("git: no such commit".into()), "no such commit"),
+        ] {
+            let choice = choose_from(Path::new("."), "HEAD", diff, &workspace);
+            assert!(choice.docs.is_none());
+            let error = choice.programs.err().expect("no selection").to_string();
+            assert!(error.contains(reason), "{error}");
         }
     }
 
@@ -648,16 +714,18 @@ mod tests {
         fs::create_dir_all(&dir)?;
         fs::write(dir.join("shared.rs"), "#[test] fn shared() {}")?;
         fs::write(dir.join("direct.rs"), "mod shared;")?;
-        let workspace = Metadata {
+        let workspace = Workspace {
             packages: vec![Package {
                 name: "sample".into(),
                 manifest_path: source.join("crates/sample/Cargo.toml"),
+                dependencies: Vec::new(),
                 targets: ["direct", "indirect"]
                     .into_iter()
                     .map(|name| Target {
                         name: name.into(),
                         kind: vec!["test".into()],
                         test: true,
+                        doctest: false,
                         src_path: dir.join(format!("{name}.rs")),
                     })
                     .collect(),
@@ -685,14 +753,16 @@ mod tests {
         let dir = source.join("crates/sample");
         fs::create_dir_all(dir.join("src"))?;
         let file = dir.join("src/lib.rs");
-        let workspace = Metadata {
+        let workspace = Workspace {
             packages: vec![Package {
                 name: "sample".into(),
                 manifest_path: dir.join("Cargo.toml"),
+                dependencies: Vec::new(),
                 targets: vec![Target {
                     name: "sample".into(),
                     kind: vec!["lib".into()],
                     test: true,
+                    doctest: false,
                     src_path: file.clone(),
                 }],
             }],
@@ -738,17 +808,19 @@ mod tests {
         let package = |name: &str| Package {
             name: name.into(),
             manifest_path: Path::new(name).join("Cargo.toml"),
+            dependencies: Vec::new(),
             targets: [("lib", name), ("test", "shared"), ("test", "other")]
                 .into_iter()
                 .map(|(kind, name)| Target {
                     name: name.into(),
                     kind: vec![kind.into()],
                     test: true,
+                    doctest: false,
                     src_path: PathBuf::new(),
                 })
                 .collect(),
         };
-        let workspace = Metadata {
+        let workspace = Workspace {
             packages: vec![package("one"), package("two")],
         };
         let required = BTreeSet::from([
@@ -778,7 +850,7 @@ mod tests {
             let error = changed_sources(Path::new("."), path).unwrap_err();
             assert!(error.to_string().contains(path), "{path}: {error}");
         }
-        let workspace = Metadata { packages: vec![] };
+        let workspace = Workspace { packages: vec![] };
         let files = BTreeSet::from([PathBuf::from("unclaimed.rs")]);
         assert!(
             workspace

@@ -1,7 +1,8 @@
 //! Run the SDK fixtures that a change adds or edits (#4478), each through
-//! its suite of the SDK harness. A Ready run has a short time limit. The
+//! its suite of the SDK harness, and the case of each checked document of
+//! which it changes a file (#5379). A Ready run has a short time limit. The
 //! landing gate's lists hold most suites, and `--landing` runs the changed
-//! fixtures of the others there.
+//! fixtures and documents of the others there.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::env;
@@ -20,8 +21,14 @@ use hgl_driver::tree::SourcePath;
 use super::{Harness, Pack, Program, Report, changed, checked, children, sdk_harness};
 use crate::{
     Result,
+    list_checks::covers,
     packed::{self, timing},
 };
+
+// `macro_use` lets this file call the macro that the module defines.
+#[macro_use]
+#[path = "../../../hgl_cli/tests/hgraph/document_cases.rs"]
+mod document_cases;
 
 /// How long the fixtures may take, in a Ready run and in the landing gate.
 /// HGL_CHANGED_FIXTURE_SECONDS replaces either, and can have a fraction.
@@ -43,12 +50,65 @@ const ALONE: (&str, &str) = (
     "nullable_delta_expectations::nullable_delta_expectations_run_on_the_sdk",
 );
 
-/// The harness's test for one fixture.
+/// A checked document's case in the harness.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Document {
+    test: &'static str,
+    path: &'static str,
+    /// The files that it reads, or folders with `/**`.
+    pub(crate) reads: &'static [&'static str],
+}
+
+macro_rules! documents {
+    ($($test:ident: $path:literal reads [$($file:literal),+];)*) => {
+        /// Each document's case, from the list that the harness makes its tests of.
+        pub(crate) const DOCUMENTS: &[Document] = &[$(Document {
+            test: concat!("documents::", stringify!($test)),
+            path: $path,
+            reads: &[$($file),+],
+        }),*];
+    };
+}
+
+sdk_documents!(documents);
+
+impl Document {
+    fn reads(&self, path: &str) -> bool {
+        self.reads.iter().any(|file| covers(file, path))
+    }
+}
+
+/// Whether the case of a checked document reads the file `path`.
+pub(super) fn is_read_by_a_document(path: &str) -> bool {
+    DOCUMENTS.iter().any(|document| document.reads(path))
+}
+
+/// What a run has to start.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Selected {
+    /// By their paths in [`FIXTURES`].
+    fixtures: BTreeSet<PathBuf>,
+    documents: BTreeSet<&'static Document>,
+}
+
+/// The documents whose cases read a changed file, also one that is gone.
+fn changed_documents(diff: &[u8]) -> BTreeSet<&'static Document> {
+    let changed: Vec<_> = diff
+        .split(|&byte| byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .collect();
+    DOCUMENTS
+        .iter()
+        .filter(|document| changed.iter().any(|path| document.reads(path)))
+        .collect()
+}
+
+/// The harness's test for one fixture or document.
 #[derive(Debug, PartialEq, Eq)]
 struct Case {
     test: String,
     /// The fixture's path in its suite's folder. None where the test has
-    /// that one fixture only.
+    /// that one fixture only, or is a document's.
     file: Option<PathBuf>,
 }
 
@@ -158,32 +218,38 @@ fn gate_tests(tree: &Path) -> Result<BTreeSet<String>> {
     Ok(tests)
 }
 
-/// The fixtures for this run, from the pack's comparison. Without one a
-/// Ready run says so and passes. The landing gate fails, for no later step
-/// would run what it leaves out.
-fn selected(tree: &Path, landing: bool) -> Result<BTreeSet<PathBuf>> {
+/// The fixtures and documents for this run, from the pack's comparison.
+/// Without one a Ready run says so and passes. The landing gate fails, for no
+/// later step would run what it leaves out.
+fn selected(tree: &Path, landing: bool) -> Result<Selected> {
     let Some(diff) = changed::fixture_paths(tree)? else {
         if landing {
             return Err("no base given: the changed SDK fixtures are not known".into());
         }
         println!("no base given: the change's own SDK fixtures were not run");
-        return Ok(BTreeSet::new());
+        return Ok(Selected::default());
     };
-    let mut fixtures = changed_fixtures(tree, &diff);
+    let mut selected = Selected {
+        fixtures: changed_fixtures(tree, &diff),
+        documents: changed_documents(&diff),
+    };
     if landing {
         let gate = gate_tests(tree)?;
+        let fixtures = &mut selected.fixtures;
         fixtures.retain(|fixture| suite_case(fixture, &gate).is_none());
+        let documents = &mut selected.documents;
+        documents.retain(|document| !gate.contains(document.test));
     }
-    if fixtures.is_empty() {
+    if selected == Selected::default() {
         println!("No changed SDK fixtures to run");
     }
-    Ok(fixtures)
+    Ok(selected)
 }
 
 /// Unpack the SDK and start again with it, only where [`selected`] names a
 /// file. Whether that file has a case is found out later.
 pub(super) fn start(root: &Path, sdk: &Path, landing: bool, pull_request: bool) -> Result<u8> {
-    if selected(&root.join("tree"), landing)?.is_empty() {
+    if selected(&root.join("tree"), landing)? == Selected::default() {
         return Ok(0);
     }
     let sdk = std::path::absolute(sdk)?;
@@ -198,10 +264,10 @@ pub(super) fn start(root: &Path, sdk: &Path, landing: bool, pull_request: bool) 
         .into())
 }
 
-/// Run the fixtures of the pack's comparison with the packed SDK.
+/// Run the fixtures and documents of the pack's comparison with the packed SDK.
 pub(super) fn run(tree: &Path, pack: &Pack, landing: bool) -> Result<u8> {
-    let fixtures = selected(tree, landing)?;
-    if fixtures.is_empty() {
+    let selected = selected(tree, landing)?;
+    if selected == Selected::default() {
         return Ok(0);
     }
     // Without an SDK the harness's tests pass and check nothing.
@@ -215,13 +281,13 @@ pub(super) fn run(tree: &Path, pack: &Pack, landing: bool) -> Result<u8> {
     };
     children::watch()?;
     let program = sdk_harness(pack)?;
-    run_fixtures(tree, program, &fixtures, limit, landing, &mut io::stdout())
+    run_fixtures(tree, program, &selected, limit, landing, &mut io::stdout())
 }
 
 fn run_fixtures(
     tree: &Path,
     program: &Program,
-    fixtures: &BTreeSet<PathBuf>,
+    selected: &Selected,
     limit: Duration,
     landing: bool,
     out: &mut impl Write,
@@ -239,7 +305,7 @@ fn run_fixtures(
     let report = Report::default();
     let outcome = run_in_time(
         tree,
-        fixtures,
+        selected,
         tests.as_ref(),
         Instant::now,
         deadline,
@@ -295,7 +361,7 @@ fn run_fixtures(
     timing::report(timings.path(), start, elapsed, &mut *out)?;
     writeln!(
         out,
-        "Ran {} changed SDK fixtures in {elapsed:.2?}",
+        "Ran {} changed SDK fixtures and documents in {elapsed:.2?}",
         outcome.ran
     )?;
     outcome.conclude(landing, out)
@@ -339,11 +405,12 @@ struct FixtureRun {
     isolated: BTreeSet<usize>,
 }
 
-/// Run fixtures of a folder together while there is time. Declaration
-/// rejections and fixtures excluded by the harness get individual results.
+/// Run each document's case, then fixtures of a folder together, while there is
+/// time. Declaration rejections and fixtures excluded by the harness get
+/// individual results.
 fn run_in_time<W: Write>(
     tree: &Path,
-    fixtures: &BTreeSet<PathBuf>,
+    selected: &Selected,
     tests: Option<&BTreeSet<String>>,
     now: impl Fn() -> Instant,
     deadline: Instant,
@@ -351,8 +418,23 @@ fn run_in_time<W: Write>(
     out: &mut W,
 ) -> Result<Outcome> {
     let mut outcome = Outcome::default();
-    let mut pending = fixtures.iter().peekable();
+    let mut pending = selected.fixtures.iter().peekable();
     let mut queued = VecDeque::<(Vec<PathBuf>, Vec<Case>)>::new();
+    for document in &selected.documents {
+        // An exact filter that names no test would pass.
+        if tests.is_some_and(|tests| !tests.contains(document.test)) {
+            let test = document.test;
+            outcome
+                .failed
+                .push(format!("the SDK harness has no test {test}"));
+            continue;
+        }
+        let case = Case {
+            test: document.test.to_owned(),
+            file: None,
+        };
+        queued.push_back((vec![document.path.into()], vec![case]));
+    }
     loop {
         if queued.is_empty() {
             let Some(first) = pending.next() else { break };
@@ -399,7 +481,7 @@ fn run_in_time<W: Write>(
             continue;
         };
         let began = now();
-        if began >= deadline {
+        if tests.is_none() || began >= deadline {
             outcome.late.extend(paths);
             continue;
         }
@@ -490,6 +572,8 @@ mod tests {
 if [ "$1" = --list ]; then
     echo 'fixtures::calls: test'
     echo 'fixtures::full_graph: test'
+    echo 'documents::the_pricing_example_runs_as_shown: test'
+    echo 'documents::the_positions_example_runs_as_shown: test'
     exit 0
 fi
 test "$1 $2 $4" = '--ignored --exact --' || exit 2
@@ -527,8 +611,11 @@ esac
         Ok((root, program))
     }
 
-    fn all(fixtures: &[(&str, &str)]) -> BTreeSet<PathBuf> {
-        fixtures.iter().map(|(path, _)| path.into()).collect()
+    fn all(fixtures: &[(&str, &str)]) -> Selected {
+        Selected {
+            fixtures: fixtures.iter().map(|(path, _)| path.into()).collect(),
+            documents: BTreeSet::new(),
+        }
     }
 
     #[test]
@@ -790,7 +877,8 @@ esac
         let tree = root.path();
         let gate = gate_tests(tree)?;
         let mut left = all(&fixtures);
-        left.retain(|fixture| suite_case(fixture, &gate).is_none());
+        left.fixtures
+            .retain(|fixture| suite_case(fixture, &gate).is_none());
         assert_eq!(left, all(&fixtures[1..]));
         for (landing, code) in [(true, 1), (false, 0)] {
             let out = &mut Vec::new();
@@ -825,6 +913,78 @@ esac
         )?;
         assert_eq!(selected(tree, false)?, all(&fixtures[..2]));
         assert_eq!(selected(tree, true)?, all(&fixtures[1..2]));
+        Ok(())
+    }
+
+    /// #5379: a change of a file that a document's case reads runs that case
+    /// and no other. The landing step leaves out those of the gate's lists.
+    #[test]
+    fn a_changed_document_runs_its_own_case() -> Result<()> {
+        let names = |diff: &[u8]| -> Vec<_> {
+            let documents = changed_documents(diff).into_iter();
+            documents.map(|document| document.path).collect()
+        };
+        assert_eq!(
+            names(b"examples/pricing/gone.hgl\0README.md\0examples/README.md\0docs/rules.md\0"),
+            ["examples/pricing/README.md"]
+        );
+        assert_eq!(
+            names(b"docs/releases/2026.12.1/demo.hgl\0docs/cheat-sheet/loops.hgl\0"),
+            ["docs/releases/2026.12.1.md", "docs/cheat-sheet.md"]
+        );
+        assert_eq!(
+            names(b"docs/releases/2026.12.1.md\0"),
+            ["docs/releases/2026.12.1.md"]
+        );
+
+        let (root, program) = pack(&[("calls/one.hgl", PASSES)])?;
+        let tree = root.path();
+        fs::write(
+            tree.join(HARNESS).join("gate.txt"),
+            "documents::the_pricing_example_runs_as_shown\n",
+        )?;
+        fs::write(
+            tree.join("target/debug/changed-test-cases.json"),
+            r#"{"Compared":{"cases":[],"deferred_harnesses":[],"unexamined_harnesses":0}}"#,
+        )?;
+        fs::write(
+            tree.join("target/debug/changed-test-paths"),
+            "examples/positions/README.md\0examples/pricing/pricing.hgl\0",
+        )?;
+        for (landing, ran) in [
+            (
+                false,
+                "documents::the_positions_example_runs_as_shown \n\
+                 documents::the_pricing_example_runs_as_shown \n",
+            ),
+            (true, "documents::the_positions_example_runs_as_shown \n"),
+        ] {
+            let chosen = selected(tree, landing)?;
+            assert!(chosen.fixtures.is_empty());
+            let out = &mut Vec::new();
+            let code = run_fixtures(tree, &program, &chosen, LIMITS[0], landing, out)?;
+            assert_eq!(code, 0, "{}", String::from_utf8_lossy(out));
+            assert_eq!(fs::read_to_string(tree.join("ran"))?, ran);
+            fs::remove_file(tree.join("ran"))?;
+        }
+
+        // One that the harness does not have fails, and does not pass unseen.
+        let chosen = Selected {
+            documents: changed_documents(b"examples/venue-link/README.md\0"),
+            ..Selected::default()
+        };
+        let out = &mut Vec::new();
+        let code = run_fixtures(tree, &program, &chosen, LIMITS[0], false, out)?;
+        assert_eq!(code, 1);
+        assert!(!tree.join("ran").exists());
+        // One that had no time is named.
+        let out = &mut Vec::new();
+        run_fixtures(tree, &program, &chosen, Duration::ZERO, false, out)?;
+        let log = String::from_utf8_lossy(out);
+        assert!(
+            log.contains("not run here: examples/venue-link/README.md"),
+            "{log}"
+        );
         Ok(())
     }
 
