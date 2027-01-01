@@ -28,6 +28,6 @@ fn a_graph_runs_its_ordinary_code_once() {
     assert!(said(last).contains(&failed), "{last:?}");
 
     // ERR-17, DBG-2. The second position of the `map` does not print after the first failed.
-    let output = streams_of(&made, &workspace, "m::printed_once");
+    let output = streams_of(&made, &workspace, "graph_code::printed_once");
     assert_eq!(output.stdout, b"plain\n");
 }
