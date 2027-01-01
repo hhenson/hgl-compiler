@@ -339,7 +339,7 @@ fn written_enum_number(
             // One of another type than `i64`, a `const A:
             // i64? = 0` among them (TYPE-14: "It does not
             // make null an admitted value of unqualified T").
-            (value, Some(ty)) if *ty != integer && *ty != Type::Unknown => {
+            (value, Some(ty)) if *ty != integer && !ty.is_untold() => {
                 let what = crate::constant::kind_of(value, ty);
                 not_an_integer(at, &what, diagnostics);
                 None
@@ -697,7 +697,9 @@ fn outside_pack<'a>(
 
 /// True where `ty`, or a part of it, is not known.
 pub(crate) fn holds_unknown(ty: &Type) -> bool {
-    ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false)
+    ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+        false
+    })
 }
 
 /// Where each type pack among `generics` is declared.
@@ -729,7 +731,7 @@ impl PackBinding {
     fn new(at: Location, types: Vec<Type>) -> Self {
         Self {
             at,
-            settled: !types.contains(&Type::Unknown),
+            settled: !types.iter().any(Type::is_untold),
             heaviest: types.iter().map(weight).max().unwrap_or(1),
             sequence: types.iter().map(weight).sum(),
             types,
@@ -1778,10 +1780,10 @@ impl Program {
 /// `None` when the type, or what an `atomic<...>` holds, is not known.
 pub(crate) fn is_optional(ty: &Type) -> Option<bool> {
     match ty {
-        Type::Unknown => None,
+        Type::Unknown | Type::Hole => None,
         Type::Nullable(_) => Some(true),
         Type::Atomic(inner) => match inner.as_ref() {
-            Type::Unknown => None,
+            Type::Unknown | Type::Hole => None,
             inner => Some(matches!(inner, Type::Nullable(_))),
         },
         _ => Some(false),
@@ -1900,7 +1902,7 @@ impl Structs<'_> {
         for (ty, &at) in read.parents.iter().zip(&written) {
             match ty {
                 // Not known: left for the prelude, or reported.
-                Type::Unknown => {}
+                Type::Unknown | Type::Hole => {}
                 Type::Named {
                     name,
                     module,
@@ -2715,7 +2717,8 @@ impl Structs<'_> {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => {}
+            | Type::Unknown
+            | Type::Hole => {}
         }
     }
 
@@ -3172,7 +3175,8 @@ fn type_may_be(given: &Type, applied: &Type, found: &mut Matching<'_>) -> bool {
         (_, Type::Parameter { at, .. }) => {
             found.open || bind(*at, Argument::Type(given.clone()), found)
         }
-        (Type::Unknown | Type::Parameter { .. }, _) | (_, Type::Unknown) => true,
+        (Type::Unknown | Type::Hole | Type::Parameter { .. }, _)
+        | (_, Type::Unknown | Type::Hole) => true,
         (
             Type::Named {
                 module,
@@ -3452,7 +3456,8 @@ pub(crate) fn grown(
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => None,
+        | Type::Unknown
+        | Type::Hole => None,
     }
 }
 
@@ -3592,7 +3597,7 @@ pub(crate) fn instance_field_agreements(
 /// nothing: it has been reported, and what is known of the rest is
 /// still compared (ERR-9).
 fn differs(parent: &Introduced, ty: &Type) -> bool {
-    if matches!(parent.ty, Type::Unknown) || matches!(ty, Type::Unknown) {
+    if matches!(parent.ty, Type::Unknown | Type::Hole) || matches!(ty, Type::Unknown | Type::Hole) {
         return false;
     }
     // A constant whose value is not known differs from nothing here: a
@@ -3810,7 +3815,7 @@ pub(crate) fn types_meet_under(
             parameter == other
                 || match other {
                     Type::Parameter { at: second, .. } => !unrestricted(*second),
-                    Type::Unknown | Type::PackMember { .. } => true,
+                    Type::Unknown | Type::Hole | Type::PackMember { .. } => true,
                     _ => false,
                 }
         })
@@ -3825,14 +3830,33 @@ pub(crate) fn types_meet_where(
     is_pack: &dyn Fn(Location) -> bool,
     told: &dyn Fn(&Type, &Type) -> Option<bool>,
 ) -> bool {
-    let meet = |left: &Type, right: &Type| types_meet_where(left, right, is_pack, told);
+    types_meet_with(left, right, is_pack, told, &|left, right| {
+        matches!(left.value, ConstantValue::Unknown)
+            || matches!(right.value, ConstantValue::Unknown)
+            || left.value.same(&right.value) != Some(false)
+    })
+}
+
+/// [`types_meet_where`], where `constants_may_meet` says whether two constants
+/// in the types can be one.
+pub(crate) fn types_meet_with(
+    left: &Type,
+    right: &Type,
+    is_pack: &dyn Fn(Location) -> bool,
+    told: &dyn Fn(&Type, &Type) -> Option<bool>,
+    constants_may_meet: &dyn Fn(&Constant, &Constant) -> bool,
+) -> bool {
+    let meet =
+        |left: &Type, right: &Type| types_meet_with(left, right, is_pack, told, constants_may_meet);
     if let Some(known) = told(left, right).or_else(|| told(right, left)) {
         return known;
     }
     let delta_can_change_shape = |ty: &Type| match ty {
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_) => {
-            true
-        }
+        Type::Unknown
+        | Type::Hole
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::StripNull(_) => true,
         Type::Delta(inner) => delta_may_normalize(inner),
         _ => false,
     };
@@ -3854,11 +3878,6 @@ pub(crate) fn types_meet_where(
         }
         _ => {}
     }
-    let constants_may_meet = |left: &Constant, right: &Constant| {
-        matches!(left.value, ConstantValue::Unknown)
-            || matches!(right.value, ConstantValue::Unknown)
-            || left.value.same(&right.value) != Some(false)
-    };
     // GEN-10, GEN-30: `...Ts` and `...list<Ts>` stand for any number of types.
     let is_pack_type = |ty: &Type| match ty {
         Type::Parameter { at, .. } => is_pack(*at),
@@ -4021,6 +4040,7 @@ pub(crate) fn types_meet_where(
 fn atomic_may_unwrap(payload: &Type) -> bool {
     match payload {
         Type::Unknown
+        | Type::Hole
         | Type::Parameter { .. }
         | Type::PackMember { .. }
         | Type::StripNull(_)
@@ -4041,6 +4061,7 @@ fn atomic_may_unwrap(payload: &Type) -> bool {
 fn delta_may_normalize(of: &Type) -> bool {
     match of {
         Type::Unknown
+        | Type::Hole
         | Type::Parameter { .. }
         | Type::PackMember { .. }
         | Type::StripNull(_)
@@ -4070,6 +4091,7 @@ fn delta_may_normalize(of: &Type) -> bool {
             // value. Its nullable's delta keeps that identity too.
             Type::Delta(payload) => delta_may_normalize(payload),
             Type::Unknown
+            | Type::Hole
             | Type::Parameter { .. }
             | Type::PackMember { .. }
             | Type::StripNull(_)
@@ -4095,7 +4117,7 @@ pub(crate) fn with_open_deltas(mut ty: Type) -> Type {
             Type::Delta(of)
                 if !matches!(**of, Type::Atomic(_))
                     && delta_may_normalize(of)
-                    && of.any_part(&|part| *part == Type::Unknown, &|_| false) =>
+                    && of.any_part(&|part| part.is_untold(), &|_| false) =>
             {
                 *ty = Type::Unknown;
             }
@@ -4133,7 +4155,7 @@ pub(crate) fn nested_delta_refuses(expected: &Type, actual: &Type) -> bool {
     match (expected, actual) {
         (Type::Delta(of), _) => {
             matches!(under_null(of), Type::Delta(_))
-                && of.any_part(&|part| *part == Type::Unknown, &|_| false)
+                && of.any_part(&|part| part.is_untold(), &|_| false)
                 && match under_null(actual) {
                     Type::Tuple(elements) => {
                         (elements.iter()).any(|element| !matches!(element, Type::Nullable(_)))
@@ -4204,7 +4226,7 @@ fn open_result_form(ty: &Type, other: &Type) -> bool {
     may_change
         && ty.any_part(
             &|part| {
-                matches!(part, Type::Unknown | Type::Parameter { .. })
+                matches!(part, Type::Unknown | Type::Hole | Type::Parameter { .. })
                     || matches!(part, Type::Function(template) if template.named_pack.is_some())
             },
             &|constant| constant.value.key().is_none(),

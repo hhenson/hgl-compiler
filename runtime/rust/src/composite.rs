@@ -27,14 +27,18 @@ use std::marker::PhantomData;
 use crate::memory::{Link, Spot, Stamped, Stored};
 use crate::piece::Reader;
 use crate::stored::registered;
-use crate::views::{In, Out, Stamp, Time, Write};
+use crate::views::{In, NEVER, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
 mod forms;
+mod rolled;
+mod route;
 mod told;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
 pub use forms::{Form, engine, ordinary};
+pub use rolled::Rolled;
+pub(crate) use route::Side;
 pub use told::{AtomicRecord, Told};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
@@ -99,6 +103,10 @@ registered! {
         P::leaves(whole.inside().parts(), show);
     }
 
+    fn into_part(mut self, whole: Link<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        self.0.take_leaf(whole.inside().parts(), part)
+    }
+
     // END-4, END-11. The parts go with the whole.
     fn invalidate_children(out: &mut Out<'_, Self>) {
         if out.valid() {
@@ -127,16 +135,28 @@ impl<P: Placed> crate::mesh::Moving for InPlace<P> {}
 pub trait SnapshotParts: Placed {
     /// Copy the current leaves without publishing them.
     fn snapshot_parts(&self) -> Self;
+    /// Copy the value of the leaf at the offset `part` alone, where it has one. `at` is
+    /// where these parts lie.
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>>;
 }
 
 impl<T: Stored + Default + crate::mesh::SnapshotField> SnapshotParts for Stamped<T> {
     fn snapshot_parts(&self) -> Self {
         Stamped::with(*self.history(), self.inside().snapshot_field())
     }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let held = at.link().offset() == part && self.stamp() > NEVER;
+        held.then(|| Box::new(self.inside().snapshot_field()) as _)
+    }
 }
 
 impl SnapshotParts for () {
     fn snapshot_parts(&self) {}
+
+    fn snapshot_part(&self, _: Spot<Self>, _: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        None
+    }
 }
 
 impl<A: SnapshotParts, B: SnapshotParts> SnapshotParts for Both<A, B> {
@@ -146,18 +166,35 @@ impl<A: SnapshotParts, B: SnapshotParts> SnapshotParts for Both<A, B> {
             rest: self.rest.snapshot_parts(),
         }
     }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        match at.side(part) {
+            Side::First(at) => self.first.snapshot_part(at, part),
+            Side::Rest(at) => self.rest.snapshot_part(at, part),
+        }
+    }
 }
 
 impl<P: SnapshotParts, const N: usize> SnapshotParts for Row<P, N> {
     fn snapshot_parts(&self) -> Self {
         Row(self.0.each_ref().map(SnapshotParts::snapshot_parts))
     }
+
+    fn snapshot_part(&self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let (nth, at) = at.element(part)?;
+        self.0[nth].snapshot_part(at, part)
+    }
 }
 
 impl<P: SnapshotParts> Out<'_, InPlace<P>> {
-    /// CTRL-13. Only an edit of a retained result needs the copy.
+    /// CTRL-13. Only an edit of a retained result needs the copy. Where that is one
+    /// leaf, the others are not copied.
     pub(crate) fn editing_parts(&mut self) -> &mut P {
-        &mut self.inside_saving(|old| InPlace(old.0.snapshot_parts())).0
+        let whole = self.inside_saving_parts(
+            |old| InPlace(old.0.snapshot_parts()),
+            |old, whole, part| old.0.snapshot_part(whole.inside().parts(), part),
+        );
+        &mut whole.0
     }
 }
 
@@ -298,6 +335,17 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
         Ok(())
     }
 
+    /// END-9. Takes what is too old out of the windows among the parts, before the body
+    /// reads or writes them. The whole ticks where a value left one.
+    pub fn expire(&mut self) {
+        self.apply(P::Change::default());
+    }
+
+    /// END-9. Asks for a wake when the next value leaves a window among the parts.
+    pub fn exits(&self, wakes: &mut crate::Wakes) {
+        wakes.exit_at(self.output.stored().0.next_exit());
+    }
+
     /// END-4, END-5. Losing a part publishes a change while any part
     /// remains. Losing the last one invalidates the whole.
     fn apply(&mut self, change: P::Change) {
@@ -321,8 +369,8 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
 /// its parts and seen as their views. There is no value of this type.
 pub struct Group<P>(PhantomData<fn(P) -> P>);
 
-/// What the parts of a composite are to the engine: a [`Leaf`], a [`Both`], a
-/// [`Row`], or `()`.
+/// What the parts of a composite are to the engine: a [`Leaf`], a [`Rolled`] window, a
+/// [`Both`], a [`Row`], or `()`.
 pub trait Placed: Stored + Sized {
     /// How many leaves it has.
     const LEAVES: u32;
@@ -352,6 +400,10 @@ pub trait Placed: Stored + Sized {
     /// before the evaluation, and nothing has happened to them (END-5).
     #[doc(hidden)]
     fn lose(&mut self, now: Time, lost: bool);
+    /// CTRL-13. Moves the value out of the leaf at the offset `part`, where it has one.
+    /// `at` is where these parts lie.
+    #[doc(hidden)]
+    fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>>;
     /// Shows each leaf in order: its offset and its `Link`.
     #[doc(hidden)]
     fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any));
@@ -402,6 +454,11 @@ impl<T: Stored + Default> Placed for Stamped<T> {
         };
     }
 
+    fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let held = at.link().offset() == part && self.stamp() > NEVER;
+        held.then(|| Box::new(std::mem::take(self.inside_mut())) as _)
+    }
+
     fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
         let link = at.link();
         show(link.offset(), &link);
@@ -445,6 +502,10 @@ impl Placed for () {
     fn remember(_: Option<&Self>, _: &mut Edits) {}
 
     fn lose(&mut self, _: Time, _: bool) {}
+
+    fn take_leaf(&mut self, _: Spot<Self>, _: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        None
+    }
 
     fn leaves(_: Spot<Self>, _: &mut dyn FnMut(u32, &dyn Any)) {}
 
@@ -495,6 +556,13 @@ impl<A: Placed, B: Placed> Placed for Both<A, B> {
     fn lose(&mut self, now: Time, lost: bool) {
         self.first.lose(now, lost);
         self.rest.lose(now, lost);
+    }
+
+    fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        match at.side(part) {
+            Side::First(at) => self.first.take_leaf(at, part),
+            Side::Rest(at) => self.rest.take_leaf(at, part),
+        }
     }
 
     fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
@@ -564,6 +632,11 @@ impl<P: Placed, const N: usize> Placed for Row<P, N> {
         for part in &mut self.0 {
             part.lose(now, lost);
         }
+    }
+
+    fn take_leaf(&mut self, at: Spot<Self>, part: u32) -> Option<Box<dyn Any + Send + Sync>> {
+        let (nth, at) = at.element(part)?;
+        self.0[nth].take_leaf(at, part)
     }
 
     fn leaves(at: Spot<Self>, show: &mut dyn FnMut(u32, &dyn Any)) {
@@ -641,12 +714,17 @@ impl<T: Stored> Seen for In<'_, T> {
         In::modified(*self) || In::lost(*self)
     }
 
+    // END-9. That of a window asks for its minimum, and its parent's only for a value.
     fn all_valid(&self) -> bool {
-        In::valid(*self)
+        In::value(*self).is_some_and(T::readable)
     }
 
     fn admitted(&self) -> bool {
         T::OPTIONAL || In::valid(*self)
+    }
+
+    fn complete(&self) -> bool {
+        In::value(*self).map_or(T::OPTIONAL, T::readable)
     }
 }
 
@@ -762,6 +840,18 @@ pub fn place_of(length: usize, index: i64) -> Option<usize> {
         index
     };
     usize::try_from(at).ok().filter(|at| *at < length)
+}
+
+/// TYPE-16f. The place of `position` in the change of a tuple or a list of this length, or
+/// `None` where it has none there. It counts from the start alone.
+pub fn slot(length: usize, position: i64) -> Option<usize> {
+    usize::try_from(position).ok().filter(|at| *at < length)
+}
+
+/// END-3. What an input of these parts published in this cycle, or `None` where it
+/// published nothing: no part changed, or none has a value any more.
+pub fn delta<P: EntryParts>(input: &P::Views<'_>) -> Option<P::Change> {
+    modified(input).then(|| P::moved(input))
 }
 
 registered! {
@@ -1108,6 +1198,61 @@ mod tests {
         assert!(!edit.parts().rest.first.lost());
         assert!(!out.changed());
         assert!(!cx.parts.unwrap().has(0));
+    }
+
+    /// END-3, TYPE-16i. A part with parts that lost its last value takes all of itself away
+    /// where the change is applied, also what the input never held. A part that keeps a
+    /// value loses only what it lost.
+    #[test]
+    fn a_lost_part_takes_what_it_never_held() {
+        // `struct Tagged { pair: Quote, tag: i64 }`
+        type Tagged = Both<Quote, Both<Leaf<i64>, ()>>;
+        type Change = <Tagged as EntryParts>::Change;
+        const AT: crate::Place = crate::Place {
+            file: "m.hgl",
+            line: 1,
+        };
+        let change = |bid, ask, tag| -> Change {
+            let rest = Both {
+                first: ask,
+                rest: (),
+            };
+            let pair = Both { first: bid, rest };
+            let rest = Both {
+                first: tag,
+                rest: (),
+            };
+            Both { first: pair, rest }
+        };
+        let write = |place: &mut Stamped<InPlace<Tagged>>, now, change| {
+            let mut cx = crate::Cx::ending(now);
+            let mut out = Out::new(place, now);
+            let mut edit = out.edit_parts::<3>(&mut cx);
+            edit.publish(change, AT).unwrap();
+            let parts = edit.parts();
+            let held = [parts.first.first.valid(), parts.first.rest.first.valid()];
+            (
+                held,
+                delta::<Tagged>(&parts).unwrap(),
+                Tagged::forwarded(&parts),
+            )
+        };
+        let given = |value: i64| Moved::Given(value);
+        let (kept, lost) = (|| Moved::Kept, || Moved::Lost);
+        let mut input = Stamped::never(InPlace::default());
+        let mut output = Stamped::never(InPlace::default());
+        write(&mut input, 1, change(given(1), kept(), given(3)));
+        write(&mut output, 1, change(given(1), given(2), given(3)));
+        let pair = change(lost(), kept(), kept());
+        let (_, passed, forwarded) = write(&mut input, 2, pair);
+        let whole = change(lost(), lost(), kept());
+        assert_eq!((&passed, &forwarded), (&whole, &whole));
+        assert_eq!(write(&mut output, 2, passed).0, [false, false]);
+
+        write(&mut input, 3, change(given(1), given(2), kept()));
+        let one = change(lost(), kept(), kept());
+        let seen = write(&mut input, 4, one.clone());
+        assert_eq!(seen, ([false, true], one.clone(), one));
     }
 
     /// END-4, END-5, CTRL-13. A second walk can lose what the first one gave.

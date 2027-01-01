@@ -556,7 +556,7 @@ impl<'a> Typer<'a> {
         let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)
             && not_null(Some(&base.ty)).is_some_and(|ty| match ty {
-                Type::Unknown => true,
+                Type::Unknown | Type::Hole => true,
                 // ERR-3: a lexical guard proves a variant only when the
                 // result settles to an ordinary value.
                 Type::Result { .. } if matches!(name, "value" | "error") => {
@@ -1044,8 +1044,8 @@ impl<'a> Typer<'a> {
             // TYPE-9: an inferred field may become a scalar. Where
             // even its shape is open, wait to decide whether it is atomic.
             match &ty {
-                Type::Unknown => Type::Unknown,
-                Type::Nullable(payload) | Type::Delta(payload) if **payload == Type::Unknown => {
+                Type::Unknown | Type::Hole => Type::Unknown,
+                Type::Nullable(payload) | Type::Delta(payload) if payload.is_untold() => {
                     Type::Unknown
                 }
                 _ => Type::atomic(ty),
@@ -1235,7 +1235,7 @@ impl<'a> Typer<'a> {
             .unwrap_or(Type::Unknown);
         let own: Vec<Location> = read.generics.iter().map(|generic| generic.at).collect();
         let placed_ty = placed(specialized, &own);
-        is_atomic_field(&placed_ty) || placed_ty == Type::Unknown
+        is_atomic_field(&placed_ty) || placed_ty.is_untold()
     }
 
     /// `base[index]`: an element of a list, a tuple, a `str`, a `bytes` or
@@ -1298,7 +1298,7 @@ impl<'a> Typer<'a> {
                 // guard on a child of that entry decides the projection's
                 // here or leaves it to the instance, which sees the child.
                 let guarded_projection = matches!(kind, ExprKind::DeferredPackRead)
-                    && ty == Type::Unknown
+                    && ty.is_untold()
                     && self.env.inputs.pack_inputs.is_none()
                     && self.deferred_child_read(node, pack, key.as_ref());
                 // An unresolved key or shape can affect what admits the
@@ -1381,7 +1381,7 @@ impl<'a> Typer<'a> {
     /// own, or only a candidate says it.
     fn asks_candidate(&self, source: &SourceUse, base: &Expr) -> bool {
         takes_brackets(&base.ty)
-            || matches!(base.ty, Type::Unknown)
+            || matches!(base.ty, Type::Unknown | Type::Hole)
                 && !written_row(source)
                 && self.typed_in_place(source, base)
     }
@@ -2389,9 +2389,9 @@ fn written_name(name: &str, at: Location) -> Expr {
 fn named_key(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Named { .. } => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Field(operand, _, _) => {
-            named_key(operand)
-        }
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
+        | ConstantValue::Compared(operand) => named_key(operand),
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             named_key(left) || named_key(right)
         }

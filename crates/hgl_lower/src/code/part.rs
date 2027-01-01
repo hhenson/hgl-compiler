@@ -15,14 +15,17 @@ use crate::nodes::is_out;
 use crate::types::{fields_of, fixed_list_size};
 use hgl_analyser::hir::{BinaryOperator, EndpointOperation, Expr, ExprKind, LocalId};
 use hgl_analyser::{LocalKind, NamedKind, TestCandidateScope, Type};
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 /// A part of an input, of `out` or of a local, read, queried or invalidated.
 #[derive(Debug, Clone)]
 pub struct Part {
     /// The input, `out`, or a local that holds an ordinary value. That is only read,
-    /// but for a place that a call changes (FN-15).
+    /// but for a place that a call changes (FN-15). It can be the name of a `let` for a window
+    /// that is a part of an input (ERR-14).
     pub root: LocalId,
-    /// The way to the part, the outermost step first.
+    /// The way to the part, the outermost step first. It is empty for such a name alone.
     pub path: Vec<Step>,
     /// The operation on it, `None` where its value is read.
     pub asks: Option<EndpointOperation>,
@@ -34,9 +37,11 @@ pub enum Step {
     /// A field of a struct or a position of a tuple, by its place in the type.
     Member(usize),
     /// An element of a list. An index below zero counts from the end (EXPR-7).
-    Position(Box<Value>),
-    /// The entry of a dictionary that has this key (END-8).
-    Key(Box<Value>),
+    /// An [`Element`](super::Element) in the same expression shares it.
+    Position(Arc<Value>),
+    /// The entry of a dictionary that has this key (END-8). The [`Part`] and the
+    /// [`Member`] of one expression share it.
+    Key(Arc<Value>),
     /// A property of the change of a set, a dictionary, a list or a tuple, or what a
     /// struct's change says it lost (TYPE-16c). Only a [`Member`] has one. Each field that
     /// a struct's change has is a [`Step::Member`].
@@ -79,7 +84,59 @@ pub struct Make {
     pub parts: Vec<(usize, Value)>,
 }
 
+/// The indexes and keys lowered for the expression at hand.
+///
+/// An expression can have both a [`Part`] and a [`Member`], and each holds the same
+/// indexes. An index can have such an expression in it, so lowering it once for each
+/// plan would double the work at each level.
+#[derive(Debug, Default)]
+pub(super) struct Selectors {
+    /// How many expressions whose plans are being made enclose this point.
+    open: Cell<usize>,
+    /// Each index by its address. The expression whose plans are being made borrows it,
+    /// so the address stays its own until [`close`](Self::close) forgets it.
+    lowered: RefCell<Vec<(*const Expr, Arc<Value>)>>,
+}
+
+impl Selectors {
+    /// Starts the plans of one expression. Gives what [`close`](Self::close) takes.
+    pub(super) fn open(&self) -> usize {
+        self.open.set(self.open.get() + 1);
+        self.lowered.borrow().len()
+    }
+
+    /// Ends the plans of one expression, and forgets the indexes lowered for it.
+    pub(super) fn close(&self, before: usize) {
+        self.open.set(self.open.get() - 1);
+        self.lowered.borrow_mut().truncate(before);
+    }
+
+    fn find(&self, index: &Expr) -> Option<Arc<Value>> {
+        let lowered = self.lowered.borrow();
+        let known = lowered.iter().find(|(at, _)| std::ptr::eq(*at, index));
+        known.map(|(_, value)| Arc::clone(value))
+    }
+
+    fn keep(&self, index: &Expr, value: &Arc<Value>) {
+        if self.open.get() > 0 {
+            let at: *const Expr = index;
+            self.lowered.borrow_mut().push((at, Arc::clone(value)));
+        }
+    }
+}
+
 impl Values<'_> {
+    /// The value of an index or a key, lowered once for all the plans of the expression
+    /// that it is in.
+    pub(super) fn selector(&self, index: &Expr) -> Arc<Value> {
+        let selectors = &self.calls.pending.selectors;
+        selectors.find(index).unwrap_or_else(|| {
+            let value = Arc::new(self.apart(index));
+            selectors.keep(index, &value);
+            value
+        })
+    }
+
     /// The part of an input that `whole` reads or asks. `None` for any other
     /// expression, and where an index or a key is evaluated before what it
     /// indexes (IDX-2). An entry of the dictionary that `out` is is such a part
@@ -101,11 +158,22 @@ impl Values<'_> {
                     | EndpointOperation::LastModified),
                 child,
             } => (&**child, Some(*operation)),
+            // ERR-14, TYPE-11. The window that a `let` holds, and the part that it is given.
+            ExprKind::ChildEndpointOf(child) if matches!(child.ty, Type::RollingWindow { .. }) => {
+                (&**child, None)
+            }
+            ExprKind::BoundChild(_) => (whole, None),
             _ => return None,
         };
         let path = read_path(child)?;
-        let Root::Local(root) = path.root else {
-            return None;
+        let root = match path.root {
+            Root::Local(root) => root,
+            Root::Bound(root) if path.steps.is_empty() && self.holds_window(root) => {
+                let path = Vec::new();
+                let asked = asks != Some(EndpointOperation::LastModified);
+                return asked.then_some(Part { root, path, asks });
+            }
+            Root::Bound(_) => return None,
         };
         let read = self.reads.input(root)
             || is_out(self.locals, root)
@@ -177,6 +245,8 @@ impl Values<'_> {
     fn property(&self, of: &Type, nth: usize) -> Option<Step> {
         let nth = match of {
             Type::Set(_) | Type::Dict { .. } | Type::Tuple(_) | Type::List { .. } => nth,
+            // TYPE-16g: `value` alone.
+            Type::Nullable(_) | Type::Atomic(_) => 0,
             ty if is_struct(ty) => match nth.checked_sub(fields_of(self.program, ty)?.len()) {
                 None => return Some(Step::Member(nth)),
                 // It has no `updated` before its `removed`.
@@ -218,16 +288,23 @@ impl Values<'_> {
             endpoints::Read::Field(member) => Step::Member(member),
             endpoints::Read::Tuple(position) => Step::Member(usize::try_from(position).ok()?),
             endpoints::Read::Position(index) if !key_before_parent(step.base, index) => {
-                Step::Position(Box::new(self.apart(index)))
+                Step::Position(self.selector(index))
             }
             endpoints::Read::Key(key) if !key_before_parent(step.base, key) => {
-                Step::Key(Box::new(self.apart(key)))
+                Step::Key(self.selector(key))
             }
             // TIME-9: a null on the way fails the read, which no plan says.
             endpoints::Read::Position(_)
             | endpoints::Read::Key(_)
             | endpoints::Read::Payload(_) => return None,
         })
+    }
+
+    /// ERR-14, TYPE-11. Whether `local` is the name that a `let` gives to a window, a part of
+    /// an input (`let w = d[0]`).
+    fn holds_window(&self, local: LocalId) -> bool {
+        matches!(&self.locals[local].ty, Type::Endpoint(of)
+            if matches!(**of, Type::RollingWindow { .. }))
     }
 
     /// Whether `local` is a name of the hook for an ordinary value that has parts.
@@ -271,7 +348,7 @@ impl Values<'_> {
     /// every part written, or the change of a struct or a tuple with the parts
     /// that it sets, each null where it has no update (TYPE-16c). `None` where a
     /// field takes its default, whose value has a scope of its own (TYPE-5), and for a
-    /// change that names what it removes.
+    /// change that names what it removes, which is a [`Moves`](super::Collection::Moves).
     pub(super) fn make(&self, whole: &Expr) -> Option<Make> {
         let parts = match (&whole.kind, &whole.ty) {
             (ExprKind::Construct { arguments, .. }, ty) => {
@@ -292,7 +369,10 @@ impl Values<'_> {
                 };
                 arguments.iter().map(part).collect::<Option<_>>()?
             }
-            (ExprKind::Delta { arguments }, Type::Delta(of)) if matches!(**of, Type::Tuple(_)) => {
+            (ExprKind::Delta { arguments }, Type::Delta(of))
+                if matches!(**of, Type::Tuple(_))
+                    && !arguments.iter().any(|given| given.parameter == Some(1)) =>
+            {
                 self.entries(crate::simple::updated_positions(arguments)?)
             }
             (ExprKind::Tuple(entries), Type::Tuple(positions))

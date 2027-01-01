@@ -15,6 +15,9 @@ use super::*;
 /// in declared parameter order." An argument whose type is not known
 /// all the way down, `null`, `.member` or `[]`, says nothing.
 ///
+/// The arguments keep the places the call wrote. The caller gives them their
+/// entries once it knows the packs that callbacks reflect (FN-8b).
+///
 /// `defaults` gives the constant a generic value parameter's default
 /// comes to, with what is found for the others, and whether it fails for
 /// the call (GEN-2). The typer reads the constants the call supplies
@@ -46,6 +49,7 @@ pub(super) fn instance<'s>(
         signature: Cow::Borrowed(signature),
         generics: Vec::new(),
         type_packs: Vec::new(),
+        bound: bound.to_vec(),
         defaulted: Vec::new(),
         failed_option: false,
         nullable_result_fallback: false,
@@ -70,7 +74,7 @@ pub(super) fn instance<'s>(
     trial.decided_by = decided_by;
     trial.failed_option = fit_option_values(
         typer,
-        generics,
+        signature,
         (given, bound),
         wanted.callback.as_ref(),
         &own,
@@ -87,6 +91,7 @@ pub(super) fn instance<'s>(
     // GEN-2d, GEN-31: with a default's size, an equality can capture a pack.
     let call = (declaration, signature, given, bound, wanted);
     packs::capture_solved(typer, call, &mut found, &mut type_packs)?;
+    typer.give_struct_fields(generics, &mut found);
     let resolved: Vec<Argument> = found.into_iter().collect::<Option<_>>()?;
     let map: Vec<(Location, &Argument)> = own.iter().copied().zip(&resolved).collect();
     let pack_types = PackTypes::new(generics, &type_packs);
@@ -174,20 +179,22 @@ pub(super) fn instance<'s>(
 /// Return whether a written option failed (ERR-9).
 fn fit_option_values(
     typer: &Typer<'_>,
-    generics: &[GenericParameter],
+    signature: &Signature,
     (given, bound): (&[Given], &[Place]),
     callback: Option<&CallbackRequest<'_>>,
     own: &[Location],
     found: &mut [Option<Argument>],
 ) -> Option<bool> {
     let mut failed_option = false;
-    for (index, generic) in generics.iter().enumerate() {
-        let GenericKind::Value(ty) = &generic.kind else {
-            continue;
-        };
+    for (index, generic) in signature.generics.iter().enumerate() {
         if found[index].is_none() {
             continue;
         }
+        // GEN-13a: a plain parameter has the type of its place.
+        let Some(ty) = callable_value_pattern(typer.env.program, signature, index) else {
+            continue;
+        };
+        let ty = &ty;
         let expected = || super::super::inference::generic_value_place(ty, own, found);
         let value = if let Some(option) = callback.and_then(|request| {
             request
@@ -214,7 +221,13 @@ fn fit_option_values(
                 // UNIT-13: written calls keep their own diagnostics, including
                 // a failure at the declaration of a named constant. Only a
                 // requirement witness can expose a new ERR-9 here.
-                Err(_) if argument.constant.is_none() => continue,
+                // One of a plain parameter keeps the type it was read in.
+                Err(_)
+                    if argument.constant.is_none()
+                        || generic.kind == GenericKind::Value(Type::Unknown) =>
+                {
+                    continue;
+                }
                 Err(Fault::Failed) => {
                     failed_option = true;
                     continue;
@@ -349,7 +362,7 @@ pub(super) fn candidate_bindings(
 )> {
     let generics = &signature.generics;
     let value_candidate = declaration.kind.role() == Some(Role::Value);
-    let mut found = binding::written_values(typer, generics, (given, bound), wanted);
+    let mut found = binding::written_values(typer, signature, (given, bound), wanted);
     if Some(module) == typer.env.program.core() && declaration.name == "convert" {
         listed::bind_enum_destination(signature, wanted, &mut found);
     }
@@ -431,9 +444,9 @@ pub(super) fn candidate_bindings(
         );
         if let Some(generic) = type_pack(parameter, generics) {
             let mut entries = Vec::new();
-            for (position, (_, (given, read))) in arguments.enumerate() {
+            for (position, (argument, (given, read))) in arguments.enumerate() {
                 if given.by_place && given.explicit.is_none() {
-                    contextual.push((generic, position));
+                    contextual.push((generic, argument));
                 }
                 if !whole(given.ty()) && !given.by_place {
                     return None;
@@ -661,6 +674,15 @@ pub(super) fn candidate_bindings(
             .ok()?;
         type_packs.sort_by_key(|pack| pack.parameter);
     }
+    // FN-8b: a callback's names can have put the entries in another order.
+    let places = packs::keyed_places(signature, &type_packs, given, bound);
+    let bound = &places[..];
+    let contextual: Vec<(usize, usize)> = (contextual.into_iter())
+        .filter_map(|(generic, argument)| match places[argument] {
+            Place::Pack(_, entry) => Some((generic, entry)),
+            _ => None,
+        })
+        .collect();
     let own = |found: &mut [Option<Argument>]| {
         if !contextual.is_empty() && reflects(owner, signature) {
             typer.bind_before_literal_fit(declaration, generics, &type_packs, &contextual, found);

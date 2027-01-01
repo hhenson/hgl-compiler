@@ -25,6 +25,7 @@ hgl-rust: partial
 
 analyser: partial
 
+- A comparison of constants in a generic argument, a size or a guard compares a nullable part's payload, and a dictionary's values, by the `compare_` selected for the type (GEN-8c, `constant_comparisons`, #5275). Left: a set, an `any` or a result that holds a struct, where the program declares a comparison. It has no value there, and an argument reports `generic.argument_constant`. Nor have two dictionaries where one entry differs and the comparison of another fails, as a dictionary has no order (CTRL-12).
 - Constant arguments order dates by calendar fields, times by clock fields and datetimes by UTC instant (GEN-8c).
 - Structural equality requests core's default `eq_` for an abstract struct part, so its instance selects the held fields' candidates in the comparison's view (OPS-12, OPS-14, #4630).
 - Structural equality compares an atomic field by the equality of its held value, including in a recursive struct (TYPE-9, #3723).
@@ -75,6 +76,9 @@ hgraph: partial
   equality. Two required `any` are compared as `any`, and any other two as `any?`.
   Declines it for each test or application that sees a declared equality for `any`, or
   for `any?` where that is the type compared (TYPE-8, GEN-8, TST-1, UNIT-14, #4510, #4580).
+- Two required `any` beside an `eq_` or `ne_` of two `any?`: the analyser holds such an
+  argument, and the program compares the two by core's equality when it runs (TYPE-8,
+  GEN-5l, #5766).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -90,7 +94,9 @@ hgl-rust: partial
   and zoned equality remain open.
 - Value code compares two structs, tuples, lists, sets, dictionaries, nullables or enum
   members part by part, each by the `==` that its type selects (#4683).
-- Left: the lifted `==` of these, a result, an abstract struct, and a comparison in an
+- The lifted `==` and `!=` of two nullable scalars compare them whole, where no program
+  declares an `==` of the payload (#5311).
+- Left: the lifted `==` of the others, a result, an abstract struct, and a comparison in an
   instance of another module's generic function, core's `!=` among them, that would have to
   call an `==` of a module whose crate uses its own.
 
@@ -99,6 +105,7 @@ hgl-rust: partial
 analyser: done
 
 - `a <=> b` and `compare_(a, b)` give the selected candidate's `CmpResult` in value functions, node hooks and graph composition.
+- The constant reader gives `<=>` and `compare_` of two known scalars their outcome, a NaN's `unordered` included (NUM-5, GEN-8c, `constant_comparisons`, #5275).
 
 hgl-rust: partial
 
@@ -164,8 +171,9 @@ hgl-rust: partial
   and a tuple. The five infallible conversions between `i64`, `f64` and `bool` also lift.
 - Shared cases test scalar text, UTC conversions on both sides of the epoch, UTF-8,
   integers and octets, and rounded conversions.
-- Left: a `tenor`, an enum from and to `i64`, `f64` to `i64`, and integers from and to
-  `bytes`.
+- Value code also writes the text of a `tenor`, an enum from and to `i64`, `f64` to `i64`,
+  and integers from and to `bytes`. An enum's three conversions also lift.
+- Left: the other lifted conversions, and the text of a `Type`.
 
 ## OPS-7
 
@@ -189,7 +197,8 @@ hgl-rust: partial
   message against pinned core.
 - Value code writes the conversions of a `str` to `i64`, `f64` and `bool` and of `bytes` to
   `str`. The `result` keeps its error, and a read of it as T fails at the read.
-- Left: `rounding` and `nan`, and the conversions of an enum and of integers and `bytes`.
+- It takes `rounding`, `nan` and the order of octets. A number of no member gives
+  `convert.invalid`, as data or under `.fail`, in value code and lifted.
 
 ## OPS-8
 
@@ -266,6 +275,12 @@ analyser: partial
 - Requirement tests keep every supplied result or nullable operand whole across concrete and generic candidates; required calls cannot materialize implicit reads. Ordinary comparisons still select payload reads, and an integer literal compared with a result stays `i64` before widening (ERR-12, ERR-15, GEN-5). Core's nullable mixed-tuple guard is tracked separately as hgl_core#212.
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
+- A constant `==`, `!=`, `<`, `<=`, `>` or `>=` of two scalars, or of two members of an enum, waits for the candidate selected in scope where the program declares a `compare_`, or for `==` and `!=` an `eq_` or a `ne_`, that may take the two (GEN-5, TST-1). That holds in a generic argument, a guard, a `requires`, a type and a called value function, and after an instance supplies an operand. Core's own `==` of two numbers stays the one selected. Where the selected `compare_` is not worked out, or a program’s `eq_` or `ne_` is selected, the argument is `generic.argument_constant` (GEN-8c). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5429).
+- A constant `==` or `!=` of two lists, tuples or dictionaries compares each position, or each dictionary value, by the candidate selected for its type, also in a written type and after an instance supplies a part (OPS-2, GEN-7). A set's member and a dictionary's key keep their own equality (COLL-11). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5485, #5703).
+- A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates, also where a test makes the instance (TST-1). One of two collections that a test's own declaration writes is settled with the candidates of tests. Tests: `scalar_comparisons`.
+- Left: one of two scalars in the type of a test's own generic declaration is settled by the ordinary candidates (TST-1, #5825).
+- Left: a comparison that a module writes for a generic value parameter, `flag<(1 < 2)>()`, selects a test's candidate where a test calls the function that holds it. TST-26, proposed, keeps the ordinary value (#5706).
+- Left: a `requires` that compares two collections, `requires [N] == ["a"]`, compares their values and selects no declared candidate (GEN-3, #5769).
 - Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial
@@ -306,6 +321,13 @@ hgl-rust: partial
 
 ## OPS-14
 
+analyser: partial
+
+- `==` and `!=` of two constants typed as one abstract struct compare the concrete structs they hold, at any depth (GEN-8c, `constant_comparisons`, SDK `demo.constant_comparisons`, #5275).
+- Core can ask whether the `compare_` that a type selects is its own (#5378). It declares the private `operator selects_core_compare<T>(value: T) -> bool`, whose one candidate `requires compare_(T, T) -> CmpResult`, and writes `selects_core_compare(T)` or its `!` in a `requires`. The answer is of the type itself, not of its parts, and a body knows it of an open `T`, or of a type with an open size such as `list<Lot, N>`, only where its own `requires` states it. Unit: `values/candidates/core_comparison`. Tests: `analyser_calls` `core_comparison`, with the operator added to the pinned core.
+- Left: core declares and uses it for `==` with a tolerance (hgl_core#718), and that `==` of two values typed as one abstract struct (#5378).
+- Left: their `<=>` and order as a generic argument, which report `generic.argument_constant` where the compiler does not work them out.
+
 hgraph: partial
 
 - Two values typed as one abstract struct: core's native `compare_<S>(lhs: S, rhs: S) requires S in abstract struct` is the runtime's `hglrt::compare__S_S` (parent_order.h). Different concrete structs, or one generic struct with different arguments, are `unordered`. One struct compares field by field in order; a field whose type has no core `compare_` (an enum, a nullable, a `zoned_datetime`, a set's, dictionary's or struct's delta (TYPE-16b, #1508), or a list, tuple or concrete struct of one) counts by `==`. Core now declares `compare_<S>` (`hgl_core#198`); the abstract-struct candidate is native.
@@ -317,7 +339,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine compares lists by length then position, tuples through arity 12 by position and concrete structs in field order. A missing part comparison leaves the composite without one. Equality uses equivalence when comparison exists (OPS-12) and part equality otherwise (OPS-2).
-- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). Two lists, tuples and dictionaries whose `<=>` is core's are equal by their parts, planned from the selected candidates without the body of `<=>` (`hgl_lower::equality::ordered`, #5205). A dictionary looks a key up after the values of the key before it are compared, so a failure there is not passed over. General comparison calls, abstract structs, dictionary order and a comparison that finds an `f64` key or set member, also in a field, remain open.
+- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). Two lists, tuples and dictionaries whose `<=>` is core's are equal by their parts, planned from the selected candidates without the body of `<=>` (`hgl_lower::equality::ordered`, #5205). A dictionary looks a key up after the values of the key before it are compared, so a failure there is not passed over. Value code orders two sets and two dictionaries by core's `<=>`, which reads each key as a result (IDX-4). General comparison calls, abstract structs and a comparison that finds an `f64` key or set member, also in a field, remain open.
 
 ## OPS-15
 

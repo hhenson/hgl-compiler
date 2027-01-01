@@ -26,10 +26,10 @@ use hgl_diagnostics::Location;
 use hgl_lower::choice::Block;
 use hgl_lower::selection::{Branch, Form, Key, Output, Selection};
 
-use super::structs::{silent_wires, struct_of};
+use super::structs::{holds_window, silent_wires, struct_of};
 use super::{STR, Writer, composite_input, indent, keyword, scalar_type, single_type};
 use crate::collections::{Entries, Keyed};
-use crate::composites::{Shape, nullable_scalar, port_type, together};
+use crate::composites::{Shape, is_signal, nullable_scalar, port_type, together};
 use crate::program::place;
 use crate::windows::Window;
 
@@ -166,13 +166,16 @@ impl Writer<'_> {
         let whole = |ty: &Type| {
             single_type(ty).is_some()
                 || nullable_scalar(ty).is_some()
+                || is_signal(ty)
                 || (matches!(ty, Type::Atomic(_)) && port_type(program, ty).is_some())
         };
+        // A window has no value to hold where a branch starts (CTRL-2), by itself or as a part.
         let gives = |ty: &Type| {
-            whole(ty)
-                || Keyed::of(ty).is_some()
-                || Entries::of(program, ty).is_some()
-                || Shape::of(program, ty).is_some()
+            !holds_window(program, ty)
+                && (whole(ty)
+                    || Keyed::of(ty).is_some()
+                    || Entries::of(program, ty).is_some()
+                    || Shape::of(program, ty).is_some())
         };
         let results: Vec<_> = selection
             .gives
@@ -210,11 +213,11 @@ impl Writer<'_> {
                 Err(format!("{what} that gives so many connections"))
             }
         });
-        // A window has no value to hold where a branch starts (CTRL-2).
         let takes = |ty: &Type| {
-            struct_of(ty).is_some()
-                || gives(ty)
-                || (port_type(program, ty).is_some() && Window::of(program, ty).is_none())
+            !holds_window(program, ty)
+                && (struct_of(ty).is_some()
+                    || gives(ty)
+                    || (port_type(program, ty).is_some() && Window::of(program, ty).is_none()))
         };
         let taken = selection.captures.inputs.iter();
         let taken = taken

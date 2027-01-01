@@ -161,7 +161,10 @@ impl DefaultExpr {
                     &|ty| {
                         matches!(
                             ty,
-                            Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                            Type::Parameter { .. }
+                                | Type::PackMember { .. }
+                                | Type::Unknown
+                                | Type::Hole
                         )
                     },
                     &|_| false,
@@ -245,7 +248,7 @@ impl DefaultExpr {
             // GEN-13b: a value parameter of no stated type is of the type
             // its argument has.
             if matches!(value.kind, ExprKind::Literal(Value::Type(_)))
-                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty == Type::Unknown
+                || matches!(value.kind, ExprKind::GenericValue { .. }) && value.ty.is_untold()
                 || crate::type_facts::type_has_instance_query(&value.ty)
             {
                 return true;
@@ -409,16 +412,16 @@ pub enum EndpointOperation {
 impl EndpointOperation {
     /// Every operation, with the name it is written by.
     pub const ALL: [(&'static str, EndpointOperation); 10] = [
-        ("valid", EndpointOperation::Valid),
-        ("all_valid", EndpointOperation::AllValid),
-        ("modified", EndpointOperation::Modified),
-        ("delta_value", EndpointOperation::DeltaValue),
-        ("last_modified", EndpointOperation::LastModified),
-        ("invalidate", EndpointOperation::Invalidate),
-        ("scheduled", EndpointOperation::Scheduled),
-        ("activate", EndpointOperation::Activate),
-        ("passivate", EndpointOperation::Passivate),
-        ("is_active", EndpointOperation::IsActive),
+        (Self::Valid.name(), Self::Valid),
+        (Self::AllValid.name(), Self::AllValid),
+        (Self::Modified.name(), Self::Modified),
+        (Self::DeltaValue.name(), Self::DeltaValue),
+        (Self::LastModified.name(), Self::LastModified),
+        (Self::Invalidate.name(), Self::Invalidate),
+        (Self::Scheduled.name(), Self::Scheduled),
+        (Self::Activate.name(), Self::Activate),
+        (Self::Passivate.name(), Self::Passivate),
+        (Self::IsActive.name(), Self::IsActive),
     ];
 
     /// The operation written `name`, when it is one.
@@ -436,11 +439,20 @@ impl EndpointOperation {
     }
 
     /// The name the operation is written by.
-    pub fn name(self) -> &'static str {
-        Self::ALL
-            .iter()
-            .find(|(_, operation)| *operation == self)
-            .map_or("", |(written, _)| written)
+    // `const`, so that `ALL` and the list of reserved names can be made from it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Valid => "valid",
+            Self::AllValid => "all_valid",
+            Self::Modified => "modified",
+            Self::DeltaValue => "delta_value",
+            Self::LastModified => "last_modified",
+            Self::Invalidate => "invalidate",
+            Self::Scheduled => "scheduled",
+            Self::Activate => "activate",
+            Self::Passivate => "passivate",
+            Self::IsActive => "is_active",
+        }
     }
 }
 
@@ -761,6 +773,31 @@ pub enum Stmt {
 }
 
 impl Stmt {
+    /// Where it is written: a declaration where the name it declares is,
+    /// which `declared` gives from the locals of the body it stands in.
+    /// `None` for a declaration of a local that `declared` does not know.
+    pub fn at(&self, declared: impl Fn(LocalId) -> Option<Location>) -> Option<Location> {
+        Some(match self {
+            Self::Declare { local, .. } => declared(*local)?,
+            Self::Assign { at, .. }
+            | Self::AssignPlace { at, .. }
+            | Self::Inject { at, .. }
+            | Self::Hook { at, .. }
+            | Self::Return { at, .. }
+            | Self::Assert { at, .. }
+            | Self::AssertRaises { at, .. }
+            | Self::Yield { at, .. }
+            | Self::For { at, .. }
+            | Self::While { at, .. }
+            | Self::Switch { at, .. }
+            | Self::Output { at, .. }
+            | Self::ChannelStatus { at, .. }
+            | Self::Unread { at } => *at,
+            Self::Bind(bind) => bind.at,
+            Self::Expr(value) => value.at,
+        })
+    }
+
     /// SVC-13, FN-17: a synthetic binding for an anonymous function's
     /// channel member. Unlike a written `let`, `bind_captured` gives the
     /// local the location of the member expression itself.
@@ -855,7 +892,7 @@ pub struct Case {
 }
 
 /// The value of a `switch` label, for telling two alike (CTRL-6).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LabelValue {
     /// An integer.
     Int(i64),
@@ -2707,6 +2744,11 @@ pub enum Form {
     /// `x[a:b:c]`: the call of `slice` that brackets are (GEN-19f). In a
     /// graph they wait for what the call by name does not (GEN-21h).
     Slice,
+    /// `{a, b}` or `{k: v}`: the call of `make_set_` or `make_dict_` that a
+    /// set or a dictionary with a connection is (EXPR-33). Where core's
+    /// candidate is selected, or no entry turns out to be a connection, the
+    /// analyser puts the literal back.
+    Written,
     /// `left + right`: a symbol between two operands.
     Binary(BinaryOperator),
     /// `-value`: a symbol before one operand.

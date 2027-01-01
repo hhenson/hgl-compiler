@@ -448,6 +448,11 @@ pub enum Type {
     /// Not known. The name is left for the prelude, or the type has been
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
+    /// To be inferred, which is not [`Type::Unknown`]: nothing has been
+    /// reported of it. A reader that asks only whether a type is known uses
+    /// [`Type::is_untold`], which is true of both. Equality and `Debug` tell
+    /// them apart.
+    Hole,
 }
 
 /// GEN-13: each requirement can wrap the previous instance's type in
@@ -556,6 +561,7 @@ impl Clone for Type {
             Self::Keyed(inner, parts) => Self::Keyed(inner.clone(), parts.clone()),
             Self::StripNull(inner) => Self::StripNull(inner.clone()),
             Self::Unknown => Self::Unknown,
+            Self::Hole => Self::Hole,
         }
     }
 }
@@ -658,6 +664,12 @@ impl FunctionType {
 }
 
 impl Type {
+    /// True for a type that nothing has told: [`Type::Unknown`] and
+    /// [`Type::Hole`].
+    pub fn is_untold(&self) -> bool {
+        matches!(self, Self::Unknown | Self::Hole)
+    }
+
     /// TYPE-10: `list<T>` and `list<T, unbounded>` are one type.
     pub fn list(element: Type, size: Option<Constant>) -> Self {
         Self::List {
@@ -788,7 +800,8 @@ impl Type {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => false,
+            | Type::Unknown
+            | Type::Hole => false,
         }
     }
 
@@ -912,7 +925,8 @@ impl Type {
                 Type::Nullable(_)
                 | Type::Parameter { .. }
                 | Type::PackMember { .. }
-                | Type::Unknown => Type::Delta(Box::new(Type::Atomic(value))),
+                | Type::Unknown
+                | Type::Hole => Type::Delta(Box::new(Type::Atomic(value))),
                 _ => *value,
             },
             // "`rolling_window<V, Max, Min>`: V: the value that arrived;
@@ -959,7 +973,8 @@ impl Type {
             | Type::Keyed(_, _)
             | Type::StripNull(_)
             | Type::Expansion { .. }
-            | Type::Unknown => Type::Delta(Box::new(of)),
+            | Type::Unknown
+            | Type::Hole => Type::Delta(Box::new(of)),
         }
     }
 
@@ -984,7 +999,7 @@ impl Type {
 /// whether it normalizes to another type.
 fn is_settled_own_delta(of: &Type) -> bool {
     match of {
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown => false,
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole => false,
         Type::Atomic(inner) => matches!(**inner, Type::Nullable(_)),
         // GEN-3d, TYPE-16a: stripping can expose an atomic or a window
         // whose delta is its payload. Keep outer delta and atomic until then.
@@ -1223,6 +1238,13 @@ pub enum ConstantValue {
         Box<ConstantValue>,
         Box<ConstantValue>,
     ),
+    /// GEN-5, OPS-12: an operand of a comparison of two scalars, or of two
+    /// members of an enum, for which a `compare_` that the program declares
+    /// may be selected. It stands around both operands of a
+    /// [`ConstantValue::Binary`] and nowhere else. The comparison then waits
+    /// for the selection in the scope that reads it, where core's order
+    /// would be a guess. `ConstantValue::compared_operand` makes one.
+    Compared(Box<ConstantValue>),
     /// An `if` whose guard names a generic value parameter: the guard, the
     /// value where it holds and the value where it does not. An instance
     /// gives the guard its value and takes the one that selects (GEN-7,
@@ -1381,6 +1403,50 @@ impl fmt::Display for Type {
     }
 }
 
+impl FunctionType {
+    /// The type as source writes it, such as `fn(x: i64) -> str`.
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
+        if self.value {
+            f.write_str("const ")?;
+        }
+        f.write_str("fn(")?;
+        let written = self
+            .parameters
+            .iter()
+            .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
+        for (index, parameter) in written.enumerate() {
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            match parameter {
+                FunctionParameter::Fixed { name, ty } => {
+                    if let Some(name) = name {
+                        write!(f, "{name}: ")?;
+                    }
+                    write!(f, "{}", ty.with_aliases(alias))?;
+                }
+                FunctionParameter::Declared(parameter) => parameter.fmt_with_aliases(f, alias)?,
+            }
+        }
+        if let Some(pack) = &self.named_pack {
+            if !self.parameters.is_empty() {
+                f.write_str(", ")?;
+            }
+            write!(f, "...{{{}}}", pack.name)?;
+        }
+        f.write_str(")")?;
+        if let Some(result) = &self.result {
+            let mode = if self.reference { "ref " } else { "" };
+            write!(f, " -> {mode}{}", result.with_aliases(alias))?;
+        }
+        Ok(())
+    }
+}
+
 impl Type {
     fn fmt_with_aliases<'a>(
         &'a self,
@@ -1485,44 +1551,7 @@ impl Type {
             Type::Delta(shape) => write!(f, "delta<{}>", shape.with_aliases(alias)),
             // No type that source writes: named in words.
             Type::Trace { cell, .. } => write!(f, "trace of {}", cell.with_aliases(alias)),
-            Type::Function(function) => {
-                if function.value {
-                    f.write_str("const ")?;
-                }
-                f.write_str("fn(")?;
-                let written = function
-                    .parameters
-                    .iter()
-                    .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
-                for (index, parameter) in written.enumerate() {
-                    if index != 0 {
-                        f.write_str(", ")?;
-                    }
-                    match parameter {
-                        FunctionParameter::Fixed { name, ty } => {
-                            if let Some(name) = name {
-                                write!(f, "{name}: ")?;
-                            }
-                            write!(f, "{}", ty.with_aliases(alias))?;
-                        }
-                        FunctionParameter::Declared(parameter) => {
-                            parameter.fmt_with_aliases(f, alias)?
-                        }
-                    }
-                }
-                if let Some(pack) = &function.named_pack {
-                    if !function.parameters.is_empty() {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "...{{{}}}", pack.name)?;
-                }
-                f.write_str(")")?;
-                if let Some(result) = &function.result {
-                    let mode = if function.reference { "ref " } else { "" };
-                    write!(f, " -> {mode}{}", result.with_aliases(alias))?;
-                }
-                Ok(())
-            }
+            Type::Function(function) => function.fmt_with_aliases(f, alias),
             Type::Nullable(inner) => match inner.as_ref() {
                 Type::Keyed(base, parts) => write!(
                     f,
@@ -1540,7 +1569,7 @@ impl Type {
             ),
             Type::StripNull(inner) => write!(f, "strip_null({})", inner.with_aliases(alias)),
             Type::Expansion { pattern, .. } => write!(f, "...{}", pattern.with_aliases(alias)),
-            Type::Unknown => f.write_str("_"),
+            Type::Unknown | Type::Hole => f.write_str("_"),
         }
     }
     pub(crate) fn with_aliases<'a>(&'a self, alias: TypeAlias<'a>) -> impl fmt::Display + 'a {
@@ -2393,7 +2422,7 @@ impl fmt::Display for GenericParameter {
                     (minimum, Some(maximum)) => write!(f, "{{{minimum}:{maximum}}}"),
                 }
             }
-            GenericKind::Value(Type::Unknown) => write!(f, "const {}", self.name),
+            GenericKind::Value(Type::Unknown | Type::Hole) => write!(f, "const {}", self.name),
             GenericKind::Value(ty) => write!(f, "const {}: {ty}", self.name),
         }
     }

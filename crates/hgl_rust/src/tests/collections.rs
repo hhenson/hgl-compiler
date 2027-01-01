@@ -137,14 +137,14 @@ fn shown(x: i64) -> i64 {
     holds(
         &text,
         &[
-            "let temp7 = ::std::cell::Cell::new(false);",
-            "let _ = { temp7.set(true); temp0.invalidate() };",
-            "if temp7.get() { return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", crate::at(8))); }",
+            "let _cleared = ::std::cell::Cell::new(false);",
+            "let _ = { _cleared.set(true); temp0.invalidate() };",
+            "if _cleared.get() { return Err(::hgl_engine::Fault::new(\"value.write_after_invalidate\", crate::at(8))); }",
         ],
     );
     let (text, said) = module("module m\nfn same(x: i64) -> i64 { when { return x } }\n");
     assert_eq!(said, [""; 0]);
-    assert!(!text.contains("temp7"), "{text}");
+    assert!(!text.contains("_cleared"), "{text}");
 }
 
 /// TIME-10, IDX-6, TST-5: a graph follows the entry of a key, and a cell is a whole
@@ -345,11 +345,13 @@ fn copied(rows: dict<str, list<f64, 2>>) -> dict<str, list<f64, 2>> {
     );
 }
 
-/// TYPE-16i: a cell whose entry is not written is named by the type of that entry.
+/// TYPE-16i: a cell takes a part of an entry away by its name. One whose entry is not
+/// written is named by the type of that entry.
 #[test]
 fn an_entry_of_a_trace_that_is_not_written_is_named() {
-    let (_, said) = module(
+    let (text, said) = module(
         "module m
+const fn named() -> str => \"ask\"
 struct Quote {
     bid: f64
     ask: f64
@@ -361,11 +363,16 @@ test t {
         delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(removed: {\"ask\",})}),
     ])
 }
+test u { eval kept([delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(removed: {named(),})})]) }
 ",
     );
     assert_eq!(
         said,
-        ["10: this entry of the type `delta<Quote>` in a trace"]
+        ["14: this entry of the type `delta<Quote>` in a trace"]
+    );
+    holds(
+        &text,
+        &["rest: ::hgl_engine::composite::Both { first: ::hgl_engine::composite::Moved::Lost,"],
     );
 }
 

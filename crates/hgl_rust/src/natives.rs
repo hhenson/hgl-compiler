@@ -13,6 +13,8 @@ mod temporal;
 mod tenors;
 mod text;
 
+pub(crate) use temporal::property;
+
 /// The policy argument a candidate takes (NUM-3, NUM-12, OPS-7, OPS-8).
 /// An argument with no known member cannot select a Rust body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,8 +38,11 @@ pub(crate) struct Native {
     pub(crate) result: &'static str,
     /// The policy this Rust body implements.
     pub(crate) policy: Policy<'static>,
-    /// The Rust expression, over the parameters by their names in core.
+    /// The Rust expression, over the parameters by their names in core, or by [`Self::operands`].
     pub(crate) rust: &'static str,
+    /// What `rust` calls its operands, in the order of the parameters. Empty where that is
+    /// their names in the pinned core. A body ahead of the pin has its own (NATIVE-7).
+    pub(crate) operands: &'static [&'static str],
     /// True when the Rust expression can raise an execution failure.
     pub(crate) fails: bool,
 }
@@ -56,8 +61,20 @@ impl Native {
             result,
             policy: Policy::None,
             rust,
+            operands: &[],
             fails: false,
         }
+    }
+
+    /// A body whose Rust calls its operands by these names, whatever core calls them.
+    const fn over(mut self, operands: &'static [&'static str]) -> Self {
+        self.operands = operands;
+        self
+    }
+
+    /// What `rust` calls the parameter at `slot`, which is `declared` in core.
+    pub(crate) fn operand<'a>(&self, slot: usize, declared: &'a str) -> &'a str {
+        self.operands.get(slot).copied().unwrap_or(declared)
     }
 
     /// A body for the given member of a policy enumeration.
@@ -100,11 +117,16 @@ const WRITTEN: &[&[Native]] = &[
     temporal::WRITTEN,
     tenors::WRITTEN,
     later::WRITTEN,
+    temporal::AHEAD,
 ];
 
 /// An unwritten declaration's signature and why it waits.
 #[cfg(test)]
 type Deferred = (&'static str, &'static str);
+
+/// The signature of a declaration that is written outside the table, and where.
+#[cfg(test)]
+type Elsewhere = (&'static str, &'static str);
 
 /// What the text of a node names of the engine without a path.
 pub(crate) const ENGINE: [&str; 8] = [
@@ -378,6 +400,13 @@ pub(crate) fn is_membership(id: OperationId) -> bool {
         "_set_has" => row.parameters == ["set<T>", "T"],
         _ => false,
     }
+}
+
+/// IDX-4. Whether `id` is core's read of a dictionary that gives a `result`: `get`, or the
+/// private function that core calls for it. `nodes::keyed` writes it.
+pub(crate) fn is_dictionary_get(id: OperationId) -> bool {
+    let row = id.get();
+    matches!(row.name, "get" | "_dict_get") && row.parameters == ["dict<K, T>", "K"]
 }
 
 /// A core native that changes the collection in its first argument, a `var` place

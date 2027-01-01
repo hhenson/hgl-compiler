@@ -191,7 +191,8 @@ impl<'a> Typer<'a> {
         if self.modes.graph()
             && !faulty
             && let Some(identity) = identity
-            && (matches!(only.value.ty, Type::Unknown) && self.listed_value(&only.value).is_none()
+            && (matches!(only.value.ty, Type::Unknown | Type::Hole)
+                && self.listed_value(&only.value).is_none()
                 || self.pending_brace(&only.value))
         {
             self.retain_read(Read::Symbol, only.source().at(), only.source().view());
@@ -1143,7 +1144,7 @@ impl<'a> Typer<'a> {
                     Some(&BOOL),
                 )
             }
-            Form::Named | Form::Slice => {
+            Form::Named | Form::Slice | Form::Written => {
                 unreachable!("a Boolean symbol has an operator token")
             }
         }
@@ -1354,7 +1355,7 @@ impl<'a> Typer<'a> {
         let what = match form {
             Form::Binary(operator) => format!("an operand of `{}`", operator.symbol()),
             Form::Unary(operator) => format!("the operand of `{}`", operator.symbol()),
-            Form::Named | Form::Slice => {
+            Form::Named | Form::Slice | Form::Written => {
                 unreachable!("a Boolean symbol has an operator token")
             }
         };
@@ -1393,7 +1394,7 @@ impl<'a> Typer<'a> {
                     operator,
                     operand: Box::new(first),
                 },
-                Form::Named | Form::Slice => {
+                Form::Named | Form::Slice | Form::Written => {
                     unreachable!("a Boolean symbol has an operator token")
                 }
             };
@@ -2139,7 +2140,7 @@ impl<'a> Typer<'a> {
             let inner = operand.source().ungrouped();
             if null_beside
                 && (inner.projection()
-                    || operand.value.ty == Type::Unknown && (inner.block() || inner.conditional()))
+                    || operand.value.ty.is_untold() && (inner.block() || inner.conditional()))
             {
                 this.read_source_with_fit(operand.source(), None, ExpressionFit::NullTest)
             } else if inner.result_tag().is_some() {
@@ -2330,7 +2331,7 @@ impl<'a> Typer<'a> {
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
         let symbol = Symbol {
-            form: Form::Named,
+            form: Form::Written,
             text: name,
             at,
             rule: "EXPR-33",
@@ -2680,7 +2681,7 @@ impl<'a> Typer<'a> {
             );
             match settled {
                 Settled::Deferred(ty) => {
-                    let ty = if matches!(ty, Type::Unknown) {
+                    let ty = if matches!(ty, Type::Unknown | Type::Hole) {
                         symbol.unjudged
                     } else {
                         ty
@@ -2986,7 +2987,7 @@ fn boolean_symbol(form: Form, at: Location) -> Symbol {
     let text = match form {
         Form::Binary(operator) => operator.symbol(),
         Form::Unary(operator) => operator.symbol(),
-        Form::Named | Form::Slice => {
+        Form::Named | Form::Slice | Form::Written => {
             unreachable!("a Boolean symbol has an operator token")
         }
     };

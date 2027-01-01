@@ -34,6 +34,11 @@ hgraph: partial
   given a saved `quote(x)` are one (#4585), and so are two such calls of a value function,
   where the nullable has a connection of its own (#4826). Two uses of a result from elsewhere as its
   nullable share one reader. The hgraph test `shared_results` counts starts, checks and stops.
+- Equal reads of one connection that cannot fail share one node too: a property of a scalar,
+  `trade.month` (IDX-8), a tag test (ERR-3) and a part of an error, `failure.message`
+  (ERR-4). Two equal calls given such a read are then one (#5530). Tested in the hgraph
+  test `shared_results`. A read that can fail keeps a node for each place, which its
+  failure names (ERR-17).
 - Left: a branch or another child that is given a result, and its nullable as another
   input, reads the result with a node of its own.
 - Emits calls in their analysed phase and wires supported ordinary values as constant
@@ -64,11 +69,19 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Before each graph call, wiring reports `graph.depth_limit` if 64 calls are
-  active or the stack has grown by 1 MiB from the first active call (RUN-4).
+- Before each graph call, wiring reports `graph.depth_limit` if 512 calls are
+  active, as on hgraph, or half of `Settings::host_stack_bytes`, 16 MiB by default,
+  is used (RUN-4). `Wiring::on_stack` counts from a mark, `StackStart::here()`, that
+  the host takes as its thread begins, so what a test's body holds counts too (#5784).
+  The few frames above the mark do not: hgraph reads the system's stack bounds instead.
+  `Wiring::new` and `Wiring::with` count
+  from the first active call. `Wiring::new`, which
+  is told no stack, takes 2 MiB for it, that of a thread as Rust makes it.
   Child wiring shares both bounds. A completed call releases its slot.
-  The generated test host reserves a 16 MiB stack. Tested in
-  `wiring_bounds_active_graph_calls`, `large_graph_frames_stop_before_the_call_limit`
+  The generated test host gives its thread the default, and wiring the mark. Tested in
+  `graphs_nested_100_deep_run`, `a_program_nested_100_deep_runs`, `wiring_bounds_active_graph_calls`,
+  `half_the_host_stack_bounds_graph_calls`, `large_frames_may_use_half_of_a_default_stack`, `large_graph_frames_stop_before_the_call_limit`,
+  `the_stack_in_use_before_the_first_graph_counts`, `the_stack_that_a_test_body_holds_counts`
   and `a_child_shares_the_graph_call_bound`.
 - Graphs borrow fixed-list and tuple inputs and their parts (EXPR-7).
   Forwarding the same row many times, directly or by index, uses one
@@ -83,11 +96,23 @@ hgl-rust: partial
   before the plan drops unused nodes (hgl_spec#643). Wiring compares the candidate,
   policy, endpoints in parameter order and scalar binding. The sign of zero
   counts and all NaNs match.
+- The key of a lifted `format` or enum conversion has each type with its module, also
+  one inside another type. The keys of lists and tuples are tested in
+  `the_modules_of_held_types_tell_two_lifted_calls_apart`, and the text of two lists when
+  run in `shared_names_keep_their_own_meaning`.
 - Equal written scalar calls share by concrete declaration or instance, endpoints and scalar
   settings. Tested with equal calls and with differences in endpoint order
   and individual settings.
 - A resultless node stays in the plan, including through a direct graph call
   whose result is unread. Its inputs stay live. An unused result-bearing node
   has no plan record (hgl_spec#643).
-- Left: other node kinds, non-scalar configuration and ordinary values wired
-  as constant connections.
+- A graph runs its ordinary statements where they stand, from the plan that lowering gives
+  each (`Evaluate::plan`), and its settings are of any ordinary type. A failure ends the
+  construction at its own place, and nothing after it is wired. Tested in
+  `a_graph_runs_its_ordinary_code_once` (#5310).
+- An ordinary value that is worked out is a connection that publishes once at graph start. A
+  struct, a tuple or a fixed list has a connection for each part (`graphs::constants`).
+- A node and a lifted call take a scalar, an enum or a list of these as a setting, and
+  compare each element in the key of equal calls.
+- Left: other node kinds, a statement that wires within its value, and a setting of a node
+  or a lifted call of another type.

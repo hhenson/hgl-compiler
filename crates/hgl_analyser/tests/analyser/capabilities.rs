@@ -282,8 +282,9 @@ fn endpoint_is_the_type_of_a_native_value_functions_parameter() {
         concat!(
             "module m\n",
             "native const fn peek<T>(input: endpoint<T>) -> bool\n",
-            "operator probe<T>(input: T) -> bool\n",
-            "native impl const fn probe(input: endpoint<i64>) -> bool\n",
+            // GEN-6c.5: a candidate takes one for a `var` parameter alone.
+            "operator probe<T>(var input: T) -> bool\n",
+            "native impl const fn probe(var input: endpoint<i64>) -> bool\n",
             // Not the whole type, a result, and with `?`.
             "native const fn many<T>(inputs: list<endpoint<T>>) -> bool\n",
             "native const fn gives<T>(input: endpoint<T>) -> endpoint<T>\n",
@@ -615,9 +616,9 @@ fn the_supplied_core_declares_scheduling_and_the_store() {
             "m.hgl:35:27 type/argument.constant FN-1",
             // The global store: "The key `\"run.output\"` is the run's
             // own ... a program that names it rejects".
-            "m.hgl:41:31 injectable/store.reserved_key TIME-12",
-            "m.hgl:43:30 injectable/store.reserved_key TIME-12",
-            "m.hgl:43:76 injectable/store.reserved_key TIME-12",
+            "m.hgl:41:31 injectable/store.reserved_key TIME-15",
+            "m.hgl:43:30 injectable/store.reserved_key TIME-15",
+            "m.hgl:43:76 injectable/store.reserved_key TIME-15",
             "m.hgl:49:43 operator/operator.no_candidate GEN-5",
         ]
     );
@@ -651,7 +652,7 @@ test conflict { eval different(key: "app.key") }
         checked.summary(),
         [
             "m.hgl:10:21 injectable/store.key_type TIME-12",
-            "m.hgl:13:17 injectable/store.reserved_key TIME-12",
+            "m.hgl:13:17 injectable/store.reserved_key TIME-15",
         ],
         "{}",
         checked.report,
@@ -683,7 +684,12 @@ fn check_tagged(cases: &[(&str, &str, &[&str])]) {
         let checked = check(&[("m.hgl", &format!("{TAGGED_PUTS}{source}"))]);
         let expected: Vec<String> = expected
             .iter()
-            .map(|report| format!("m.hgl:{report} TIME-12"))
+            .map(|report| {
+                // TIME-15 has the run's own key, TIME-12 the type of a key.
+                let reserved = report.ends_with("store.reserved_key");
+                let rule = if reserved { "TIME-15" } else { "TIME-12" };
+                format!("m.hgl:{report} {rule}")
+            })
             .collect();
         assert_eq!(checked.summary(), expected, "{name}: {}", checked.report);
     }
@@ -1257,7 +1263,7 @@ test indirect_cycle { eval mutual(start_key: "run.output") }
     )]);
     assert_eq!(
         checked.summary(),
-        ["m.hgl:13:32 injectable/store.reserved_key TIME-12"],
+        ["m.hgl:13:32 injectable/store.reserved_key TIME-15"],
         "{}",
         checked.report,
     );
@@ -1295,7 +1301,7 @@ test t { eval routes(computed: supply("run.output")) }
     )]);
     assert_eq!(
         checked.summary(),
-        ["m.hgl:16:9 injectable/store.reserved_key TIME-12"],
+        ["m.hgl:16:9 injectable/store.reserved_key TIME-15"],
         "{}",
         checked.report,
     );
@@ -1369,13 +1375,13 @@ test fixed { eval direct() }
     )]);
     assert_eq!(
         checked.summary(),
-        ["m.hgl:18:23 injectable/store.reserved_key TIME-12"],
+        ["m.hgl:18:23 injectable/store.reserved_key TIME-15"],
         "{}",
         checked.report
     );
 }
 
-/// TIME-12: "Where a function calls itself, directly or through other
+/// TIME-15: "Where a function calls itself, directly or through other
 /// functions, and the key can differ between the calls on the way round",
 /// the key is the run's. A candidate that calls its own operator closes
 /// such a cycle, and a key two `const` parameters exchange in a function
@@ -1461,7 +1467,7 @@ fn one_key_forwarded_to_two_const_slots_stays_fixed() {
     let checked = check(&[("m.hgl", SAME_KEY_ROUTES)]);
     assert_eq!(
         checked.summary(),
-        ["m.hgl:15:5 injectable/store.reserved_key TIME-12"],
+        ["m.hgl:15:5 injectable/store.reserved_key TIME-15"],
         "{}",
         checked.report
     );
@@ -1473,7 +1479,7 @@ fn a_selected_store_candidate_does_not_close_another_instances_cycle() {
     let checked = check(&[("m.hgl", SELECTED_KEY_ROUTE)]);
     assert_eq!(
         checked.summary(),
-        ["m.hgl:12:5 injectable/store.reserved_key TIME-12"],
+        ["m.hgl:12:5 injectable/store.reserved_key TIME-15"],
         "{}",
         checked.report
     );
@@ -1546,7 +1552,7 @@ test source {{ eval node({argument}) }}
         let checked = check(&[("m.hgl", &source)]);
         assert_eq!(checked.summary().len(), 1, "key {key}: {}", checked.report);
         assert!(
-            checked.summary()[0].ends_with("injectable/store.reserved_key TIME-12"),
+            checked.summary()[0].ends_with("injectable/store.reserved_key TIME-15"),
             "{}",
             checked.report
         );
@@ -1655,7 +1661,7 @@ test source {{ eval node() }}
         } else {
             assert_eq!(checked.summary().len(), 1, "{right}: {}", checked.report);
             assert!(
-                checked.summary()[0].ends_with("injectable/store.reserved_key TIME-12"),
+                checked.summary()[0].ends_with("injectable/store.reserved_key TIME-15"),
                 "{right}: {}",
                 checked.report
             );
@@ -1711,7 +1717,7 @@ test source {{ eval node() }}
                 checked.report
             );
             assert!(
-                checked.summary()[0].ends_with("injectable/store.reserved_key TIME-12"),
+                checked.summary()[0].ends_with("injectable/store.reserved_key TIME-15"),
                 "{left} / {right}: {}",
                 checked.report
             );
@@ -1784,7 +1790,7 @@ test unrelated_map {
         assert_eq!(
             checked.summary(),
             [format!(
-                "m.hgl:{line}:5 injectable/store.reserved_key TIME-12"
+                "m.hgl:{line}:5 injectable/store.reserved_key TIME-15"
             )],
             "{}",
             checked.report

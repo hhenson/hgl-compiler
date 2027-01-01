@@ -12,14 +12,14 @@ fn maps_wait_for_a_dictionary_on_both_targets() {
         &[
             (
                 "demo.map_after_loss.hgl",
-                include_str!(
-                    "../../../../hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl"
+                hgl_test_paths::fixture!(
+                    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl"
                 ),
             ),
             (
                 "demo.map_before_publication.hgl",
-                include_str!(
-                    "../../../../hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl"
+                hgl_test_paths::fixture!(
+                    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl"
                 ),
             ),
         ],
@@ -45,8 +45,8 @@ fn publish(output: &mut Output, name: &str) {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn maps_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/maps.hgl"),
-        include_str!("../../../tests/goldens/maps.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps.txt"),
     );
 }
 
@@ -151,8 +151,8 @@ test failures {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn map_forms_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/map_forms.hgl"),
-        include_str!("../../../tests/goldens/map_forms.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_forms.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_forms.txt"),
     );
 }
 
@@ -163,8 +163,8 @@ fn map_forms_have_one_record_on_both_targets() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn maps_over_lists_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/map_lists.hgl"),
-        include_str!("../../../tests/goldens/map_lists.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_lists.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/map_lists.txt"),
     );
 }
 
@@ -252,19 +252,56 @@ test wired { assert eval all([{1: 2}], [3]) == [{1: 6}] }
     run_probe(
         directory.path(),
         &mut output,
-        include_str!("../../../tests/goldens/maps_probe.rs"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/maps_probe.rs"),
     );
 }
 
 /// FN-14, CTRL-7: a branch in a function given to `map` or `reduce` takes a `let` of the
-/// graph around it. The suite `captures` of `hgl_cli` runs the same file on hgraph.
+/// graph around it, a connection or an ordinary value. The suite `captures` of `hgl_cli`
+/// runs the same file on hgraph.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_branch_takes_a_captured_let() {
-    let source =
-        include_str!("../../../../hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl");
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl"
+    );
     let directory = scratch();
-    record(directory.path(), &[("review.branch_lets.hgl", source)]);
+    let record = record(directory.path(), &[("review.branch_lets.hgl", source)]);
+    for case in ["a_mapped_branch", "a_mapped_switch", "a_reduced_branch"] {
+        let name = format!("test review.branch_lets::{case}\n");
+        assert!(record.contains(&name), "{record}");
+    }
+}
+
+/// EXPR-3, FN-14. The target writes each case, also the two with a `let` of an ordinary
+/// value in the graph (#5310).
+#[test]
+fn an_ordinary_let_in_a_graph_is_written() {
+    let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+        .join("../hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl");
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// The tests of the pricing example that its README says run on both targets.
+const PRICED: [&str; 4] = [
+    "one_skew_moves_every_instrument",
+    "an_instrument_without_a_skew_keeps_its_mid",
+    "each_request_has_the_next_number",
+    "a_zero_price_gives_no_count",
+];
+
+/// The pricing example checks, and the target writes those tests. This needs no Cargo, so it
+/// runs with a change that breaks the example (#5400).
+#[test]
+fn the_pricing_example_is_written_as_its_readme_says() {
+    let example = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../examples/pricing");
+    let cases = executable_cases(&example.join("pricing.hgl"));
+    let cases = cases.unwrap_or_else(|text| panic!("{text}"));
+    // Other tests of the file may still wait for this target.
+    for name in PRICED {
+        let case = cases.get(&format!("examples.pricing::{name}"));
+        assert_eq!(case, Some(&None), "{name}");
+    }
 }
 
 /// What its README says of the pricing example runs on both targets: the prices of `map`,
@@ -277,12 +314,7 @@ fn the_pricing_example_runs_what_its_readme_says() {
     let directory = scratch();
     // Other tests of the file may still wait for this target.
     let (_, record) = ran(directory.path(), &[("pricing.hgl", &source)]);
-    for name in [
-        "one_skew_moves_every_instrument",
-        "an_instrument_without_a_skew_keeps_its_mid",
-        "each_request_has_the_next_number",
-        "a_zero_price_gives_no_count",
-    ] {
+    for name in PRICED {
         let test = format!("test examples.pricing::{name}\n");
         let (_, ours) = record.split_once(&test).unwrap();
         let ours = ours.split("test ").next().unwrap();

@@ -397,11 +397,7 @@ impl Program {
         crate::values::record(self, &mut body, false);
         let mut default = DefaultExpr::from_body(body);
         let reports = reports.into_inner();
-        for report in reports.as_slice() {
-            if !diagnostics.as_slice().contains(report) {
-                diagnostics.emit(report.clone());
-            }
-        }
+        diagnostics.extend(reports.as_slice().iter().cloned());
         if !reports.has_errors() {
             default.value = crate::values::fit_operator_default(
                 self,
@@ -986,7 +982,7 @@ impl Program {
             &|part| {
                 matches!(
                     part,
-                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
                 )
             },
             &|constant| constant.value.key().is_none(),
@@ -1425,7 +1421,7 @@ fn open_part(expression: &Expr, discarded: bool) -> bool {
     let generic = expression.ty.any_part(
         &|part| match part {
             Type::Parameter { .. } | Type::PackMember { .. } => true,
-            Type::Unknown => !no_value,
+            Type::Unknown | Type::Hole => !no_value,
             _ => false,
         },
         &|constant| constant.value.key().is_none(),

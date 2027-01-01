@@ -75,7 +75,8 @@ impl<'a> Typer<'a> {
         let refinable = |local: LocalId| {
             let ty = payload(local);
             immutable(local)
-                && (nullable(ty) || matches!(ty, Type::Unknown) && self.deferred_presence(local))
+                && (nullable(ty)
+                    || matches!(ty, Type::Unknown | Type::Hole) && self.deferred_presence(local))
         };
         // ERR-3: "In composition a test of a connection is an ordinary
         // lifted call (FN-6): it gives a connection of `bool` and no
@@ -100,7 +101,7 @@ impl<'a> Typer<'a> {
                     Type::Result { .. } => {
                         binding.category == ValueCategory::Value || self.deferred_presence(local)
                     }
-                    Type::Unknown => self.deferred_presence(local),
+                    Type::Unknown | Type::Hole => self.deferred_presence(local),
                     _ => false,
                 }
         };

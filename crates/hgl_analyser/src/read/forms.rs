@@ -685,7 +685,11 @@ impl Reader<'_> {
                 }))
             }
             // TYPE-12 takes precedence over key.form.
-            Type::Atomic(_) | Type::Signal | Type::RollingWindow { .. } | Type::Unknown => base,
+            Type::Atomic(_)
+            | Type::Signal
+            | Type::RollingWindow { .. }
+            | Type::Unknown
+            | Type::Hole => base,
             Type::Nullable(inner) => Type::Nullable(Box::new(Type::Keyed(inner, parts))),
             _ => Type::Keyed(Box::new(base), parts),
         }
@@ -810,6 +814,7 @@ impl Reader<'_> {
         {
             self.size_fails(used, read, ("a list's size", "TYPE-10"));
         }
+        let of_pass = self.range_name_size(used, &read);
         // A size reported, or one whose reading was, says nothing more
         // (ERR-9).
         let value = match read {
@@ -817,7 +822,7 @@ impl Reader<'_> {
             Ok(read) if read.evaluation_failed() => ConstantValue::Unknown,
             Ok(read) => crate::constant::fit(read, Some(&count), self.program)
                 .unwrap_or(ConstantValue::Unknown),
-            Err(Fault::NotConstant) => ConstantValue::Unevaluated,
+            Err(Fault::NotConstant) => of_pass.unwrap_or(ConstantValue::Unevaluated),
             Err(_) => ConstantValue::Unknown,
         };
         self.note_values_in(used);
@@ -916,7 +921,9 @@ impl Reader<'_> {
         let ty = read.ty()?;
         match ty {
             Type::Scalar(scalar) if kinds.contains(scalar) => return None,
-            Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => return None,
+            Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => {
+                return None;
+            }
             _ => {}
         }
         // A lone name: a generic value parameter, or a constant of a
@@ -1014,6 +1021,8 @@ impl Reader<'_> {
                 || self.refused_in_size(node, read).is_some()
             {
                 size.value = ConstantValue::Unknown;
+            } else if let Some(open) = self.range_name_size(node, read) {
+                size.value = open;
             }
             size
         };

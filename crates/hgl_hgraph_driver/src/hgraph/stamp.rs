@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::{self, ErrorKind, Read as _};
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path};
 
 use hgl_analyser::denied::Denied;
 use hgl_driver::cases::Action;
+pub(super) use hgl_driver::digest::file_digest;
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
 use serde::{Deserialize, Serialize};
@@ -825,6 +826,17 @@ pub(super) fn key<'a>(
     add(optimisation.name().as_bytes());
     add(&(limits.nesting_limit as u64).to_le_bytes());
     add(&(limits.tree_depth_limit as u64).to_le_bytes());
+    // FN-17, CTRL-5: they decide which instances and graphs are written.
+    let callable = limits.lowering.callable;
+    for limit in [
+        callable.size,
+        callable.total,
+        callable.depth,
+        callable.growth,
+        limits.lowering.returning_passes,
+    ] {
+        add(&(limit as u64).to_le_bytes());
+    }
     // A build made without a check says nothing of what the check denies, so
     // a command that asks for it reads the program again.
     let denied = Denied::ALL.iter().filter(|check| denied.contains(check));
@@ -899,19 +911,6 @@ fn compiler() -> Result<blake3::Hash, String> {
     let path = std::env::current_exe()
         .map_err(|error| format!("cannot find the compiler executable: {error}"))?;
     file_digest(&path).map_err(|error| format!("cannot read the compiler executable: {error}"))
-}
-
-pub(super) fn file_digest(path: &Path) -> io::Result<blake3::Hash> {
-    let mut file = fs::File::open(path)?;
-    let mut hash = blake3::Hasher::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let length = file.read(&mut buffer)?;
-        if length == 0 {
-            return Ok(hash.finalize());
-        }
-        hash.update(&buffer[..length]);
-    }
 }
 
 #[cfg(test)]
@@ -1063,10 +1062,11 @@ mod tests {
     #[test]
     fn a_source_is_keyed_with_its_providers_root() {
         let sources = [("m.hgl".to_string(), b"module m\n".to_vec())];
-        let scoped_key = |root: &Root, scope: Names<'_>, denied: &[Denied]| {
+        let limited_key = |root: &Root, scope: Names<'_>, denied: &[Denied], lowering| {
             let limits = LimitArgs {
                 nesting_limit: 1,
                 tree_depth_limit: 1,
+                lowering,
             };
             let replacements = Replacements {
                 application: None,
@@ -1087,6 +1087,9 @@ mod tests {
                 &replacements,
             )
             .unwrap()
+        };
+        let scoped_key = |root: &Root, scope: Names<'_>, denied: &[Denied]| {
+            limited_key(root, scope, denied, hgl_lower::Limits::default())
         };
         let none = BTreeSet::new();
         let named_key = |root: &Root, names: &BTreeSet<String>, denied: &[Denied]| {
@@ -1128,6 +1131,25 @@ mod tests {
             },
         ] {
             assert_ne!(scoped_key(&roots[0], scope, &[]), key(&roots[0]));
+        }
+
+        // FN-17, CTRL-5: nor is one made under another limit of lowering.
+        let changes: [fn(&mut hgl_lower::Limits); 5] = [
+            |limits| limits.callable.size += 1,
+            |limits| limits.callable.total += 1,
+            |limits| limits.callable.depth += 1,
+            |limits| limits.callable.growth += 1,
+            |limits| limits.returning_passes += 1,
+        ];
+        for change in changes {
+            let mut lowering = hgl_lower::Limits::default();
+            change(&mut lowering);
+            let scope = Names {
+                library: None,
+                sets: [&none; 3],
+            };
+            let limited = limited_key(&roots[0], scope, &[], lowering);
+            assert_ne!(limited, key(&roots[0]));
         }
 
         // A build made without `--deny` is not reused for one with it.

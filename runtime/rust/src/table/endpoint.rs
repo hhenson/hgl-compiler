@@ -16,6 +16,7 @@ use std::hash::Hash;
 
 use super::slots::Slots;
 use super::{EntryId, HELD, Table, VALID, WAS_VALID, dict};
+use crate::keep::After;
 use crate::memory::{Link, Slab, Stamped, Stored};
 use crate::mesh::SnapshotField;
 use crate::outer::Divided;
@@ -36,10 +37,13 @@ macro_rules! each {
     };
 }
 
+mod exits;
 mod members;
 mod parts;
 mod positions;
 mod writes;
+
+pub use exits::Exits;
 
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
 /// with Rust's own equality and hash. That [`Value::KEY`] holds too is checked
@@ -270,10 +274,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// with the [`Evaluation`](crate::views::Evaluation), on every way out of the
     /// body (ERR-5).
     fn edit(&mut self) -> &mut dict::Dict<K, V> {
-        if self.finish.is_none() {
+        if !self.edits() {
             let now = self.now();
             self.inside().own().begin(now);
-            self.finish = Some(|dict| dict.own().finish());
+            self.after =
+                Some(const { &After::Finish(|dict: &mut Dict<K, V>| dict.own().finish()) });
         }
         self.inside().own()
     }

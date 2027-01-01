@@ -187,6 +187,11 @@ fn a_line_break_in_an_incomplete_statement_is_ignored() {
         (Declarations, "use a.b\n    as c", "use a.b as c"),
         (
             Declarations,
+            "dispatch\n    f(a: atomic<A>) -> f64",
+            "dispatch f(a: atomic<A>) -> f64",
+        ),
+        (
+            Declarations,
             "struct S { a:\n    i64 }",
             "struct S { a: i64 }",
         ),
@@ -799,136 +804,71 @@ fn a_return_value_can_start_with_a_contextual_switch_name() {
     }
 }
 
-/// CTRL-6: beside the value it takes, the parser keeps the label that `case`
-/// would begin. Every byte of the other reading keeps its place.
+/// CTRL-6: a `return` of a name with a label behind it on its line is found by
+/// that form alone, whichever name it is.
 #[test]
-fn the_other_reading_of_a_return_before_a_label_is_kept() {
-    use hgl_parser::{HasSpan, with_return_ended};
+fn a_returned_name_before_a_label_on_its_line_is_found() {
+    use hgl_parser::name_before_label;
 
-    let other = |text: &str| {
+    let found = |text: &str| -> Vec<(String, String)> {
         let parsed = run(Entry::Statements, text);
         assert_eq!(parsed.findings, [], "{text}");
-        let (root, comparisons) = (parsed.tree, parsed.comparisons);
-        let found = root.descendants().find_map(|node| {
-            let label = comparisons.label_after(&node)?;
-            assert_eq!(node.kind(), SyntaxKind::ReturnStmt);
-            Some((node.first_child()?.span(), label))
-        });
-        found.map(|(name, label)| {
-            let ended = with_return_ended(&root, &[&comparisons], name);
-            assert_eq!(ended.text().to_string(), text);
-            (label, hgl_parser::outline(&ended))
-        })
+        let nodes = parsed.tree.descendants();
+        nodes
+            .filter_map(|node| name_before_label(&node))
+            .map(|(name, label)| (name.text().to_string(), label))
+            .collect()
     };
-    for (text, label, same) in [
+    for (text, expected) in [
         (
             "switch x { case 1: return case case -1: return 5 default: return 0 }",
-            "case -1:",
-            "switch x { case 1: return\ncase case -1: return 5 default: return 0 }",
+            &[("case", "case -1:")][..],
         ),
         (
-            "switch x { case 1: return /* a */ case default: return 0 }",
-            "default:",
-            "switch x { case 1: return\ncase default: return 0 }",
+            "switch x { case 1: return /* a */ case /* b */ default: return 0 }",
+            &[("case", "default:")][..],
+        ),
+        (
+            "switch x { case 1: return case case 2: return 0 }",
+            &[("case", "case 2:")][..],
+        ),
+        (
+            "switch x { case 1: return default case 2: return 0 }",
+            &[("default", "case 2:")][..],
+        ),
+        (
+            "switch x { case 1: return total default: return 0 }",
+            &[("total", "default:")][..],
+        ),
+        // LEX-26: the line break of a continuation is none.
+        (
+            "switch x { case 1: return case \\\n default: return 0 }",
+            &[("case", "default:")][..],
+        ),
+        // Each `return` is found, in an inner `switch` too.
+        (
+            "switch x { case 1: return a case 2: switch y { case 3: return b default: {} }\nreturn c default: return d }",
+            &[("a", "case 2:"), ("b", "default:"), ("c", "default:")][..],
         ),
     ] {
-        let (found, outline) = other(text).expect(text);
-        assert_eq!(found, label);
-        let same = statements(same);
-        assert!(outline.contains(&same), "{outline}\n{same}");
+        let expected: Vec<_> = (expected.iter())
+            .map(|&(name, label)| (name.to_string(), label.to_string()))
+            .collect();
+        assert_eq!(found(text), expected, "{text}");
     }
     for text in [
         "switch x { case 1: return (case) default: return 0 }",
         "switch x { case 1: return case\n default: return 0 }",
+        "switch x { case 1: return case # a\n default: return 0 }",
+        "switch x { case 1: return case /* a\n b */ default: return 0 }",
         "switch x { case 1: return case 2: return 0 }",
-        "switch x { case 1: return case case 2: return 0 }",
-        // LEX-27: a call's `(` touches its name, so this is no call of `case`.
-        "switch x { case 1: return case case (2): return 0 }",
+        "switch x { case 1: return default: return 0 }",
+        "switch x { case 1: return a.b default: return 0 }",
+        "switch x { case 1: return 1 default: return 0 }",
+        "switch x { case 1: { return a } default: return 0 }",
         "switch x { case 1: return case }",
     ] {
-        assert_eq!(other(text), None, "{text}");
-    }
-}
-
-/// CTRL-6: one `return` ends before its name, and another stays as it is: one
-/// that follows it, one in an arm of its `switch`, and one in the label that
-/// its name begins.
-#[test]
-fn one_return_of_two_ends_before_its_name() {
-    use hgl_parser::{HasSpan, with_return_ended};
-
-    for (text, first, second) in [
-        (
-            "switch x { case 1: return case case -1: return case default: return 0 }",
-            "switch x { case 1: return\ncase case -1: return case default: return 0 }",
-            "switch x { case 1: return case case -1: return\ncase default: return 0 }",
-        ),
-        (
-            "switch x { case 1: switch y { case 2: return case default: {} }\nreturn case default: return 0 }",
-            "switch x { case 1: switch y { case 2: return\ncase default: {} }\nreturn case default: return 0 }",
-            "switch x { case 1: switch y { case 2: return case default: {} }\nreturn\ncase default: return 0 }",
-        ),
-        (
-            "switch x { case 1: return case case -(fn(y: i64) -> i64 { switch y { case 2: return case default: return 0 } })(1): return 5 default: return 0 }",
-            "switch x { case 1: return\ncase case -(fn(y: i64) -> i64 { switch y { case 2: return case default: return 0 } })(1): return 5 default: return 0 }",
-            "switch x { case 1: return case case -(fn(y: i64) -> i64 { switch y { case 2: return\ncase default: return 0 } })(1): return 5 default: return 0 }",
-        ),
-    ] {
-        let parsed = run(Entry::Statements, text);
-        assert_eq!(parsed.findings, [], "{text}");
-        let kept = &parsed.comparisons;
-        let found = parsed.tree.descendants().filter_map(|node| {
-            kept.label_after(&node)?;
-            Some(node.first_child()?.span())
-        });
-        let mut names: Vec<_> = found.collect();
-        names.sort_unstable();
-        assert_eq!(names.len(), 2, "{text}");
-        for (name, same) in names.into_iter().zip([first, second]) {
-            let ended = with_return_ended(&parsed.tree, &[kept], name);
-            assert_eq!(ended.text().to_string(), text);
-            let same = statements(same);
-            let outline = hgl_parser::outline(&ended);
-            assert!(outline.contains(&same), "{outline}\n{same}");
-        }
-    }
-}
-
-/// CTRL-6: the label that `case` would begin can nest deeper than the one
-/// there. It is kept only where the tree with it is within the limit.
-#[test]
-fn a_label_too_deep_for_the_tree_is_no_other_reading() {
-    use common::run_within;
-    use hgl_parser::{HasSpan, Limits, SyntaxNode, with_return_ended};
-
-    fn depth(node: &SyntaxNode) -> usize {
-        1 + node
-            .children()
-            .map(|child| depth(&child))
-            .max()
-            .unwrap_or(0)
-    }
-    let text = "switch x { case 1: return case case(2): return 0 default: return 0 }";
-    let name = |parsed: &common::Outcome| {
-        let mut nodes = parsed.tree.descendants();
-        nodes.find_map(|node| {
-            parsed.comparisons.label_after(&node)?;
-            Some(node.first_child()?.span())
-        })
-    };
-    let parsed = run(Entry::Statements, text);
-    let kept = name(&parsed).expect("another reading");
-    let ended = with_return_ended(&parsed.tree, &[&parsed.comparisons], kept);
-    let needed = depth(&ended);
-    assert!(needed > depth(&parsed.tree));
-    for (tree_depth, expected) in [(needed, Some(kept)), (needed - 1, None)] {
-        let limits = Limits {
-            tree_depth,
-            ..Limits::DEFAULT
-        };
-        let parsed = run_within(limits, Entry::Statements, text);
-        assert_eq!(parsed.findings, [], "{tree_depth}");
-        assert_eq!(name(&parsed), expected, "{tree_depth}");
+        assert!(found(text).is_empty(), "{text}");
     }
 }
 
@@ -3091,10 +3031,17 @@ fn an_argument_of_a_constraint_call_states_a_modifier() {
         "fn f() requires bump(const, T) {}",
         "fn f() requires bump(const) {}",
         "fn f() requires bump(const + 1) {}",
+        "fn f() requires bump(const{by: 1}(1)) {}",
     ] {
         let tree = declarations(text);
         assert!(!tree.contains("ConstraintArg["), "{text}: {tree}");
     }
+    // GEN-3: braces that no call follows are a set, after a modifier too.
+    let tree = declarations("fn f() requires bump(const {i64, str}) {}");
+    assert!(
+        tree.contains("ConstraintArg[\"const\" ConstraintSet["),
+        "{tree}"
+    );
     // One modifier, and an operand after it.
     for text in [
         "fn f() requires bump(var) {}",

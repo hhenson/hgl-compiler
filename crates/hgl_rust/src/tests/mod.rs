@@ -9,10 +9,13 @@ mod collections;
 mod composites;
 mod core_examples;
 mod format;
+mod graph_code;
 mod hooks;
+mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
+mod signals;
 mod sources;
 mod structs;
 mod traces;
@@ -21,12 +24,11 @@ mod windows;
 use std::fs;
 
 use hgl_analyser::core_base::supply_core;
-use hgl_analyser::{ParsedFile, Program, analyse};
+use hgl_analyser::{Kept, ParsedFile, Program, analyse_with};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
 use hgl_parser::documentation::parse_examples;
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 use crate::names::{Names, ProgramNames, crates, locals, type_name};
@@ -40,11 +42,14 @@ pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> 
     seen
 }
 
-/// Lexes, validates, parses and analyses `files` with bundled core. Returns
+/// Parses and analyses `files` with bundled core. Returns
 /// the rendered diagnostics when the front end reports an error.
 pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), String> {
     analysed_with(files, true)
 }
+
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
 
 /// As [`analysed`], where the compiler supplies core only if `supplied` says so. The
 /// documentation examples of `files` are tests, as `hgl test` has them (SDOC-9).
@@ -54,11 +59,9 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
     let mut parsed = Vec::new();
     for &(name, text) in files {
         let file = sources.add(name, text).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
         let limits = Limits::default();
         let entry = Entry::SourceFile;
-        let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
+        let tree = parse_file(&sources, file, entry, limits, &mut diagnostics);
         let mut read = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
         read.examples = parse_examples(&sources, file, &read.root, limits, &mut diagnostics);
         parsed.push(read);
@@ -66,7 +69,7 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
     if supplied {
         parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     }
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
     }
@@ -109,6 +112,19 @@ pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
         let said = diagnostics.as_slice().iter();
         let said = said.map(|report| said_at(lowered, report)).collect();
         (output, said)
+    })
+}
+
+/// The name in the catalogue, if any, and the `LINE: WHAT` of each report on the module
+/// `source`.
+fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect()
     })
 }
 
@@ -575,7 +591,7 @@ fn each_test_calls_its_own_helper() {
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
         fn ticks(const n: i64) -> i64 {\n    \
-            inject clock\n    \
+            state seen: any = 1\n    \
             { yield 1us: n } }\n\
         fn inner(const n: i64) -> i64 => ticks(n)\n\
         fn outer(const n: i64) -> i64 => inner(n)\n\
@@ -598,10 +614,10 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [Some("3: the capability `clock`"), None, None, None, None,]
+        [Some("3: the `state` cell `seen`"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["3: the capability `clock`"]);
+    assert_eq!(said, ["3: the `state` cell `seen`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
@@ -671,11 +687,12 @@ test unbound { eval client(1) }
 }
 
 /// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
-/// parameter, argument or graph construct at the location it was written.
+/// parameter, argument or graph construct at the location it was written. A refusal of
+/// `graphs.rs` or `graphs/loops.rs` carries its name in the catalogue, and one in free text
+/// has none.
 #[test]
 fn graph_refusals_name_the_construct() {
-    let (_, said) = module(
-        "module m
+    let source = "module m
 fn apply(callback: fn(i64) -> i64, x: i64) -> i64 => callback(x)
 fn collect(x: i64, items: ...i64) -> i64 => x
 fn call(x: i64) -> i64 => absent(x)
@@ -690,19 +707,68 @@ fn wait(x: i64, const again: bool) -> i64 {
 }
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
-",
-    );
+";
+    let said = refusals(source);
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            "2: the callable parameter `callback` of `apply`",
-            "3: the pack parameter `items` of `collect`",
-            "5: a `null` value",
-            "5: the type `i64?`",
-            "7: a list comprehension over a collection in a graph",
-            "11: a `while` loop in a graph",
-            "14: an omitted nullable argument supplied as `null`",
-            "15: the type `i64?`",
+            (None, "2: the callable parameter `callback` of `apply`"),
+            (None, "3: the pack parameter `items` of `collect`"),
+            (
+                Some("COMPREHENSION_COLLECTION"),
+                "7: a list comprehension over a collection in a graph"
+            ),
+        ]
+    );
+}
+
+/// TIME-9: the refusal of a question of a part carries its name in the catalogue too. Those
+/// of a test body are in `traces::what_no_trace_takes_is_named`, and those of a capability
+/// in `sources::the_other_sources_are_named`.
+#[test]
+fn a_part_refusal_carries_its_name() {
+    let said = refusals(
+        "module m
+fn asked(poke: i64, xs: list<i64, 2>) -> bool {
+    when modified(poke) { return valid(xs[poke]) }
+}
+",
+    );
+    let text = "3: a question of a part at a computed index";
+    assert_eq!(said, [(Some("PART_INDEX_QUESTION"), text.to_owned())]);
+}
+
+/// TIME-5, TIME-8, TYPE-10: a refusal of an expression of a node carries its name in the
+/// catalogue, with and without a detail in its text.
+#[test]
+fn value_refusals_have_a_name() {
+    let source = "module m
+fn woken(x: i64) -> bool {
+    inject scheduler
+    state woken: bool = scheduled()
+    when { return woken }
+}
+const fn both(a: Scheduler, b: Scheduler) { reset(a)
+    reset(b) }
+fn twice(x: i64) -> i64 {
+    inject scheduler
+    when { both(scheduler, scheduler)
+        return x }
+}
+fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
+";
+    let said = refusals(source);
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(
+        said,
+        [
+            (Some("UNRESOLVED_CALL"), "4: an unresolved call (Unread)"),
+            (Some("TIMER_TWICE"), "11: a timer given twice in one call"),
+            (
+                Some("PASS_ENTRIES"),
+                "14: `Pass::Entries` in a call of `len`"
+            ),
         ]
     );
 }
@@ -775,7 +841,8 @@ fn arguments_are_wired_as_written_and_given_by_parameter() {
     assert!(text.contains(expected), "{text}");
 }
 
-/// The values that are written: literals, with a minus or not, and locals.
+/// The values that are written where they are used: literals, with a minus or not, and
+/// locals. Any other has a `let` before the call (EXPR-2).
 #[test]
 fn a_value_is_a_literal_or_a_local() {
     let values = [
@@ -785,14 +852,15 @@ fn a_value_is_a_literal_or_a_local() {
         ("x: 1e300", "0, 1e300, true"),
         ("x: -0.0", "0, -0.0, true"),
         ("x: 100000.0", "0, 100000.0, true"),
+        ("x: 3", "0, 3.0, true"),
+        ("by + 1", "default_arg_1, 0.0, true"),
     ];
     let mut source = String::from(
         "module m\n\
          fn taken(value: i64, const n: i64 = 0, const x: f64 = 0.0, const on: bool = true) \
          -> i64 => value\n",
     );
-    let others = [("by + 1", ""), ("x: 3", "")];
-    for (index, (hgl, _)) in values.iter().chain(&others).enumerate() {
+    for (index, (hgl, _)) in values.iter().enumerate() {
         source.push_str(&format!(
             "fn f{index}(value: i64, const by: i64) -> i64 => taken(value, {hgl})\n"
         ));
@@ -804,8 +872,7 @@ fn a_value_is_a_literal_or_a_local() {
     });
     let rust: Vec<_> = values.iter().map(|(_, rust)| *rust).collect();
     assert_eq!(calls.collect::<Vec<_>>(), rust);
-    let other = "an ordinary value that is no literal and no local";
-    assert_eq!(said, [format!("9: {other}"), format!("10: {other}")]);
+    assert_eq!(said, [""; 0]);
 }
 
 /// CTRL-15, EXPR-16: a loop over a range wires in each pass. Its literals are
@@ -930,7 +997,6 @@ fn instance(value: i64) -> i64 => generic(value)
             "3: an `expect` line",
             "9: an `if` that gives a connection of `rolling_window<i64, 3>`",
             "11: the field `x: list<i64>` of the struct `Point`",
-            "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
             "21: a part of a connection",
         ]
@@ -1478,10 +1544,10 @@ fn scalar_functions_and_tests_are_reachable() {
     }
 }
 
-/// EXPR-2, ERR-9. Two unsupported settings are visited in written order.
+/// EXPR-2, ERR-9. Two settings that are worked out are so in written order.
 #[test]
-fn lifted_settings_report_the_first_written_expression() {
-    let (_, said) = module(
+fn lifted_settings_are_worked_out_as_written() {
+    let (text, said) = module(
         "module m
 const fn adjusted(x: i64, left: i64, right: i64) -> i64 => x + left - right
 fn make_adjusted(x: i64, const n: i64) -> i64 => adjusted(x,
@@ -1489,10 +1555,9 @@ fn make_adjusted(x: i64, const n: i64) -> i64 => adjusted(x,
     left: n + 2)
 ",
     );
-    assert_eq!(
-        said,
-        ["4: an ordinary value that is no literal and no local"]
-    );
+    assert_eq!(said, [""; 0]);
+    let place = |slot| text.find(&format!("let default_arg_{slot} = ")).unwrap();
+    assert!(place(2) < place(1), "{text}");
 }
 
 /// GEN-8, GEN-13. Check the value emitted for each computed generic argument.
@@ -1521,23 +1586,22 @@ fn generic_argument_nan() {
     check_float_argument("0.0 / 0.0", "f64::NAN");
 }
 
-/// EXPR-2, EXPR-13, ERR-9. The left operand of a configured `==` is written
-/// before its tolerance, and is refused first.
+/// EXPR-2, EXPR-13, ERR-17. The left operand of a configured `==` is worked out before the
+/// node is wired, with a tolerance and without.
 #[test]
-fn a_configured_equality_reports_its_left_operand_first() {
+fn a_configured_equality_works_out_its_left_operand_first() {
     for tolerance in ["0.0", "0.1"] {
-        let (_, said) = module(&format!(
+        let (text, said) = module(&format!(
             "module m
 fn f(const a: f64, y: f64) -> bool =>
     (a + 1.0)
         =={{rel: {tolerance}}} y
 "
         ));
-        assert_eq!(
-            said,
-            ["3: an ordinary value that is no literal and no local"],
-            "{tolerance}"
-        );
+        assert_eq!(said, [""; 0], "{tolerance}");
+        let (_, wired) = text.split_once("let default_arg_").unwrap();
+        let (operand, _) = wired.split_once("; wiring.").unwrap();
+        assert!(operand.contains("wiring.fail(fault); return "), "{text}");
     }
 }
 
@@ -1554,6 +1618,39 @@ fn a_failed_default_returns_from_construction() {
     assert!(said.is_empty(), "{said:?}");
     let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
+}
+
+/// GEN-2, FN-3: a generic sink has an instance for a set and for a struct, as the
+/// cheat sheet's row says. The code is that of the row's tested source.
+#[test]
+fn the_cheat_sheets_generic_sink_keeps_a_set_and_a_struct() {
+    let page = include_str!("../../../../docs/cheat-sheet/nodes.md");
+    let source = include_str!("../../../../docs/cheat-sheet/nodes.hgl").replace("\r\n", "\n");
+    let row = page
+        .lines()
+        .find(|line| line.starts_with("| `fn retain<T>"))
+        .expect("the row of the sink");
+    for call in ["`retain(ids)`", "`retain(quote)`"] {
+        assert!(row.contains(call), "no {call} in\n{row}");
+    }
+
+    // Each declaration, from its first words to the `}` that ends it.
+    let declaration = |start: &str, end: &str| {
+        let (_, rest) = source.split_once(start).expect(start);
+        let (body, _) = rest.split_once(end).expect(start);
+        format!("{start}{body}{end}")
+    };
+    let (text, said) = module(&format!(
+        "module m\n{}{}{}",
+        declaration("struct Level {", "\n}\n"),
+        declaration(
+            "@suppress_warning(\"node.no_activation\")\nfn retain<T>",
+            "}\n"
+        ),
+        declaration("fn kept_inputs(", "\n}\n"),
+    ));
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("struct Node_retain_").count(), 2, "{text}");
 }
 
 /// FN-3, UNIT-11. A refused core instance must explain the omission at its
@@ -1591,6 +1688,28 @@ fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, x
             "{reports:?}"
         );
     });
+}
+
+/// UNIT-13, UNIT-14, TST-1: a module's test that reads a constant is
+/// written once, with the value it has without the application (#5296).
+#[test]
+fn a_modules_test_reads_its_constant_without_an_application() {
+    let lib = "module z\nexport operator o<T>(x: T) -> T\nimpl const fn o<T>(x: T) -> T => x\nconst base: i64 = o(3)\ntest alone { assert base == 3 }\n";
+    let p = "application p\nuse z::{o}\nimpl const fn o(x: i64) -> i64 => x * 2\ntest own { assert o(3) == 6 }\nfn g() -> i64 => 1\neval g()\n";
+    let (output, _) = written(&[("z.hgl", lib), ("p.hgl", p)]);
+    let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
+    assert_eq!(tests, ["p::own", "z::alone"]);
+    // The first program is the modules alone, and the second the application's.
+    let files = output.files.iter();
+    let with_tests: Vec<_> = files
+        .filter(|file| file.text.contains("pub mod tests"))
+        .map(|file| file.path.as_str())
+        .collect();
+    let [alone, own] = with_tests.as_slice() else {
+        panic!("{with_tests:?}");
+    };
+    assert!(alone.contains("view0_z"), "{alone}");
+    assert!(own.contains("view1_p"), "{own}");
 }
 
 /// Two applications `p` and `q` in which a constant of the module `z` differs, so that

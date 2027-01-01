@@ -315,6 +315,7 @@ impl<'a> BuildRequest<'a> {
             return self.prepare_tests(
                 parsed.sources,
                 &parsed.files,
+                &parsed.kept,
                 &parsed.diagnostics,
                 &inputs.trees,
                 None,
@@ -334,6 +335,7 @@ impl<'a> BuildRequest<'a> {
             return self.prepare_tests(
                 checked.sources,
                 &checked.parsed,
+                &checked.kept,
                 &checked.front_end,
                 &inputs.trees,
                 checked.original_source.as_ref(),
@@ -400,6 +402,7 @@ impl<'a> BuildRequest<'a> {
         let checked = Self::check_tests(
             &parsed.sources,
             &parsed.files,
+            &parsed.kept,
             &parsed.diagnostics,
             selection,
             self.denied,
@@ -426,28 +429,32 @@ impl<'a> BuildRequest<'a> {
     fn check_tests(
         sources: &SourceMap,
         files: &[hgl_analyser::ParsedFile],
+        kept: &hgl_analyser::Kept,
         front_end: &Diagnostics,
         selection: Option<&Selection>,
         denied: &[Denied],
     ) -> hgl_runner::PreparedRun {
         match selection {
             Some(selection) => {
-                hgl_runner::prepare_all(sources, files, front_end, selection, denied)
+                hgl_runner::prepare_all(sources, files, kept, front_end, selection, denied)
             }
-            None => hgl_runner::prepare_build(sources, files, front_end, denied),
+            None => hgl_runner::prepare_build(sources, files, kept, front_end, denied),
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare_tests(
         &self,
         sources: SourceMap,
         files: &[hgl_analyser::ParsedFile],
+        kept: &hgl_analyser::Kept,
         front_end: &Diagnostics,
         trees: &SourceTrees,
         original_source: Option<&(hgl_source::SourceFile, crate::replace::SourceEdits)>,
         selection: Option<&Selection>,
     ) -> Result<(Written, plan::Program, Option<String>), ExitCode> {
-        let mut checked = Self::check_tests(&sources, files, front_end, selection, self.denied);
+        let mut checked =
+            Self::check_tests(&sources, files, kept, front_end, selection, self.denied);
         let Some(program) = checked.program.take() else {
             if selection.is_some() && checked.unknown_selectors {
                 crate::write_problems(&sources, &checked.report.problems);
@@ -519,12 +526,7 @@ impl<'a> BuildRequest<'a> {
             root: &|at: Location| providers::root(trees, at),
             header: &providers::committed,
         };
-        let lowered = hgl_lower::lower(
-            program,
-            hgl_hgraph::CALLABLE_LIMITS,
-            hgl_hgraph::RETURNING_PASSES,
-            &mut diagnostics,
-        );
+        let lowered = hgl_lower::Lowered::of(program, &self.limits.lowering, &mut diagnostics);
         let warnings = Warnings::lowered(sources, &diagnostics);
         let entries = if let Some(path) = application {
             hgl_hgraph::Entries::Application(path)
@@ -925,10 +927,11 @@ fn ran(path: &str, name: &str, ran: RanApplication) -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn test_args(keep: Option<&Path>, no_pch: bool) -> TestArgs {
+    /// The arguments of `hgl test` with no root and no nesting allowed.
+    pub(in crate::hgraph) fn test_args(keep: Option<&Path>, no_pch: bool) -> TestArgs {
         TestArgs {
             roots: vec![],
             debug_build: None,
@@ -939,6 +942,7 @@ mod tests {
             limits: LimitArgs {
                 nesting_limit: Default::default(),
                 tree_depth_limit: Default::default(),
+                lowering: Default::default(),
             },
             denied: vec![],
             jobs: None,

@@ -18,7 +18,7 @@ use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use super::env::Env;
 use super::list_extent::ListConstant;
 use super::modes::{Modes, Position};
-use super::operands::ReadSources;
+use super::operands::{ReadSources, SourceOperands, SourceUse};
 use super::read_flow::Flow;
 use super::read_results::{Results, ResultsMark};
 use super::read_state::{
@@ -45,6 +45,43 @@ use crate::types::{Argument, Scalar, Signature, Type};
 #[track_caller]
 pub(super) fn required<T>(entry: Option<T>) -> T {
     entry.expect("a typing read must have its written body, owner and site")
+}
+
+/// Where the generic calls in one list or set literal are written.
+pub(super) struct LiteralCalls {
+    /// The body that holds the literal.
+    owner: crate::body::OwnerId,
+    /// The literal.
+    at: Location,
+    /// Where each call starts in the file, in order.
+    starts: Vec<u32>,
+}
+
+impl LiteralCalls {
+    /// The literal `node`, with where each generic call in it starts.
+    pub(super) fn new(node: &SourceUse, mut starts: Vec<u32>) -> Self {
+        starts.sort_unstable();
+        Self {
+            owner: node.owner,
+            at: node.at(),
+            starts,
+        }
+    }
+
+    /// Whether `node` is the literal or is written in it.
+    pub(super) fn cover(&self, node: &SourceUse) -> bool {
+        let (outer, inner) = (self.at, node.at());
+        self.owner == node.owner
+            && outer.file == inner.file
+            && outer.span.start <= inner.span.start
+            && inner.span.end <= outer.span.end
+    }
+
+    /// Whether one of the calls is written in the entry at `at`.
+    pub(super) fn any_in(&self, at: Location) -> bool {
+        let first = self.starts.partition_point(|start| *start < at.span.start);
+        (self.starts.get(first)).is_some_and(|start| *start < at.span.end)
+    }
 }
 
 /// The active order queries and refusal evidence for one typing read.
@@ -181,6 +218,9 @@ pub(super) struct Typer<'a> {
     pub(super) graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
     /// Candidate lookup and callback phase evidence for the read.
     pub(super) selection: Selector<'a, PairPhases>,
+    /// The generic calls of the outermost list or set literal read last, for
+    /// the literals nested in it (`Typer::hold_generic_calls`).
+    pub(super) literal_calls: Option<LiteralCalls>,
     /// How many more expressions of the construct being read may be
     /// read a second time: see [`REREADS`].
     pub(super) rereads: u32,
@@ -398,6 +438,7 @@ impl<'a> Typer<'a> {
             checked_reads: HashMap::new(),
             proved_reads: HashMap::new(),
             admitted: None,
+            literal_calls: None,
             rereads,
             expressing: 0,
             construct: declaration.at,
@@ -895,7 +936,7 @@ impl ReadOnlyType {
     }
 
     pub(super) fn is_unlisted(&self) -> bool {
-        self.ty == Type::Unknown
+        self.ty.is_untold()
     }
 
     /// Whether it is left wherever `other` is.

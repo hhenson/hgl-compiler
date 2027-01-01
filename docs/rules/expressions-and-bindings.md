@@ -57,6 +57,11 @@ hgl-rust: partial
   (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Graph calls keep a mutable local's connection when a later argument
   rebinds it (#5028). Tested by the generated Rust composite argument regression.
+- A graph call works out each ordinary argument in the order written, and reads a `var` in
+  its turn where another argument is worked out. One that is written before a connection is
+  worked out before what wires that: lowering says how many producers come before it
+  (`Ordinary::after`, #5310). Tested in `a_setting_comes_before_what_a_later_argument_wires`
+  and `a_map_takes_its_settings_as_written`.
 - Left: general HGL value function calls and passing places.
 
 ## EXPR-3
@@ -160,6 +165,7 @@ analyser: partial
 
 - The Boolean connectives and `!` take bools, reading a fallible or nullable operand where a bool is expected (ERR-12, ERR-15).
 - In value code, `!`, `&&`, `||` and a chain report the tie of their operator's candidates, `operator.ambiguous`, where a program declares one (GEN-5, #1279). Those of a `when` header join its forms and select none (TIME-3). Tests: `operator_symbols`.
+- In a constant, a right operand that fails is held where the left one names a generic parameter: each instance decides whether `&&` or `||` skips it (GEN-7l, GEN-8c). Tests: `scalar_comparisons` (#5429).
 - Composition selects core's Boolean operators, with unparenthesized chains selecting `all_` or `any_` over their operands. A graph instance selects after any deferred operands settle (FN-6, GEN-7, OPS-5).
 - Boolean category probes defer nested scalar-flow retries to the real read, so 24 nested guards can each read the binding they refine without exponential rereading. Scalar subtrees retain their own short-circuit facts inside a temporal outer form (ERR-12, FN-6).
 - A compile-time constant short-circuits (`constant`): the right operand of `false &&` and `true ||` is not needed where it is a parameter, a constant held by its name, or one whose evaluation fails, which is then no failure (`const NO: bool = false && (1 // 0 == 0)` is `false`); one of no type is held to a `bool` still
@@ -198,6 +204,7 @@ analyser: partial
 
 - A direct value call on constants can select a tuple position or expose an out-of-range fixed list index (GEN-8c, GEN-33, #4867). A nested argument that needs a zone lookup keeps the index dynamic (LEX-12). A failed call in a required tuple index or slice part gives `constant.failure` (ERR-9).
 - A field of a struct value has its type, the value's generic arguments in place; a list's element by an `i64`, a tuple's by a constant within its length (where a position below zero counts from the end, folded to its non-negative position `0..len` for downstream stages, #2934), read by the one reader (`constant`): a literal, a constant of a module, a field or an entry of one (FN-1), and a constant expression of those. An index that is no constant, or is outside the tuple, is `tuple.index`; one whose evaluation fails, `t[XS[9]]` or `t[1 // 0]`, is `constant.failure` (ERR-9); one that is a connection is `connection.as_constant` (FN-3, #1611)
+- In a `requires`, an index outside a tuple written in place is `tuple.index` also where another operand settles the condition, and where a struct's field applies the constrained struct with its own parameter: each such index is reported at the outer application (GEN-3, GEN-7p). The key of a positional pack entry reads an entry of a literal in an equality (GEN-10b, GEN-17). Tests in `unstated_laws` (#5578).
 - An atomic list, tuple or dictionary is indexed as its payload is: the same index type, tuple bounds and result (TYPE-9, #2067).
   An outer `?` allows omission. A nullable collection held inside an atomic
   needs a non-null payload for projection in composition (TYPE-14, ERR-12,
@@ -317,13 +324,16 @@ parser: done
 
 analyser: partial
 
-- EXPR-9, GEN-2: a sibling can supply the type of an empty collection nested in a tuple, dictionary entry or list. A list that settles its own empty entries can supply the type of a sibling. A nested conditional needs context when neither arm supplies a type (CTRL-10, #4148).
+- EXPR-9, GEN-2: a sibling can supply the type of an empty collection nested in a tuple, dictionary entry or list. A list that settles its own empty entries can supply the type of a sibling. A nested conditional needs context when neither arm supplies a type (CTRL-10, #4148). One with a `null` arm supplies the type of its other arm, as a `T?`, where no other entry of the list has a type (TYPE-14, #5723). An `ok(...)` or `err(...)` takes the type of its siblings and makes no entry nullable (ERR-2, #5723).
+- Left: a dictionary's key or value that is such a conditional does not supply the type of its column (#5728).
+- Left: the passes of a loop form do not supply one another with the type of a generic call whose result alone is open, `empty()` in `[empty(), [x]]`. Beside an entry that waits for the graph instance, a tuple, a collection or a construction that holds such a call and a block that declares or assigns is not kept for the instance (GEN-7, GEN-8, CTRL-10, #5295).
 - An inferred list reports `null.context_type` when a tuple position has no context for its null, including through a block or conditional. Where the callee's `requires` gives the list its type by an equality, that type is the context (GEN-3c). Other tuple positions keep their inferred context. The incomplete entry supplies no element type for an ordinary generic call (TYPE-14, GEN-2b, #2102). A list that waits for the graph instance reports the same code, and leaves a position that the instance can still settle to it (GEN-7, #5237). Left: where the sibling is typed already and only the null's own tuple waits, the instance reports `type.mismatch` (#5380). Tested in `analyser_values` and `analyser_generic_instances`.
 - A local or ordinary parameter read in braces can coincide with a constant when generic arguments settle. A set keeps one member and a dictionary keeps the last value in source order. Earlier values still evaluate, including ones that fail (EXPR-2, EXPR-9, ERR-9, GEN-7l, UNIT-13). Before substitution, matching set members in any order or matching dictionary writes in source order establish identity (GEN-7a, UNIT-13).
 - A block tail or conditional arm with braces rules out scalar operands before choosing a field schema (CTRL-10, TYPE-5, #5085).
 - In explicit, named and configured generic arguments, duplicate checks follow the selected arm, including guards that read block locals. An unconfigured `&&` or `||` skips the same operand during these checks as during evaluation (CTRL-10, GEN-8c, GEN-7l, EXPR-6, EXPR-20). Resolved byte strings retain their identity after a local dictionary key repeats. Projected defaults compare nested constructors like explicit fields (TYPE-25, `constant_identity`, `constant_values`).
 - Duplicate checks compare plain keys and members computed by direct value calls on constants (UNIT-13, GEN-8c, #4867). A named struct comparison can decide a conditional key in an instance (GEN-7l, #5085).
 - An inferred struct keeps nested empty brackets until a sibling supplies the field type. A complete tuple key is checked at the literal even when a sibling waits for the graph instance. The instance checks newly inferred set and struct keys. A complete dictionary entry before or after a sibling can type a null inside that sibling’s nested tuples and collections. Without a place or such a sibling, the null needs a type (GEN-7, TYPE-1, TYPE-14, #3115).
+- Where an argument or an initializer `{a}` is a block whose value is a member of the set expected, its `type.mismatch` has a note with the set to write, `{a,}`, and for a generic value parameter only where `a` is a constant (CTRL-10, #5688). Tests: `dependent_packs`.
 - Brackets are always a list, and a set or a dictionary stands in braces. Left: the entries below that read brackets as a set or a dictionary are the earlier rule, which the compiler follows until #4064 (hgl_spec#699).
 - Until then brackets whose final reading is a set or a dictionary have the compiler's own warning `sequence.braces_expected`, at the literal, with the text to write: `{8,}` for one member, `{,}` and `{:}` for none, and parentheses where the braces need them (EXPR-10, CTRL-9, GEN-3). A reading that is tried and dropped says nothing. A generic value parameter's default and argument have it too, a literal inside a call or an `if` that computes one among them. A default whose type a call says warns once, where a call, also one of a rejection case alone, makes it a set or a dictionary. A rejection case has it too. `@suppress_warning` does not take it (ERR-10). Code: `brackets.rs`, `constant.rs`. Tests: `bracket_warnings`, `rejection_owners` (#4062).
 - A sequence of values is a list or a set by the type expected, and with none a list of its values' one type, nullable when a `null` is among them; entries of two types, and entries that give no type, rejected
@@ -348,7 +358,7 @@ lowering: done
 - A list literal of connections wires each entry in order to its own list position, one with no size in its type too.
 - A dictionary written with ordinary keys and a value that is a connection keeps each key beside the connection it holds (`Parts::Keyed`). A set with an entry that is a connection, and a dictionary with such a key, are EXPR-33's calls.
 
-hgraph: done
+hgraph: partial
 
 - Writes list, set and dictionary literals, and sequence-of-pairs where a timed trace is
   expected.
@@ -356,6 +366,8 @@ hgraph: done
 - A dictionary literal whose keys the compiler cannot tell apart holds the value written
   last for a key (`dict_of`'s `insert_or_assign`).
 - Writes a list of connections as a structural port where its type has a size (#1327). hgraph has no such port of a growing list or of a dictionary, so one node holds the children of each and gives each the changes of its connection in the same cycle (`hglrt::made_list`, `hglrt::made_dictionary`). The list has its elements from the first cycle in which one is valid or holds a key. The dictionary has every key from when the graph starts (#1584). A child with a dictionary in it is watched for its keys too, which change with no tick of it where they have no value (`hglrt::key_ticks`, SET-1), also as a sibling ticks and while the child has no value (#2919).
+- Left: a member or a key that is or holds a `list<T, N>`, a `timezone`, a `zoned_time`, an `any` or a `tuple<>` is declined (`emit/keyed.rs`, TYPE-1).
+- Left: a dictionary whose values are a nullable struct, tuple, list, set or dictionary, `dict<str, list<i64>?>`, has no temporal value, whatever its key (`entry_form` in `emit/keyed.rs`, `entry` in `emit/nullables.rs`, TYPE-9).
 
 ## EXPR-10
 
@@ -528,7 +540,8 @@ lowering: partial
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
 - A local compound assignment in a value function stores the call result with `Do` or uses the in-place `Append` plan (TYPE-1, #4426). The `functions` golden shows the operand marked `last`.
 - A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
-- Left in graph wiring: writes through list or dictionary indices and atomic fields.
+- A position of a fixed list is a place, `next[i] += by` (GEN-21e, #2858).
+- Left in graph wiring: compound writes through the indices of a growing list or a dictionary, and through atomic fields.
 
 hgraph: partial
 
@@ -645,15 +658,18 @@ analyser: planned
 analyser: done
 
 - A set written with an entry that is a connection, `{bid, ask}`, and a dictionary with a key that is one select among the candidates of core's `make_set_` and `make_dict_`, with the type the place expects requested (GEN-5). One a program adds (GEN-4a) makes the literal its call, in each instance of a generic graph too (GEN-7). Core's leaves it the literal.
+- Each entry is taken as lifting passes it, an `atomic<V>` as its V and a window as its list, also where the literal's type is inferred, so an `f64` in one is `key.unstable` (FN-12, TYPE-1). A pair is the tuple of its columns' types, as `{name: bid}` is at a `dict<str, f64?>`, and so is a window at a `list<V>?` or an `atomic<V>` at a `V?`.
+- An instance of a generic graph decides which entries are connections (GEN-7). Where none is, or core's candidate is selected, the call is the literal again. Of a dictionary only the keys are asked. While they are unsettled, a value that only the call takes waits, and so do the column that it gives and the check that the values wired into a lifted call are of one type. With ordinary keys, where no lifted call takes the dictionary, such a value is `type.mismatch` at the call that makes the instance. Tests: `lifted_outputs` (#2918).
 - EXPR-9's checks are of the literal and come first: `type.mismatch`, `set.duplicate_member`, `dict.duplicate_key`, `signal.position`.
 
 lowering: done
 
 - Where core's candidate is selected, the literal is a lifted value function whose parameters are its parts, a key and a value each its own (`wire::written`, FN-6, FN-11): a pair waits as they would, not as their tuple.
 
-hgraph: done
+hgraph: partial
 
 - Writes the lifted call as any other's: its node evaluates the literal and publishes the change from the one before (`emit/composites/collections.rs`).
+- Left: the members and keys that EXPR-9 declines, and a dictionary that the analyser types with a window at a `list<V>?` or an `atomic<V>` at a `V?`. One of another nullable value, `dict<str, f64?>`, is emitted, a null entry too.
 
 ## EXPR-34
 
@@ -666,7 +682,7 @@ analyser: partial
 
 - Checks `x is S` of a value and `T is S` of a type, each a `bool` (`is_tests`, #2779).
 - In a hook or node condition, a struct bound distinguishes omission from payload nullability on `atomic<T>?` and `atomic<T?>?` (TYPE-9, TYPE-14, GEN-7d, FN-12, FN-20, #4196). To prove a concrete struct in the hook, bind the payload to the stated parent type, such as `let shape: Shape? = x`, and test `shape is Round` (condition 5, `atomic_null_tests`).
-- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868). A null test of a cast of a pack's entry is an ordinary `bool` in the declaration too (FN-19, #5277).
+- In the cast `x as S`, a value gives `S?`. A connection whose plain struct is retained gives a connection of `S?`. Other connections give `atomic<S?>` per tick. TYPE-9 can simplify this type to `S?`, as for `i64`. Each generic instance checks that the target is ordinary and uses the actual input type to decide whether a null test composes (condition 9, TIME-9a, #3868). A null test of a cast of a pack's entry is an ordinary `bool` in the declaration too (FN-19, #5277). Where a null test proves a cast present, it is a plain connection of S: a struct that inherits from S is tested and cast in it, and a second null test is a `bool` (conditions 8 and 9, `is_tests`, #4170).
 
 lowering: partial
 

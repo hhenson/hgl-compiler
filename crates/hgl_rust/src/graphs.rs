@@ -18,7 +18,7 @@
 //! Every call is written with a path, `crate::f` or `::other_crate::f`, so a
 //! local never hides the function (UNIT-12).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::Local;
@@ -26,14 +26,13 @@ use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Role, Scalar, Sign
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::body::GraphBody;
-use hgl_lower::each::{Each, Over};
 use hgl_lower::instances::Instance;
 use hgl_lower::operations::{Form as OperationForm, OperationId};
 use hgl_lower::pieces::{Reach, Used};
 use hgl_lower::reasons::Reason;
 use hgl_lower::selection::{Form, Output, Step};
 use hgl_lower::simple::Simple;
-use hgl_lower::statement::{Ordinary, Statement};
+use hgl_lower::statement::Statement;
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
 use crate::collections::nested;
@@ -42,19 +41,22 @@ use crate::names::{self, ProgramNames};
 use crate::natives::{self, Node};
 use crate::nodes::Cycle;
 use crate::program::place;
-use crate::{TARGET, codes};
+use crate::{TARGET, codes, reasons};
 
 mod branches;
 mod captures;
 mod comprehensions;
+mod constants;
 mod fixed_maps;
 mod lifted;
 mod list_traces;
+mod loops;
 mod map_forms;
 mod maps;
+mod ordinary;
+mod reads;
 mod reductions;
 mod results;
-mod store;
 mod structs;
 mod test_body;
 mod texts;
@@ -108,12 +110,12 @@ impl Piece {
         core: Option<usize>,
         own: usize,
         (module, at): (usize, Location),
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), &'static Reason> {
         if module == own || core == Some(module) {
             return Ok(());
         }
         if core == Some(own) {
-            return Err("a core specialization that calls back into the program");
+            return Err(&reasons::CORE_CALLS_BACK);
         }
         let mut files = lowered.program.modules[own].files.iter();
         let imported = files.any(|file| file.imports.iter().any(|of| of.module == Some(module)));
@@ -168,14 +170,10 @@ pub(crate) fn unsupported(at: Location, what: impl Display) -> Diagnostic {
     diagnostic
 }
 
-/// The report of what lowering does not express, with the issue it names.
+/// The report of a named refusal, of lowering or of this target, with the issue it names.
 pub(crate) fn refused(at: Location, reason: &Reason, detail: Option<&str>) -> Diagnostic {
     reason.report(TARGET, codes::UNSUPPORTED, at, reason.form(detail))
 }
-
-/// ERR-5. What is said of a default that [`hgl_lower::code::DefaultRead`] does not settle.
-pub(crate) const RAISING_DEFAULT: &str =
-    "a default that can raise a failure, where a function that gives a `result` is called or calls";
 
 /// The engine’s shared string representation (TYPE-1).
 pub(crate) const STR: &str = "::hgl_engine::types::Str";
@@ -294,7 +292,8 @@ pub(crate) struct Writer<'a> {
     vars: Vec<bool>,
     /// Which of them are connections of a struct, whose Rust is no `Copy`.
     structs: Vec<bool>,
-    text_locals: Vec<bool>,
+    /// Which of them, as ordinary values, a second read has to clone.
+    owned: Vec<bool>,
     /// The type of each of them.
     types: Vec<Type>,
     /// The locals themselves, for a value that is worked out as the graph is built.
@@ -311,6 +310,11 @@ pub(crate) struct Writer<'a> {
     captured: BTreeSet<usize>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
+    /// EXPR-2. The ordinary arguments that have a `let` before the producers of those after
+    /// them: its name, by the place of the operand in lowering's steps.
+    ahead: HashMap<*const Operand, String>,
+    /// How many such names there are.
+    ahead_count: usize,
     /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
     unknown_start: bool,
     /// What the trace at hand needs that the test works out (TST-5, TST-7).
@@ -340,7 +344,7 @@ impl<'a> Writer<'a> {
             boxed: BTreeSet::new(),
             vars: Vec::new(),
             structs: Vec::new(),
-            text_locals: Vec::new(),
+            owned: Vec::new(),
             types: Vec::new(),
             bindings: Vec::new(),
             around: Vec::new(),
@@ -349,6 +353,8 @@ impl<'a> Writer<'a> {
             apart: None,
             captured: BTreeSet::new(),
             inputs: Vec::new(),
+            ahead: HashMap::new(),
+            ahead_count: 0,
             unknown_start: false,
             computed: test_body::Computed::default(),
             nodes: String::new(),
@@ -373,7 +379,7 @@ impl<'a> Writer<'a> {
         let declared = &unit.declarations[declaration];
         // FN-20: they are checked where the graph is built.
         if let Some(line) = unit.expectations[declaration].lines.first() {
-            self.decline(line.at, "an `expect` line");
+            self.decline_for(line.at, &reasons::EXPECT_LINE, None);
         }
         let Detail::Callable(signature) = &unit.details[declaration] else {
             unreachable!("a graph has a callable signature");
@@ -398,7 +404,7 @@ impl<'a> Writer<'a> {
             .iter()
             .map(|local| local.kind == LocalKind::Var)
             .collect();
-        self.text_locals = locals.iter().map(|l| text_payload(&l.ty)).collect();
+        self.owned = locals.iter().map(|local| self.owned(&local.ty)).collect();
         self.structs = locals
             .iter()
             .map(|local| structs::struct_of(&local.ty).is_some())
@@ -431,7 +437,7 @@ impl<'a> Writer<'a> {
         let mut parameters = String::from("wiring: &mut Wiring");
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let ty = if parameter.constant {
-                self.scalar(&parameter.ty, parameter.at).to_string()
+                self.setting_type(&parameter.ty, parameter.at)
             } else {
                 self.wire_type(&parameter.ty, parameter.at)
             };
@@ -461,6 +467,13 @@ impl<'a> Writer<'a> {
         broken.get_or_insert_with(|| unsupported(at, what));
     }
 
+    /// The same for a refusal of the catalogue ([`crate::reasons`]), with `detail` where
+    /// its text has a place for it.
+    fn decline_for(&mut self, at: Location, reason: &'static Reason, detail: Option<&str>) {
+        let broken = &mut self.piece.reach.broken;
+        broken.get_or_insert_with(|| refused(at, reason, detail));
+    }
+
     /// Declines what lowering does not express.
     fn refuse(&mut self, unwritten: &Unwritten) {
         let detail = unwritten.parameter.as_deref();
@@ -475,7 +488,7 @@ impl<'a> Writer<'a> {
     /// The Rust of a value's type.
     fn scalar(&mut self, ty: &Type, at: Location) -> &'static str {
         scalar_type(ty).unwrap_or_else(|| {
-            self.decline(at, format!("the type `{ty}`"));
+            self.decline_for(at, &reasons::VALUE_TYPE, Some(&ty.to_string()));
             "()"
         })
     }
@@ -536,10 +549,7 @@ impl<'a> Writer<'a> {
         let mut text = String::new();
         for (index, statement) in statements.iter().enumerate() {
             let ends = ends && index + 1 == statements.len();
-            for (step_index, step) in statement.steps.iter().enumerate() {
-                let ends = ends && step_index + 1 == statement.steps.len();
-                text.push_str(&self.step(step, statement.at, depth, ends));
-            }
+            text.push_str(&self.steps(&statement.steps, statement.at, depth, ends));
         }
         text
     }
@@ -577,7 +587,7 @@ impl<'a> Writer<'a> {
     /// One step of a statement at `at`.
     fn step(&mut self, step: &Step, at: Location, depth: usize, ends: bool) -> String {
         if let Some(site) = self.mesh_ask(step) {
-            self.piece.reach.broken = Some(unsupported(site, "a mesh ask"));
+            self.piece.reach.broken = Some(refused(site, &reasons::MESH_ASK, None));
             return String::new();
         }
         if let Some(temp) = step.temp() {
@@ -662,8 +672,10 @@ impl<'a> Writer<'a> {
             depth,
             ends,
         ));
-        // ERR-17. A tail call already returns directly to its caller.
-        if matches!(wire.what, Wired::Call { .. })
+        // ERR-17. A tail call already returns directly to its caller. A value that is worked
+        // out in the closure of a stored connection leaves only that.
+        let within = made.contains("::stored(") && made.contains("wiring.fail(");
+        if (matches!(wire.what, Wired::Call { .. }) || within)
             && !matches!(wire.gives, Some(Output::Returned(_)))
         {
             text.push_str(&self.checked(depth));
@@ -762,7 +774,7 @@ impl<'a> Writer<'a> {
             Some(Output::Returned(_)) if ends => format!("{indent}{made}\n"),
             Some(Output::Returned(_)) => format!("{indent}return {made};\n"),
             // The call of a target with no result has no type (TST-8).
-            Some(Output::Value { ty, .. }) if *ty == Type::Unknown => {
+            Some(Output::Value { ty, .. }) if ty.is_untold() => {
                 format!("{indent}{made};\n")
             }
             Some(Output::Value { name, .. }) => {
@@ -793,7 +805,16 @@ impl<'a> Writer<'a> {
                 other: None,
                 ..
             } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
-            Wired::Capture { .. } => "a `capture` in this place",
+            Wired::Read {
+                of, reads, other, ..
+            } => match self.read_value(of, reads, other.as_ref(), wire.at) {
+                Ok(made) => return made,
+                Err(what) => what,
+            },
+            Wired::Capture { .. } => {
+                self.decline_for(wire.at, &reasons::CAPTURE_PLACE, None);
+                return String::new();
+            }
             structural => match self.structural(structural, wire.at) {
                 Ok(made) => return made,
                 Err(what) => what,
@@ -882,17 +903,19 @@ impl<'a> Writer<'a> {
         let noted = self
             .piece
             .calls(self.lowered, self.names.core, self.module, (module, at));
-        noted.map_err(|what| self.decline(at, what)).is_ok()
+        noted
+            .map_err(|reason| self.decline_for(at, reason, None))
+            .is_ok()
     }
 
     /// SET-1, MAP-10: the connection of the keys that the one dictionary of `call` has.
     fn key_set(&mut self, call: &Call, at: Location) -> String {
         let [input] = call.inputs.as_slice() else {
-            self.decline(at, "this call of `keys`");
+            self.decline_for(at, &reasons::KEYS_CALL, None);
             return String::new();
         };
         if !input.reads.is_empty() || !call.publishes.is_empty() {
-            self.decline(at, "a call of `keys` that reads what its connection holds");
+            self.decline_for(at, &reasons::KEYS_READ, None);
             return String::new();
         }
         match &input.from {
@@ -916,11 +939,13 @@ impl<'a> Writer<'a> {
     ) -> String {
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
-            self.decline(at, "a call that reads what its connections hold");
+            self.decline_for(at, &reasons::CALL_READ, None);
         }
         let mut before = String::new();
         let mut arguments = vec![String::new(); call.inputs.len()];
         for (slot, input) in call.evaluation_order() {
+            let wanted = input.constant.as_ref().map(|(ty, _)| ty);
+            let optional = matches!(wanted, Some(Type::Nullable(_)));
             let borrow = graph.is_some_and(|signature| borrows(signature, slot));
             // A forwarded parameter or composite temporary is already a reference.
             if borrow
@@ -931,20 +956,35 @@ impl<'a> Writer<'a> {
                 continue;
             }
             arguments[slot] = match &input.from {
+                // EXPR-2. It was taken before the producers of an argument after it.
+                Ok(from) if let Some(name) = self.taken_ahead(from) => name,
+                // UNIT-8, TYPE-14. The null of a setting, given or left out.
+                Ok(from)
+                    if optional
+                        && (matches!(from, Operand::Null { .. })
+                            || from.simple() == Some(Simple::Null)) =>
+                {
+                    "::std::option::Option::None".to_owned()
+                }
+                // TYPE-14. The value of a default is fitted to such a type.
+                Ok(from @ Operand::Default { .. })
+                    if let Some(ty) = wanted.filter(|ty| scalar_type(ty).is_none())
+                        && let Some(value) = self.ordinary(from, ty) =>
+                {
+                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
                 Ok(from @ Operand::Default { .. }) if from.simple().is_none() => {
                     let value = self.operand(from, at);
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
                     format!("default_arg_{slot}")
                 }
-                // FN-9. The store is the wiring's, which the call borrows.
-                Ok(from) if let Some(value) = self.stored_argument(from) => {
-                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
-                    format!("default_arg_{slot}")
-                }
                 // EXPR-2. What is worked out keeps its turn, whatever its parameter is.
-                Ok(from) if let Some(value) = self.built_text(from) => {
-                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
-                    format!("default_arg_{slot}")
+                Ok(from)
+                    if let Some(name) =
+                        self.in_turn((slot, from), wanted, &call.inputs, &mut before) =>
+                {
+                    name
                 }
                 Ok(from) => self.operand(from, at),
                 Err(unwritten) => {
@@ -963,6 +1003,16 @@ impl<'a> Writer<'a> {
                 && scalar_type(wanted) == Some("f64")
             {
                 arguments[slot] = format!("({} as f64)", arguments[slot]);
+            }
+            // TYPE-14. So has a `T` that is held for a `T?`.
+            if let (Ok(Operand::Input { .. }), Some(Type::Nullable(payload))) =
+                (&input.from, wanted)
+                && let Some((given, false, _)) = input.configuration_source()
+                && !matches!(given, Type::Nullable(_))
+            {
+                let wide = scalar_type(given) == Some("i64") && scalar_type(payload) == Some("f64");
+                let cast = if wide { " as f64" } else { "" };
+                arguments[slot] = format!("Some({}{cast})", arguments[slot]);
             }
         }
         arguments.insert(0, "wiring".to_string());
@@ -993,7 +1043,7 @@ impl<'a> Writer<'a> {
     fn lifted(&mut self, lifted: &Lifted, at: Location) -> String {
         let call = &lifted.call;
         let Some((module, declaration)) = call.callee.declaration() else {
-            self.decline(at, "an anonymous function over connections");
+            self.decline_for(at, &reasons::LIFTED_ANONYMOUS, None);
             return String::new();
         };
         let program = self.lowered.program;
@@ -1007,6 +1057,11 @@ impl<'a> Writer<'a> {
             if selected.is_some_and(natives::is_write) {
                 return self.write_call(lifted);
             }
+            if let Some(id) = selected
+                && let Some(made) = self.enum_conversion(lifted, id)
+            {
+                return made;
+            }
             if selected.is_some_and(natives::is_length)
                 && let Some(made) = self.window_length(lifted)
             {
@@ -1018,7 +1073,8 @@ impl<'a> Writer<'a> {
                 return made;
             }
             if selected.is_some_and(|id| {
-                id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
+                id.get().form == OperationForm::Candidate
+                    || matches!(id.get().name, "cmp_outcome_number" | "time_after_midnight")
             }) || natives::native_boolean_equality(
                 self.lowered,
                 self.names.core == Some(module),
@@ -1053,7 +1109,8 @@ impl<'a> Writer<'a> {
                 Err(option) => {
                     let suffix =
                         option.map_or_else(String::new, |option| format!(" with {option}"));
-                    self.decline(at, format_args!("the lifted call of `{name}`{suffix}"));
+                    let called = format!("`{name}`{suffix}");
+                    self.decline_for(at, &reasons::LIFTED_CALL, Some(&called));
                     return String::new();
                 }
             },
@@ -1080,18 +1137,16 @@ impl<'a> Writer<'a> {
         let result = self.scalar(signature.result.as_ref().unwrap(), at);
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
-            self.decline(
-                at,
-                format!("the lifted call of `{name}`, which reads what its connections hold"),
-            );
+            self.decline_for(at, &reasons::LIFTED_READ, Some(name));
         }
         // EXPR-2, ERR-9: the first refusal follows the written arguments.
         // Keep the connections in parameter order for the native body.
         let mut node = Node::default();
+        let mut before = String::new();
         let mut connections = Vec::with_capacity(call.inputs.len());
         for (slot, input) in order {
             let Some(parameter) = signature.parameters.get(slot) else {
-                self.decline(at, format!("the lifted call of `{name}`"));
+                self.decline_for(at, &reasons::LIFTED_CALL, Some(&format!("`{name}`")));
                 return String::new();
             };
             let from = match &input.from {
@@ -1104,41 +1159,32 @@ impl<'a> Writer<'a> {
             if name == "eq_" && parameter.configuration && natives::is_tolerance(&parameter.name) {
                 continue;
             }
-            let from = self.operand(from, at);
-            let ty = if matches!(name, "compare_" | "eq_")
-                && let [hgl_analyser::Argument::Type(ty)] = call.callee.generics()
-            {
-                self.scalar(ty, at)
-            } else {
-                self.scalar(&parameter.ty, at)
+            let of = match (name, call.callee.generics()) {
+                ("compare_" | "eq_", [hgl_analyser::Argument::Type(ty)]) => ty,
+                _ => &parameter.ty,
             };
+            // EXPR-2. The method that wires the call borrows the wiring, and so does this.
+            let turn = self.in_turn((slot, from), Some(of), &call.inputs, &mut before);
+            let from = turn.unwrap_or_else(|| self.operand(from, at));
+            let ty = self.scalar(of, at);
             // The entries of `admits` are in the order of the arguments written.
             let admits = input.written.and_then(|written| lifted.admits.get(written));
+            let input = || format!("`{}` of the lifted call of `{name}`", parameter.name);
             match admits {
                 Some(Some(admits)) => {
                     // FN-11: these nodes take required scalar inputs directly.
-                    let reason = if admits.fallback.is_some() {
-                        Some("with a fallback value".to_string())
+                    if admits.fallback.is_some() {
+                        self.decline_for(at, &reasons::INPUT_FALLBACK, Some(&input()));
                     } else if admits.holds_back {
-                        Some("that can hold back the call".to_string())
+                        self.decline_for(at, &reasons::INPUT_HOLDS_BACK, Some(&input()));
                     } else if scalar_type(&admits.input) != Some(ty) {
-                        Some(format!("with connection type `{}`", admits.input))
-                    } else {
-                        None
-                    };
-                    if let Some(reason) = reason {
-                        self.decline(
-                            at,
-                            format!(
-                                "the input `{}` of the lifted call of `{name}` {reason}",
-                                parameter.name
-                            ),
-                        );
+                        let input = format!("{} with connection type `{}`", input(), admits.input);
+                        self.decline_for(at, &reasons::INPUT_TYPE, Some(&input));
                     }
                     connections.push((
                         slot,
                         natives::Given {
-                            name: &parameter.name,
+                            name: native.operand(slot, &parameter.name),
                             ty,
                             from,
                         },
@@ -1147,25 +1193,17 @@ impl<'a> Writer<'a> {
                 // One operand at least is a connection, and no entry has a third.
                 Some(None) if node.constant.is_none() => {
                     node.constant = Some(natives::Given {
-                        name: &parameter.name,
+                        name: native.operand(slot, &parameter.name),
                         ty,
                         from,
                     });
                 }
-                Some(None) => self.decline(
-                    at,
-                    format!(
-                        "the additional constant argument `{}` of the lifted call of `{name}`",
-                        parameter.name
-                    ),
-                ),
-                None => self.decline(
-                    at,
-                    format!(
-                        "the implicit argument `{}` of the lifted call of `{name}`",
-                        parameter.name
-                    ),
-                ),
+                Some(None) => {
+                    self.decline_for(at, &reasons::SECOND_CONSTANT, Some(&input()));
+                }
+                None => {
+                    self.decline_for(at, &reasons::IMPLICIT_ARGUMENT, Some(&input()));
+                }
             }
         }
         connections.sort_by_key(|(slot, _)| *slot);
@@ -1178,7 +1216,12 @@ impl<'a> Writer<'a> {
         // ERR-17.3, ERR-17.5: the native node fails at the lifted operation.
         let place = place(self.lowered, self.module, lifted.at);
         self.nodes.push_str(&node.text(native, result, &ty, &place));
-        node.wired(&ty, row)
+        let wired = node.wired(&ty, row);
+        if before.is_empty() {
+            wired
+        } else {
+            format!("{{ {before}{wired} }}")
+        }
     }
 
     /// UNIT-7, FN-11. Lower the default in its own scope. A missing input
@@ -1186,7 +1229,7 @@ impl<'a> Writer<'a> {
     fn fallback(&mut self, operand: &Operand, at: Location, expected: Option<&str>) -> String {
         if let Some((locals, value)) = operand.lowered_default(self.lowered) {
             if let Some(read) = operand.default_read().filter(|read| read.unsettled(false)) {
-                self.decline(read.at, RAISING_DEFAULT);
+                self.decline_for(read.at, &reasons::RAISING_DEFAULT, None);
                 return String::new();
             }
             let piece = crate::nodes::expression(
@@ -1240,7 +1283,7 @@ impl<'a> Writer<'a> {
         match operand {
             // ERR-7. Only its two connections are read, and each where it is named.
             Operand::Local { local, .. } if self.captured.contains(local) => {
-                self.decline(at, "a `capture` read in a function written in place");
+                self.decline_for(at, &reasons::CAPTURE_READ, None);
                 String::new()
             }
             // A struct's connection can be read again after this use.
@@ -1255,9 +1298,24 @@ impl<'a> Writer<'a> {
             {
                 comparison_member(index)
             }
+            // TYPE-7. A member that is written or is a default, for a setting.
+            Operand::Value { value, .. }
+                if let Some(member) = self.member_literal(&value.value) =>
+            {
+                member
+            }
+            Operand::Default { value, .. }
+                if let Some(member) = self.member_literal(&value.value) =>
+            {
+                member
+            }
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value)
                 .and_then(scalar_literal)
-                .unwrap_or_else(|| self.value(operand.simple(), value.value.at)),
+                .unwrap_or_else(|| {
+                    // EXPR-5. An integer literal is written as the `f64` that it is given as.
+                    let simple = operand.simple().or_else(|| operand.fitted_literal());
+                    self.value(simple, value.value.at)
+                }),
             Operand::Default { value, .. } => {
                 if let Some(literal) = operand.simple() {
                     return self.value(Some(literal), value.value.at);
@@ -1279,11 +1337,11 @@ impl<'a> Writer<'a> {
             }
             Operand::Null { .. } => {
                 // UNIT-8: lowering supplies null for an omitted nullable argument.
-                self.decline(at, "an omitted nullable argument supplied as `null`");
+                self.decline_for(at, &reasons::NULL_ARGUMENT, None);
                 String::new()
             }
             Operand::Input { .. } => {
-                self.decline(at, "a run input without a supplied argument");
+                self.decline_for(at, &reasons::RUN_INPUT, None);
                 String::new()
             }
         }
@@ -1297,77 +1355,19 @@ impl<'a> Writer<'a> {
             // `f64`, never one that would be an integer.
             Some(Simple::Float(value)) => format!("{value:?}"),
             Some(Simple::Bool(value)) => value.to_string(),
-            Some(Simple::Local(local)) if self.text_locals[local] => {
+            Some(Simple::Local(local)) if self.owned[local] => {
                 format!("{}.clone()", self.locals[local])
             }
             Some(Simple::Local(local)) => self.locals[local].clone(),
             Some(Simple::Null) => {
-                self.decline(at, "a `null` value");
+                self.decline_for(at, &reasons::NULL_VALUE, None);
                 String::new()
             }
             None => {
-                self.decline(at, "an ordinary value that is no literal and no local");
+                self.decline_for(at, &reasons::ORDINARY_VALUE, None);
                 String::new()
             }
         }
-    }
-
-    /// `for k in a..<b` over an ordinary range (CTRL-15, EXPR-16): each pass
-    /// wires in this graph, as the graph is built. `ends` is true where the
-    /// loop ends a value-returning function's body (FN-3, CTRL-5), so a
-    /// trailing `;` keeps Rust from taking the loop's `()` as the result.
-    fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
-        let what = match (&each.over, each.names.as_slice(), &each.entry) {
-            // EXPR-17: a comprehension collects connections even over a range.
-            (Over::Range { lower, upper }, [name], Some(entry)) => {
-                return self.comprehension(each, (lower, upper), *name, entry, depth);
-            }
-            (_, _, Some(_)) => "a list comprehension over a collection in a graph",
-            (Over::While(_), _, _) => "a `while` loop in a graph",
-            (Over::Positions { .. } | Over::Children { .. }, _, _) => {
-                "a `for` loop over a list connection in a graph"
-            }
-            (Over::Values(_), _, _) => "a `for` loop over an ordinary collection in a graph",
-            (Over::Range { lower, upper }, [name], _) => {
-                return self.range((lower, upper), *name, &each.pass, depth, ends);
-            }
-            (Over::Range { .. }, _, _) => "a range `for` loop without a single binding",
-        };
-        self.decline(each.at, what);
-        String::new()
-    }
-
-    /// The Rust of the two ends of a range (EXPR-16).
-    fn bounds(&mut self, lower: &Ordinary, upper: &Ordinary) -> (String, String) {
-        let mut bound = |bound: &Ordinary| {
-            let simple = bound.simple();
-            let written = self.value(simple, bound.value.at);
-            (simple, written)
-        };
-        let (first, mut lower) = bound(lower);
-        let (_, upper) = bound(upper);
-        // Two literals alone would be of Rust's `i32`.
-        if let Some(Simple::Int(_)) = first {
-            lower.push_str("_i64");
-        }
-        (lower, upper)
-    }
-
-    /// The single binding and body of a half-open range loop (CTRL-15).
-    fn range(
-        &mut self,
-        (lower, upper): (&Ordinary, &Ordinary),
-        name: usize,
-        pass: &[Statement],
-        depth: usize,
-        ends: bool,
-    ) -> String {
-        let (lower, upper) = self.bounds(lower, upper);
-        let name = self.locals[name].clone();
-        let pass = self.statements(pass, depth + 1, false);
-        let indent = indent(depth);
-        let end = if ends { ";" } else { "" };
-        format!("{indent}for {name} in {lower}..{upper} {{\n{pass}{indent}}}{end}\n")
     }
 }
 
@@ -1384,13 +1384,22 @@ pub(crate) fn indent(depth: usize) -> String {
     "    ".repeat(depth)
 }
 
-/// TYPE-2, LEX-8, LEX-11. Constructors for checked literal parts.
+/// TYPE-2, TYPE-17, LEX-8, LEX-11. Constructors for checked literal parts.
 pub(crate) fn scalar_literal(value: &hgl_analyser::hir::Value) -> Option<String> {
-    use hgl_analyser::hir::Value;
+    use hgl_analyser::hir::{Tenor, Value};
     let temporal = "::hgl_value_rules::temporal";
     Some(match value {
         Value::Str(text) => format!("{STR}::from({text:?})"),
         Value::Duration(us) => format!("{temporal}::Duration::from_micros({us})"),
+        Value::Tenor(tenor) => {
+            let form = match tenor {
+                Tenor::Moves { months, days } => {
+                    format!("Moves {{ months: {months}, days: {days} }}")
+                }
+                Tenor::BusinessDays(count) => format!("BusinessDays({count})"),
+            };
+            format!("::hgl_value_rules::tenors::Tenor::{form}")
+        }
         Value::Temporal(parts) if parts.zone.is_none() => {
             match (parts.date, parts.time, parts.offset) {
                 (Some(d), None, _) => format!(

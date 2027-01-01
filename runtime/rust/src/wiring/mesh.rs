@@ -13,13 +13,13 @@ use std::sync::Arc;
 
 use super::{Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
 use crate::flow::{Flow, Job};
-use crate::memory::{Called, Link, Node, Off, Records, Stamped, Wakes};
+use crate::keep::After;
+use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Records, Stamped, Wakes};
 use crate::mesh::{
-    self, Address, Alias, Asker, Board, Dispatch, InstanceKey, Lease, Moving, Ports, Retention,
-    Template,
+    self, Address, Alias, Asker, Board, Dispatch, InstanceKey, Moving, Ports, Retention, Template,
 };
 use crate::views::News;
-use crate::{Key, NodeDesc, Out, Place, Plan, Stored};
+use crate::{Cx, Key, NodeDesc, Out, Plan, Stored};
 
 /// Makes the template of an implementation from its plan, once all that it
 /// reads of the graph around has a place.
@@ -298,6 +298,7 @@ impl Wiring {
         project: fn(&V) -> T,
     ) -> Wire<T> {
         self.selection(
+            &mesh::ASK,
             instance,
             key,
             None,
@@ -312,14 +313,13 @@ impl Wiring {
         instance: InstanceKey,
         key: Wire<K>,
     ) -> Wire<Alias<V>> {
-        let wire = self.selection(
+        self.selection(
+            &mesh::ALIAS,
             instance,
             key,
             None,
             Arc::new(|_: &V, _, source| Alias(source, std::marker::PhantomData)),
-        );
-        self.mesh_aliases.push(wire.node.index);
-        wire
+        )
     }
 
     /// CTRL-13. On a move, also borrow the previously designated
@@ -335,6 +335,7 @@ impl Wiring {
         project: fn(&V, Option<&V>) -> T,
     ) -> Wire<T> {
         self.selection(
+            &mesh::ASK,
             instance,
             key,
             Some(Retention::of::<V>()),
@@ -344,6 +345,7 @@ impl Wiring {
 
     fn selection<K: Key, V: Stored, T: Stored + Default>(
         &mut self,
+        desc: &'static NodeDesc,
         instance: InstanceKey,
         key: Wire<K>,
         moving: Option<Retention>,
@@ -352,6 +354,7 @@ impl Wiring {
         let (kind, Hosts(all)) = self.kinds.of::<Hosts<Selection<K, V, T>>>();
         let index = all.len() as u32;
         all.push(Selection {
+            desc,
             instance,
             moving,
             project,
@@ -367,12 +370,13 @@ impl Wiring {
 // A stop releases the hold even when a map retains the slot's values
 // until the next cycle. Each new branch entry gets its own identity.
 
-type State = Option<Box<Lease>>;
-crate::stored::registered! { [] SelectionState { Self(lease) } }
-struct SelectionState(State);
+/// The number that its first ask gave it, while it holds a member.
+struct SelectionState(Option<usize>);
+crate::stored::registered! { [] SelectionState { Self(place) } }
 
 type Projection<V, T> = Arc<dyn Fn(&V, Option<&V>, u32) -> T + Send + Sync>;
 struct Selection<K, V, T> {
+    desc: &'static NodeDesc,
     instance: InstanceKey,
     moving: Option<Retention>,
     project: Projection<V, T>,
@@ -392,6 +396,7 @@ impl<K: Key, V: Stored, T: Stored + Default> PendingHost for Selection<K, V, T> 
     fn record(&self, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
         to.push(
             Ask::<K, V, T> {
+                desc: self.desc,
                 at: self.place.at(),
                 key: from.next(),
                 instance: self.instance,
@@ -404,6 +409,7 @@ impl<K: Key, V: Stored, T: Stored + Default> PendingHost for Selection<K, V, T> 
 }
 
 struct Ask<K, V, T> {
+    desc: &'static NodeDesc,
     at: Off<Node<T, SelectionState>>,
     key: Link<K>,
     instance: InstanceKey,
@@ -411,12 +417,69 @@ struct Ask<K, V, T> {
     project: Projection<V, T>,
 }
 
+impl<K: Key, V: Stored, T: Stored + Default> Ask<K, V, T> {
+    fn run<'p>(
+        &self,
+        frame: FrameMut<'_>,
+        readers: &'p [u32],
+        cx: &mut Cx<'_>,
+        after: Option<&After<'_, T>>,
+    ) -> Flow<'p> {
+        let (lower, Node { out, own }) = frame.split(self.at);
+        let now = cx.now();
+        let mut out = Out::with(out, now, after);
+        if let Some(key) = lower.input(self.key, now).value() {
+            let found = mesh::find(&lower, cx.node);
+            let (around, path) = found.expect("an inline ask has a member");
+            let Some(read) = around.ask(
+                cx.state(),
+                self.instance,
+                key,
+                path,
+                &mut own.0,
+                self.moving,
+            ) else {
+                return Flow::Waits;
+            };
+            if !read.changed {
+                return Flow::Idle;
+            }
+            if let Some(value) = read.value {
+                out.write((self.project)(
+                    value.downcast_ref().expect("mesh result type"),
+                    read.previous
+                        .map(|v| v.downcast_ref().expect("previous result type")),
+                    read.source,
+                ));
+            } else {
+                out.invalidate()
+            }
+        } else {
+            own.leave(&lower, cx);
+            out.invalidate();
+        }
+        if !out.changed() {
+            return Flow::Idle;
+        }
+        cx.record(self.at.link(), News::Value);
+        Flow::Ran(readers)
+    }
+}
+
+impl SelectionState {
+    /// Lets go of the member. Where the one around ends too there is no walk of a
+    /// mesh, and nobody to tell: it lets go of all that it held.
+    fn leave(&mut self, lower: &Lower<'_>, cx: &Cx<'_>) {
+        if let Some(place) = self.0.take()
+            && let Some(mesh) = mesh::around(lower)
+        {
+            mesh.depart(cx.state(), place);
+        }
+    }
+}
+
 impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
     fn call<'p>(&'p self, readers: &'p [u32], job: Job<'_, '_>) -> Flow<'p> {
-        const DESC: &NodeDesc = &NodeDesc {
-            name: "mesh ask",
-            at: Place { file: "", line: 0 },
-        };
         match job {
             Job::Init(start) => start.make(
                 self.at,
@@ -425,56 +488,17 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                     own: SelectionState(None),
                 },
             ),
-            Job::Describe(node) => *node = Some(DESC),
-            Job::Stop(frame, _) => frame.split(self.at).1.own.0 = None,
-            Job::Run(frame, cx) => {
-                let (lower, Node { out, own }) = frame.split(self.at);
-                let now = cx.now();
-                let mut out = Out::new(out, now);
-                out.mesh_result(&lower, self.at.link());
-                if let Some(key) = lower.input(self.key, now).value() {
-                    let mut path = vec![(cx.node, 0)];
-                    let mut up = lower.up.expect("an inline ask has a member");
-                    while up.mesh.is_none() {
-                        path.push(up.step);
-                        up = up.host.up.expect("an inline ask has a member");
-                    }
-                    path.reverse();
-                    let mesh = up.mesh.unwrap();
-                    let lease = own.0.get_or_insert_with(|| Box::new(mesh.lease()));
-                    let Some(read) = mesh.ask(
-                        up.others.unwrap(),
-                        self.instance,
-                        key,
-                        path,
-                        lease.place,
-                        self.moving,
-                    ) else {
-                        return Flow::Waits;
-                    };
-                    if !read.changed {
-                        return Flow::Idle;
-                    }
-                    if let Some(value) = read.value {
-                        out.write((self.project)(
-                            value.downcast_ref().expect("mesh result type"),
-                            read.previous
-                                .map(|v| v.downcast_ref().expect("previous result type")),
-                            read.source,
-                        ));
-                    } else {
-                        out.invalidate()
-                    }
-                } else {
-                    own.0 = None;
-                    out.invalidate();
-                }
-                if out.changed() {
-                    cx.record(self.at.link(), News::Value);
-                    return Flow::Ran(readers);
-                }
+            Job::Describe(node) => *node = Some(self.desc),
+            Job::Stop(frame, cx) => {
+                let (lower, node) = frame.split(self.at);
+                node.own.leave(&lower, cx);
             }
-            Job::Start(..) | Job::Find(..) | Job::Mesh(..) => {}
+            Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => {
+                let after = kept.after(self.at.link());
+                return self.run(frame, readers, cx, after.as_ref());
+            }
+            Job::Start(..) | Job::Find(..) | Job::Mesh(..) | Job::Beyond(..) => {}
         }
         Flow::Idle
     }

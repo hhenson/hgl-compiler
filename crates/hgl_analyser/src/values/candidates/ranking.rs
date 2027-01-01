@@ -15,7 +15,7 @@ impl<'a> Typer<'a> {
         admits: Admits,
     ) -> (Vec<usize>, Chosen<'a>) {
         let default = self.taken_default(reading, tried, &taken, &admits);
-        let (given, bound) = (&*tried.given, &tried.bound);
+        let (given, bound) = (&*tried.given, &taken.bound);
         let reads = self.result_reads(tried, &taken);
         // GEN-5k (R4): whether it reads the T of a `T?` operand.
         let reads_nullable = given.iter().zip(bound).any(|(given, &place)| {
@@ -37,7 +37,7 @@ impl<'a> Typer<'a> {
                 let Place::Parameter(index) = place else {
                     return None;
                 };
-                if !given.by_function
+                if !(given.by_function || given.dependent_callback.is_some())
                     || !matches!(given.ty(), Type::Function(function) if function.result.is_some())
                 {
                     return None;

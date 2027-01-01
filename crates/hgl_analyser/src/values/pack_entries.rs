@@ -5,6 +5,7 @@
 use super::constants::bound_constant_type;
 use super::pack_lengths::{normalize_pack_members, pack_member_at};
 use super::read_state::BoundPack;
+use super::tables::BareReaders;
 use super::type_queries::holds_type_query;
 use super::unification::type_pack;
 use super::{DeclarationOperands, OperatorDefaultReads, Typer};
@@ -14,10 +15,12 @@ use crate::body::{
 };
 use crate::constant::{Fault, Scope};
 use crate::hir::{
-    Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory,
+    Answer, Callee, Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument,
+    ValueCategory,
 };
+use crate::instance_set::whole_generics;
 use crate::key_types::UnstableFloats;
-use crate::known_constants::{Evaluated, Reader, ValueCalls, null_value};
+use crate::known_constants::{Reader, ValueCalls, null_value};
 use crate::layout_queries::LayoutChecks;
 use crate::program::{Binding, LocalKind, Program};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Scalar, Type};
@@ -25,7 +28,7 @@ use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use crate::values::operands::ungrouped;
 use crate::{codes, error};
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 use std::cell::RefCell;
 
 /// UNIT-8, FN-19a.3: guards run during typing, before the walk of
@@ -43,12 +46,7 @@ impl ValueCalls for GuardCalls<'_> {
         self.0.field_types(ty)
     }
 
-    fn omitted(
-        &self,
-        callee: &crate::hir::Callee,
-        slot: usize,
-        parameter: &crate::Parameter,
-    ) -> Option<Expr> {
+    fn omitted(&self, callee: &Callee, slot: usize, parameter: &crate::Parameter) -> Option<Expr> {
         let (module, declaration) = callee.declaration()?;
         let default = self.0.modules[module]
             .defaults
@@ -64,6 +62,36 @@ impl ValueCalls for GuardCalls<'_> {
             None => None,
         }
     }
+
+    fn member_answers(&self, callee: &Callee) -> Option<Vec<Answer>> {
+        member_answers(self.0, callee)
+    }
+}
+
+/// GEN-10, GEN-16: what answers each requirement that the callee of a call
+/// states of every member of its type packs, in the view the call was read
+/// in. `None` where an instance still gives a pack some of its types.
+pub(super) fn member_answers(program: &Program, callee: &Callee) -> Option<Vec<Answer>> {
+    let Some(id) = callee
+        .declaration()
+        .filter(|_| !callee.type_packs().is_empty())
+    else {
+        return Some(Vec::new());
+    };
+    if !whole_generics(program, callee) {
+        return None;
+    }
+    // No reading of the program asked for what this one records.
+    let _apart = program.read_apart();
+    let unit = &program.modules[id.0];
+    let readers = BareReaders::new(program, unit);
+    let mut silent = Diagnostics::new();
+    let mut typer = readers.scoped_reader(
+        &unit.declarations[id.1],
+        callee.test_candidates(),
+        &mut silent,
+    );
+    Some(typer.member_answers(id, callee.generics(), callee.type_packs()))
 }
 
 /// FN-1, FN-19a.3: a deferred comprehension has no typed guard yet.
@@ -204,7 +232,7 @@ impl Typer<'_> {
     /// parameter pack whose type only an instance gives (FN-19). What proves
     /// a forwarded tail needs to know which entry it is (GEN-7a.1).
     pub(super) fn deferred_entry_type(&self, source: &SourceUse, value: &Expr) -> Option<Type> {
-        (matches!(value.kind, ExprKind::DeferredPackRead) && value.ty == Type::Unknown)
+        (matches!(value.kind, ExprKind::DeferredPackRead) && value.ty.is_untold())
             .then(|| self.type_pack_member(source))
             .flatten()
     }
@@ -473,7 +501,7 @@ impl<'a> Typer<'a> {
             // A loop without a known iterable is judged where it is
             // written. Its iteration binding does not settle a guard.
             LocalKind::Iteration => local.is_some_and(|local| {
-                self.flow.locals()[local].ty != Type::Unknown
+                !self.flow.locals()[local].ty.is_untold()
                     && !self.flow.unrolled_range_bindings().contains(&local)
             }),
             LocalKind::Let
@@ -700,17 +728,9 @@ impl<'a> Typer<'a> {
             .map(|(at, value)| (*at, value))
             .collect();
         let program = self.env.program;
-        match Reader::new(program).condition_value(
-            &GuardCalls(program),
-            guard,
-            &generics,
-            Vec::new(),
-        ) {
-            Evaluated::Value(value) => Ok(value),
-            Evaluated::None | Evaluated::ReaderLimit | Evaluated::Unsupported => {
-                Err(Fault::NotConstant)
-            }
-        }
+        Reader::new(program)
+            .condition_value(&GuardCalls(program), guard, &generics, Vec::new())
+            .map_err(|_| Fault::NotConstant)
     }
 
     /// The value of a guard that can read pack keys (CTRL-16, FN-19).
@@ -949,13 +969,15 @@ impl<'a> Typer<'a> {
                     });
                 }
                 Ok(None) | Err((_, Fault::Reported)) => {}
-                Err((condition, _)) => self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::TYPE_MISMATCH,
-                    condition.at(),
-                    "a pack loop condition must be a constant bool".to_string(),
-                    "FN-19",
-                )),
+                Err((condition, _)) => {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::TYPE_MISMATCH,
+                        condition.at(),
+                        "a pack loop condition must be a constant bool".to_string(),
+                        "FN-19",
+                    ));
+                }
             }
             // TYPE-18: even an omitted entry can have queried this key.
             self.flow.leave_pack_pass(outer);

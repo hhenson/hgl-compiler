@@ -285,28 +285,26 @@ impl<'a> Typer<'a> {
     /// again, pure or not: the trial asks only for those two. `None`
     /// where it is not kept and the construct's allowance is spent: the
     /// caller then leaves its call unjudged.
-    pub(super) fn trial_expression(&mut self, node: &SourceUse, ty: &Type) -> Option<(Expr, bool)> {
-        self.trial_with_fit(node, ty, ExpressionFit::Value)
-    }
-
+    ///
     /// GEN-5c.6: a value candidate and a temporal candidate can ask for
-    /// the same type but accept different calls in the argument.
-    pub(super) fn trial_with_fit(
+    /// the same type but accept different calls in the argument, so `fit`
+    /// is part of what is kept.
+    pub(super) fn trial_reading(
         &mut self,
         node: &SourceUse,
         ty: &Type,
         fit: ExpressionFit,
     ) -> Option<(Expr, bool)> {
-        // The trial is taken back whole (`fits_literal`): a reading used
+        // The trial is taken back whole (`operand_fit`): a reading used
         // again in it without its effects leaves none to miss around it.
         // A reading inside the trial still sees the count.
         let unapplied = self.readings.unapplied;
-        let read = self.trial_reading(node, ty, fit);
+        let read = self.read_for_trial(node, ty, fit);
         self.readings.unapplied = unapplied;
         read
     }
 
-    fn trial_reading(
+    fn read_for_trial(
         &mut self,
         node: &SourceUse,
         ty: &Type,

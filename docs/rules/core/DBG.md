@@ -25,10 +25,13 @@ hgl-rust: partial
 
 - Writes a line in each cycle an argument ticks, over scalars, and over an enum, a set, a
   dictionary of scalars or of tuples, a tuple or a fixed list.
-- Left: a call with no arguments, as the graph is built and with an option; an argument whose
-  text needs a `convert` of the program's, such as a struct or a dictionary of structs, since
-  Core's specialization cannot call back into the program (DBG-3 too); and a dictionary whose
-  entries are or hold a fixed list.
+- With no arguments and no option it writes one line as the graph is built. With an option each
+  start is one occasion to print, which `sample` counts: 1 writes the line, a greater rate
+  skips it, and one below 1 fails at the start with `numeric.out_of_range` (DBG-4, FN-3,
+  #5310). Tests: `hgl_rust`'s `graph_code`.
+- Left: an argument whose text needs a `convert` of the program's, such as a struct or a
+  dictionary of structs, since Core's specialization cannot call back into the program (DBG-3
+  too); and a dictionary whose entries are or hold a fixed list.
 
 ## DBG-3
 
@@ -78,6 +81,11 @@ hgraph: partial
 
 - Writes Core's trigger candidate: a line in each cycle the trigger ticks and in no other, with or without arguments.
 - Left: arguments of other types than `i64`, `f64`, `bool` and `str` (hgl_core#423).
+
+hgl-rust: partial
+
+- Core's trigger candidate writes a line at each `sample`-th tick of the trigger that `require_valid` admits, with or without arguments (#5311).
+- Left: what the `hgraph` entry lists.
 
 ## DBG-9
 

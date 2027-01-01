@@ -806,6 +806,21 @@ const fn f() -> i64 => bounded(70000) + bounded(1)
     assert_eq!(found(source), ["10 constraint/order.price bounded(1)"]);
 }
 
+/// FN-20, UNIT-13: a line that copies more text than a root may stops the
+/// search as one that spends its steps does, though the argument alone fits.
+#[test]
+fn a_condition_that_copies_too_much_text_stops_before_the_next_code() {
+    let long = "a".repeat(40_000);
+    let source = format!(
+        "const fn bounded(text: str) -> i64\n    \
+             expect text == text raises \"order.lot\"\n    \
+             expect false raises \"order.price\"\n\
+         => 1\n\
+         const fn f() -> i64 => bounded(\"{long}\") + bounded(\"a\")\n"
+    );
+    assert_eq!(found(&source), ["5 constraint/order.price bounded(\"a\")"]);
+}
+
 /// UNIT-13, FN-20: functions that call each other run until they end, a
 /// generic one as its instance has it (GEN-7), with their own lines: one that
 /// is false on the way fails the condition (ERR-9). One that never ends
@@ -856,13 +871,11 @@ fn a_condition_whose_instances_never_end_is_left_to_the_run() {
         "=> n\n",
         "const fn f() -> i64 => lot(0)\n",
     );
-    let started = std::time::Instant::now();
     let found = found(source);
     assert!(
         !found.iter().any(|told| told.contains("order.lot")),
         "{found:?}"
     );
-    eprintln!("{found:?} in {:?}", started.elapsed());
 }
 
 /// TYPE-8, FN-20 compare the type in each box before comparing values.

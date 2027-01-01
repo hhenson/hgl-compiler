@@ -333,9 +333,28 @@ const fn give_on(f: const fn(i64) -> i64, x: i64) -> i64 => passed_on(apply_to, 
 operator labelled_rows<...Rs>(x: i64) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<i64, str>
 impl const fn labelled_rows(x: i64) -> list<tuple<i64, str>> => [(x, "lot")]
 
+# FN-8b. A name gives an argument to the callback's parameter of that name.
+const fn price_gap(bid: f64, ask: f64) -> f64 => ask - bid
+operator apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64
+impl const fn apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64 => f(...args)
+
+# FN-8b, GEN-7a. A function does the same, also for an entry of the caller's pack.
+const fn give_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> f64 => f(...args)
+const fn gap_to_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 =>
+    give_named(gap, ask: asks[0], bid: 10.0)
+
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
     requires N in {-1, -2} => values[N]
+
+# GEN-3c, EXPR-7. The index selects the value that k takes.
+const fn chosen_entry<const m: i64, const k: i64>() -> i64 requires k == [7, 9][m] => k
+const fn tuple_entry<const k: i64>() -> i64 requires k == (true, 5)[1] => k
+
+# GEN-10b, GEN-17, EXPR-7. The key p of the second argument is 1.
+const fn keyed_entry<...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { [7, 9][p] == 9 }
+    => 9
 
 # GEN-13b, GEN-5d, TYPE-8, TYPE-18. Only the default boxes U.
 # expect-error(type, "generic.kind_conflict")
@@ -545,6 +564,9 @@ test operators_and_packs {
     assert !negative<1.5>()
     assert held<type(1)>() == 1
     assert from_end<-1>([3.0, 5.0]) == 5.0
+    assert chosen_entry<1>() == 9
+    assert tuple_entry() == 5
+    assert keyed_entry("a", "b") == 9
     assert first_data_key("header", 7, 8) == 1
     assert first_key(7) == 0
     assert forward_after("header", 7) == 0
@@ -559,6 +581,9 @@ test operators_and_packs {
     assert passed_on(apply_to, one_more, 2) == 3
     assert give_on(one_more, 2) == 3
     assert labelled_rows(3) == [(3, "lot")]
+    assert apply_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
+    assert give_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
+    assert gap_to_bid(price_gap, (10.5,)) == 0.5
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)

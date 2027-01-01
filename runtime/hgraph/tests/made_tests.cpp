@@ -118,6 +118,72 @@ TEST_CASE("a positional map copies a sparse sweep in order (MAP-6, MAP-10, TYPE-
     }
 }
 
+using Rows = hgraph::TSL<Grown>;
+constexpr std::size_t row_count = 500;
+
+// TIME-7, END-5: after the first sample each cycle writes one row, and then each
+// row but the last loses its value, one in a cycle.
+struct SweepRows {
+    static constexpr auto name = "test::sweep_rows";
+    static void eval(hgraph::In<"step", Item> step, hgraph::Out<Rows> out) {
+        const auto at = static_cast<std::size_t>(step.value());
+        if (at == 0) {
+            out.resize(row_count);
+            for (std::size_t i = 0; i < row_count; ++i) {
+                auto row = out[i];
+                row.resize(1);
+                row[0].set(i64{1});
+            }
+            return;
+        }
+        if (at == 1) {
+            hglrt::detail::copy_visits() = {};
+        }
+        if (at <= row_count) {
+            auto row = out[at - 1];
+            row[0].set(i64{7});
+        } else {
+            const auto row = out[at - row_count - 1];
+            hglrt::fn_invalidate(row[0]);
+        }
+    }
+};
+
+std::vector<std::size_t> valued_rows;
+struct ObserveRows {
+    static constexpr auto name = "test::observe_rows";
+    static void eval(hgraph::In<"items", Rows> items, hgraph::In<"step", Item> step) {
+        // Look at the last cycle alone, so that the reader adds no work.
+        if (step.value() == static_cast<i64>(2 * row_count - 1)) {
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                if (items[i].valid()) {
+                    valued_rows.push_back(i);
+                }
+            }
+        }
+    }
+};
+
+TEST_CASE("a positional map copies list rows by what changed (MAP-6, TIME-7, END-5)") {
+    valued_rows.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, hglrt::datetime) {
+        Dense<i64> steps;
+        for (std::size_t i = 0; i < 2 * row_count; ++i) {
+            steps.emplace_back(static_cast<i64>(i));
+        }
+        const auto step = replayed(wiring, steps);
+        const auto children = hgraph::wire<SweepRows>(wiring, step).as<Rows>();
+        hgraph::wire<ObserveRows>(wiring, hglrt::published_map_positions(wiring, children), step);
+    });
+    // Every probe counts: at most the row and its one item for each edit and
+    // each loss. A scan of the rows would be `row_count` times as many.
+    const auto visits = hglrt::detail::copy_visits();
+    CHECK(visits.withdrawals >= 2 * row_count - 1);
+    CHECK(visits.withdrawals <= 4 * row_count);
+    CHECK(visits.vacancies <= 4 * row_count);
+    CHECK(valued_rows == std::vector<std::size_t>{row_count - 1});
+}
+
 struct ObserveEntries {
     static constexpr auto name = "test::observe_entries";
 

@@ -139,7 +139,7 @@ hgl-rust: partial
 
 - Dictionary members see current splits in stop, including a key that
   arrived before a failure prevented the host from running (TIME-5, #3796).
-- Over lists of one fixed size it is wiring: a call of the function for each position, in the caller's graph. Lowering says what core's candidate gives each (`hgl_lower`'s `FixedMap`), and `hgl_rust`'s `graphs::fixed_maps` writes the calls (#5192). Tests: `tests::maps`, the golden `map_lists`.
+- Over lists of one fixed size it is wiring: a call of the function for each position, in the caller's graph. Lowering says what core's candidate gives each (`hgl_lower`'s `FixedMap`), and `hgl_rust`'s `graphs::fixed_maps` writes the calls (#5192). After a failure at one position the later ones wire nothing and do no ordinary work (ERR-17, #5310). Tests: `tests::maps`, `graph_code::a_position_after_a_failure_does_nothing`, the golden `map_lists`.
 - Left: one that gives structs.
 - In generated code a key that comes starts a fresh child, one that goes stops it, and one that goes and comes back in one cycle keeps it. A cycle evaluates the children with something new only (TIME-3, #4736). Tests: `generated::maps`.
 
@@ -224,6 +224,9 @@ hgraph: partial
 
 ## MAP-12
 
-hgraph: planned
+hgraph: partial
 
-- The members of a `map` run in the order hgraph has them, which is one of those the rule leaves open. No test of this stage cites it yet.
+- The members of a `map` run in the order hgraph has them, which is one of those the rule leaves open.
+- A member that fails under a `capture` ends the part (ERR-8). The case `members_in_the_part` of the golden `captures`, which `records::captures_on_the_sdk` runs, gives no other member an input in that cycle, so it holds whether or not the others run.
+- Members that print in one cycle each give whole lines, in either order (`child_sinks`).
+- Left: no test has two members that fail in one cycle.

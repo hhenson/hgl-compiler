@@ -653,9 +653,8 @@ impl Reads for Asserted<'_> {
             let source = std::slice::from_ref(statement);
             let made = self.0.block(source).statements.into_iter();
             made.map(|action| Action {
-                at: action.at,
-                kind: StatementKind::Typed(Box::new(statement.clone())),
                 plan: action.plan.or(Some(Box::new(action.kind))),
+                ..Action::new(action.at, StatementKind::Typed(Box::new(statement.clone())))
             })
         });
         Block {
@@ -1335,7 +1334,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             }
             let ty = default.ty.clone();
             given.push(Given::Held {
-                value: wire::default_operand(index, default),
+                value: wire::default_operand(index, default, 0),
                 ty,
                 constant,
             });
@@ -1391,6 +1390,7 @@ fn held(value: &Expr) -> Box<Ordinary> {
     Box::new(Ordinary {
         value: value.clone(),
         inside: Vec::new(),
+        after: 0,
     })
 }
 

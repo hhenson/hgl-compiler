@@ -17,7 +17,7 @@ use crate::values::SelectingTerms;
 use easy_ext::ext;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
 
 use crate::body::OwnerId;
 use crate::declared::substitute_within;
@@ -120,9 +120,164 @@ impl KeyUses {
 /// written as (TIME-12).
 pub(crate) type KeyTypes = BTreeMap<String, BTreeSet<String>>;
 
+/// The uses of the store keys in one program.
+pub(crate) struct ReadKeys {
+    /// The types of each key.
+    pub(crate) types: KeyTypes,
+    /// Each use, in the order written.
+    seen: Vec<SeenUse>,
+}
+
+/// A use of a key, told without the program it was read in.
+struct SeenUse {
+    key: String,
+    /// The type, as [`KeyTypes`] writes it and as a report does.
+    ty: String,
+    shown: String,
+    at: Location,
+    /// The calls that make its instance, from the outermost in.
+    made_by: Vec<Location>,
+    /// The calls out to the one rejected ([`rejected_path`]).
+    path: Vec<MakingCall>,
+}
+
+impl SeenUse {
+    fn of(program: &Program, used: &KeyUse) -> Self {
+        let shown = used.ty.to_string();
+        Self {
+            key: used.key.clone(),
+            ty: crate::canonical::canonical(program, &used.ty).unwrap_or_else(|| shown.clone()),
+            shown,
+            at: used.at,
+            made_by: used.made_by.iter().rev().map(MakingCall::at).collect(),
+            path: rejected_path(program, used).to_vec(),
+        }
+    }
+
+    /// The call outside every instance that leads to the use, or else the use.
+    fn outermost(&self) -> Location {
+        self.made_by.first().copied().unwrap_or(self.at)
+    }
+
+    /// The place that a report of the use is at.
+    fn rejected_at(&self) -> Location {
+        self.path.last().map_or(self.at, MakingCall::at)
+    }
+
+    /// Reports the use, whose key has another type at `earlier`.
+    fn reject(&self, earlier: &Self, diagnostics: &mut Diagnostics) {
+        let report = error(
+            Category::Injectable,
+            codes::STORE_KEY_TYPE,
+            self.at,
+            format!(
+                "{} is used here as `{}`, and before as `{}`: a key has one type in a program",
+                named(&self.key),
+                self.shown,
+                earlier.shown
+            ),
+            "TIME-12",
+        )
+        .with_related(earlier.at, "used here before");
+        if self.path.is_empty() {
+            diagnostics.emit(report);
+        } else {
+            let source = "the instance uses the key here";
+            emit_labeled_instance_report(report, &[self.path.as_slice()], diagnostics, source);
+        }
+    }
+}
+
+/// A key, as a report starts with it.
+fn named(key: &str) -> String {
+    format!("the key `\"{key}\"` of the global store")
+}
+
+/// A place in the files of a program, in its order.
+type Position = (Option<(usize, usize)>, u32);
+
+/// The place of a location in the files of `program`.
+fn positions(program: &Program) -> impl Fn(Location) -> Position + use<> {
+    let mut order = HashMap::new();
+    for (module_index, module) in program.modules.iter().enumerate() {
+        for (file_index, file) in module.files.iter().enumerate() {
+            order.insert(file.file, (module_index, file_index));
+        }
+    }
+    move |at| (order.get(&at.file).copied(), at.span.start)
+}
+
+/// What sorts uses in the order written, and those of one place in the order
+/// of the calls that make their instances, from the outermost in.
+fn written_order(
+    position: &impl Fn(Location) -> Position,
+    at: Location,
+    made_by: impl Iterator<Item = Location>,
+) -> (Position, Vec<Position>) {
+    (position(at), made_by.map(position).collect())
+}
+
+impl ReadKeys {
+    /// TIME-12, UNIT-14: reports each use of a key that has another type on
+    /// the other side before it, where the modules' tests are one side and
+    /// this reading, which is without them, the other. The tests' uses are
+    /// those that `tests` has where `is_test` says, in themselves or by the
+    /// call outside every instance that leads to them. Each side has the types
+    /// of its own reading: a constant can have another value in each.
+    ///
+    /// `program` has the files of both. What `diagnostics` has of a use and its
+    /// key is not told again. The types of the tests' uses are added to those
+    /// of this reading.
+    pub(crate) fn check_tests(
+        &mut self,
+        tests: &Self,
+        is_test: &dyn Fn(Location) -> bool,
+        program: &Program,
+        diagnostics: &mut Diagnostics,
+    ) {
+        let of_tests: Vec<_> = (tests.seen.iter())
+            .filter(|used| is_test(used.outermost()))
+            .collect();
+        let mut uses: Vec<_> = (of_tests.iter().map(|&used| (used, true)))
+            .chain(self.seen.iter().map(|used| (used, false)))
+            .collect();
+        let position = positions(program);
+        uses.sort_by_cached_key(|(used, _)| {
+            written_order(&position, used.at, used.made_by.iter().copied())
+        });
+        // The first use of each key on each side, and the first one of another
+        // type: where an earlier use differs from one, so does one of the two.
+        let mut first: HashMap<(&str, bool), Vec<&SeenUse>> = HashMap::new();
+        for (found, in_test) in uses {
+            let key = found.key.as_str();
+            let others = first.get(&(key, !in_test)).into_iter().flatten();
+            let earlier = others.copied().find(|other| other.ty != found.ty);
+            let own = first.entry((key, in_test)).or_default();
+            if own.len() < 2 && own.iter().all(|known| known.ty != found.ty) {
+                own.push(found);
+            }
+            let at = found.rejected_at();
+            let told = |report: &Diagnostic| {
+                report.code == Code::Catalogued(codes::STORE_KEY_TYPE)
+                    && report.primary == at
+                    && report.message.starts_with(&named(key))
+            };
+            if let Some(earlier) = earlier
+                && !diagnostics.as_slice().iter().any(told)
+            {
+                found.reject(earlier, diagnostics);
+            }
+        }
+        for used in of_tests {
+            let known = self.types.entry(used.key.clone()).or_default();
+            known.insert(used.ty.clone());
+        }
+    }
+}
+
 /// Compare the known keys and exact types of native get and put calls (TIME-12).
 /// Uses in the original bodies and concrete instances are compared together.
-/// Gives the types of each key.
+/// Gives the uses, and the types of each key.
 pub(crate) fn key_types(
     program: &Program,
     KeyUses {
@@ -130,13 +285,9 @@ pub(crate) fn key_types(
         ..
     }: KeyUses,
     diagnostics: &mut Diagnostics,
-) -> KeyTypes {
-    let mut uses = Vec::new();
-    let mut file_order = HashMap::new();
-    for (module_index, module) in program.modules.iter().enumerate() {
-        for (file_index, file) in module.files.iter().enumerate() {
-            file_order.insert(file.file, (module_index, file_index));
-        }
+) -> ReadKeys {
+    let mut key_uses = Vec::new();
+    for module in &program.modules {
         let bodies = module
             .declarations
             .iter()
@@ -160,7 +311,7 @@ pub(crate) fn key_types(
         // TIME-12 includes anonymous bodies in both statements and entry arguments.
         let mut read = |owner: Option<OwnerId>, body: &Body| {
             walk_body_calls(body, &mut |expression| {
-                uses.extend(key_use(program, owner, expression, &[]));
+                key_uses.extend(key_use(program, owner, expression, &[]));
             });
         };
         for (owner, body) in bodies {
@@ -176,81 +327,53 @@ pub(crate) fn key_types(
         // hold the body, which is kept beside the module's own.
         for direct in &module.direct_anonymous {
             walk_nested_calls(&direct.statements, &mut |expression| {
-                uses.extend(key_use(program, None, expression, &[]));
+                key_uses.extend(key_use(program, None, expression, &[]));
             });
         }
         if let Some(run) = &module.run_body {
             run.call.walk(&mut |value| {
                 visit_anonymous_bodies(value, &mut |expression| {
-                    uses.extend(key_use(program, None, expression, &[]));
+                    key_uses.extend(key_use(program, None, expression, &[]));
                 });
             });
         }
     }
-    let position = |at: Location| (file_order.get(&at.file).copied(), at.span.start);
-    uses.extend(instances);
-    // The uses in the order written; those of one place in the order of the
-    // calls that make their instances, from the outermost in.
-    uses.sort_by_cached_key(|used| {
-        let made_by: Vec<_> = used
-            .made_by
-            .iter()
-            .rev()
-            .map(|call| position(call.at()))
-            .collect();
-        (position(used.at), made_by)
+    let position = positions(program);
+    key_uses.extend(instances);
+    key_uses.sort_by_cached_key(|used| {
+        let made_by = used.made_by.iter().rev().map(MakingCall::at);
+        written_order(&position, used.at, made_by)
     });
+    let seen: Vec<_> = (key_uses.iter())
+        .map(|used| SeenUse::of(program, used))
+        .collect();
     let mut types = KeyTypes::new();
-    for used in &uses {
-        let ty = crate::canonical::canonical(program, &used.ty);
-        let ty = ty.unwrap_or_else(|| used.ty.to_string());
-        types.entry(used.key.clone()).or_default().insert(ty);
+    for used in &seen {
+        let known = types.entry(used.key.clone()).or_default();
+        known.insert(used.ty.clone());
     }
     // The type each key has so far, and the use that gave it.
-    let mut first: HashMap<&str, &KeyUse> = HashMap::new();
+    let mut first: HashMap<&str, usize> = HashMap::new();
     let mut reported = HashSet::new();
     // The uses rejected where they are declared, which no instance repeats.
     let mut declared: Vec<&KeyUse> = Vec::new();
-    for found in &uses {
-        let Some(earlier) = first.get(found.key.as_str()).copied() else {
-            first.insert(found.key.as_str(), found);
-            continue;
-        };
-        if earlier.ty == found.ty
+    for (index, found) in key_uses.iter().enumerate() {
+        let earlier = *first.entry(found.key.as_str()).or_insert(index);
+        if key_uses[earlier].ty == found.ty
             || declared
                 .iter()
                 .any(|told| told.at == found.at && told.key == found.key && told.ty == found.ty)
         {
             continue;
         }
-        let path = rejected_path(program, found);
-        if path.is_empty() {
+        if seen[index].path.is_empty() {
             declared.push(found);
         }
-        let at = path.last().map_or(found.at, MakingCall::at);
-        if !reported.insert((at, found.key.as_str())) {
-            continue;
-        }
-        let report = error(
-            Category::Injectable,
-            codes::STORE_KEY_TYPE,
-            found.at,
-            format!(
-                "the key `\"{}\"` of the global store is used here as `{}`, and before as \
-                 `{}`: a key has one type in a program",
-                found.key, found.ty, earlier.ty
-            ),
-            "TIME-12",
-        )
-        .with_related(earlier.at, "used here before");
-        if path.is_empty() {
-            diagnostics.emit(report);
-        } else {
-            let source = "the instance uses the key here";
-            emit_labeled_instance_report(report, &[path], diagnostics, source);
+        if reported.insert((seen[index].rejected_at(), found.key.as_str())) {
+            seen[index].reject(&seen[earlier], diagnostics);
         }
     }
-    types
+    ReadKeys { types, seen }
 }
 
 /// GEN-7p: the calls from the instance of `found` out to the first one
@@ -457,9 +580,10 @@ fn key_use(
     // itself has no value to compare.
     let unknown = mentions_any(&ty)
         || type_has_instance_query(&ty)
-        || ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
-            constant.value.same(&constant.value) != Some(true)
-        });
+        || ty.any_part(
+            &|part| matches!(part, Type::Unknown | Type::Hole),
+            &|constant| constant.value.same(&constant.value) != Some(true),
+        );
     if unknown {
         return None;
     }

@@ -2097,6 +2097,199 @@ fn the_entries_written_beside_a_pack_are_known() {
 }
 
 #[test]
+fn a_statement_of_a_pack_holds_beside_what_the_call_writes() {
+    // GEN-7c.2: every `Us` of `i64`s makes `(i64, ...Us)` one too (#5295).
+    let each = "each T in types(Ts) { T == i64 }";
+    let any = "any T in types(Ts) { T == i64 }";
+    let keyed = "each k in arg_keys(Ts) { Ts[k] == i64 }";
+    let own = "each U in types(Us) { U == i64 }";
+    let own_keyed = "each k in arg_keys(Us) { Us[k] == i64 }";
+    let members = "Us[ZERO] == i64 && Us[ONE] == i64";
+    let either = "each T in types(Ts) { T in {i64, str} }";
+    let alike = "each A in types(Ts) { each B in types(Ts) { A == B } }";
+    let mut wrong = Vec::new();
+    for (asked, bounds, stated, call, holds) in [
+        (each, "", own, "7, ...xs", true),
+        (each, "", own, "...xs, 7", true),
+        (each, "", own, "...xs, ...xs", true),
+        (each, "", own, "7, ...{for k in arg_keys(Us): xs[k]}", true),
+        (each, "", own, "\"a\", ...xs", false),
+        (
+            each,
+            "",
+            "each U in types(Us) { U == str }",
+            "7, ...xs",
+            false,
+        ),
+        (
+            each,
+            "",
+            "any U in types(Us) { U == i64 }",
+            "7, ...xs",
+            false,
+        ),
+        // A pattern written for the pack has other types than `Us`.
+        (
+            each,
+            "",
+            own,
+            "7, ...{for k in arg_keys(Us): [xs[k]]}",
+            false,
+        ),
+        // Either side may visit the keys of its pack.
+        (each, "", own_keyed, "7, ...xs", true),
+        (keyed, "", own, "7, ...xs", true),
+        (keyed, "", own_keyed, "7, ...xs", true),
+        (keyed, "", own_keyed, "\"a\", ...xs", false),
+        (
+            either,
+            "",
+            "each U in types(Us) { U in {i64, str} }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            either,
+            "",
+            "each U in types(Us) { U in {i64, str} }",
+            "true, ...xs",
+            false,
+        ),
+        // GEN-10a: one pack with a witness is enough.
+        (
+            any,
+            "",
+            "any U in types(Us) { U == i64 }",
+            "\"a\", ...xs",
+            true,
+        ),
+        (any, "{1:*}", own, "\"a\", ...xs", true),
+        (any, "", own, "\"a\", ...xs", false),
+        // GEN-17b: each member is stated by its key, which is a name.
+        (each, "{2}", members, "...xs", true),
+        (each, "{2}", members, "7, ...xs", true),
+        (each, "{2}", "Us[ZERO] == i64", "...xs", false),
+        (each, "{3}", members, "...xs", false),
+        (
+            each,
+            "{2}",
+            "Us[ZERO] == i64 && Us[ONE] == str",
+            "7, ...xs",
+            false,
+        ),
+        (any, "{2}", "Us[ONE] == i64", "\"a\", ...xs", true),
+        // Each conjunct of a universal condition is a fact of its own (#5723).
+        (
+            each,
+            "",
+            "each U in types(Us) { U == i64 && U != str }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            each,
+            "",
+            "each U in types(Us) { U != str && U == i64 }",
+            "...xs, 7",
+            true,
+        ),
+        (
+            each,
+            "",
+            "each k in arg_keys(Us) { Us[k] == i64 && k != 9 }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            each,
+            "",
+            "each U in types(Us) { U == i64 || U != str }",
+            "7, ...xs",
+            false,
+        ),
+        (
+            each,
+            "",
+            "any U in types(Us) { U == i64 && U != str }",
+            "7, ...xs",
+            false,
+        ),
+        (
+            "each T in types(Ts) { T != str && T == i64 }",
+            "",
+            "each U in types(Us) { U == i64 } && each V in types(Us) { V != str }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            "each T in types(Ts) { T == i64 && T in {i64, str} }",
+            "",
+            "each U in types(Us) { U in {i64, str} }",
+            "7, ...xs",
+            false,
+        ),
+        // One entry has to be the witness of all that an `any` asks.
+        (
+            any,
+            "",
+            "any U in types(Us) { U == i64 && U != str }",
+            "\"a\", ...xs",
+            true,
+        ),
+        (
+            "any T in types(Ts) { T == i64 && T != f64 }",
+            "",
+            "any U in types(Us) { U == i64 } && each V in types(Us) { V != f64 }",
+            "\"a\", ...xs",
+            true,
+        ),
+        (
+            "any T in types(Ts) { T in {i64, f64} && T in {i64, bool} }",
+            "",
+            "any U in types(Us) { U in {i64, f64} } && any V in types(Us) { V in {i64, bool} }",
+            "\"a\", ...xs",
+            false,
+        ),
+        // What is stated of the pairs in `Us` says nothing of one with `7`.
+        (
+            alike,
+            "",
+            "each A in types(Us) { each B in types(Us) { A == B } }",
+            "7, ...xs",
+            false,
+        ),
+        // GEN-17: the keys of `Us` are others in `Ts`, where `7` has key 0.
+        (
+            "each k in arg_keys(Ts) { k == 0 || Ts[k] == str }",
+            "",
+            "each k in arg_keys(Us) { k == 0 || Us[k] == str }",
+            "7, ...xs",
+            false,
+        ),
+    ] {
+        let source = format!(
+            "module m\nconst ZERO: i64 = 0\nconst ONE: i64 = 1\n\
+             const fn need<...Ts>(xs: ...Ts) -> i64 requires {asked} => 1\n\
+             const fn relay<...Us{bounds}>(xs: ...Us) -> i64 requires {stated} => need({call})\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        if read.rejected == holds {
+            wrong.push(format!("{source}: {}", read.report));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // GEN-17a: the names of the entries do not matter to their types.
+    for (given, holds) in [("7", true), ("\"a\"", false)] {
+        let source = format!(
+            "module m\nconst fn need<...Ts>(xs: ...{{Ts}}) -> i64 requires {each} => 1\n\
+             const fn relay<...Us>(xs: ...{{Us}}) -> i64 requires {own} => need(a: {given}, ...xs)\n"
+        );
+        let read = check(&[("m.hgl", &source)]);
+        assert_eq!(!read.rejected, holds, "{source}: {}", read.report);
+    }
+}
+
+#[test]
 fn positions_given_to_a_pack_of_a_function_are_not_no_entries() {
     // GEN-7c, FN-18: which input of `f` an entry with no name is only `f` says.
     // Its type is that of the pack that is given on.

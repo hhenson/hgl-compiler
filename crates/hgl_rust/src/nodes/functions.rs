@@ -35,6 +35,7 @@ impl<'a> Writer<'a> {
             node: None,
             arrives: false,
             inline_time: false,
+            exits: false,
             clears: false,
             testing: false,
             nested: None,
@@ -237,18 +238,33 @@ pub(crate) fn fitted(
     writer.finish()
 }
 
-/// FN-9. An ordinary value that a graph works out as it is built, which can use the store
-/// that its wiring has.
+/// FN-3. An ordinary value that a graph works out as it is built, as one of the type `ty`
+/// (TYPE-14, EXPR-5). It can use the store that the graph's wiring has (FN-9).
 pub(crate) fn in_graph(
     lowered: &Lowered,
     names: &ProgramNames,
     (module, locals): (usize, &[Local]),
     value: &Value,
+    ty: &hgl_analyser::Type,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.wiring = true;
+    let repr = Repr::of(lowered.program, ty);
+    writer.piece.text = writer.fitted(value, repr.as_ref(), 2);
+    writer.finish()
+}
+
+/// FN-3. The same for statements that a graph runs as it is built.
+pub(crate) fn statements_in_graph(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    (module, locals): (usize, &[Local]),
+    block: &Block,
     depth: usize,
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, locals);
     writer.wiring = true;
-    writer.piece.text = writer.value(value, depth);
+    writer.piece.text = writer.block(block, depth);
     writer.finish()
 }
 

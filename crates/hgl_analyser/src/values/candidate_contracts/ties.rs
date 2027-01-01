@@ -2281,7 +2281,9 @@ fn public_witness_requires_holds(
 
 fn is_unresolved_generic(generic: &GenericParameter, argument: &Argument) -> bool {
     match (&generic.kind, argument) {
-        (GenericKind::Plain | GenericKind::Type, Argument::Type(Type::Unknown)) => true,
+        (GenericKind::Plain | GenericKind::Type, Argument::Type(Type::Unknown | Type::Hole)) => {
+            true
+        }
         (GenericKind::Value(_), Argument::Constant(constant)) => {
             matches!(constant.value, ConstantValue::Unknown)
         }
@@ -2639,8 +2641,8 @@ impl<'a> DomainContext<'a> {
     fn written_type(&self, node: &SourceUse) -> Option<Type> {
         if let Some(index) = self.generic_index(node) {
             return match &self.arguments[index] {
-                Argument::Type(ty) if !matches!(ty, Type::Unknown) => Some(ty.clone()),
-                Argument::Type(Type::Unknown) => Some(Type::Parameter {
+                Argument::Type(ty) if !matches!(ty, Type::Unknown | Type::Hole) => Some(ty.clone()),
+                Argument::Type(Type::Unknown | Type::Hole) => Some(Type::Parameter {
                     name: self.public.generics[index].name.clone(),
                     at: self.public.generics[index].at,
                 }),
@@ -2649,7 +2651,7 @@ impl<'a> DomainContext<'a> {
         }
         let read = self.typer.env.program.written_of(node.owner, node.used)?;
         let ty = substitute_within(&read.ty, &self.resolved_map);
-        (!matches!(ty, Type::Unknown)).then_some(ty)
+        (!matches!(ty, Type::Unknown | Type::Hole)).then_some(ty)
     }
 
     fn constant_value(&self, node: &SourceUse, expected: Option<&Type>) -> Option<Constant> {
@@ -3021,7 +3023,7 @@ fn next_witness_generic_choices(
                 }
                 for arg in arguments {
                     if let Argument::Type(ty) = arg
-                        && !matches!(ty, Type::Unknown)
+                        && !matches!(ty, Type::Unknown | Type::Hole)
                         && !argument_mentions(arg, &ctx.unresolved_locs)
                     {
                         DomainValues::merge_unique(&mut pool, [Argument::Type(ty.clone())]);

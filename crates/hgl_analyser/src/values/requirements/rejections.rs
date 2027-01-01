@@ -62,7 +62,7 @@ impl Typer<'_> {
             .zip(arguments)
             .filter(|(generic, argument)| {
                 matches!(generic.kind, GenericKind::Type)
-                    && matches!(argument, Argument::Type(Type::Unknown))
+                    && matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                     && mentions(result, &[generic.at])
             })
             .map(|(generic, _)| generic.name.as_str())
@@ -84,6 +84,9 @@ impl Typer<'_> {
         type_packs: &[hir::TypePackArgument],
     ) {
         self.record_rejected(report.primary, callee, generics, type_packs);
+        if self.tuple_index_repeats(&report) {
+            return;
+        }
         if matches!(
             report.code,
             Code::Catalogued(codes::REQUIRES_UNMET | codes::OPERATOR_NO_CANDIDATE)
@@ -92,6 +95,38 @@ impl Typer<'_> {
         } else {
             self.results.diagnostics.emit(report);
         }
+    }
+
+    /// Rejects an application at a place where another `requires.unmet` is
+    /// reported. Its own is left out as a repeat (ERR-9). An index outside a
+    /// tuple is another fault, and is reported (EXPR-7).
+    pub(super) fn reject_beside_unmet(
+        &mut self,
+        report: Diagnostic,
+        callee: (usize, usize),
+        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
+    ) {
+        if report.code == Code::Catalogued(codes::TUPLE_INDEX) {
+            self.reject(report, callee, generics, type_packs);
+        } else {
+            self.record_rejected(report.primary, callee, generics, type_packs);
+        }
+    }
+
+    /// True where `report` is the `tuple.index` of an application that is
+    /// reported already. A construction that writes its generic arguments is
+    /// judged as a type and as a construction, which start at one place. The
+    /// index, its value and the tuple's bounds, which the message gives, tell
+    /// it from another application there.
+    fn tuple_index_repeats(&self, report: &Diagnostic) -> bool {
+        report.code == Code::Catalogued(codes::TUPLE_INDEX)
+            && self.results.diagnostics.as_slice().iter().any(|earlier| {
+                earlier.code == report.code
+                    && earlier.primary.file == report.primary.file
+                    && earlier.primary.span.start == report.primary.span.start
+                    && earlier.message == report.message
+                    && earlier.related == report.related
+            })
     }
 
     fn record_rejection(

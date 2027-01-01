@@ -2,7 +2,7 @@
 //! result say of them, their defaults, and the entries read once their
 //! types are known (GEN-2, GEN-2b, FN-17). Part of [`super`].
 
-use super::{CallPacks, GivenArguments, Learned, Places, known_arguments};
+use super::{CallPacks, GivenArguments, Learned, Places, Source, known_arguments};
 use crate::body::TokenSite;
 use crate::declared::mentions;
 use crate::hir::{self, Expr};
@@ -11,7 +11,7 @@ use crate::values::fit::{not_null, whole};
 use crate::values::held::{publications, trace_input_type, trace_pack_type};
 use crate::values::operands::{SourceOperands, takes_its_type};
 use crate::values::requirements::Omitted;
-use crate::values::shared_packs::{Reflections, SharedPack};
+use crate::values::shared_packs::{Reflections, SharedPack, entries_by_name, key_name};
 use crate::values::slots::{Slot, Takes};
 use crate::values::unification::{
     has_tuple_equation, infer, settle_tuple_inputs, tuple_pack_bindings,
@@ -228,6 +228,11 @@ impl<'a> Typer<'a> {
                     .collect();
                 // GEN-2b: a tuple decides the width with the types.
                 let captured = captured.filter(|types| types.len() == of_pack.len());
+                // FN-8b: a callback gives the pack the order of its inputs.
+                let names = (of_pack.iter())
+                    .map(|(entry, _)| entry.pack.as_ref().and_then(|(_, key)| key_name(key)));
+                let keys = settled.map_or(&[][..], |pack| pack.keys.as_slice());
+                let own = entries_by_name(keys, names);
                 let mut pending_entry = false;
                 let entries: Vec<_> = (of_pack.into_iter().enumerate())
                     .map(|(position, (entry, value))| {
@@ -246,10 +251,10 @@ impl<'a> Typer<'a> {
                             .or_else(|| settled.and_then(|pack| pack.keys.get(position).cloned()))
                             .unwrap_or(hir::PackKey::Position(position));
                         let settled_ty = settled
-                            .and_then(|pack| pack.types.get(position).cloned())
+                            .and_then(|pack| pack.types.get(own[position]).cloned())
                             .filter(whole);
                         // A list written out takes its size from the tuple.
-                        let captured = captured.map(|types| types[position].clone());
+                        let captured = captured.and_then(|types| types.get(own[position]).cloned());
                         let ty = captured
                             .filter(whole)
                             .or(settled_ty)
@@ -363,6 +368,7 @@ impl<'a> Typer<'a> {
                 );
             }
         }
+        learned.record(Source::Argument);
         packs
     }
 
@@ -410,25 +416,20 @@ impl<'a> Typer<'a> {
                     && !given.reads_at_source(at)
             })
             .collect();
-        let open: Vec<_> = (0..generics.len())
-            .filter(|&index| learned.found[index].is_none())
-            .collect();
         settle_tuple_inputs(&tuple_inputs, generics, &mut learned.found);
         for index in held {
             learned.found[index] = None;
         }
-        let decided = open
-            .into_iter()
-            .filter(|&index| learned.found[index].is_some());
-        learned.by_tuples.extend(decided);
+        // By field, as `tuple_inputs` still borrows the evidence.
+        learned.sources.record(&learned.found, Source::Tuples);
         // GEN-1c restricts fields to a bare T. GEN-2b.6 allows
         // function arguments to widen through a settled tuple.
         if takes == Takes::Parameters && !tuple_inputs.is_empty() {
             // A type first decided by a tuple split also came from an
             // argument. Leave written and expected bindings fixed.
             let mut by_input = learned.by_argument.clone();
-            for &index in &learned.by_tuples {
-                by_input[index] = true;
+            for (index, by_input) in by_input.iter_mut().enumerate() {
+                *by_input |= learned.sources.is(index, Source::Tuples);
             }
             super::widen_inputs(
                 &tuple_inputs,

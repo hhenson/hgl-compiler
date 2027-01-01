@@ -1,9 +1,9 @@
 //! Statements of value functions, including concrete instances.
 
-use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
+use super::{Bind, Block, Lower, Reads, Returns, Statement, StatementKind as K, Value};
 use crate::endpoints::{Root, read_path};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, LocalId, Stmt};
-use hgl_analyser::{LocalKind, Program};
+use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 
 /// What follows a call in statement position.
@@ -83,7 +83,9 @@ impl Lower<'_> {
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
     /// what assigns it, a cell or a part of either, a loop and a `switch` (EXPR-3, CTRL-6,
     /// CTRL-12, TIME-6), an expression that stands as a statement (FN-7, CTRL-5),
-    /// and a write or an `invalidate` of a part of `out` (TIME-7, END-11). `None` for another assignment of `out` and for a binding of an endpoint.
+    /// a write or an `invalidate` of a part of `out` (TIME-7, END-11), and a `let` of a window
+    /// that is a part of an input (ERR-14). `None` for another assignment of `out` and for a
+    /// binding of another endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         if self.returns != super::Returns::Publishes {
             return None;
@@ -114,6 +116,20 @@ impl Lower<'_> {
                     effect: Effect::Store(*local),
                 })
             }
+            // ERR-14, TYPE-11. The name of a window that is a part of an input holds its
+            // endpoint. The value has the part.
+            Stmt::Declare {
+                local,
+                value: Some(value),
+            } if matches!(&self.body.locals[*local].ty, Type::Endpoint(of)
+                if matches!(**of, Type::RollingWindow { .. })) =>
+            {
+                Some(K::Let {
+                    local: *local,
+                    bind: Bind::Refer,
+                    value: self.values().value(value),
+                })
+            }
             Stmt::Declare { local, .. } | Stmt::Assign { local, .. } if var(*local) => {
                 self.function_action(statement, hoisted)
             }
@@ -136,18 +152,19 @@ impl Lower<'_> {
                 ..
             } => self.values().part_write(place, value),
             Stmt::Expr(value) => self.values().effect_plan(value),
-            _ => None,
+            _ => self.pass_binding(statement),
         };
         pending.selected.set(selected);
         pending.updating.set(updating);
         action
     }
 
-    /// The plan of an expression that stands as a statement of a hook, the tail of
-    /// a block or a branch among them (FN-7, CTRL-5): it is evaluated, with its effects
-    /// and failures, and its value is dropped.
-    pub(super) fn hook_effect(&self, expr: &Expr) -> Option<K> {
-        if self.returns != super::Returns::Publishes {
+    /// The plan of an expression that stands as a statement of a hook or a value
+    /// function and stays typed, the tail of a block or a branch among them (FN-7,
+    /// CTRL-5): it is evaluated, with its effects and failures, and its value is
+    /// dropped. A test has none: what stays typed there is a run (TST-8).
+    pub(super) fn expression_plan(&self, expr: &Expr) -> Option<K> {
+        if self.returns == Returns::Tests {
             return None;
         }
         // As in `hook_action`, no call in it is the one the target itself lowers.
@@ -170,6 +187,37 @@ impl Lower<'_> {
         pending.selected.set(selected);
         pending.updating.set(updating);
         Some(action)
+    }
+
+    /// The plan of a statement of a value function or a test that stays typed: an
+    /// assignment to a part of a local (EXPR-3, GEN-20a), and in a function a block or
+    /// another expression whose value is dropped (CTRL-10). Each pass of an unrolled
+    /// loop is such a block (CTRL-16), and in it each name of the loop is bound.
+    /// `None` for any other statement.
+    pub(super) fn ordinary_action(&self, statement: &Stmt) -> Option<K> {
+        match statement {
+            Stmt::Expr(value) => self.expression_plan(value),
+            Stmt::Declare { .. } if self.returns == Returns::Gives => self.pass_binding(statement),
+            _ => self.part_action(statement),
+        }
+    }
+
+    /// CTRL-12, CTRL-16. The plan of the binding of a name of an unrolled loop in one of
+    /// its passes: a field's name, or its value, read from the struct that the loop
+    /// holds. `None` for any other statement, and for one that holds an endpoint.
+    fn pass_binding(&self, statement: &Stmt) -> Option<K> {
+        let Stmt::Declare {
+            local,
+            value: Some(value),
+        } = statement
+        else {
+            return None;
+        };
+        let binding = &self.body.locals[*local];
+        if binding.kind != LocalKind::Iteration || matches!(binding.ty, Type::Endpoint(_)) {
+            return None;
+        }
+        Some(self.binding(*local, value))
     }
 
     /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`

@@ -2,10 +2,10 @@
 //! TST-16). The driver's `recordings_match_the_sdk` and
 //! `computed_traces_run_and_fail_in_place` compile and run programs of these forms.
 
-use super::module;
+use super::{module, refusals};
 
 /// The `parts` stand in `text`, each after the one before it.
-fn in_order(text: &str, parts: &[&str]) {
+pub(super) fn in_order(text: &str, parts: &[&str]) {
     let mut rest = text;
     for part in parts {
         let Some(at) = rest.find(part) else {
@@ -174,6 +174,7 @@ fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
 fn grown(xs: list<i64>) -> list<i64> => xs
 fn quoted(quote: Quote) -> Quote { when { return quote } }
 fn pair(xs: list<i64, 2>) -> list<i64, 2> { when { return xs } }
+fn booked(book: dict<i64, i64>) -> dict<i64, i64> { when { return book } }
 test wholes {
     let ids = {1, 2}
     assert eval kept(ids: [ids]) == [{twice(1), 1}]
@@ -182,13 +183,15 @@ test wholes {
     let quote = Quote(bid: 1.0, ask: 2.0)
     assert eval quoted(quote: [quote]) == [quote]
     eval pair(xs: [[twice(2), 7]])
+    let book = {1: 2}
+    assert eval booked(book: [book]) == [book]
 }
 ",
     );
     in_order(
         &text,
         &[
-            "SetEdit::Whole(cell0)",
+            "SetEdit::Whole(cell0.into_vec())",
             "let cell1: i64 = (||",
             "SetEdit::Whole(vec![cell1, 1])",
             "ListEdit::Whole(cell2)",
@@ -197,6 +200,8 @@ test wholes {
             "first: cell4.first.clone()",
             "(0, cell5)",
             "(0, 7)",
+            "DictEdit::Whole(cell6.into_vec())",
+            "DictEdit::Whole(cell7.into_vec())",
         ],
     );
 }
@@ -278,6 +283,8 @@ fn a_computed_value_takes_the_form_of_its_trace() {
     let text = written(
         "struct Tag { size: i64? }
 struct Row { sides: list<i64, 2> }
+struct Mark { size: i64 }
+fn marked(book: dict<str, Mark>) -> dict<str, Mark> { when { return book } }
 fn rows(book: dict<str, list<i64, 2>>) -> dict<str, list<i64, 2>> { when { return book } }
 fn tagged(tag: Tag) -> i64 { when { return 1 } }
 fn whole(row: atomic<Row>) -> i64 { when { return 1 } }
@@ -287,6 +294,8 @@ test forms {
     eval tagged(tag: [Tag(size: twice(1))])
     let row = Row(sides: [1, 2])
     eval whole(row: [row])
+    let marks: dict<str, Mark> = {\"a\": Mark(size: 1)}
+    assert eval marked(book: [marks]) == [marks]
 }
 ",
     );
@@ -300,6 +309,33 @@ test forms {
             "let cell2: ::std::option::Option<i64> = match",
             "(0, cell2)",
             "::hgl_engine::composite::Row([cell3.first[0].clone(), cell3.first[1].clone()])",
+            "EntriesEdit::Whole(cell4.into_vec())",
+            "EntriesEdit::Whole(cell5.into_vec())",
+        ],
+    );
+}
+
+/// TYPE-9, COLL-2: a dictionary of structs that is worked out is published, and compared,
+/// without the index that value code holds.
+#[test]
+fn a_computed_dictionary_of_structs_is_given_whole() {
+    let text = written(
+        "struct Quote {
+    bid: f64
+    ask: f64
+}
+fn booked(book: dict<str, Quote>) -> dict<str, Quote> { when { return book } }
+test wholes {
+    let book = {\"a\": Quote(bid: 1.0, ask: 3.0)}
+    assert eval booked(book: [book]) == [book]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "EntriesEdit::Whole(cell0.into_vec())",
+            "EntriesEdit::Whole(cell1.into_vec())",
         ],
     );
 }
@@ -326,10 +362,11 @@ fn a_computed_value_of_endless_parts_is_refused_at_once() {
     );
 }
 
-/// Each form that stays is named where it stands.
+/// TST-4, TST-5, TST-16 and CEVAL-2: each form that stays is named where it stands, with its
+/// name in the catalogue.
 #[test]
 fn what_no_trace_takes_is_named() {
-    let (_, said) = module(&format!(
+    let said = refusals(&format!(
         "{FUNCTIONS}fn kept(ids: set<i64>) -> set<i64> {{ when {{ return ids }} }}
 test changed {{
     let change = delta<set<i64>>(added: {{1,}})
@@ -345,12 +382,22 @@ test compared {{
 }}
 "
     ));
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            "10: a change in a trace that is not written out",
-            "14: a trace that is not written out",
-            "18: a comparison of two recordings that are not of one scalar",
+            (
+                Some("TRACE_CHANGE"),
+                "10: a change in a trace that is not written out"
+            ),
+            (
+                Some("TRACE_UNWRITTEN"),
+                "14: a trace that is not written out"
+            ),
+            (
+                Some("COMPARED_RECORDINGS"),
+                "18: a comparison of two recordings that are not of one scalar"
+            ),
         ]
     );
 }

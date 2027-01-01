@@ -733,9 +733,13 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     /// with no field is valid once published.
     template <class E>
     static bool valid(const E& view) {
-        return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
-        }(std::index_sequence_for<F...>{});
+        if constexpr (sizeof...(F) == 0) {
+            return view.valid() && !detail::removal_pending(view);
+        } else {
+            return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (fn_valid(child<I>(view)) || ...);
+            }(std::index_sequence_for<F...>{});
+        }
     }
 
     /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,
@@ -866,9 +870,13 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     /// position is valid once `()` is published (TIME-7).
     template <class E>
     static bool valid(const E& view) {
-        return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
-        }(std::index_sequence_for<F...>{});
+        if constexpr (sizeof...(F) == 0) {
+            return view.valid() && !detail::removal_pending(view);
+        } else {
+            return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (fn_valid(child<I>(view)) || ...);
+            }(std::index_sequence_for<F...>{});
+        }
     }
 
     /// TIME-9, as a struct's: every position valid by its own `valid`.
@@ -1773,7 +1781,8 @@ hgraph::Port<Part> atomic_entry(hgraph::Wiring& wiring, const hgraph::Port<hgrap
 
 /// TYPE-3, TYPE-9: converts each whole publication of `atomic<Child>` (and
 /// invalidation, END-4) to `atomic<Parent>` where `Child` inherits from the
-/// abstract struct `Parent`.
+/// abstract struct `Parent`. TYPE-14: of two optional payloads, a present
+/// value converts and a null stays one.
 template <class Child, class Parent>
 struct AtomicParent {
     static constexpr auto name = "hgl.atomic_parent";
@@ -1781,8 +1790,16 @@ struct AtomicParent {
     static void eval(hgraph::In<"value", hgraph::TS<Child>, hgraph::InputValidity::Unchecked> input,
                      hgraph::Out<hgraph::TS<Parent>> out) {
         if (fn_valid(input)) {
-            // The standard library registers `convert` and is absent from the compiler SDK.
-            static_cast<void>(out.begin_mutation(out.evaluation_time()).copy_value_from(input.base().value()));
+            if constexpr (detail::is_optional<Child>::value || detail::is_recursive<Child>::value) {
+                // An optional has no nominal bundle that hgraph could copy to its parent's.
+                using Payload = std::remove_cvref_t<decltype(*std::declval<const Parent&>())>;
+                const Child value = checked_whole(input);
+                hglrt::publish(out, value.has_value() ? Parent{Payload(*value)} : Parent{},
+                               std::source_location::current());
+            } else {
+                // The standard library registers `convert` and is absent from the compiler SDK.
+                static_cast<void>(out.begin_mutation(out.evaluation_time()).copy_value_from(input.base().value()));
+            }
         } else if (fn_valid(out)) {
             fn_invalidate(out);
         }
@@ -1790,7 +1807,7 @@ struct AtomicParent {
 };
 
 /// TYPE-3, TYPE-9: a connection of `atomic<Child>` converted to one of
-/// `atomic<Parent>`.
+/// `atomic<Parent>`, and of `atomic<Child?>` to one of `atomic<Parent?>`.
 template <class ParentSchema, class Child>
 hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
                                          const hgraph::Port<hgraph::TS<Child>>& child) {
@@ -1798,7 +1815,11 @@ hgraph::Port<ParentSchema> atomic_parent(hgraph::Wiring& wiring,
     if constexpr (std::is_same_v<Child, Parent>) {
         return child;
     } else {
-        detail::register_leaf<Child>();
+        if constexpr (detail::is_optional<Child>::value || detail::is_recursive<Child>::value) {
+            detail::register_leaf<std::remove_cvref_t<decltype(*std::declval<const Child&>())>>();
+        } else {
+            detail::register_leaf<Child>();
+        }
         return hgraph::wire<AtomicParent<Child, Parent>>(wiring, child);
     }
 }

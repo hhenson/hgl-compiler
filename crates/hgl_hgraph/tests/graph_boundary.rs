@@ -29,7 +29,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("each.rs", 1, 0),
     ("keyed.rs", 86, 17),
     // TIME-9, FN-15: `last_modified` of a part of `out`, and a call that borrows `out`.
-    ("nodes.rs", 17, 11),
+    ("nodes.rs", 17, 9),
     ("scheduling.rs", 6, 1),
     // N2 starts at 64ef43f29 (#3296). GEN-20g visits nullable place receivers.
     ("statements.rs", 24, 9),
@@ -78,9 +78,9 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-16a: list and dictionary members need their element delta checked
     // when an atomic argument changes how the member is read whole.
     // TYPE-25: a pack can stand in the struct of a key with parts.
-    ("composites/layouts.rs", 113, 75),
+    ("composites/layouts.rs", 113, 77),
     // TYPE-16 starts at 9105421ef (#3585).
-    ("composites/construction.rs", 70, 27),
+    ("composites/construction.rs", 70, 26),
 ];
 
 #[derive(Clone, Copy)]

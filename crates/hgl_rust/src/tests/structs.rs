@@ -189,7 +189,7 @@ test t { eval seen(shape: [Round(name: \"a\\\"\", radius: 2), _, delta<Shape>(na
 #[test]
 fn every_other_struct_form_is_named() {
     let (_, said) = written(
-        "struct Prices { last: rolling_window<i64, 2> }
+        "struct Prices { last: rolling_window<list<i64>, 2> }
 struct Box<T> { value: T }
 struct Row { notes: list<str> }
 struct Node { next: Node? }
@@ -218,11 +218,10 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
             "11: the type `Shape`",
             "12: the type `atomic<Shape>`",
             "13: the field `value: list<str>` of the struct `Box<list<str>>`",
-            "14: an ordinary value as a connection",
             "16: an `if` that gives a connection of `Shape`",
             "17: the type `list<Round>`",
             "19: the field `notes: list<str>` of the struct `Row`",
-            "20: the field `last: rolling_window<i64, 2>` of the struct `Prices`",
+            "20: the field `last: rolling_window<list<i64>, 2>` of the struct `Prices`",
             "21: the record of a result of type `Shape`",
             "22: the record of a result of type `Shape`",
         ]

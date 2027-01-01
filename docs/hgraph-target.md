@@ -29,9 +29,9 @@ system GCC 15 on Ubuntu 26.04, with CMake and Ninja on `PATH`.
 
 ```text
 analysed program
-    |  hgl_lower::lower   (shared facts: copies, instances, categories, child graphs;
-    |                      the driver passes this target's `CALLABLE_LIMITS`
-    |                      and `RETURNING_PASSES`)
+    |  hgl_lower::Lowered::of
+    |                     (shared facts: copies, instances, categories, child graphs;
+    |                      the driver passes the command's `hgl_lower::Limits`)
 Lowered (the program, its instances and readers, and each graph's body)
     |  hgl_hgraph     (takes the `Lowered`; C++ units grouped by HGL source file)
 C++ sources
@@ -43,9 +43,10 @@ one executable for each test module or application
 | Part | Where | What it owns |
 | --- | --- | --- |
 | `hgl_lower` | `crates/hgl_lower` | What a target decides from the language's rules alone: the copy rule, instance collection and canonical names, what blocks a piece, eval wiring, the child-graph analyses, HGL type facts. The analyser records what it works out on the analysed program: whether each expression is a connection (`hir::Expr::category`), which calls are lifted (the call's `lifted`), what is a source (`Module::is_source`) |
+| `hgl_hgraph_plan` | `crates/hgl_hgraph_plan` | The analyses that this target alone needs: which connections may flow to a reference input (`references`), and whether a node can write its result more than once in an evaluation (`writes`). It re-exports them from `hgl_lower` |
 | `hgl_hgraph` | `crates/hgl_hgraph` | C++ for types, value functions, nodes, graphs, tests and applications, and, for now, decisions that follow from the language's rules alone (below) |
 | `libhglrt` | `runtime/hgraph` | Core's native declarations; checked reads and failures; sources and wakes; the test and application host (traces, comparison, outcomes) |
-| `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Makes the `Lowered` with `hgl_lower::lower` and hands it to the emitter. Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
+| `hgl_hgraph_driver` | `crates/hgl_hgraph_driver` | Implements the [target interface](architecture/cli.md#target-commands). Makes the `Lowered` with `hgl_lower::Lowered::of` and hands it to the emitter. Finds the SDK, writes the build, compiles what changed, links, runs. A failed build never runs an older executable |
 
 The emitter still makes about 5,500 lines of decisions that follow from
 the language's rules alone, which a second target would make again
@@ -583,7 +584,7 @@ failure from old results.
 
 ## What hgraph is asked for
 
-The SDK is hgraph 0.9.41. For FN-3, `libhglrt` compares typed bindings
+The SDK is hgraph 0.9.46. For FN-3, `libhglrt` compares typed bindings
 before handing them to the SDK. This keeps the sign of zero and the
 original context of an error even inside an opaque list. Equal calls
 share a node within a graph, including calls with no output. The SDK
@@ -615,6 +616,7 @@ wires each new node and runs its hooks.
 | [2163](https://github.com/hhenson/hgraph/issues/2163) | A window's value is the growing list of its live samples, for a tick count as for a duration (0.9.39) | A struct's nominal bundle holds a window field as `hglrt::list_value<E>` with no extent (TYPE-11, TYPE-9) |
 | [2541](https://github.com/hhenson/hgraph/issues/2541), [2543](https://github.com/hhenson/hgraph/issues/2543) | The time-zone provider applies a zone's closing rule after its last listed change, and states the zone data's release on Linux (0.9.41) | A zoned literal with no offset is taken in every year (LEX-12), and the log names the release |
 | [2007](https://github.com/hhenson/hgraph/issues/2007) | `map_` children composed against the live global state | Nothing here uses it: a mapped function is compiled in wiring (FN-3, #2429) |
+| [2687](https://github.com/hhenson/hgraph/issues/2687) | `TSLRegrowth::Keep`: a growing list gives back a position dropped in the same cycle with its value and its times (0.9.46) | `detail::resize_keeping` asks for it at every grow, so an empty child given again stays quiet (TIME-7, END-5) |
 | [2578](https://github.com/hhenson/hgraph/issues/2578) | Open: a `REF` input given a structural source holds no reference until one of its parts ticks | `hglrt::designated` gives the first reference from a node that runs at start, and hgraph's own after it (TIME-10, EXPR-9, EXPR-15) |
 
 Nothing is asked on references: a `REF` output holds the reference it

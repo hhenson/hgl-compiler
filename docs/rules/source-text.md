@@ -85,6 +85,7 @@ parser: partial
 lexer: done
 
 - Date, time and offset fields; civil and zoned forms, a zoned datetime with its offset or without one
+- `lex` checks the fields itself before it returns the tokens, so each reader of a file refuses `@2026-02-30` (`lexer.rs`, tested through `hgl_parser::parse_file` in `crates/hgl_parser/tests/rules/recovery.rs`)
 
 analyser: done
 
@@ -118,6 +119,10 @@ hgraph: partial
   twice or not at all, and the process's log warns of either once for each literal
   (`date_time.offset_chosen`). An instant outside the years 1 to 9999 is
   `date_time.zone_resolution` (`hglrt::zoned_datetime_from_local`).
+- The runtime has the natives for core's conversions to a `time` and in a zone, which the
+  pinned core does not declare yet (hgl_core#1046). `zoned_from_local` takes the offset
+  before the change, as a literal does, and warns of nothing. Tests: `temporal_tests.cpp`,
+  `unlisted_natives`.
 - The log states the zone data at a process's first use of the provider.
 - Left: `hgl test` does not show a run's log (#2560).
 

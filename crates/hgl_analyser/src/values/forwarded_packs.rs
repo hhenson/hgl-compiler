@@ -14,9 +14,7 @@ use crate::body::{
     terms::{CoreName, Head, Operand, Policy, Predicate, Primitive},
 };
 pub(crate) use crate::instance_set::has_forwarded_calls;
-pub(super) use crate::instance_set::{
-    statements_need_pack_inputs, visit_anonymous_bodies, walk_nested_calls,
-};
+pub(super) use crate::instance_set::{statements_need_pack_inputs, walk_nested_calls};
 use crate::values::operands::SourceOperands;
 use crate::values::{SourceUse, operands::ungrouped};
 use easy_ext::ext;
@@ -25,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::modes::Modes;
-use super::read_state::BoundPack;
+use super::read_state::{BoundPack, ExpressionFit};
 use super::{Typer, Written};
 use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
@@ -326,7 +324,7 @@ impl<'a> Typer<'a> {
             let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
             let read = self.with_position(Modes::JUDGING_NOTHING, true, |typer| {
-                typer.trial_expression(&value, &Type::Unknown)
+                typer.trial_reading(&value, &Type::Unknown, ExpressionFit::Value)
             });
             let connects = read.is_some_and(|(read, _)| {
                 self.constant_place_category(&read) == ValueCategory::Connection
@@ -789,7 +787,10 @@ impl<'a> Typer<'a> {
         let key_valid = match self.typed_value(key.view(), None) {
             Ok(read)
                 if read.ty().map_or(is_pass_key, |ty| {
-                    matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
+                    matches!(
+                        ty,
+                        Type::Unknown | Type::Hole | Type::Scalar(Scalar::I64 | Scalar::Str)
+                    )
                 }) =>
             {
                 true
@@ -916,7 +917,7 @@ impl crate::Program {
         signature: &crate::Signature,
         arguments: &[crate::hir::Argument],
     ) -> Vec<PackInput> {
-        let mut counts = vec![0; signature.parameters.len()];
+        let types = super::shared_packs::entry_types(signature, callee.type_packs(), arguments);
         let bindings: Vec<_> = signature
             .generics
             .iter()
@@ -925,7 +926,7 @@ impl crate::Program {
             .collect();
         // MAP-2, MAP-7, FN-1: an ordinary argument given to a fixed map's
         // const callback parameter must remain ordinary in each composed call.
-        let ordinary = super::position_selection::fixed_map_bindings(self, callee, arguments)
+        let ordinary = super::callback_bindings::fixed_map_bindings(self, callee, arguments)
             .into_iter()
             .flat_map(|(_, bindings)| bindings)
             .filter(|binding| binding.is_constant())
@@ -941,23 +942,15 @@ impl crate::Program {
                 let parameter = argument.parameter?;
                 let key = argument.pack.as_ref()?;
                 let declared = &signature.parameters[parameter];
-                let index = &mut counts[parameter];
-                let expected = super::unification::type_pack(declared, &signature.generics)
-                    .and_then(|generic| {
-                        callee
-                            .type_packs()
-                            .iter()
-                            .find(|pack| pack.parameter == generic)
-                    })
-                    .and_then(|pack| pack.types.get(*index))
+                let expected = types[position]
                     .cloned()
                     .unwrap_or_else(|| substitute_within(&declared.ty, &bindings));
-                *index += 1;
                 let unresolved = expected.any_part(
                     &|part| {
                         matches!(
                             part,
                             Type::Unknown
+                                | Type::Hole
                                 | Type::Parameter { .. }
                                 | Type::PackMember { .. }
                                 | Type::Trace { .. }

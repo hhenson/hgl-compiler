@@ -20,11 +20,11 @@ use hgl_diagnostics::Location;
 use hgl_driver::launch::run_cases;
 use hgl_driver::record::TestRecord;
 use hgl_driver::target::{LimitArgs, Optimisation};
-use hgl_parser::Limits;
 use hgl_rust::{Crate, File, Test};
 use hgl_source::Span;
 
 use super::*;
+use crate::profile::Profile;
 
 mod generated;
 mod packs;
@@ -77,13 +77,14 @@ struct Checked {
 
 impl Checked {
     fn prepare(arguments: &TestArgs) -> (SourceMap, hgl_runner::PreparedRun) {
-        let limits = Limits::default();
+        let limits = hgl_parser::Limits::default();
         let inputs = ProgramSources::read(&arguments.roots).ok().unwrap();
         let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
         let sources = parsed.sources;
         let prepared = hgl_runner::prepare_all(
             &sources,
             &parsed.files,
+            &parsed.kept,
             &parsed.diagnostics,
             &Selection::default(),
             &[],
@@ -154,18 +155,23 @@ impl Checked {
     }
 
     /// Builds `output` and runs its tests: how many crates were compiled, and
-    /// the outcome and record of each test. The error is that of the build.
+    /// the outcome and ending of each test. The error is that of the build.
     fn run(&self, output: &Output) -> Result<(usize, Vec<(CaseOutcome, String)>), String> {
+        let (compiled, ran) = self.records(output)?;
+        let ran = ran
+            .into_iter()
+            .map(|(outcome, record)| (outcome, record.ending()));
+        Ok((compiled, ran.collect()))
+    }
+
+    /// As [`Self::run`], with the whole record of each test.
+    fn records(&self, output: &Output) -> Result<(usize, Vec<(CaseOutcome, TestRecord)>), String> {
         let cases = self.report.cases.iter();
         let cases: Vec<_> = cases
             .map(|case| test_case(case, output, &self.sources))
             .collect();
         let chosen: Vec<_> = cases.iter().collect();
-        let (compiled, ran) = build_and_run(&self.arguments, output, &chosen, true)?;
-        let ran = ran
-            .into_iter()
-            .map(|(outcome, record)| (outcome, record.ending()));
-        Ok((compiled, ran.collect()))
+        build_and_run(&self.arguments, output, &chosen, true)
     }
 
     /// The place of the only statement of test `index`, as a report has it.
@@ -198,7 +204,7 @@ fn build_and_run(
 
 /// The arguments of `hgl test ROOT --keep KEEP`.
 fn arguments(root: &Path, keep: &Path) -> TestArgs {
-    let limits = Limits::default();
+    let limits = hgl_parser::Limits::default();
     TestArgs {
         roots: vec![SourcePath::given(root.to_path_buf())],
         debug_build: None,
@@ -209,6 +215,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
         limits: LimitArgs {
             nesting_limit: limits.nesting,
             tree_depth_limit: limits.tree_depth,
+            lowering: Limits::default(),
         },
         denied: vec![],
         // `CARGO_BUILD_JOBS` says, which the builder sets.
@@ -304,6 +311,41 @@ fn said(outcome: &CaseOutcome) -> &str {
     }
 }
 
+/// CTRL-5: `test` and `emit` lower under the limits that the command gives. What follows
+/// the outer `if` is written in both of its branches. The default limit admits that one
+/// extra copy, and a limit of zero does not.
+#[test]
+fn the_commands_limits_reach_lowering() {
+    let directory = scratch();
+    let source = include_str!("../../hgl_cli/tests/fixtures/demo.copied_continuation.hgl");
+    let mut checked = Checked::from_source(directory.path(), source);
+    let text = hgl_lower::reasons::CONTINUATION_LIMIT.text;
+    let blocked = &checked.output.tests[0].blocked;
+    assert!(blocked.is_none(), "{blocked:?}");
+
+    // No case can run, so Cargo is not started.
+    let results = directory.path().join("results.json");
+    checked.arguments.limits.lowering.returning_passes = 0;
+    checked.arguments.results_json = Some(results.clone());
+    let _ = HglRust.test(&checked.arguments, &Selection::default(), None);
+    let rows: Vec<hgl_driver::case_results::CaseResult> =
+        serde_json::from_slice(&fs::read(results).unwrap()).unwrap();
+    assert_eq!(rows.len(), 1);
+    let reason = rows[0].reason.as_deref().unwrap();
+    assert!(reason.contains(text), "{reason}");
+
+    let (sources, prepared) = Checked::prepare(&checked.arguments);
+    let program = prepared.program.unwrap();
+    let writes = |name: &str, limits: &Limits| {
+        let out = directory.path().join(name);
+        let (trees, diagnostics) = (SourceTrees::default(), Diagnostics::new());
+        let _ = HglRust.emit(&program, &sources, &trees, limits, diagnostics, &out);
+        out.join("Cargo.toml").exists()
+    };
+    assert!(writes("default", &Limits::default()));
+    assert!(!writes("limited", &checked.arguments.limits.lowering));
+}
+
 /// A module named after a Windows device needs a safe results file stem.
 #[test]
 fn a_device_name_is_safe_in_a_results_file() {
@@ -317,46 +359,72 @@ fn a_device_name_is_safe_in_a_results_file() {
     assert_eq!(test.stem, "test-con");
 }
 
-/// The level changes generated crates and keeps carried crates at level three.
+/// Each level has one profile, with every setting written. The carried crates
+/// are at level three in each.
 #[test]
-fn optimisation_applies_to_generated_rust_packages() {
+fn optimisation_chooses_the_whole_profile() {
     let output = written_by_hand();
-    for (level, expected) in [
-        (Optimisation::None, 0),
-        (Optimisation::Normal, 2),
-        (Optimisation::Full, 3),
+    for (level, name, settings) in [
+        (
+            Optimisation::None,
+            "dev",
+            "opt-level = 0\nlto = false\npanic = \"unwind\"\noverflow-checks = true\n\
+             debug-assertions = true\ndebug = \"line-tables-only\"\n",
+        ),
+        (
+            Optimisation::Normal,
+            "dev",
+            "opt-level = 2\nlto = false\npanic = \"unwind\"\noverflow-checks = true\n\
+             debug-assertions = true\ndebug = \"line-tables-only\"\n",
+        ),
+        (
+            Optimisation::Full,
+            "release",
+            "opt-level = 3\nlto = true\npanic = \"unwind\"\noverflow-checks = true\n\
+             debug-assertions = false\ndebug = \"line-tables-only\"\ncodegen-units = 1\n",
+        ),
     ] {
-        let manifests = crate::manifests::of(&output, &Default::default(), level);
+        let manifests = crate::manifests::of(&output, &Default::default(), Profile::of(level));
         let root = manifests
             .iter()
             .find(|file| file.path == "Cargo.toml")
             .unwrap();
         let manifest: toml::Table = root.text.parse().unwrap();
-        let profile = &manifest["profile"]["dev"];
-        let packages = &profile["package"];
-        for generated in &output.crates {
-            let override_level = packages
-                .get(generated.name.as_str())
-                .and_then(|package| package.get("opt-level"));
-            assert_eq!(
-                override_level.unwrap_or(&profile["opt-level"]).as_integer(),
-                Some(expected)
-            );
+        let profiles = manifest["profile"].as_table().unwrap();
+        assert_eq!(profiles.len(), 1, "{level:?}");
+        let mut profile = profiles[name].as_table().unwrap().clone();
+        let packages = profile.remove("package");
+        assert_eq!(
+            profile,
+            settings.parse::<toml::Table>().unwrap(),
+            "{level:?}"
+        );
+
+        // No generated crate has a level of its own, and no crate has one in a
+        // release build.
+        let mut expected = toml::Table::new();
+        if level != Optimisation::Full {
+            for runtime in hgl_rust::runtime::CRATES {
+                let own = "opt-level = 3".parse().unwrap();
+                expected.insert(runtime.name.to_string(), toml::Value::Table(own));
+            }
         }
-        for runtime in hgl_rust::runtime::CRATES {
-            assert_eq!(packages[runtime.name]["opt-level"].as_integer(), Some(3));
-        }
+        let packages = packages.map_or_else(toml::Table::new, |packages| {
+            packages.as_table().unwrap().clone()
+        });
+        assert_eq!(packages, expected, "{level:?}");
     }
 }
 
-/// Real Cargo builds at each level produce the same test outcomes.
+/// Real Cargo builds at each level give the same record: what each run
+/// published, and how each test ended.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn generated_rust_runs_at_each_optimisation_level() {
     let directory = scratch();
     shared_runtime::write_to(directory.path());
     let mut checked = Checked::new(directory.path());
-    let (_, expected) = checked.run(&checked.output).unwrap();
+    let (_, expected) = checked.records(&checked.output).unwrap();
     assert!(
         expected
             .iter()
@@ -364,15 +432,12 @@ fn generated_rust_runs_at_each_optimisation_level() {
     );
     for level in [Optimisation::Normal, Optimisation::Full] {
         checked.arguments.optimisation = level;
-        let (_, ran) = checked.run(&checked.output).unwrap();
-        // The test endings include each outcome.
-        assert_eq!(
-            ran.iter().map(|(_, ending)| ending).collect::<Vec<_>>(),
-            expected
-                .iter()
-                .map(|(_, ending)| ending)
-                .collect::<Vec<_>>(),
-        );
+        let (_, ran) = checked.records(&checked.output).unwrap();
+        assert_eq!(ran.len(), expected.len());
+        for ((outcome, record), (_, expected)) in ran.iter().zip(&expected) {
+            assert!(matches!(outcome, CaseOutcome::Passed), "{level:?}");
+            assert_eq!(record, expected, "{level:?}");
+        }
         assert_eq!(checked.run(&checked.output).unwrap().0, 0);
     }
 }
@@ -395,7 +460,8 @@ fn the_manifests_name_every_package_and_its_place() {
          [workspace]\nresolver = \"3\"\nmembers = [\n    \"crates/bench_common\",\n    \
          \"crates/bench_scalar\",\n    \"program\",\n    \"runtime/engine\",\n    \
          \"runtime/test_host\",\n    \"runtime/value_rules\",\n]\n\n\
-         [profile.dev]\nopt-level = 0\npanic = \"unwind\"\ndebug = \"line-tables-only\"\n\n\
+         [profile.dev]\nopt-level = 0\nlto = false\npanic = \"unwind\"\n\
+         overflow-checks = true\ndebug-assertions = true\ndebug = \"line-tables-only\"\n\n\
          [profile.dev.package.hgl_engine]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_test_host]\nopt-level = 3\n\n\
          [profile.dev.package.hgl_value_rules]\nopt-level = 3\n"
@@ -420,12 +486,14 @@ fn the_manifests_name_every_package_and_its_place() {
         let member = member.as_str().unwrap();
         let manifest: toml::Table = read(&format!("{member}/Cargo.toml")).parse().unwrap();
         let name = manifest["package"]["name"].as_str().unwrap().to_string();
-        // #3580: Cargo must recognise the benchmark switch in the engine's
-        // carried sources. It has no dependencies and is off by default.
+        // #3580, #5623: Cargo must recognise the counters' switches in the engine's
+        // carried sources. They have no dependencies and are off by default.
         if member == "runtime/engine" {
             let features = manifest["features"].as_table().unwrap();
-            assert_eq!(features.len(), 1);
-            assert!(features["table-reads"].as_array().unwrap().is_empty());
+            assert_eq!(features.len(), 2);
+            for feature in ["table-reads", "work-counts"] {
+                assert!(features[feature].as_array().unwrap().is_empty());
+            }
         } else {
             assert!(!manifest.contains_key("features"), "{name}");
         }
@@ -442,6 +510,60 @@ fn the_manifests_name_every_package_and_its_place() {
         packages.push(name);
     }
     assert_eq!(packages.len(), 6);
+}
+
+/// #5623. A program that turns the feature `work-counts` on reads the work of its run.
+/// The engine's own tests count without the feature, so they do not show this.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_program_with_the_feature_reads_the_work_of_its_run() {
+    let main = r#"
+use std::sync::Arc;
+
+use hgl_engine::collections::{DictDelta, DictEdit};
+use hgl_engine::{Dict, Driver, FOREVER, Join, Next, NodeDesc, Place, Run, Wiring, Work};
+
+const MAP: &NodeDesc = &NodeDesc { name: "map", at: Place { file: "main.rs", line: 1 } };
+
+fn main() {
+    let mut wiring = Wiring::new();
+    let two = DictEdit::Whole(vec![(1, 1), (2, 2)]);
+    let one_left = DictEdit::Delta(DictDelta { updated: vec![], removed: vec![2] });
+    let keys = wiring.replay_edits::<Dict<i64, i64>>(vec![(0, two), (1, one_left)]);
+    let made = wiring.map(MAP, Join::Inner, (keys,), |member, _| {
+        member.replay(vec![(0, 7_i64)])
+    });
+    wiring.result(made);
+    let mut run = Run::start(&Arc::new(wiring.plan()), 1, FOREVER).unwrap();
+    let mut seen = Vec::new();
+    while let Next::Cycle(now) = run.next(Driver::Simulation) {
+        run.cycle(now).unwrap();
+        seen.push(run.work());
+    }
+    run.finish().unwrap();
+    // The source and the map in each cycle, and at first the node of each member.
+    let first = Work { evaluated: 4, members_visited: 2, filtered: 0, started: 2, stopped: 0 };
+    assert_eq!(seen, [first, Work { evaluated: 6, stopped: 1, ..first }]);
+}
+"#;
+    let output = Output {
+        files: vec![File {
+            path: MAIN.to_string(),
+            text: main.to_string(),
+        }],
+        crates: vec![Crate {
+            name: hgl_rust::PROGRAM.to_string(),
+            uses: ["hgl_engine".to_string()].into(),
+        }],
+        tests: Vec::new(),
+    };
+    let directory = scratch();
+    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+    workspace.write(&output).unwrap();
+    let mut cargo = by_hand(directory.path(), "run");
+    cargo.args(["--package", hgl_rust::PROGRAM]);
+    cargo.args(["--features", "hgl_engine/work-counts"]);
+    assert_eq!(said_by(cargo), "");
 }
 
 /// The unsafe code is all in the engine: generated code forbids it.

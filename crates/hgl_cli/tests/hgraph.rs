@@ -460,15 +460,17 @@ fn release_prefixes_follow_the_real_executable() {
         }
         hgl.output().expect("the linked hgl runs")
     };
-    let found_both = text(&from_bundle(None).stdout);
-    assert!(
-        found_both.contains("neither GCC nor Apple clang"),
-        "{found_both}"
-    );
-    let explicit = text(&from_bundle(Some(&root)).stdout);
-    assert!(explicit.contains("HGL_HGRAPH_SDK names"), "{explicit}");
-    let empty = text(&from_bundle(Some(Path::new(""))).stdout);
-    assert!(empty.contains("HGL_HGRAPH_SDK is empty"), "{empty}");
+    // The test is not run each time, and standard output says why.
+    for (sdk_override, reason) in [
+        (None, "neither GCC nor Apple clang"),
+        (Some(root.as_path()), "HGL_HGRAPH_SDK names"),
+        (Some(Path::new("")), "HGL_HGRAPH_SDK is empty"),
+    ] {
+        let output = from_bundle(sdk_override);
+        let stdout = text(&output.stdout);
+        assert_eq!(output.status.code(), Some(2), "{stdout}");
+        assert!(stdout.contains(reason), "{stdout}");
+    }
 }
 
 /// This program needs its module header, unit and test entry only.
@@ -645,6 +647,7 @@ fn the_whole_route_runs_on_the_sdk() {
         .join(format!("test-demo-calc{}", std::env::consts::EXE_SUFFIX));
     let built = fs::metadata(&executable).unwrap().modified().unwrap();
     let again = hgl_in(&arguments, &[], &[]);
+    assert_eq!(again.status.code(), Some(1), "{}", text(&again.stderr));
     assert_eq!(text(&again.stdout), stdout);
     assert_eq!(
         fs::metadata(&executable).unwrap().modified().unwrap(),
@@ -1035,7 +1038,8 @@ fn endpoint_read_forms_run_on_the_sdk() {
         return;
     }
     let root = scratch("endpoint-read-forms");
-    let fixture = include_str!("../../hgl_hgraph/tests/fixtures/demo.endpoint_read_forms.hgl");
+    let fixture =
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.endpoint_read_forms.hgl");
     let file = write(&root, "src/demo.endpoint_read_forms.hgl", fixture);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
@@ -1340,7 +1344,7 @@ fn runnable_documentation_examples_use_the_named_test_runner() {
         return;
     }
     let root = scratch("runnable-documentation-examples");
-    let source = include_str!("fixtures/doc_examples.hgl");
+    let source = hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/doc_examples.hgl");
     let file = write(&root, "examples.hgl", source);
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let listing = text(&output.stdout);
@@ -1417,7 +1421,7 @@ fn named_test_declarations_run_on_the_sdk() {
     let file = write(
         &root,
         "local.hgl",
-        include_str!("fixtures/test_local_declarations.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/test_local_declarations.hgl"),
     );
     let foreign = write(
         &root,
@@ -1752,12 +1756,16 @@ fn dependent_pack_program(root: &Path) -> (String, String) {
     let declarations = write(
         root,
         "demo.packdepends.hgl",
-        include_str!("hgraph/fixtures/full/packs/demo.packdepends.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/packs/demo.packdepends.hgl"
+        ),
     );
     let tests = write(
         root,
         "demo.packdepends_tests.hgl",
-        include_str!("hgraph/fixtures/full/packs/demo.packdepends_tests.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/packs/demo.packdepends_tests.hgl"
+        ),
     );
     (declarations, tests)
 }
@@ -2194,7 +2202,7 @@ fn contextual_result_reads_run_on_the_sdk() {
     write(
         &root,
         "demo.fallible.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.fallible.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.fallible.hgl"),
     );
 
     let app = write(
@@ -2368,6 +2376,12 @@ fn an_unmatched_switch_fails() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     assert!(
         stdout.contains("passed   executable  demo.unmatched::matched_one")
             && stdout.contains("FAILED   executable  demo.unmatched::unmatched_two")
@@ -2468,24 +2482,24 @@ fn store_values_and_failure_places_on_the_sdk() {
     let module = write(
         &root,
         "demo.store.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.hgl"),
     );
     for (name, source) in [
         (
             "demo.store.quotes.hgl",
-            include_str!("../../hgl_hgraph/tests/fixtures/demo.store.quotes.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.quotes.hgl"),
         ),
         (
             "demo.store.failing.hgl",
-            include_str!("../../hgl_hgraph/tests/fixtures/demo.store.failing.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.failing.hgl"),
         ),
         (
             "demo.store.unbuilt.hgl",
-            include_str!("../../hgl_hgraph/tests/fixtures/demo.store.unbuilt.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.unbuilt.hgl"),
         ),
         (
             "demo.store.nullable.hgl",
-            include_str!("../../hgl_hgraph/tests/fixtures/demo.store.nullable.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.nullable.hgl"),
         ),
     ] {
         write(&root, name, source);
@@ -2495,7 +2509,9 @@ fn store_values_and_failure_places_on_the_sdk() {
     let rejection = write(
         &scratch("store_inferred_nullable"),
         "demo.store.inferred_nullable.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.inferred_nullable.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.store.inferred_nullable.hgl"
+        ),
     );
     let kept = root.join("build");
     let output = hgl_in(
@@ -2545,6 +2561,7 @@ fn store_values_and_failure_places_on_the_sdk() {
         )
     };
     let output = run("demo.store.quotes");
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         concat!(
@@ -2595,7 +2612,7 @@ fn reserved_store_keys_are_checked_when_fixed_on_the_sdk() {
     let generic = write(
         &root,
         "demo.store.generic_keys.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.generic_keys.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.generic_keys.hgl"),
     );
     let output = hgl_in(&["test", &generic], &[], &[]);
     let stdout = text(&output.stdout);
@@ -2607,7 +2624,7 @@ fn reserved_store_keys_are_checked_when_fixed_on_the_sdk() {
     let routes = write(
         &root,
         "demo.store.reserved_routes.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.reserved_routes.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.reserved_routes.hgl"),
     );
     let output = hgl_in(&["test", &routes, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
@@ -2642,7 +2659,7 @@ fn reserved_store_keys_are_checked_when_fixed_on_the_sdk() {
     let file = write(
         &root,
         "demo.store.reserved.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.store.reserved.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.store.reserved.hgl"),
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
@@ -2822,7 +2839,7 @@ fn lexical_names_can_hide_module_and_prelude_functions() {
     let file = write(
         &root,
         "src/demo.unit12_shadowing.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.unit12_shadowing.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.unit12_shadowing.hgl"),
     );
     let checked = hgl_in(&["check", &file], &[], &[]);
     let diagnostics = text(&checked.stderr);

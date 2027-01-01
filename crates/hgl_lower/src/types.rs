@@ -69,6 +69,33 @@ pub fn fixed_list_size(size: Option<&Constant>) -> Option<&Constant> {
     size.filter(|size| !matches!(size.value, ConstantValue::Unbounded))
 }
 
+/// The parts of the struct, the tuple or the fixed list `ty`, each with its type and its
+/// step in a path: a field by its name, a position by its number (TYPE-5). `None` for any
+/// other type. A list has one for each element, so a caller that takes one of any length
+/// asks for that first.
+pub fn parts_of(program: &Program, ty: &Type) -> Option<Vec<(String, Type)>> {
+    Some(match ty {
+        Type::Tuple(positions) => {
+            let positions = positions.iter().enumerate();
+            positions
+                .map(|(place, ty)| (place.to_string(), ty.clone()))
+                .collect()
+        }
+        Type::List { element, size } => {
+            let ConstantValue::Int(length) = fixed_list_size(size.as_ref())?.value else {
+                return None;
+            };
+            (0..length)
+                .map(|place| (place.to_string(), (**element).clone()))
+                .collect()
+        }
+        _ => {
+            let fields = fields_of(program, ty)?.into_iter();
+            fields.map(|(field, ty)| (field.name.clone(), ty)).collect()
+        }
+    })
+}
+
 /// True for a temporal value of `ty` that is read whole only where it is
 /// all valid (TIME-1: "A read of a struct, a tuple or a fixed list whole
 /// ... requires `all_valid` of it"): a struct with a field, a tuple and a

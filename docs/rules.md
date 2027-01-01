@@ -37,17 +37,20 @@ External packages (LIB-15c, #2355) and the digest in `hgl.lock` (LIB-15d, #2356)
 
 ## What an entry holds
 
-Keep the stage, the state and what is left. An entry does not have to say
-what the rule means: a reading of the rule is best an issue of the repository
-that owns the rule, `hgl_spec` or `hgl_core`, one for each rule. Until the
-rule says it, the entry can name the issue in a line of its own:
+An entry holds its stage, its state and what is left. It does not say what
+the rule means, nor retell how the rule was built: the code's documentation
+and the tests hold that. Before a fact is cut from an entry, see that one of
+them holds it. A fact that nothing holds stays, or becomes an issue.
+
+A reading of the rule is an issue of the repository that owns the rule,
+`hgl_spec` or `hgl_core`, one for each rule. While the issue is open, the
+entry names it in a line of its own:
 
 ```text
 - Reading: hgl_spec#N
 ```
 
-An entry longer than its rule often repeats the rule or another entry. This
-is advice: no check measures an entry.
+No check measures an entry: a reviewer holds it to this rule.
 
 ## Stages
 
@@ -66,13 +69,13 @@ is advice: no check measures an entry.
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
 | docs | none | Documentation extraction |
 
-A `lowering` entry says what `hgl_lower` decides for a rule, which every
-target takes; an `hgraph` entry says what the hgraph target writes and its
+A `lowering` entry is for what `hgl_lower` decides for a rule, which every
+target takes; an `hgraph` entry is for what the hgraph target writes and its
 runtime library does, which another engine implements again. A rule with an
 `hgraph` entry and no `lowering` entry is one for which `hgl_lower` decides
-nothing of its own: another engine implements what the `hgraph` entry says,
+nothing of its own: another engine implements what the hgraph target does,
 beside what the analyser records. A `lowering` entry names lowering's own
-refusals. What a check has already rejected is no such form: lowering reports
+refusals where they are left. What a check has already rejected is no such form: lowering reports
 it as `RULED_OUT`, with the rule and the code `compiler.fault`. A `partial` entry says what is left, or points to the other stage's
 entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
@@ -179,8 +182,7 @@ for each family, such as [`NUM.md`](rules/core/NUM.md). A new rule of such a
 chapter goes in the folder. The other chapters hold their rules themselves.
 
 A rule is a `## RULE` heading, given once; under it, each stage's entry is a
-line `stage: state`, then a line `- ...` for each fact of what the stage
-does. Two changes to one rule, made apart, then merge as long as they change
+line `stage: state`, then a line `- ...` for each part that is left. Two changes to one rule, made apart, then merge as long as they change
 different lines.
 
 The units and names chapter records nearest lexical binding and callable
@@ -289,7 +291,7 @@ unsupported case blocks only the pieces that depend on it.
 | IDX-4 | Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283), once Core declares one. |
 | FN-17, GEN-17, FN-8 | Parameter reflection and packs declared for a function, including `pack.name`. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
 | FN-18 | Configuration with a pack declared for a function and compatibility with function types. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
-| GEN-3, GEN-6, GEN-10, GEN-18 | Read `any`, law predicates and bare Boolean constraints. [#367](https://github.com/hhenson/hgl-compiler/issues/367) |
+| GEN-3, GEN-6, GEN-18 | Read law predicates and bare Boolean constraints. [#367](https://github.com/hhenson/hgl-compiler/issues/367) |
 | LEX-29, EXPR-16, EXPR-17, FN-19, CTRL-16 | Ranges, loops that make lists and packs, and constant branches in unrolled passes. [#368](https://github.com/hhenson/hgl-compiler/issues/368) |
 | MAP-1 to MAP-10, RED-1 to RED-7, SET-2 | Core mapping, reduction and key sets. [#367](https://github.com/hhenson/hgl-compiler/issues/367), [#369](https://github.com/hhenson/hgl-compiler/issues/369), [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
 | COLL-1 to COLL-5, SET-3 | Core's `len`, `has`, `remove` and `difference` on the hgraph target. [#1337](https://github.com/hhenson/hgl-compiler/issues/1337), [#1338](https://github.com/hhenson/hgl-compiler/issues/1338) |
@@ -361,7 +363,7 @@ the runtime case counts.
 | The timing of a source's `yield`, and its completion | SOURCE-2, SOURCE-3, SOURCE-4 | `sources.h` | `sources_tests.cpp`, `demo.yield_order.hgl` |
 | Whether an input ticked in an evaluation, published or lost its value, by which a node with a timer tells its wakes apart; a capability lent to a source's body for one resumption | TIME-3, TIME-9, END-4, SOURCE-1, TIME-8 | `timing.h` | `timing_tests.cpp` |
 | A source's body as a coroutine, `generator<T>`: run on to each `yield` as it is resumed, in loops and branches, giving what it yields; what it lets out thrown again where it was resumed; its frame and the locals in it destroyed wherever it stopped | SOURCE-1 | `generator.h` | `generator_tests.cpp` |
-| Tests registered by name and run as named, from an entry unit that includes no hgraph or C++ standard library header; `assert`; `assert raises`; a test held to a time limit, failed once past it and its runs stopped | TST-2, TST-10, TST-11, TST-15, TST-17 | `host.h`, `testing.h` | `host_entry.cpp`, `host_tests.cpp`, `testing_tests.cpp` |
+| Tests registered by name and run as named, from an entry unit that includes no hgraph or C++ standard library header; `assert`; `assert raises`; a test held to a time limit, failed once past it and its runs stopped | TST-2, TST-10, TST-11, TST-15, TST-17 | `host.h`, `testing.h` | `host_entry.cpp`, `host_tests.cpp`, `host_run_tests.cpp`, `testing_tests.cpp` |
 | Traces of scalars, nullables, tuples and lists, written dense and timed, each cell whole or a delta; their comparison with an eval's recording and the values its result held, and where two first differ; what one written out replays to an input and gives a `const fn`, a cell written whole published from what each position of a list or a tuple held, a list of lists among them | TST-4, TST-5, TST-6, TST-7, TST-9, TST-16, CEVAL-2, TYPE-16 | `traces.h`, `testing.h` | `traces_tests.cpp`, `testing_tests.cpp` |
 | A dictionary of windows given to a `const fn` as a trace preserves arrivals and empty changes on expiry | TYPE-11, TYPE-16, TST-16, CEVAL-4 | `traces.h`, `testing.h` | `traces_window_tests.cpp`, `demo.window_trace.hgl` in `fixtures::windows` |
 | A list, a fixed list or a tuple of windows keeps each arrival as its delta through its recording, its written traces and their replay; an empty one written whole, `[]`, `{:}` or `([], 3)`, removes what each position or key held, and a window written whole fails as an internal fault | TYPE-11, TYPE-16, TST-5, TST-9, TST-16, TIME-7, CEVAL-2, CEVAL-4 | `traces.h`, `testing.h` | `traces_window_tests.cpp`, `demo.window_trace.hgl` in `fixtures::windows` |

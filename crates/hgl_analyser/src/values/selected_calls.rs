@@ -269,7 +269,7 @@ struct CalledCandidate<'c> {
 
 impl CalledCandidate<'_> {
     /// The key of the argument `given` in the pack at `index`, where
-    /// `bound` is a place in one.
+    /// `bound` is a place in one: that of its own entry (FN-8b).
     fn pack_key(&self, bound: Place, index: usize, given: &Given) -> Option<hir::PackKey> {
         let Place::Pack(_, position) = bound else {
             return None;
@@ -718,11 +718,27 @@ impl<'a> Typer<'a> {
     ) -> Expr {
         // FN-17: the trial read was taken back. The selected
         // static argument now takes the candidate's template.
-        let mut input = if let Some((_, value)) = candidate
+        let tried = candidate
             .dependent_callbacks
             .iter()
             .find(|(index, _)| *index == position)
+            .map(|(_, value)| value);
+        let anonymous = (given.node.as_ref()).is_some_and(|node| node.ungrouped().lambda());
+        let mut input = if anonymous
+            && given.by_function
+            && let Some(Type::Function(read)) = tried.map(|value| &value.ty)
+            && let Type::Function(template) = ty
+            && (given.retried || !keeps_function_read(self.env.program, &given.value, template))
         {
+            // GEN-34: its body's locals are the trial's, so it is read
+            // again, with the input types that the trial resolved.
+            let mut template = template.clone();
+            let fixed = template.parameters.len();
+            template
+                .parameters
+                .extend(read.parameters.iter().skip(fixed).cloned());
+            self.operator_function_argument(given.source(), &template, &CallbackInputs::default())
+        } else if let Some(value) = tried.filter(|_| !anonymous) {
             // GEN-5, OPS-2: the callback was read on trial, to
             // rank, with no part check; the selected one's is
             // checked here, where it is kept.
@@ -833,7 +849,7 @@ impl<'a> Typer<'a> {
         let mut found: Vec<_> = operator_generics
             .iter()
             .map(|argument| match argument {
-                Argument::Type(Type::Unknown) => None,
+                Argument::Type(Type::Unknown | Type::Hole) => None,
                 argument => Some(argument.clone()),
             })
             .collect();
@@ -1852,6 +1868,19 @@ impl<'a> Typer<'a> {
             lifted: false,
         };
         (kind, result.unwrap_or(Type::Unknown))
+    }
+
+    /// [`Typer::unselected`] for a named call that still waits, with its type
+    /// `ty`. An operand can report for the first time where it is read again
+    /// here. Nothing in `ty` is then still to be inferred (ERR-9).
+    pub(super) fn unselected_waiting(&mut self, given: Vec<Given>, ty: Type) -> (ExprKind, Type) {
+        let reported = self.results.diagnostics.len();
+        let kind = self.unselected(given, Form::Named);
+        if self.results.diagnostics.len() == reported {
+            (kind, ty)
+        } else {
+            (kind, super::fit::rejected(ty))
+        }
     }
 
     /// The call of an operator for which no candidate is selected: its

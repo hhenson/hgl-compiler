@@ -16,13 +16,14 @@ fn read(path: &str) -> String {
 
 /// What the target writes for the program.
 fn transpiled_program() -> Output {
-    let limits = Limits::default();
+    let limits = hgl_parser::Limits::default();
     let roots = [SourcePath::given(goldens().join("hgl"))];
     let inputs = ProgramSources::read(&roots).ok().unwrap();
     let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
     let prepared = hgl_runner::prepare_all(
         &parsed.sources,
         &parsed.files,
+        &parsed.kept,
         &parsed.diagnostics,
         &Selection::default(),
         &[],

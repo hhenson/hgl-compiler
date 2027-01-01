@@ -9,6 +9,7 @@ use hgl_parser::documentation::RunnableExample;
 use hgl_source::{FileId, Span};
 
 use crate::body;
+use crate::limits::Tuning;
 
 /// One parsed file: what the analyser is given for each source file.
 #[derive(Debug, Clone)]
@@ -17,7 +18,7 @@ pub struct ParsedFile {
     pub(super) bundled: Option<Arc<CoreInput>>,
     /// The file.
     pub file: FileId,
-    /// The root of its syntax tree, as `hgl_parser::parse` gives it for a
+    /// The root of its syntax tree, as `hgl_parser::parse_file` gives it for a
     /// whole file.
     pub root: SyntaxNode,
     /// GEN-14 comparison trees retained across rollback.
@@ -170,15 +171,36 @@ impl ParsedFile {
 /// costs about 12 KiB and a level of tree depth about 6 KiB. This
 /// allows near three times that, on top of 1 MiB.
 pub fn stack_size(limits: hgl_parser::Limits) -> usize {
-    const KIB: usize = 1024;
+    let tuning = Tuning::DEFAULT;
     // `saturating_*` stops at the largest number instead of wrapping
     // round to a small one when the limits are absurdly large.
-    (1024 * KIB)
-        .saturating_add(limits.nesting.saturating_mul(32 * KIB))
-        .saturating_add(limits.tree_depth.saturating_mul(16 * KIB))
+    tuning
+        .stack_base
+        .saturating_add(limits.nesting.saturating_mul(tuning.stack_per_nesting))
+        .saturating_add(limits.tree_depth.saturating_mul(tuning.stack_per_depth))
 }
 
 impl body::BodyStore {
+    /// Leaves `owner` out of the program, as `ParsedFile::omit` does for a
+    /// declaration or a test. Its position stays.
+    pub fn omit(&mut self, owner: body::OwnerId) {
+        // Arc::make_mut copies only this body, sharing all others.
+        let body = Arc::make_mut(&mut self.owners[owner.index()]);
+        body.declaration.omitted = true;
+    }
+
+    /// UNIT-14: takes every application out of the program but the one whose
+    /// header is at `kept`. File and owner positions stay as they are,
+    /// including those of omission lists: assembly skips a file without a
+    /// header (UNIT-1).
+    pub fn keep_application(&mut self, kept: Option<usize>) {
+        for (index, file) in self.files.iter_mut().enumerate() {
+            if Some(index) != kept && file.module.as_ref().is_some_and(|line| line.application) {
+                file.module = None;
+            }
+        }
+    }
+
     /// The position of `file` among the store's file headers.
     pub fn file_index(&self, file: FileId) -> Option<usize> {
         self.files.iter().position(|header| header.file == file)

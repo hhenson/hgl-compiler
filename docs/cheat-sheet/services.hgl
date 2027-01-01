@@ -11,6 +11,11 @@ channel wire(command: str) -> i64
 channel maybe<T>(send: atomic<T>?)
 adaptor numbers serves maybe<i64> { }
 
+# GEN-17, SVC-41. The key can choose the i64 that stands before the forwarded pack.
+struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct HeadPrefix<const k: i64, H, ...Us> { inner: Pick<k, H, ...Us> }
+channel headed<const k: i64, ...Ts>(send: HeadPrefix<k, i64, ...tuple<Ts, atomic<Event>>>?)
+
 const fn quoted(symbols: set<str>, prices: dict<str, i64>) -> dict<str, i64> {
     var quotes: dict<str, i64> = {:}
     for symbol in symbols { quotes[symbol] = prices[symbol] }
@@ -228,3 +233,8 @@ test a_struct_key {
     bind venues
     assert eval depth_of(listing: [Listing(venue: "L", symbol: "VOD")]) == [_, 100]
 }
+
+# SVC-41, TYPE-12. ListingFirst writes the first atomic itself, so key 0
+# selects an ordinary member. Each instance checks its own key.
+struct ListingFirst<const k: i64, ...Us> { inner: Pick<k, atomic<Listing>, ...Us> }
+channel picked<const k: i64>(send: ListingFirst<k, atomic<Listing>>?)

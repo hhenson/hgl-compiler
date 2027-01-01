@@ -27,6 +27,7 @@ pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> boo
         | ConstantValue::Field(..)
         | ConstantValue::Entry(..)
         | ConstantValue::BoxRead(..)
+        | ConstantValue::Compared(..)
         | ConstantValue::Unary(..)
         | ConstantValue::Binary(..)
         | ConstantValue::Choice(..)
@@ -41,7 +42,7 @@ pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> boo
 pub(in crate::values) fn resolved_default_argument(argument: &Argument) -> bool {
     match argument {
         Argument::Type(ty) => !ty.any_part(
-            &|part| matches!(part, Type::Parameter { .. } | Type::Unknown),
+            &|part| matches!(part, Type::Parameter { .. } | Type::Unknown | Type::Hole),
             &|constant| !resolved_default_constant(&constant.value),
         ),
         Argument::Constant(constant) => resolved_default_constant(&constant.value),
@@ -76,6 +77,7 @@ fn known_type(ty: &Type) -> bool {
                     | Type::PackMember { .. }
                     | Type::Expansion { .. }
                     | Type::Unknown
+                    | Type::Hole
             )
         },
         &|constant| !known_constant(&constant.value),
@@ -111,7 +113,10 @@ pub(super) fn unworked(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Struct(_, fields) => fields.iter().any(|(_, value)| unworked(value)),
         ConstantValue::Named { .. } | ConstantValue::Unevaluated => true,
+        // OPS-12: one still held waits for the candidate that it selects.
+        ConstantValue::Binary(crate::hir::BinaryOperator::Compare, _, _) => true,
         ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Compared(operand)
         | ConstantValue::Boxed(_, operand, _)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)

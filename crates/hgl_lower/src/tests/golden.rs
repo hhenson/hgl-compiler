@@ -7,29 +7,30 @@
 //! graph of module `m`, whole, and its written node headers (#1657, #3002).
 //! The code fixture adds the guards and executable blocks (#3296), and those of
 //! values and calls the lowered values (#3556, #3713). The function fixture
-//! adds the value functions, with a count of what they keep typed (#3782). Lowering's
-//! checker runs on each of them ([`crate::check`]).
+//! adds the value functions. Functions, and nodes with their values, are headed by a count
+//! of what they keep typed (#3782), and `typed_forms` holds the sums by plan (#5559). Lowering's
+//! checker runs on each fixture ([`crate::check`]).
 //!
 //! Renew them with
 //!
 //! ```text
-//! HGL_UPDATE_GOLDENS=1 cargo test --locked -p hgl_lower -- golden_of_each_fixture golden_of_test_statements the_plan_of_
+//! HGL_UPDATE_GOLDENS=1 cargo test --locked -p hgl_lower -- golden_of_each_fixture golden_of_test_statements golden_of_typed_forms the_plan_of_
 //! ```
 //!
 //! and read the diff: each changed line is a change to what lowering
 //! gives a target. Core declaration references in debug payloads use names
 //! and callable heads so a new core declaration does not renumber them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-use hgl_analyser::written::{WrittenSlice, WrittenUnclassified};
-use hgl_analyser::{Detail, Module, Program, Role};
+use hgl_analyser::Detail;
 use hgl_diagnostics::Diagnostics;
 
 use crate::instances::CallableLimits;
 use crate::print;
 
+use super::support::names::name_core_declarations;
 use super::{PASSES, program};
 
 /// The limits the fixtures are lowered under (FN-17), as the other
@@ -170,6 +171,123 @@ fn golden_of_each_fixture() {
     );
 }
 
+/// How many statements and values the nodes and value functions of all the fixtures keep
+/// typed, by the plan beside each (#5559). A form that gets a kind of its own leaves the
+/// table, and a count that grows is a new second reading of the program.
+#[test]
+fn golden_of_typed_forms() {
+    let mut forms = BTreeMap::<String, usize>::new();
+    for (path, text, _) in FIXTURES {
+        let program = program(&[(path, text)]);
+        let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+        let module = program.module_index("m").expect("a fixture of module m");
+        for (form, count) in print::typed_forms(&lowered, module) {
+            *forms.entry(form).or_default() += count;
+        }
+    }
+    let mut printed = String::new();
+    for (form, count) in &forms {
+        writeln!(printed, "{form}: {count}").expect("writing to a String");
+    }
+    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("src/tests/goldens");
+    let file = goldens.join("typed_forms.lowered");
+    if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
+        std::fs::write(&file, &printed).expect("a golden written");
+    }
+    let kept = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(kept == printed, "expected:\n{kept}\nactual:\n{printed}");
+}
+
+/// A typed form in the plan of another is counted too (#5559): the initializer of a `var`,
+/// what a loop runs, and the parts of a value. A key that the part and the member of one
+/// value share is counted once.
+#[test]
+fn typed_forms_inside_a_plan_are_counted() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn nested(x: i64) -> i64 {
+    when {
+        var items: list<i64> = [x]
+        for i in 0..<3 { items = [i] }
+        return items[0]
+    }
+}
+fn keyed(x: i64) -> i64 {
+    when {
+        let held = ({(1, 2): x}, 3)
+        return held[0][(x, 2)]
+    }
+}
+",
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let forms = print::typed_forms(&lowered, program.module_index("m").unwrap());
+    let forms: Vec<_> = forms.iter().map(|(form, n)| (form.as_str(), *n)).collect();
+    assert_eq!(
+        forms,
+        [
+            ("statement for", 1),
+            ("statement set", 1),
+            ("statement var", 1),
+            ("value collection", 1),
+            // The two lists, the tuple of `held`, and a key where it is made and read.
+            ("value make", 5),
+            ("value member and part", 2),
+        ]
+    );
+}
+
+/// EXPR-3, TIME-7. A typed key on the way to a place counts the same where the assignment
+/// is typed with a plan and where it is lowered itself (#5559). Only the statement leaves.
+#[test]
+fn a_typed_key_of_a_place_counts_in_a_lowered_assignment_too() {
+    use crate::nodes::Work;
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn assigned(x: i64) -> i64 {
+    when {
+        var held: dict<tuple<i64, i64>, i64> = {(1, 2): x}
+        held[(x, 2)] = 4
+        return held[(1, 2)]
+    }
+}
+fn published(x: i64) -> dict<tuple<i64, i64>, i64> {
+    inject out
+    when { out[(x, 2)] = x }
+}
+",
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    // The keys: three of the local, where it is made, assigned and read, and one of `out`.
+    for (name, place, form, keys) in [
+        ("assigned", 1, "statement set part", 3),
+        ("published", 0, "statement publish", 1),
+    ] {
+        let id = (module, super::declaration(&program.modules[module], name));
+        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
+            panic!("a node with handlers")
+        };
+        let mut block = handlers[0].body.code.clone();
+        let mut planned = print::typed_forms_of(&lowered, &block);
+        assert!(
+            planned.contains(&("value make".to_owned(), keys)),
+            "{planned:?}"
+        );
+        assert!(planned.contains(&(form.to_owned(), 1)), "{planned:?}");
+        let statement = &mut block.statements[place];
+        statement.kind = *statement.plan.take().expect("a plan");
+        planned.retain(|(name, _)| name != form);
+        assert_eq!(print::typed_forms_of(&lowered, &block), planned);
+    }
+}
+
 /// Printing a fixture twice gives the same text: nothing printed is an
 /// address or a hash order.
 #[test]
@@ -270,118 +388,6 @@ fn printed(path: &str, text: &str) -> String {
         out.push_str(&print::functions(&lowered, module));
     }
     name_core_declarations(&program, &out)
-}
-
-/// Names core references in the printer's debug payloads for snapshot comparison.
-pub(super) fn name_core_declarations(program: &Program, printed: &str) -> String {
-    let Some(module) = program.core() else {
-        return printed.to_string();
-    };
-    let core = &program.modules[module];
-    let mut out = String::with_capacity(printed.len());
-    let mut rest = printed;
-    let mut quoted = false;
-    let mut escaped = false;
-    let mut field_start = true;
-    while let Some(ch) = rest.chars().next() {
-        if !quoted
-            && field_start
-            && let Some((field, index, after)) = core_reference(rest, module)
-        {
-            let name = core_declaration_name(program, core, index);
-            write!(out, "{field}: `{name}`").expect("writing to a String");
-            rest = after;
-            field_start = false;
-            continue;
-        }
-        // Debug strings escape embedded quotes and line breaks.
-        match ch {
-            '\n' => {
-                quoted = false;
-                escaped = false;
-            }
-            _ if escaped => escaped = false,
-            '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
-            _ => {}
-        }
-        out.push(ch);
-        rest = &rest[ch.len_utf8()..];
-        field_start = ch.is_whitespace();
-    }
-    out
-}
-
-/// Reads both debug layouts: a declaration ID tuple, or adjacent module and
-/// declaration fields. Payload layout can put the fields on separate lines.
-fn core_reference(text: &str, core: usize) -> Option<(&'static str, usize, &str)> {
-    if let Some(text) = text.strip_prefix("module: ") {
-        let (module, text) = text.split_once(',')?;
-        if module.parse::<usize>().ok()? != core {
-            return None;
-        }
-        let text = text.trim_start().strip_prefix("declaration: ")?;
-        let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-        let (index, after) = text.split_at(digits);
-        if after.starts_with([',', ' ']) {
-            return Some(("declaration", index.parse().ok()?, after));
-        }
-        return None;
-    }
-    for (prefix, field) in [
-        ("declaration: (", "declaration"),
-        ("declared: (", "declared"),
-        ("operator: (", "operator"),
-    ] {
-        if let Some(text) = text.strip_prefix(prefix) {
-            let (tuple, after) = text.split_once(')')?;
-            let (module, index) = tuple.trim().trim_end_matches(',').split_once(',')?;
-            if module.trim().parse::<usize>().ok()? != core {
-                return None;
-            }
-            return Some((field, index.trim().parse().ok()?, after));
-        }
-    }
-    None
-}
-
-/// A core name with the declared head of each callable, including open types.
-fn core_declaration_name(program: &Program, core: &Module, index: usize) -> String {
-    let declaration = &core.declarations[index];
-    let mut name = String::new();
-    if !declaration.kind.binds_name() {
-        name.push_str("impl ");
-    }
-    if declaration.kind.role() == Some(Role::Value) {
-        name.push_str("const ");
-    }
-    write!(name, "{}::{}", core.path, declaration.name).expect("writing to a String");
-    if let Detail::Callable(signature) = &core.details[index] {
-        write!(name, "{signature}").expect("writing to a String");
-        for parameter in &signature.parameters {
-            if parameter.unwritten() || parameter.pack.is_none() {
-                continue;
-            }
-            // GEN-10: Parameter's display omits the value pack's bounds.
-            let (minimum, maximum) = parameter.pack_bounds;
-            let bounds = match maximum {
-                None if minimum == 0 => continue,
-                None => format!("{minimum}:*"),
-                Some(maximum) if minimum == maximum => minimum.to_string(),
-                Some(maximum) => format!("{minimum}:{maximum}"),
-            };
-            write!(name, " [{}{{{bounds}}}]", parameter.name).expect("writing to a String");
-        }
-        // GEN-3, GEN-5: candidates with the same signature can differ in
-        // their requirements.
-        if let Some(span) = declaration.written_unclassified(program).requires
-            && let Some(clause) = declaration.written_slice(program, span)
-        {
-            // Debug escapes keep a multiline clause on the label's line.
-            write!(name, " {clause:?}").expect("writing to a String");
-        }
-    }
-    name
 }
 
 /// GEN-2, CTRL-6, CTRL-12, FN-7. The concrete body keeps the original

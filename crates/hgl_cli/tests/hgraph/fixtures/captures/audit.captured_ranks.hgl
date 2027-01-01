@@ -134,3 +134,5 @@ fn in_capture(x: i64) -> str {
 test a_part_in_a_part_runs_before_each_higher_rank {
     assert eval in_capture([1, -1, 3]) == ["1 1", "-1 1", "3 3"]
 }
+
+# eval-run: compiler, 8 tests: the rank at which an Hgraph capture runs its part, read from what the store holds #5347

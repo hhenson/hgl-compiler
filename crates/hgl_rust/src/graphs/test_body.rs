@@ -13,13 +13,14 @@ use hgl_lower::simple::{self, Simple};
 use hgl_lower::statement::statement_at;
 use hgl_lower::wire::Operand;
 
-use super::structs::struct_of;
+use super::structs::{holds_window, struct_of};
 use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed, listed};
 use crate::composites::{PATH, Shape, atomic_type, nullable_scalar};
 use crate::names::{self, STARTED};
 use crate::nodes::{Code, ordinary_type};
 use crate::program::place;
+use crate::reasons;
 use crate::windows::Window;
 
 /// The last instant of the year 9999, in microseconds from the epoch (TYPE-2).
@@ -35,9 +36,6 @@ pub(super) enum TraceUse {
     /// An expectation must also distinguish omitted children.
     Expected,
 }
-
-/// What is said of a cell whose value no form here takes.
-const NO_LITERAL: &str = "a cell of a trace that is no literal";
 
 /// What the traces at hand need that the test works out (TST-3, TST-5, TST-7). Each value
 /// is bound to a name before the traces are made, in the order written (EXPR-2).
@@ -123,7 +121,7 @@ impl Writer<'_> {
         self.name_locals(&body.locals);
         let binds = plan.statements.len() - body.statements.len();
         for &at in &plan.statements[..binds] {
-            self.decline(at, "a `bind` statement in a test");
+            self.decline_for(at, &reasons::TEST_BIND, None);
         }
         let test = Test {
             index,
@@ -161,7 +159,7 @@ impl Writer<'_> {
         let plan = test.plan;
         let Some(step) = plan.step_for(source, test.locals) else {
             let at = statement_at(source, test.locals);
-            return self.decline(at, "a test statement without a lowered form");
+            return self.decline_for(at, &reasons::TEST_UNLOWERED, None);
         };
         let at = step.at;
         match step.action {
@@ -178,7 +176,7 @@ impl Writer<'_> {
                 };
                 match (left, right) {
                     (Side::Cells { .. }, Side::Cells { .. }) => {
-                        self.decline(at, "a comparison of two traces that are written out");
+                        self.decline_for(at, &reasons::COMPARED_TRACES, None);
                     }
                     (Side::Eval(run), Side::Cells { cells, .. }) => {
                         let used = Use::Compared(written(cells, false));
@@ -230,7 +228,7 @@ impl Writer<'_> {
                 match value {
                     // UNIT-12. A `switch` reserves the local before it gives it a trace.
                     _ if matches!(source, Stmt::Declare { value: None, .. }) => {
-                        self.decline(at, "a `let` of a trace in a `switch`");
+                        self.decline_for(at, &reasons::LET_IN_SWITCH, None);
                     }
                     Some(Side::Eval(run)) => {
                         self.run(test, source, *run, statement, Use::Kept(name), depth);
@@ -240,9 +238,9 @@ impl Writer<'_> {
                         let _ = writeln!(self.piece.text, "{pad}let {name} = {earlier}.clone();");
                     }
                     Some(Side::Cells { .. }) => {
-                        self.decline(at, "a `let` of a trace that is written out");
+                        self.decline_for(at, &reasons::LET_WRITTEN, None);
                     }
-                    None => self.decline(at, "a `let` of a trace that is chosen"),
+                    None => self.decline_for(at, &reasons::LET_CHOSEN, None),
                 }
             }
             TestStatement::Assert { holds } => {
@@ -266,13 +264,12 @@ impl Writer<'_> {
                 let (code, _) = self.code(test, Code::Block(block), statement, depth);
                 self.piece.text.push_str(&code);
             }
-            TestStatement::Other(reason) => self.decline(
-                at,
-                match reason {
-                    Other::Bind => "a `bind` statement in a test",
-                    Other::Value(form) => form,
-                },
-            ),
+            TestStatement::Other(Other::Bind) => {
+                self.decline_for(at, &reasons::TEST_BIND, None);
+            }
+            TestStatement::Other(Other::Value(form)) => {
+                self.decline_for(at, &reasons::TEST_STATEMENT, Some(form));
+            }
         }
     }
 
@@ -289,7 +286,7 @@ impl Writer<'_> {
         match test.plan.eval_in(run, Node::Statement(source)) {
             Some(Ok(plan)) => self.eval(test, plan, statement, used, depth),
             Some(Err(error)) => self.refuse(error),
-            None => self.decline(run, "an `eval` without a run plan"),
+            None => self.decline_for(run, &reasons::EVAL_PLAN, None),
         }
     }
 
@@ -309,7 +306,7 @@ impl Writer<'_> {
         depth: usize,
     ) {
         let Some(ty) = self.kept(test, local) else {
-            return self.decline(at, "a comparison of a trace that no single `eval` gave");
+            return self.decline_for(at, &reasons::COMPARED_UNKEPT, None);
         };
         // TST-7. An instant counts from the start that the recording has.
         self.unknown_start = true;
@@ -354,10 +351,7 @@ impl Writer<'_> {
             names.push(name);
         }
         if of[0].is_none() || of[0] != of[1] {
-            self.decline(
-                at,
-                "a comparison of two recordings that are not of one scalar",
-            );
+            self.decline_for(at, &reasons::COMPARED_RECORDINGS, None);
         }
         let inner = indent(depth + 1);
         let _ = writeln!(
@@ -419,7 +413,11 @@ impl Writer<'_> {
             Some(Type::Atomic(whole)) => self.expected_atomic(cells, whole, start),
             _ => {
                 let rust = recorded.and_then(scalar_recording).unwrap_or_default();
-                let nullable = matches!(recorded, Some(Type::Nullable(_)));
+                // TYPE-14, TST-16. What arrives in a window can be a null too.
+                let nullable = match recorded {
+                    Some(Type::RollingWindow { value, .. }) => nullable_scalar(value).is_some(),
+                    recorded => matches!(recorded, Some(Type::Nullable(_))),
+                };
                 self.cells(cells, start, nullable, &rust)
             }
         };
@@ -522,7 +520,7 @@ impl Writer<'_> {
         if services.eval(self.module, test.index, plan.at).is_some()
             || services.refused(plan.at).is_some()
         {
-            self.decline(plan.at, "a run that reaches a service");
+            self.decline_for(plan.at, &reasons::RUN_SERVICE, None);
         }
         let (config, start) = self.config(plan);
         self.inputs.clear();
@@ -547,9 +545,7 @@ impl Writer<'_> {
         let recorded = plan.record.as_ref().map(|record| &record.ty);
         match &plan.call {
             Ok(run) => {
-                for step in &run.steps {
-                    wired.push_str(&self.step(step, plan.at, depth + 1, false));
-                }
+                wired.push_str(&self.steps(&run.steps, plan.at, depth + 1, false));
                 // CEVAL-1: the result is recorded. A target with none is a
                 // sink (TST-8).
                 if let Some(ty) = recorded {
@@ -597,7 +593,7 @@ impl Writer<'_> {
         let expected = match used {
             Use::Kept(name) => {
                 if real_time {
-                    self.decline(plan.at, "a `let` of a `run` in real time");
+                    self.decline_for(plan.at, &reasons::LET_REAL_TIME, None);
                 }
                 let _ = writeln!(self.piece.text, "{pad}let {name} = {kept};");
                 return;
@@ -614,8 +610,7 @@ impl Writer<'_> {
         };
         if started || late {
             if real_time {
-                let what = "a trace that is worked out beside a `run` in real time";
-                self.decline(plan.at, what);
+                self.decline_for(plan.at, &reasons::TRACE_REAL_TIME, None);
             }
             let Some((expected, before, left)) = expected else {
                 let _ = writeln!(self.piece.text, "{pad}{kept};");
@@ -704,7 +699,7 @@ impl Writer<'_> {
             _ => None,
         };
         let Some((locals, value)) = bound else {
-            self.decline(at, "a bound of a run that is no value of the test");
+            self.decline_for(at, &reasons::RUN_BOUND, None);
             return String::new();
         };
         let ty = match &value.ty {
@@ -760,25 +755,40 @@ impl Writer<'_> {
                 let _ = writeln!(replays, "{}let {name} = {replay};", indent(depth));
                 name
             }
-            // EXPR-2. Evaluate computed defaults before borrowing wiring for the call.
-            Given::Held { value, ty, .. }
-                if matches!(value, hgl_lower::wire::Operand::Default { .. })
-                    && value.simple().is_none() =>
-            {
-                let name = names::input(self.inputs.len());
-                let ty = self.scalar(ty, at);
-                let from = self.operand(value, at);
-                let _ = writeln!(wired, "{}let {name}: {ty} = {from};", indent(depth));
-                name
-            }
             // EXPR-2, FN-15. What follows can change a `var` that it reads, and can fail.
             Given::Held { value, ty, .. } if let Some(name) = self.held_argument(value, ty) => {
                 wired.push_str(&std::mem::take(&mut self.computed.before));
                 name
             }
+            Given::Held { value, .. } if value.simple() == Some(Simple::Null) => {
+                "::std::option::Option::None".to_owned()
+            }
+            // EXPR-2. Evaluate what is computed before borrowing wiring for the call.
+            Given::Held { value, ty, .. } if value.simple().is_none() => {
+                let name = names::input(self.inputs.len());
+                if let Some(from) = self.built(value, Some(ty)) {
+                    let _ = writeln!(wired, "{}let {name} = {from};", indent(depth));
+                    return name;
+                }
+                if matches!(value, Operand::Value { .. }) {
+                    return self.operand(value, at);
+                }
+                let ty = self.setting_type(ty, at);
+                let from = self.operand(value, at);
+                let _ = writeln!(wired, "{}let {name}: {ty} = {from};", indent(depth));
+                name
+            }
+            // EXPR-2, FN-15. The same of a `var` that is no scalar.
+            Given::Held { value, .. } if matches!(value.simple(), Some(Simple::Local(local)) if self.vars[local]) =>
+            {
+                let name = names::input(self.inputs.len());
+                let from = self.operand(value, at);
+                let _ = writeln!(wired, "{}let {name} = {from};", indent(depth));
+                name
+            }
             Given::Held { value, .. } => self.operand(value, at),
             _ => {
-                self.decline(at, "an unrecognized `eval` argument form");
+                self.decline_for(at, &reasons::EVAL_ARGUMENT, None);
                 String::new()
             }
         }
@@ -807,6 +817,12 @@ impl Writer<'_> {
     /// is not needed for it.
     fn replay(&mut self, test: Test<'_>, replayed: &Replayed, start: i64) -> String {
         let program = self.lowered.program;
+        // TST-5. A cell would give a window in a part what arrives.
+        if holds_window(program, &replayed.ty) {
+            let ty = replayed.ty.to_string();
+            self.decline_for(replayed.at, &reasons::TRACE_TYPE, Some(&ty));
+            return String::new();
+        }
         if struct_of(&replayed.ty).is_some() || Shape::of(program, &replayed.ty).is_some() {
             return self.parts_replay(replayed, start);
         }
@@ -817,7 +833,7 @@ impl Writer<'_> {
         }
         if let Some(keyed) = Keyed::of(&replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
-                self.decline(replayed.at, "a trace that is not written out");
+                self.decline_for(replayed.at, &reasons::TRACE_UNWRITTEN, None);
                 return String::new();
             };
             let cells = self.keyed_cells(cells, (&replayed.ty, keyed), start);
@@ -828,7 +844,7 @@ impl Writer<'_> {
         }
         if let Some(entries) = Entries::of(program, &replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
-                self.decline(replayed.at, "a trace that is not written out");
+                self.decline_for(replayed.at, &reasons::TRACE_UNWRITTEN, None);
                 return String::new();
             };
             return self.entries_trace((cells, &entries), &replayed.ty, start);
@@ -857,7 +873,7 @@ impl Writer<'_> {
                 self.kept_cells(test, replayed, local, &rust)
             }
             _ => {
-                self.decline(replayed.at, "a trace that is not written out");
+                self.decline_for(replayed.at, &reasons::TRACE_UNWRITTEN, None);
                 return String::new();
             }
         };
@@ -883,8 +899,8 @@ impl Writer<'_> {
             false => held,
         });
         if given.as_deref() != Some(rust) {
-            let what = format!("a kept trace as an input of the type `{}`", replayed.ty);
-            self.decline(replayed.at, what);
+            let ty = replayed.ty.to_string();
+            self.decline_for(replayed.at, &reasons::TRACE_KEPT, Some(&ty));
             return String::new();
         }
         self.piece.engine.insert("Place");
@@ -924,7 +940,7 @@ impl Writer<'_> {
                 continue;
             }
             if cell.publication.is_delta() {
-                self.decline(published.at, "a delta in a trace");
+                self.decline_for(published.at, &reasons::TRACE_DELTA, None);
             }
             let value = match self.settled_literal(published) {
                 Some(value) => value,
@@ -961,7 +977,7 @@ impl Writer<'_> {
         let fits = ordinary_type(self.lowered.program, ty).as_deref() == Some(rust);
         let name = fits.then(|| self.worked_out(value, ty)).flatten();
         name.unwrap_or_else(|| {
-            self.decline(value.at, NO_LITERAL);
+            self.decline_for(value.at, &reasons::TRACE_CELL, None);
             String::new()
         })
     }
@@ -1006,10 +1022,10 @@ impl Writer<'_> {
                     let name = self.fitting(published, &published.ty, plain.unwrap_or_default());
                     match made(self, &name) {
                         Some(made) => written.push((time, made)),
-                        None => self.decline(published.at, NO_LITERAL),
+                        None => self.decline_for(published.at, &reasons::TRACE_CELL, None),
                     }
                 } else {
-                    self.decline(published.at, "a change in a trace that is not written out");
+                    self.decline_for(published.at, &reasons::TRACE_CHANGE, None);
                 }
                 continue;
             };
@@ -1054,7 +1070,10 @@ impl Writer<'_> {
             let delta = keyed.delta(&given, &removed);
             format!("{}({delta})", keyed.made("Edit::Delta"))
         };
-        let made = |_: &Self, whole: &str| Some(format!("{}({whole})", keyed.made("Edit::Whole")));
+        // COLL-1, COLL-2. Value code holds an index beside them, and the edit does not.
+        let made = |_: &Self, whole: &str| {
+            Some(format!("{}({whole}.into_vec())", keyed.made("Edit::Whole")))
+        };
         let written = self.edits((cells, plain.as_deref()), ty, start, edit, made);
         timed(&written)
     }
@@ -1142,7 +1161,7 @@ impl Writer<'_> {
             Some(micros) => {
                 let micros = if instant { micros - start } else { micros };
                 if micros > LAST_TIME - start {
-                    self.decline(time.at, "a time of a trace past the year 9999");
+                    self.decline_for(time.at, &reasons::TRACE_TIME_PAST, None);
                     return None;
                 }
                 // TYPE-2. Whether the start and the offset make an instant is known only
@@ -1155,7 +1174,7 @@ impl Writer<'_> {
             }
             None => {
                 let Some(name) = self.worked_out(time, &time.ty) else {
-                    self.decline(time.at, "a nonliteral time of a trace");
+                    self.decline_for(time.at, &reasons::TRACE_TIME, None);
                     return None;
                 };
                 self.computed.late = true;
@@ -1176,6 +1195,10 @@ impl Writer<'_> {
         if let Some(optional) = nullable_scalar(ty) {
             return optional;
         }
+        if holds_window(self.lowered.program, ty) {
+            self.decline_for(at, &reasons::RECORD_TYPE, Some(&ty.to_string()));
+            return "()".to_owned();
+        }
         if let Some(shape) = Shape::of(self.lowered.program, ty).filter(Shape::is_kept) {
             let name = self.describe(ty);
             return format!("{PATH}::PartsRecord<{}, {name}>", shape.places());
@@ -1194,13 +1217,13 @@ impl Writer<'_> {
         if let Some(entries) = Entries::of(self.lowered.program, ty) {
             return self.entries_record(&entries, ty);
         }
-        if let Type::RollingWindow { value, .. } = ty
-            && let Some(scalar) = super::scalar_type(value)
+        if Window::of(self.lowered.program, ty).is_some()
+            && let Some(arrival) = scalar_recording(ty)
         {
-            return scalar.to_owned();
+            return arrival;
         }
         let scalar = super::single_type(ty).unwrap_or_else(|| {
-            self.decline(at, format!("the record of a result of type `{ty}`"));
+            self.decline_for(at, &reasons::RECORD_TYPE, Some(&ty.to_string()));
             "()"
         });
         scalar.to_owned()

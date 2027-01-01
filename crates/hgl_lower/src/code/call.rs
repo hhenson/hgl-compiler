@@ -263,8 +263,8 @@ pub enum Pass {
 /// An endpoint given to a call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Lent {
-    /// The callee is a native function, which borrows it until it returns
-    /// (TIME-9). Any other captures it.
+    /// The callee is a native function or candidate, which borrows it until it
+    /// returns (TIME-9, GEN-6). Any other captures it.
     pub native: bool,
     /// The parameter is `var` (FN-15).
     pub writes: bool,
@@ -364,6 +364,8 @@ pub struct Pending {
     pub updating: Cell<bool>,
     /// UNIT-8: the defaults being written, outermost first.
     pub expanding: RefCell<Vec<Expanding>>,
+    /// EXPR-7: the indexes that the plans of one expression share.
+    pub(super) selectors: super::part::Selectors,
 }
 
 /// What binding a call reads beside the expression.
@@ -476,17 +478,26 @@ pub(crate) fn isolated(
     body: &Body,
     expr: &Expr,
 ) -> (Vec<crate::nodes::Local>, Value) {
-    let copies = Copies::of(lowered.program, body);
     let pending = Pending::default();
-    let values = Values::settled(
-        lowered.program,
-        body,
-        &lowered.instances,
-        &lowered.operations,
-        &copies,
-        &pending,
-    );
-    (super::locals(lowered.program, body), values.value(expr))
+    let calls = (&lowered.instances, &lowered.operations, &pending);
+    let value = super::standing_alone(lowered.program, calls, body, None, |lower| {
+        lower.values().value(expr)
+    });
+    (super::locals(lowered.program, body), value)
+}
+
+/// FN-3, EXPR-3. The statements of `body`, of a graph, as value code of its own, with the
+/// locals that they can read and write. They share nothing with another statement.
+pub(crate) fn isolated_statements(
+    lowered: &crate::Lowered,
+    body: &Body,
+) -> (Vec<crate::nodes::Local>, super::Block) {
+    let pending = Pending::default();
+    let calls = (&lowered.instances, &lowered.operations, &pending);
+    let block = super::standing_alone(lowered.program, calls, body, None, |lower| {
+        lower.block(&body.statements)
+    });
+    (super::locals(lowered.program, body), block)
 }
 
 /// TYPE-10: where `parameter` is an unsized list, or a nullable of one
@@ -760,7 +771,7 @@ impl Values<'_> {
         let native = call.declaration.is_some_and(|(module, declaration)| {
             matches!(
                 program.modules[module].declarations[declaration].kind,
-                DeclarationKind::NativeFunction(_)
+                DeclarationKind::NativeFunction(_) | DeclarationKind::NativeCandidate(..)
             )
         });
         let store_key = program

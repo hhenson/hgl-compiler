@@ -3,6 +3,8 @@
 //! lock holds that is not in the cache is fetched at its commit (LIB-11).
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -13,7 +15,7 @@ use hgl_driver::EXIT_FAILED;
 use hgl_driver::target::PrepareArgs;
 use hgl_driver::tree::{MISSING_STD, SourcePath, Tree, TreeKind};
 use hgl_fetch::{Cache, Event, Missing};
-use hgl_manifest::{MANIFEST_FILE, Manifest, Source, compiler_release, find_manifest};
+use hgl_manifest::{MANIFEST_FILE, Manifest, Requirement, Source, compiler_release, find_manifest};
 
 use crate::{Cli, Command};
 
@@ -99,7 +101,7 @@ pub(super) fn resolve(command: &mut Command, quiet: bool) -> Result<(), ExitCode
         manifest: project,
         warnings,
     } = Manifest::read_project(&file).map_err(failure)?;
-    if prepare && in_cache(&project) {
+    if prepare && in_cache(project.directory()) {
         return Err(failure(format!(
             "{}: a fetched library's tree is never changed (LIB-11)",
             project.directory().display()
@@ -142,19 +144,96 @@ pub(super) fn resolve(command: &mut Command, quiet: bool) -> Result<(), ExitCode
     Ok(())
 }
 
-/// Whether `project` is a library's tree in the cache, entered by hand.
-fn in_cache(project: &Manifest) -> bool {
+/// Whether `path` is in the cache, where each library's tree is as it was
+/// fetched (LIB-11). Links are followed.
+pub(super) fn in_cache(path: &Path) -> bool {
     let canonical = |path: &Path| path.canonicalize().ok();
     let cache = Cache::from_environment().ok();
     cache
         .and_then(|cache| canonical(cache.root()))
-        .zip(canonical(project.directory()))
-        .is_some_and(|(cache, project)| project.starts_with(cache))
+        .zip(canonical(path))
+        .is_some_and(|(cache, path)| path.starts_with(cache))
+}
+
+/// The directories of the project's `path` libraries, those for its tests and
+/// those that only a library names included (LIB-7, LIB-10). Links are
+/// resolved. No lock is asked for. A directory that is not there is left out,
+/// and one with no manifest names no other. Any other fault of either is
+/// refused, as the libraries it may name are not known.
+pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, String> {
+    // `chain` goes over both tables. A library's own test table is not read:
+    // it is for that library's tests only.
+    let tables = project.dependencies.iter();
+    let mut next = local(
+        project.directory(),
+        tables.chain(&project.test_dependencies),
+    );
+    // LIB-9: a `rev` or a `path` of the project decides its library, and what
+    // a library names for that one does not count.
+    let decided = |name: &str| {
+        project
+            .requirement(name)
+            .is_some_and(|own| !matches!(own, Requirement::Release { .. }))
+    };
+    let mut found = BTreeSet::new();
+    while let Some(written) = next.pop() {
+        let directory = match written.canonicalize() {
+            Ok(directory) => directory,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", written.display())),
+        };
+        // `insert` is false for one that was found before, as in a cycle.
+        if !found.insert(directory.clone()) {
+            continue;
+        }
+        let file = directory.join(MANIFEST_FILE);
+        // Of the entry itself: a link that leads nowhere is no missing file.
+        if fs::symlink_metadata(&file).is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+            continue;
+        }
+        let library = Manifest::read(&file)
+            .map_err(|error| error.to_string())?
+            .manifest;
+        let named = library.dependencies.iter();
+        next.extend(local(&directory, named.filter(|(name, _)| !decided(name))));
+    }
+    Ok(found)
+}
+
+/// The directories that the `path` entries of the manifest in `base` name.
+fn local<'a>(
+    base: &Path,
+    entries: impl Iterator<Item = (&'a String, &'a Requirement)>,
+) -> Vec<PathBuf> {
+    entries
+        .filter_map(|(_, entry)| match entry {
+            Requirement::Path { path } => Some(base.join(path)),
+            Requirement::Release { .. } | Requirement::Rev { .. } => None,
+        })
+        .collect()
 }
 
 pub(super) fn failure(message: impl std::fmt::Display) -> ExitCode {
     eprintln!("hgl: {message}");
     ExitCode::from(EXIT_FAILED)
+}
+
+/// The project's own roots, without its libraries: `source`, and with `test`
+/// its `tests`. `uses` names the libraries that are read with it.
+pub(super) fn own_roots(
+    project: &Manifest,
+    test: bool,
+    uses: &BTreeSet<String>,
+) -> Result<Vec<SourcePath>, String> {
+    let roots = |kind, paths: &[PathBuf]| -> Vec<SourcePath> {
+        let tree = Arc::new(tree(project, kind, None, uses.clone()));
+        paths.iter().map(|path| root(&tree, path)).collect()
+    };
+    let mut own = roots(TreeKind::Project, source(project)?);
+    if test && let Some(tests) = &project.tests {
+        own.extend(roots(TreeKind::Tests, tests));
+    }
+    Ok(own)
 }
 
 /// LIB-12: include test roots and test-only libraries only for `hgl test`.
@@ -171,7 +250,7 @@ fn roots(
     report: &mut dyn FnMut(Event),
 ) -> Result<Vec<SourcePath>, String> {
     // Before anything is fetched: a project with no `source` has no roots.
-    let own = source(project)?;
+    source(project)?;
     let locked = hgl_fetch::locked(project, test, missing, cache, report)?;
     warnings.extend(locked.warnings);
     let uses: BTreeSet<String> = locked
@@ -179,12 +258,7 @@ fn roots(
         .iter()
         .map(|held| held.library.name.clone())
         .collect();
-    let mine = Arc::new(tree(project, TreeKind::Project, None, uses.clone()));
-    let mut roots: Vec<SourcePath> = own.iter().map(|path| root(&mine, path)).collect();
-    if test && let Some(tests) = &project.tests {
-        let mine = Arc::new(tree(project, TreeKind::Tests, None, uses));
-        roots.extend(tests.iter().map(|path| root(&mine, path)));
-    }
+    let mut roots = own_roots(project, test, &uses)?;
     let compiler = compiler_release();
     for held in locked.libraries {
         let name = &held.library.name;
@@ -278,8 +352,6 @@ fn missing_std(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use hgl_driver::source::discover_sources;
     use tempfile::tempdir;
 

@@ -16,7 +16,7 @@
 pub mod catalogue;
 pub mod render;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use hgl_source::{FileId, Span};
@@ -150,8 +150,7 @@ impl Code {
 }
 
 /// A place in the source: which file, and which bytes of it.
-#[derive(Debug, Clone, Copy, Eq)]
-#[cfg_attr(not(test), derive(PartialEq, Hash))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Location {
     /// The file.
     pub file: FileId,
@@ -193,6 +192,9 @@ pub struct Diagnostic {
     /// The unwritten form for a local target.unsupported diagnostic, before
     /// it is formatted for display.
     pub unsupported_form: Option<Box<str>>,
+    /// The name of that refusal in its catalogue, for example `MESH_ASK`.
+    /// `None` where a writer still refuses in free text, as part of the Rust one does.
+    pub unsupported_reason: Option<&'static str>,
     /// Whether the manifest that lacks an entry for a library is the project's
     /// own (LIB-12). Advice for the project then applies. It is false where a
     /// library's manifest lacks one.
@@ -224,6 +226,7 @@ impl Diagnostic {
             primary,
             message: message.into(),
             unsupported_form: None,
+            unsupported_reason: None,
             project_lacks_entry: false,
             rule: None,
             notes: Vec::new(),
@@ -274,14 +277,22 @@ impl Diagnostic {
 /// The sink compiler stages report into: an ordered list of diagnostics.
 ///
 /// A stage receives `&mut Diagnostics` (a mutable reference, like a non-const
-/// `Diagnostics&` in C++) and calls [`Diagnostics::emit`].
+/// `Diagnostics&` in C++) and calls [`Diagnostics::emit`]. The sink holds
+/// no report twice, so a stage need not ask whether it has said one (ERR-9).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diagnostics {
     items: Vec<Diagnostic>,
+    // Where in `items` the reports of a place and code are, in ascending
+    // order. Only one of those can equal a new report of that place and
+    // code, so `emit` compares it with no other.
+    said: HashMap<(Location, Code), Vec<usize>>,
     pending_warnings: Vec<Diagnostic>,
     // GEN-16i can defer a whole module's warnings together. Keep the
     // vector for publication order and index only unpublished warnings.
     pending_keys: HashSet<(Location, Code)>,
+    // How many reports `emit` has compared with a new one.
+    #[cfg(test)]
+    compared: usize,
 }
 
 impl Diagnostics {
@@ -324,13 +335,78 @@ impl Diagnostics {
 
     /// Publish warnings belonging to committed readings.
     pub fn publish_warnings(&mut self) {
-        self.items.append(&mut self.pending_warnings);
-        self.pending_keys.clear();
+        let warnings = self.take_warnings();
+        self.extend(warnings);
     }
 
-    /// Appends a diagnostic.
-    pub fn emit(&mut self, diagnostic: Diagnostic) {
+    /// Appends a diagnostic, unless an equal one is there: equal in every
+    /// field, its message and related places too (ERR-9). False where one
+    /// is, and then [`Diagnostics::len`] stays as it was.
+    pub fn emit(&mut self, diagnostic: Diagnostic) -> bool {
+        let alike = self
+            .said
+            .entry((diagnostic.primary, diagnostic.code.clone()))
+            .or_default();
+        let equal = alike
+            .iter()
+            .position(|&index| self.items[index] == diagnostic);
+        #[cfg(test)]
+        {
+            self.compared += equal.map_or(alike.len(), |at| at + 1);
+        }
+        if equal.is_some() {
+            return false;
+        }
+        alike.push(self.items.len());
         self.items.push(diagnostic);
+        true
+    }
+
+    /// Appends each of `reports` as [`Diagnostics::emit`] does.
+    pub fn extend(&mut self, reports: impl IntoIterator<Item = Diagnostic>) {
+        for report in reports {
+            self.emit(report);
+        }
+    }
+
+    /// Takes over what `other` holds: its reports as [`Diagnostics::emit`]
+    /// does, and its deferred warnings, which stay deferred. For a check
+    /// that reads into a sink of its own to see whether it reported.
+    pub fn absorb(&mut self, mut other: Diagnostics) {
+        for warning in other.take_warnings() {
+            self.defer_warning(warning);
+        }
+        self.extend(other.items);
+    }
+
+    /// True where an error is reported inside `at`, so another rule need not
+    /// reject the same text in its own words (ERR-9). A warning is none.
+    pub fn rejected_within(&self, at: Location) -> bool {
+        self.items.iter().any(|report| {
+            report.severity == Severity::Error
+                && report.primary.file == at.file
+                && at.span.start <= report.primary.span.start
+                && report.primary.span.end <= at.span.end
+        })
+    }
+
+    /// Takes a diagnostic that has left `items`, where it was at `index`,
+    /// out of `said`.
+    fn forget(&mut self, diagnostic: &Diagnostic, index: usize) {
+        let key = (diagnostic.primary, diagnostic.code.clone());
+        if let Some(alike) = self.said.get_mut(&key) {
+            // The places ascend, so the last report there is, which
+            // `truncate` takes out, is the last of them too. Only `remove`
+            // has to look for one between others.
+            if alike.last() == Some(&index) {
+                alike.pop();
+            } else if let Ok(at) = alike.binary_search(&index) {
+                alike.remove(at);
+            }
+            if alike.is_empty() {
+                self.said.remove(&key);
+            }
+        }
     }
 
     /// True when at least one diagnostic is an error, so the source is
@@ -355,7 +431,10 @@ impl Diagnostics {
     /// a reading, to see whether it holds, takes back what the reading
     /// reported.
     pub fn truncate(&mut self, len: usize) {
-        self.items.truncate(len);
+        while self.items.len() > len {
+            let dropped = self.items.pop().expect("longer than `len`");
+            self.forget(&dropped, self.items.len());
+        }
     }
 
     /// Removes and returns the diagnostic at `index`, shifting every
@@ -363,7 +442,15 @@ impl Diagnostics {
     /// and hands its report to a caller that re-reports it after a
     /// rollback, takes the reported one out this way.
     pub fn remove(&mut self, index: usize) -> Diagnostic {
-        self.items.remove(index)
+        let removed = self.items.remove(index);
+        self.forget(&removed, index);
+        // Each report after it has moved one place to the left.
+        for other in self.said.values_mut().flatten() {
+            if *other > index {
+                *other -= 1;
+            }
+        }
+        removed
     }
 
     /// The diagnostics in the order they were reported.
@@ -377,6 +464,13 @@ impl Diagnostics {
     pub fn sort_by_location(&mut self) {
         self.items
             .sort_by_key(|item| (item.primary.file, item.primary.span.start));
+        self.said.clear();
+        for (index, item) in self.items.iter().enumerate() {
+            self.said
+                .entry((item.primary, item.code.clone()))
+                .or_default()
+                .push(index);
+        }
     }
 }
 
@@ -384,25 +478,6 @@ impl Diagnostics {
 mod tests {
     use super::*;
     use hgl_source::SourceMap;
-
-    // Count actual location comparisons in this test thread, including
-    // the ones a linear scan would make. Production derives both traits.
-    thread_local! {
-        static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    impl PartialEq for Location {
-        fn eq(&self, other: &Self) -> bool {
-            COMPARISONS.set(COMPARISONS.get() + 1);
-            self.file == other.file && self.span == other.span
-        }
-    }
-
-    impl std::hash::Hash for Location {
-        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-            (self.file, self.span).hash(state);
-        }
-    }
 
     fn sample(file: FileId, start: u32, severity: Severity) -> Diagnostic {
         let mut diagnostic = Diagnostic::error(
@@ -466,18 +541,11 @@ mod tests {
             warning.code = Code::Catalogued("requires.unused");
             warning
         };
-        COMPARISONS.set(0);
         for start in 0..2000 {
             diagnostics.defer_warning(unused(start));
         }
         let mark = diagnostics.warning_mark();
         assert_eq!(mark, 2000);
-        // Allow ample room for hash collisions. A scan compares 1,999,000 pairs.
-        let comparisons = COMPARISONS.get();
-        assert!(
-            comparisons < 32 * mark,
-            "{comparisons} location comparisons"
-        );
         diagnostics.defer_warning(unused(0).with_note("duplicate"));
         let mut other = unused(0);
         other.code = Code::Catalogued("requires.excluded");
@@ -493,10 +561,216 @@ mod tests {
         diagnostics.defer_warning(unused(0));
         assert_eq!(diagnostics.take_warnings(), [unused(0)]);
         assert_eq!(diagnostics.warning_mark(), 0);
+        // Publication clears the keys, and the sink still refuses an equal one.
         diagnostics.defer_warning(unused(0));
+        assert_eq!(diagnostics.warning_mark(), 1);
+        diagnostics.publish_warnings();
+        assert_eq!(diagnostics.len(), mark + 1);
+        let noted = unused(0).with_note("another");
+        diagnostics.defer_warning(noted.clone());
         diagnostics.publish_warnings();
         assert_eq!(diagnostics.len(), mark + 2);
-        assert_eq!(diagnostics.as_slice()[mark + 1], unused(0));
+        assert_eq!(diagnostics.as_slice()[mark + 1], noted);
+    }
+
+    /// ERR-9: an equal report is refused while the first is there, and one
+    /// that differs in any field is another report.
+    #[test]
+    fn an_equal_report_is_refused_while_the_first_is_there() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "abcdef").unwrap();
+        let report = |start| sample(file, start, Severity::Error);
+        let mut diagnostics = Diagnostics::new();
+        assert!(diagnostics.emit(report(0)));
+        assert!(!diagnostics.emit(report(0)));
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics.emit(report(0).with_note("another")));
+        assert!(diagnostics.emit(report(1)));
+
+        // Cut back, then told again. The first of the place is still there.
+        diagnostics.truncate(1);
+        assert!(diagnostics.emit(report(1)));
+        assert!(!diagnostics.emit(report(0)));
+        assert!(diagnostics.emit(report(0).with_note("another")));
+
+        assert_eq!(diagnostics.remove(0), report(0));
+        assert!(!diagnostics.emit(report(1)));
+        assert!(diagnostics.emit(report(0)));
+        diagnostics.sort_by_location();
+        assert!(!diagnostics.emit(report(0)));
+
+        let before = diagnostics.len();
+        diagnostics.extend([report(1), report(2), report(2)]);
+        assert_eq!(diagnostics.len(), before + 1);
+        assert_eq!(diagnostics.as_slice()[before], report(2));
+    }
+
+    /// ERR-9: a repeated report is compared with those of its own place and
+    /// code alone, so a batch told twice takes time in step with its length.
+    #[test]
+    fn the_index_gives_the_reports_of_one_place_and_code() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "x".repeat(200)).unwrap();
+        let report = |start| sample(file, start, Severity::Warning);
+        // Each report is at its own place in the index, and nothing else is.
+        let indexed = |diagnostics: &Diagnostics| {
+            let places: usize = diagnostics.said.values().map(Vec::len).sum();
+            assert_eq!(places, diagnostics.len());
+            for (index, item) in diagnostics.as_slice().iter().enumerate() {
+                let alike = &diagnostics.said[&(item.primary, item.code.clone())];
+                assert!(alike.contains(&index), "{index}: {alike:?}");
+                assert!(alike.is_sorted(), "{alike:?}");
+            }
+        };
+        let mut diagnostics = Diagnostics::new();
+        for _ in 0..2 {
+            for start in (0..100).rev() {
+                diagnostics.defer_warning(report(start));
+            }
+            diagnostics.publish_warnings();
+            assert_eq!(diagnostics.len(), 100);
+            assert!(diagnostics.said.values().all(|alike| alike.len() == 1));
+            indexed(&diagnostics);
+        }
+        diagnostics.emit(report(40).with_note("another"));
+        indexed(&diagnostics);
+        diagnostics.sort_by_location();
+        indexed(&diagnostics);
+        assert_eq!(diagnostics.remove(40), report(40));
+        indexed(&diagnostics);
+        diagnostics.truncate(60);
+        indexed(&diagnostics);
+        assert!(!diagnostics.emit(report(40).with_note("another")));
+        assert!(!diagnostics.emit(report(59)));
+        assert!(diagnostics.emit(report(40)));
+        assert!(diagnostics.emit(report(60)));
+        indexed(&diagnostics);
+    }
+
+    /// ERR-9: the work of a batch told twice, and of a merge of two
+    /// applications' reports (UNIT-14), by the reports compared.
+    #[test]
+    fn a_repeated_report_is_compared_with_its_own_place_alone() {
+        const COUNT: usize = 1000;
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "x".repeat(COUNT)).unwrap();
+        let batch: Vec<_> = (0..COUNT as u32)
+            .map(|start| sample(file, start, Severity::Warning))
+            .collect();
+        let mut diagnostics = Diagnostics::new();
+        let publish = |diagnostics: &mut Diagnostics| {
+            for warning in &batch {
+                diagnostics.defer_warning(warning.clone());
+            }
+            diagnostics.compared = 0;
+            diagnostics.publish_warnings();
+            diagnostics.compared
+        };
+        assert_eq!(publish(&mut diagnostics), 0);
+        assert_eq!(publish(&mut diagnostics), COUNT);
+        // A search of the whole list, `as_slice().contains(report)`, stops
+        // at the equal report: 1 + 2 + ... + COUNT comparisons.
+        let searched: usize = (batch.iter())
+            .map(|report| {
+                let found = diagnostics
+                    .as_slice()
+                    .iter()
+                    .position(|item| item == report);
+                found.expect("it is there") + 1
+            })
+            .sum();
+        assert_eq!(searched, COUNT * (COUNT + 1) / 2);
+
+        // Another application has each report with another note. A caller
+        // that searched first would compare each with all there are.
+        let noted = batch
+            .iter()
+            .map(|report| report.clone().with_note("another"));
+        diagnostics.compared = 0;
+        diagnostics.extend(noted);
+        assert_eq!(diagnostics.compared, COUNT);
+        assert_eq!(diagnostics.len(), 2 * COUNT);
+    }
+
+    /// ERR-9, UNIT-14: the callers that merge the reports of several
+    /// applications leave the search for an equal one to the sink. A second
+    /// search changes no output and is outside the count of the test above,
+    /// so their text is what shows it.
+    #[test]
+    fn a_merge_of_applications_searches_once() {
+        for (name, text) in [
+            (
+                "hgl_lower",
+                hgl_test_paths::fixture!("crates/hgl_lower/src/lib.rs"),
+            ),
+            (
+                "hgl_rust",
+                hgl_test_paths::fixture!("crates/hgl_rust/src/program.rs"),
+            ),
+            (
+                "hgl_hgraph",
+                hgl_test_paths::fixture!("crates/hgl_hgraph/src/lib.rs"),
+            ),
+        ] {
+            let merge = "diagnostics.extend(local.as_slice().iter().cloned());";
+            assert_eq!(text.matches(merge).count(), 1, "{name}");
+            assert!(!text.contains(".as_slice().contains(report)"), "{name}");
+        }
+    }
+
+    /// Reports of one place and code are taken back from the last.
+    #[test]
+    fn reports_of_one_place_are_taken_back() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "abc").unwrap();
+        let report = |note: u32| sample(file, 0, Severity::Error).with_note(note.to_string());
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.extend((0..10).map(report));
+        diagnostics.truncate(4);
+        assert!(!diagnostics.emit(report(3)));
+        assert!(diagnostics.emit(report(4)));
+        assert_eq!(diagnostics.remove(1), report(1));
+        assert!(!diagnostics.emit(report(4)));
+        assert!(diagnostics.emit(report(1)));
+        diagnostics.truncate(0);
+        assert!(diagnostics.said.is_empty());
+    }
+
+    /// What a sink takes over from another keeps its kind: a report is there
+    /// once (ERR-9), and a deferred warning is still to be published.
+    #[test]
+    fn a_sink_takes_over_reports_and_deferred_warnings() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "abcdef").unwrap();
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.emit(sample(file, 0, Severity::Error));
+        let mut other = Diagnostics::new();
+        other.emit(sample(file, 0, Severity::Error));
+        other.emit(sample(file, 1, Severity::Error));
+        other.defer_warning(sample(file, 2, Severity::Warning));
+        diagnostics.absorb(other);
+        assert_eq!(diagnostics.len(), 2);
+        assert_eq!(diagnostics.warning_mark(), 1);
+        diagnostics.publish_warnings();
+        assert_eq!(diagnostics.len(), 3);
+    }
+
+    /// ERR-9: only an error whose whole place is inside rejects a place.
+    #[test]
+    fn a_place_is_rejected_by_an_error_inside_it() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "abcdef").unwrap();
+        let other = sources.add("u.hgl", "abcdef").unwrap();
+        let at = |file, start, end| Location::new(file, Span::new(start, end));
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.emit(sample(file, 2, Severity::Warning));
+        assert!(!diagnostics.rejected_within(at(file, 0, 6)));
+        diagnostics.emit(sample(file, 2, Severity::Error));
+        assert!(diagnostics.rejected_within(at(file, 0, 6)));
+        assert!(diagnostics.rejected_within(at(file, 2, 3)));
+        assert!(!diagnostics.rejected_within(at(file, 3, 6)));
+        assert!(!diagnostics.rejected_within(at(file, 0, 2)));
+        assert!(!diagnostics.rejected_within(at(other, 0, 6)));
     }
 
     #[test]

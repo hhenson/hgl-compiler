@@ -2,9 +2,9 @@
 //! bytes of their comments, including in nested Markdown.
 
 use hgl_diagnostics::{Category, Code, Diagnostics, Severity};
-use hgl_lexer::{lex, literal::decode_string};
+use hgl_lexer::literal::decode_string;
 use hgl_parser::documentation::{Comment, attached, parse_examples};
-use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, SyntaxNode, parse};
+use hgl_parser::{Entry, HasSpan, Limits, SyntaxKind, SyntaxNode};
 use hgl_source::{FileId, SourceMap};
 
 fn parse_file(
@@ -14,11 +14,9 @@ fn parse_file(
     let mut sources = SourceMap::new();
     let file = sources.add(name, input).unwrap();
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    let parsed = parse(
+    let parsed = hgl_parser::parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::DEFAULT,
         &mut diagnostics,

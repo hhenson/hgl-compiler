@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::{check, module};
+use common::{as_annotated, check, example_modules, expected_rejections, module};
 use hgl_analyser::{Argument, Binding, ConstantValue, Detail, LocalKind, Type};
 
 #[test]
@@ -311,6 +311,125 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
         "{}",
         checked.report
     );
+}
+
+/// FN-8d: the specification's own example has its one rejection, where it is
+/// annotated, and no other finding. `fewer` is given its set of names in the
+/// call's braces (GEN-8c, EXPR-9, #5688).
+#[test]
+fn the_example_of_without_has_only_its_stated_rejection() {
+    let sample = example_modules()
+        .into_iter()
+        .find(|sample| {
+            let text = sample.text.trim_start();
+            text.starts_with("module examples.pack_without\n")
+        })
+        .expect("the specification has the module");
+    assert!(sample.text.contains(r#"fewer{skip: {"key", "weight"}}"#));
+    assert_eq!(expected_rejections(&sample.text).len(), 1);
+    as_annotated("m.hgl", &sample.text);
+}
+
+/// A function that reads its setting in its body, and the call `{call}` of it.
+fn called_with_a_setting(call: &str) -> common::Checked {
+    module(&format!(
+        r#"const fn trade(instrument: str, price: f64) -> bool => true
+const NAMES: set<str> = {{"instrument",}}
+const fn rest<R, ...Ps, const skip: set<str>>(f: const fn(...{{Ps}}) -> R) -> str {{
+    var out = ""
+    for name in arg_keys(Ps) {{
+        if name in skip {{ }} else {{ out += name + " " }}
+    }}
+    return out
+}}
+const fn priced<const book: dict<str, i64>>(name: str) -> i64 => book[name]
+const fn sized<const sizes: list<i64>>() -> i64 => len(sizes)
+test names {{
+    assert {call}
+}}
+"#
+    ))
+}
+
+/// GEN-8c, EXPR-9: a set, a dictionary and a list of constants are each given
+/// to a setting in the call's braces. A set of one member has its comma (#5688).
+#[test]
+fn a_setting_takes_a_collection_of_constants() {
+    for call in [
+        r#"rest{skip: {"instrument",}}(trade) == "price ""#,
+        r#"rest{skip: {"instrument", "price"}}(trade) == """#,
+        r#"rest{skip: {,}}(trade) == "instrument price ""#,
+        r#"rest{skip: NAMES}(trade) == "price ""#,
+        r#"priced{book: {"a": 1}}("a") == 1"#,
+        r#"sized{sizes: [1, 2]}() == 2"#,
+        r#"sized{sizes: [1]}() == 1"#,
+    ] {
+        let checked = called_with_a_setting(call);
+        assert!(checked.judged().is_empty(), "{call}: {}", checked.report);
+    }
+}
+
+/// EXPR-9, CTRL-10: "`{a}`" is a block, and no place makes it a set. The reports
+/// say what a set of one member looks like (#5688).
+#[test]
+fn a_block_given_to_a_set_setting_is_told_how_to_be_a_set() {
+    let checked = called_with_a_setting(r#"rest{skip: {"instrument"}}(trade) == "price ""#);
+    let refused = (checked.judging())
+        .find(|finding| finding.code == "type/generic.argument_constant")
+        .unwrap_or_else(|| panic!("{}", checked.report));
+    assert!(refused.message.contains("`{a,}`"), "{}", checked.report);
+    let mismatch = (checked.judging())
+        .find(|finding| finding.code == "type/type.mismatch")
+        .unwrap_or_else(|| panic!("{}", checked.report));
+    assert_eq!(
+        mismatch.notes,
+        [r#"write `{"instrument",}` for a set of one member"#],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-8, EXPR-9: a comma makes no constant of a block whose expression is none,
+/// so no report speaks of one: a set that the function is given, and a name
+/// that it is given. The same name makes a set where no constant is asked for.
+#[test]
+fn a_block_of_no_constant_is_not_told_to_be_a_set() {
+    for (given, ty) in [("xs", "set<str>"), ("name", "str")] {
+        let checked = module(&format!(
+            "const fn sized<const names: set<str>>() -> i64 => len(names)\n\
+             const fn through({given}: {ty}) -> i64 => sized{{names: {{{given}}}}}()\n"
+        ));
+        let refused = (checked.judging())
+            .find(|finding| finding.code == "type/generic.argument_constant")
+            .unwrap_or_else(|| panic!("{given}: {}", checked.report));
+        assert!(!refused.message.contains("`{a,}`"), "{}", checked.report);
+        let report = &checked.report;
+        assert!(!report.contains("for a set of one member"), "{report}");
+    }
+    let checked = module(
+        "const fn one(name: str) -> i64 {\n    let s: set<str> = {name}\n    return len(s)\n}\n",
+    );
+    let report = &checked.report;
+    assert!(
+        report.contains("write `{name,}` for a set of one member"),
+        "{report}"
+    );
+}
+
+/// EXPR-9: the note is for braces that could have been the set. An arm of an
+/// `if` is no such place, and a value that is no member of the set has none.
+#[test]
+fn the_note_on_a_set_of_one_member_is_only_where_one_could_be_meant() {
+    let noted = |value: &str| {
+        let checked = module(&format!(
+            "const fn a(on: bool) -> i64 {{\n    let s: set<str> = {value}\n    return len(s)\n}}\n"
+        ));
+        assert!(checked.rejected, "{value}");
+        checked.report.contains("for a set of one member")
+    };
+    assert!(noted(r#"{"a"}"#));
+    assert!(!noted("{1}"));
+    assert!(!noted(r#"if on { "a" } else { "b" }"#));
 }
 
 /// FN-8d with EXPR-2: an exclusion given twice in the braces is reported
@@ -998,6 +1117,139 @@ test entries {
 }"#,
     );
     assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// FN-8b, EXPR-2 (#5320): an operator takes an argument given by name as the
+/// callback's parameter of that name, in whatever order the call writes them.
+#[test]
+fn an_operator_matches_a_callbacks_arguments_by_name() {
+    let declarations = r#"const fn sub(a: f64, b: i64) -> f64 => a
+operator dependent<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64
+impl const fn dependent<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64 => f(...xs)
+operator shared<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64
+impl const fn shared<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64 => f(...xs)
+"#;
+    for operator in ["dependent", "shared"] {
+        for (arguments, admitted) in [
+            ("a: 1.5, b: 2", true),
+            ("b: 2, a: 1.5", true),
+            ("b: 1.5, a: 2", false),
+            ("c: 1.5, b: 2", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}const fn called() -> f64 => {operator}(sub, {arguments})"
+            ));
+            let found = checked.findings.len();
+            assert_eq!(
+                found == 0,
+                admitted,
+                "{operator}({arguments}): {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// FN-8b, GEN-17, EXPR-5 (#5320): a callback with a known input `a` and a tail
+/// of a stated type. `1` is an `f64` only at `a`, and the tail takes an `i64`,
+/// in whatever order the call writes them.
+#[test]
+fn a_forwarded_tail_keeps_its_type_before_a_named_input() {
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        for (arguments, admitted) in [
+            ("a: 1, tail: 2", true),
+            ("tail: 2, a: 1", true),
+            ("a: 1, tail: \"x\"", false),
+            ("tail: \"x\", a: 1", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool requires tuple<...Us> == tuple<i64> => sample(g, {arguments})"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// FN-8b, EXPR-2, EXPR-5 (#5544): a function reads an argument given by name
+/// in the place of the callback's parameter of that name.
+#[test]
+fn a_function_places_a_callbacks_arguments_by_name() {
+    for (arguments, admitted) in [
+        ("a: 1.5, b: 2", true),
+        ("b: 2, a: 1.5", true),
+        ("b: 2, a: 1", true),
+        ("b: 1.5, a: 2", false),
+    ] {
+        let checked = module(&format!(
+            "const fn sub(a: f64, b: i64) -> f64 => a
+const fn shared<...Ps>(f: const fn(...{{Ps}}) -> f64, xs: ...{{Ps}}) -> f64 => f(...xs)
+const fn called() -> f64 => shared(sub, {arguments})"
+        ));
+        assert_eq!(
+            checked.findings.is_empty(),
+            admitted,
+            "{arguments}: {}",
+            checked.report
+        );
+    }
+}
+
+/// FN-8b, GEN-7a.1, GEN-17 (#5544): a tail whose types only the caller's pack
+/// knows is checked at the input it stands at, in whatever order the call
+/// writes the names. The pack has the callback's order too.
+#[test]
+fn a_forwarded_tail_is_checked_at_its_own_input() {
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    let parameters = "<...Us{1}>(g: const fn(a: f64, ...{Us}) -> bool, xs: tuple<...Us>)";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        for (arguments, admitted) in [
+            ("a: 1.0, tail: xs[0]", true),
+            ("tail: xs[0], a: 1.0", true),
+            ("tail: xs[0], a: 1", true),
+            ("a: 1.0, tail: 2", false),
+            ("tail: 2, a: 1.0", false),
+            ("tail: 1.0, a: xs[0]", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}\nexport const fn probe{parameters} -> bool => sample(g, {arguments})"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+    let ordered = "const fn rows_of<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>> => []
+const fn starts_with_a<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true";
+    for arguments in ["a: 1.0, tail: xs[0]", "tail: xs[0], a: 1.0"] {
+        let checked = module(&format!(
+            "{ordered}
+export const fn probe{parameters} -> bool {{
+    let rows = rows_of(g, {arguments})
+    return starts_with_a(rows)
+}}"
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{arguments}: {}",
+            checked.report
+        );
+    }
 }
 
 /// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.

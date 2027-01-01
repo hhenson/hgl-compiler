@@ -27,6 +27,7 @@ use super::requests::{
 };
 use crate::program_tables::LiftedPlace;
 pub(super) use crate::program_tables::ReflectedCall;
+use crate::services::{callable_value_pattern, callable_value_patterns};
 use crate::values::call_terms::{CallKeys, GivenTerms};
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
@@ -38,7 +39,7 @@ use crate::body::{TokenSite, terms::CoreName};
 use hgl_diagnostics::{Category, Diagnostic, Location, Severity};
 
 use super::call_terms::Wanted;
-use super::callback_evidence::{CallbackEvidence, CallbackInputs};
+use super::callback_evidence::{CallbackEvidence, CallbackInputs, arguments_reach_unwritten};
 use super::dependent_packs::{PackTypes, callback_slot, dependent_slot, pack_exclusions, reflects};
 use super::expressions::ExpressionFit;
 use super::fit::{
@@ -192,7 +193,7 @@ impl<'a> Typer<'a> {
     /// operator is judged as given one ([`Typer::with_given_entries`]).
     pub(super) fn type_pack_operand(&self, given: &mut Given) {
         if !matches!(given.value.kind, ExprKind::DeferredPackRead)
-            || given.value.ty != Type::Unknown
+            || !given.value.ty.is_untold()
             || self.modes.graph()
             || self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
             || !self.env.instance().is_empty()
@@ -398,7 +399,13 @@ impl<'a> Typer<'a> {
         // FN-8, FN-18. Reflecting a callback against the written prefix
         // alone would bind its dependent pack as empty.
         if call.before_spread || (request.dependent.is_some() && request.named_spread.is_some()) {
-            return (self.unselected(given, Form::Named), Type::Unknown);
+            // ERR-9: a written operand that was rejected is what the call stands on.
+            let ty = if self.results.diagnostics.len() == request.reported {
+                Type::Hole
+            } else {
+                Type::Unknown
+            };
+            return self.unselected_waiting(given, ty);
         }
         let failed_option = self.constants_given(&given, public);
         if !failed_option && self.results.diagnostics.len() == request.reported {
@@ -415,13 +422,16 @@ impl<'a> Typer<'a> {
         let faulty = failed_option || self.results.diagnostics.len() != request.reported;
         // A function in a pack declared for a callback is read once the
         // callback's parameters are matched (FN-8, FN-17), below.
-        let unknown = given.iter().any(|given| {
+        let mut untyped = given.iter().filter(|given| {
             !given.by_place
                 && !given.by_function
                 && open(given.ty())
                 && self.listed_value(&given.value).is_none()
                 && !self.forwarded_function(given)
         });
+        let unknown = untyped.clone().next().is_some();
+        // A call that only waits for its operands waits with them.
+        let waits = !faulty && unknown && untyped.all(|given| *given.ty() == Type::Hole);
         if self.modes.graph()
             && call.replay.is_none()
             && !faulty
@@ -441,7 +451,8 @@ impl<'a> Typer<'a> {
             return self.defer_operator_call(call, given);
         }
         if faulty || unknown {
-            return (self.unselected(given, Form::Named), Type::Unknown);
+            let ty = if waits { Type::Hole } else { Type::Unknown };
+            return self.unselected_waiting(given, ty);
         }
         if list.spreads().next().is_some()
             && self.reject_expanded_slice_step(operator, public, &given)
@@ -550,6 +561,30 @@ impl<'a> Typer<'a> {
             .is_some_and(|source| matches!(self.constant_step(source.view()), Part::Rejected))
     }
 
+    /// GEN-13a, EXPR-5: gives each of `values`, which a call writes for a
+    /// plain value parameter, the type of its places in the operator's
+    /// signature. A place whose type the call does not write says nothing
+    /// yet. False where a value does not fit, which is reported.
+    fn fit_placed_generics(
+        &mut self,
+        name: &TokenSite,
+        public: &Signature,
+        mut values: Vec<(usize, SourceUse)>,
+        packs: &[hir::TypePackArgument],
+        explicit: &mut [Option<Argument>],
+    ) -> bool {
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        values.retain(|(slot, _)| {
+            public.generics[*slot].kind == GenericKind::Value(Type::Unknown)
+                && callable_value_patterns(self.env.program, public, *slot)
+                    .iter()
+                    .all(|ty| whole(&generic_value_place(ty, &own, explicit)))
+        });
+        let reported = self.results.diagnostics.len();
+        self.generic_values(&name.text, public, &values, packs, explicit);
+        self.results.diagnostics.len() == reported
+    }
+
     /// The public request of a named call: the generic arguments it
     /// writes, its arguments as they are written, and what its place says.
     /// None where the call is not read further.
@@ -574,7 +609,11 @@ impl<'a> Typer<'a> {
             pack,
             sources,
         } = self.explicit_generics(name, public, list, call.generics)?;
-        if faulty {
+        if faulty || self.refused_range_name(&sources, &explicit) {
+            return None;
+        }
+        let values = self.dependent_written_values(call.generics, public, &sources);
+        if !self.fit_placed_generics(name, public, values, pack.as_slice(), &mut explicit) {
             return None;
         }
         let candidates = self.value_candidates(operator);
@@ -635,6 +674,12 @@ impl<'a> Typer<'a> {
                 &mut explicit,
             );
         if named_generics && self.results.diagnostics.len() == reported {
+            let values = (written.iter())
+                .filter_map(|(key, node, _)| Some((key.generic_parameter(public)?, node.clone())))
+                .collect();
+            if !self.fit_placed_generics(name, public, values, pack.as_slice(), &mut explicit) {
+                return None;
+            }
             // GEN-13a: a braced option forwards the same domain as an explicit argument.
             self.misforwarded_in(
                 &name.text,
@@ -694,6 +739,24 @@ impl<'a> Typer<'a> {
             taken,
             binding,
         })
+    }
+
+    /// CTRL-16, ERR-9: whether a generic argument that reads a range's name
+    /// was refused where it is written. No candidate is judged without it.
+    fn refused_range_name(
+        &self,
+        sources: &[Option<Written<'_>>],
+        explicit: &[Option<Argument>],
+    ) -> bool {
+        let unknown = |argument: &Argument| {
+            matches!(argument, Argument::Constant(constant)
+                if matches!(constant.value, ConstantValue::Unknown))
+        };
+        explicit.iter().flatten().any(unknown)
+            && sources.iter().flatten().any(|source| {
+                let program = self.env.program;
+                program.is_field_name_argument(source.owner, source.used)
+            })
     }
 
     /// FN-17, ERR-9: whether an argument is a specialization the type
@@ -871,7 +934,7 @@ impl<'a> Typer<'a> {
         brace_schemas: &[Option<Type>],
         (index, decided): (usize, &Argument),
     ) -> bool {
-        let unknown = Argument::Type(Type::Unknown);
+        let unknown = Argument::Type(Type::Hole);
         let mut matched = false;
         for argument in probe {
             let Some(slot) = argument.key.public_parameter(public) else {
@@ -954,7 +1017,7 @@ impl<'a> Typer<'a> {
         if let ExprKind::Call { callee, .. } = &mut kind {
             *callee = Callee::DeferredOperator(Box::new(deferred));
         }
-        (kind, Type::Unknown)
+        (kind, Type::Hole)
     }
 }
 

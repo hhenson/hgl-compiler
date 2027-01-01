@@ -41,7 +41,7 @@
 //! `forms::FAMILIES`.
 
 use hgl_analyser::{DeclarationKind, Program, TestCandidateScope};
-use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::body::Graphs;
 use hgl_lower::code::Pending;
 use hgl_lower::instances::Instances;
@@ -49,8 +49,6 @@ use hgl_lower::pieces::Reach;
 use hgl_lower::runs::Runs;
 use hgl_lower::services::{Services, Sites};
 use hgl_lower::wire::readers::Readers;
-
-use crate::codes;
 
 mod activity;
 mod anonymous;
@@ -479,24 +477,14 @@ impl Emitter<'_> {
         }
     }
 
-    /// Reports that the target does not write `what` yet, at `at`: the
-    /// piece being written is broken, and is left out of the files.
-    fn unsupported(&mut self, at: Location, what: &str) {
-        self.report_unsupported(at, what);
-    }
-
-    /// Reports a catalogued refusal and omits the broken piece.
+    /// Reports at `at` that the target does not write a form yet, by its entry
+    /// in the catalogue (`reasons`): no site gives a text of its own. The piece
+    /// being written is broken, and is left out of the files.
     fn refuse<'a>(&mut self, at: Location, refusal: impl Into<reasons::Refusal<'a>>) {
         self.record(refusal.into().report(at));
     }
 
-    /// Reports an uncatalogued refusal and gives a stand-in for the expression.
-    fn missing(&mut self, at: Location, what: &str) -> String {
-        self.unsupported(at, what);
-        "0".to_string()
-    }
-
-    /// Reports a catalogued refusal and gives a stand-in for the expression.
+    /// [`Emitter::refuse`], and gives a stand-in for the expression.
     fn missing_reason<'a>(
         &mut self,
         at: Location,
@@ -504,11 +492,6 @@ impl Emitter<'_> {
     ) -> String {
         self.refuse(at, refusal);
         "0".to_string()
-    }
-
-    /// [`Emitter::unsupported`] of what is put together at the site.
-    fn report_unsupported(&mut self, at: Location, what: impl std::fmt::Display) {
-        self.record(unsupported(at, what));
     }
 
     /// Records the diagnostic for the current piece and deduplicates reports.
@@ -585,19 +568,6 @@ impl Emitter<'_> {
     }
 }
 
-/// The report that the target does not write `what` yet, at `at`.
-fn unsupported(at: Location, what: impl std::fmt::Display) -> Diagnostic {
-    let what = what.to_string();
-    let mut diagnostic = Diagnostic::error(
-        Category::Build,
-        Code::Local(codes::UNSUPPORTED),
-        at,
-        format!("the hgraph target does not write {what} yet"),
-    );
-    diagnostic.unsupported_form = Some(what.into());
-    diagnostic
-}
-
 /// The line written after code that sets the HGL file and line of its
 /// statements with `#line` ([`Emitter::line_directive`]), which `assemble`
 /// makes the directive that numbers what follows as the file's own again,
@@ -657,8 +627,7 @@ pub(crate) fn restore_after(text: &mut String, written: &str) {
 fn analysed(source: &str) -> Program {
     use hgl_analyser::{CORE_FILES, ParsedFile, analyse};
     use hgl_diagnostics::render;
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
+    use hgl_parser::{Entry, Limits, parse_file};
     use hgl_source::SourceMap;
 
     let mut sources = SourceMap::new();
@@ -666,11 +635,9 @@ fn analysed(source: &str) -> Program {
     let mut trees = Vec::new();
     for (name, text) in std::iter::once(("m.hgl", source)).chain(CORE_FILES) {
         let file = sources.add(name, text).expect("add a file");
-        let tokens = lex(&sources, file, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,

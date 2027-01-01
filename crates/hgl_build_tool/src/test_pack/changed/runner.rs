@@ -3,17 +3,19 @@
 //! each batch transcript to a file, and the calling thread prints records
 //! in plan order.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
 use tempfile::{NamedTempFile, TempPath};
 
-use super::{Pack, PlannedCase, Program, Result};
+use super::{Group, Pack, PlannedCase, Program, Result};
 use crate::test_pack::HarnessResult;
 
 /// The deadline checks of the analyser count seconds, so no other case may
@@ -36,7 +38,7 @@ struct Schedule<'a, L> {
 
 impl<'a, L, R> Schedule<'a, L>
 where
-    L: FnMut(&'a Program, Vec<&'a str>, usize) -> HarnessResult<Option<R>>,
+    L: FnMut(&'a Program, Vec<&'a str>, usize, Group) -> HarnessResult<Option<R>>,
 {
     /// Start the next case, or give none for it once the deadline has passed.
     /// The caller holds the lock until the process runs.
@@ -55,7 +57,9 @@ where
             .iter()
             .map(|&index| self.plan[index].name.as_str())
             .collect();
-        match (self.launch)(self.programs[indices[0]], names, self.threads) {
+        let first = indices[0];
+        let group = self.plan[first].group;
+        match (self.launch)(self.programs[first], names, self.threads, group) {
             Ok(running) => Ok(running),
             Err(error) => {
                 self.fail(error);
@@ -104,6 +108,10 @@ struct Printer<'a, W> {
     out: W,
     failed: bool,
     deferred_edits: Vec<String>,
+    /// How many cases have no result, as the limit came first.
+    without_result: usize,
+    /// How many of them are of the third group, by crate.
+    not_run: BTreeMap<&'a Path, usize>,
 }
 
 impl<W: Write> Printer<'_, W> {
@@ -123,8 +131,10 @@ impl<W: Write> Printer<'_, W> {
                 }
                 break;
             };
-            let PlannedCase { name, edited, .. } = &self.plan[self.printed];
-            let label = &self.programs[self.printed].label;
+            let PlannedCase { name, group, .. } = &self.plan[self.printed];
+            let Program {
+                label, crate_dir, ..
+            } = self.programs[self.printed];
             self.printed += 1;
             if let Some(record) = record {
                 io::copy(&mut File::open(&record)?, &mut self.out)?;
@@ -132,18 +142,59 @@ impl<W: Write> Printer<'_, W> {
             self.failed |= crashed;
             match result {
                 Ok(Some(code)) => self.failed |= code != 0,
-                Ok(None) if *edited => self
-                    .deferred_edits
-                    .push(format!("Deferred (edited test): {label} {name}")),
-                Ok(None) => writeln!(self.out, "Deferred: {label} {name}")?,
+                Ok(None) => {
+                    self.without_result += 1;
+                    match group {
+                        Group::Edited => self
+                            .deferred_edits
+                            .push(format!("Deferred (edited test): {label} {name}")),
+                        Group::File => writeln!(self.out, "Deferred: {label} {name}")?,
+                        Group::Crate(_) => *self.not_run.entry(crate_dir).or_default() += 1,
+                    }
+                }
                 Err(()) => {}
             }
         }
         self.out.flush()
     }
+
+    /// Count the cases with a result, and those of the third group that the
+    /// limit left over. Give whether the step fails, and the deferred edits. A
+    /// planned case without a result fails it (#5598). The `not_run` cases
+    /// failed without running, so they do not count as run.
+    fn finish(mut self, not_run: usize) -> io::Result<(bool, Vec<String>)> {
+        for (krate, count) in self.not_run {
+            let krate = krate.file_name().unwrap_or_default().display();
+            writeln!(
+                self.out,
+                "Not run before the step limit: {count} tests of {krate}"
+            )?;
+        }
+        let planned = self.plan.len();
+        let missing = self.without_result;
+        writeln!(
+            self.out,
+            "Ran {} of {planned} planned Rust tests",
+            planned - missing - not_run
+        )?;
+        if not_run != 0 {
+            writeln!(
+                self.out,
+                "error: planned tests whose program did not start or did not report them: {not_run}"
+            )?;
+        }
+        if missing != 0 {
+            writeln!(
+                self.out,
+                "error: planned tests without a result at the step limit: {missing}"
+            )?;
+        }
+        Ok((self.failed || missing != 0, self.deferred_edits))
+    }
 }
 
-/// Keep launch order and the edited boundary. Bound each process's share
+/// Keep launch order and the boundaries of the groups, and of the distances
+/// in the third one, as libtest orders the cases of a process by name. Bound each process's share
 /// of the deadline and leave multiple batches available to the workers.
 fn batches(
     indices: Vec<usize>,
@@ -152,12 +203,16 @@ fn batches(
     jobs: usize,
 ) -> Vec<Vec<usize>> {
     const MAX_CASES: usize = 8;
+    // The unit tests of a crate are short and many (#5287).
+    const MAX_CRATE_CASES: usize = 64;
     let groups = indices.chunk_by(|&left, &right| {
-        plan[left].program == plan[right].program && plan[left].edited == plan[right].edited
+        plan[left].program == plan[right].program && plan[left].group == plan[right].group
     });
     let mut batches = Vec::new();
     for group in groups {
-        let size = if programs[group[0]].crate_dir == Path::new("crates/hgl_analyser") {
+        let size = if matches!(plan[group[0]].group, Group::Crate(_)) {
+            group.len().div_ceil(jobs).clamp(2, MAX_CRATE_CASES)
+        } else if programs[group[0]].crate_dir == Path::new("crates/hgl_analyser") {
             group.len().div_ceil(jobs).clamp(2, MAX_CASES)
         } else {
             1
@@ -178,6 +233,9 @@ pub(super) struct BatchResult {
     /// the deadline stopped it. The step then fails unless each case passes
     /// alone (#5484).
     pub(super) crash: Option<String>,
+    /// False where a single case failed without running: its program did not
+    /// start, or ended well without a result for it.
+    pub(super) ran: bool,
 }
 
 impl From<Vec<Option<u8>>> for BatchResult {
@@ -186,6 +244,7 @@ impl From<Vec<Option<u8>>> for BatchResult {
             codes,
             retry: false,
             crash: None,
+            ran: true,
         }
     }
 }
@@ -204,7 +263,7 @@ pub(super) fn run_batches<'a, W, L, R, E>(
 ) -> Result<(bool, Vec<String>)>
 where
     W: Write,
-    L: FnMut(&'a Program, Vec<&'a str>, usize) -> HarnessResult<Option<R>> + Send,
+    L: FnMut(&'a Program, Vec<&'a str>, usize, Group) -> HarnessResult<Option<R>> + Send,
     R: FnOnce() -> (HarnessResult<()>, E),
     E: FnOnce(&mut File) -> HarnessResult<BatchResult>,
 {
@@ -216,7 +275,13 @@ where
     // Edited cases start before the others, also where a case runs alone.
     let (alone, shared): (Vec<_>, Vec<_>) =
         (0..plan.len()).partition(|&index| runs_alone(programs[index], &plan[index].name));
-    let (first, last): (Vec<_>, Vec<_>) = alone.into_iter().partition(|&index| plan[index].edited);
+    let (first, last): (Vec<_>, Vec<_>) = alone
+        .into_iter()
+        .partition(|&index| plan[index].group == Group::Edited);
+    // The third group waits until every case of the others has ended.
+    let (shared, of_crates): (Vec<_>, Vec<_>) = shared
+        .into_iter()
+        .partition(|&index| plan[index].group <= Group::File);
     let mut printer = Printer {
         plan,
         programs: &programs,
@@ -225,6 +290,8 @@ where
         out,
         failed: false,
         deferred_edits: Vec::new(),
+        without_result: 0,
+        not_run: BTreeMap::new(),
     };
     let schedule = Mutex::new(Schedule {
         plan,
@@ -234,6 +301,8 @@ where
         threads: jobs,
         error: None,
     });
+    // Cases that failed without running.
+    let not_run = AtomicUsize::new(0);
     let fail = |error| schedule.lock().unwrap().fail(error);
     let (sender, receiver) = channel();
     let wait = |running: R| {
@@ -260,7 +329,11 @@ where
                             mut codes,
                             retry,
                             crash,
+                            ran,
                         } = record(out)?;
+                        if !ran {
+                            not_run.fetch_add(1, Ordering::Relaxed);
+                        }
                         if codes.len() != indices.len() {
                             return Err("changed-test batch has the wrong number of results".into());
                         }
@@ -285,6 +358,10 @@ where
                                         };
                                         if *retried == Some(0) && !single.retry {
                                             unproven.retain(|&name| name != plan[index].name);
+                                        }
+                                        // A case with a result of the batch has run.
+                                        if code.is_none() && !single.ran {
+                                            not_run.fetch_add(1, Ordering::Relaxed);
                                         }
                                         // A deferred retry keeps the first result. An observed
                                         // failure remains a failure even if its retry passes.
@@ -333,9 +410,9 @@ where
         // Finish that phase before allowing an unedited case to start.
         let edited = if shared
             .iter()
-            .any(|batch| batch.len() > 1 && plan[batch[0]].edited)
+            .any(|batch| batch.len() > 1 && plan[batch[0]].group == Group::Edited)
         {
-            let boundary = shared.partition_point(|batch| plan[batch[0]].edited);
+            let boundary = shared.partition_point(|batch| plan[batch[0]].group == Group::Edited);
             shared.drain(..boundary).collect()
         } else {
             Vec::new()
@@ -345,6 +422,7 @@ where
             (edited, jobs),
             (shared, jobs),
             (singles(last), 1),
+            (batches(of_crates, plan, &programs, jobs), jobs),
         ] {
             let workers = workers.min(cases.len());
             if workers == 0 {
@@ -380,7 +458,7 @@ where
         }
         return Err(error);
     }
-    Ok((printer.failed, printer.deferred_edits))
+    Ok(printer.finish(not_run.into_inner())?)
 }
 
 /// Adapt the single-case scheduler fixtures to the batch interface.
@@ -399,22 +477,28 @@ where
     R: FnOnce() -> (HarnessResult<()>, E),
     E: FnOnce(&mut File) -> HarnessResult<Option<u8>>,
 {
-    run_batches(plan, pack, jobs, scratch, out, |program, names, threads| {
-        assert_eq!(names.len(), 1);
-        Ok(launch(program, names[0], threads)?.map(|running| {
-            move || {
-                let (waited, record) = running();
-                (waited, move |out: &mut File| Ok(vec![record(out)?].into()))
-            }
-        }))
-    })
+    run_batches(
+        plan,
+        pack,
+        jobs,
+        scratch,
+        out,
+        |program, names, threads, _| {
+            assert_eq!(names.len(), 1);
+            Ok(launch(program, names[0], threads)?.map(|running| {
+                move || {
+                    let (waited, record) = running();
+                    (waited, move |out: &mut File| Ok(vec![record(out)?].into()))
+                }
+            }))
+        },
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::Receiver;
     use std::thread::sleep;
     use std::time::{Duration, Instant};
@@ -443,7 +527,7 @@ mod tests {
         PlannedCase {
             program,
             name: name.into(),
-            edited,
+            group: if edited { Group::Edited } else { Group::File },
         }
     }
 
@@ -471,7 +555,7 @@ mod tests {
             2,
             scratch.path(),
             io::sink(),
-            |_, names, threads| {
+            |_, names, threads, _| {
                 if names[0].starts_with("total::") {
                     assert_eq!(threads, 2);
                     assert_eq!(names.len(), 1);
@@ -498,6 +582,179 @@ mod tests {
         Ok(())
     }
 
+    fn of_crate(name: &str, distance: usize) -> PlannedCase {
+        PlannedCase {
+            program: 0,
+            name: name.into(),
+            group: Group::Crate(distance),
+        }
+    }
+
+    /// #5287: the cases of the third group start once the others have ended,
+    /// many to a process. Those that the limit leaves over are only counted.
+    #[test]
+    fn crate_cases_come_last_and_are_counted_at_the_limit() -> Result<()> {
+        let pack = two_programs();
+        let scratch = tempfile::tempdir()?;
+        let mut plan = vec![
+            planned(0, "edited", true),
+            planned(0, "kept", false),
+            planned(1, "total::kept", false),
+        ];
+        plan.extend((0..150).map(|index| of_crate(&format!("near_{index}"), 0)));
+        let ended = AtomicUsize::new(0);
+        let ended = &ended;
+        // Whether the limit comes, what each near case gives, and whether the
+        // step fails.
+        for (limited, code, fails) in [(true, 0, true), (false, 0, false), (false, 101, true)] {
+            ended.store(0, Ordering::SeqCst);
+            let mut sizes = Vec::new();
+            let mut log = Vec::new();
+            let (failed, deferred) = run_batches(
+                &plan,
+                &pack,
+                2,
+                scratch.path(),
+                &mut log,
+                |_, names, _, _| {
+                    let near = names[0].starts_with("near_");
+                    if near {
+                        assert_eq!(ended.load(Ordering::SeqCst), 3);
+                        sizes.push(names.len());
+                        // The limit ends before the second batch.
+                        if limited && sizes.len() > 1 {
+                            return Ok(None);
+                        }
+                    }
+                    let count = names.len();
+                    Ok(Some(move || {
+                        if !near {
+                            sleep(Duration::from_millis(5));
+                            ended.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let code = if near { code } else { 0 };
+                        (Ok(()), move |_: &mut File| {
+                            Ok(vec![Some(code); count].into())
+                        })
+                    }))
+                },
+            )?;
+            assert_eq!(failed, fails);
+            assert_eq!(sizes, [64, 64, 22]);
+            assert!(deferred.is_empty());
+            let expected = if limited {
+                "Not run before the step limit: 86 tests of example\n\
+                 Ran 67 of 153 planned Rust tests\n\
+                 error: planned tests without a result at the step limit: 86\n"
+            } else {
+                "Ran 153 of 153 planned Rust tests\n"
+            };
+            assert_eq!(String::from_utf8(log)?, expected);
+        }
+        Ok(())
+    }
+
+    /// #5598: a program that did not start has run none of its cases. One with
+    /// a result of its batch has run, also where its retry does not start.
+    #[test]
+    fn a_case_whose_program_did_not_start_is_not_counted_as_run() -> Result<()> {
+        let pack = two_programs();
+        let scratch = tempfile::tempdir()?;
+        let plan = [
+            planned(0, "alone", true),
+            of_crate("near::a", 0),
+            of_crate("near::b", 0),
+        ];
+        let mut log = Vec::new();
+        let (failed, _) = run_batches(
+            &plan,
+            &pack,
+            1,
+            scratch.path(),
+            &mut log,
+            |_, names, _, _| {
+                let batch = names.len() > 1;
+                Ok(Some(move || {
+                    (Ok(()), move |_: &mut File| {
+                        Ok(if batch {
+                            BatchResult {
+                                codes: vec![Some(0), None],
+                                retry: true,
+                                crash: None,
+                                ran: true,
+                            }
+                        } else {
+                            BatchResult {
+                                codes: vec![Some(1)],
+                                retry: true,
+                                crash: None,
+                                ran: false,
+                            }
+                        })
+                    })
+                }))
+            },
+        )?;
+        assert!(failed);
+        assert_eq!(
+            String::from_utf8(log)?,
+            "Ran 1 of 3 planned Rust tests\n\
+             error: planned tests whose program did not start or did not report them: 2\n"
+        );
+        Ok(())
+    }
+
+    /// A batch of the third group that did not finish is retried one by one.
+    #[test]
+    fn an_incomplete_crate_batch_is_retried_case_by_case() -> Result<()> {
+        let pack = two_programs();
+        let scratch = tempfile::tempdir()?;
+        // The far case is first by name, and has a process of its own.
+        let plan = [
+            of_crate("z::a", 0),
+            of_crate("z::b", 0),
+            of_crate("a::far", usize::MAX),
+        ];
+        let mut launched = Vec::new();
+        let (failed, deferred) = run_batches(
+            &plan,
+            &pack,
+            1,
+            scratch.path(),
+            io::sink(),
+            |_, names, _, _| {
+                let batch = names.len() > 1;
+                launched.push(names);
+                Ok(Some(move || {
+                    (Ok(()), move |_: &mut File| {
+                        Ok(if batch {
+                            BatchResult {
+                                codes: vec![None, None],
+                                retry: true,
+                                crash: None,
+                                ran: true,
+                            }
+                        } else {
+                            vec![Some(0)].into()
+                        })
+                    })
+                }))
+            },
+        )?;
+        assert!(!failed);
+        assert!(deferred.is_empty());
+        assert_eq!(
+            launched,
+            [
+                vec!["z::a", "z::b"],
+                vec!["z::a"],
+                vec!["z::b"],
+                vec!["a::far"]
+            ]
+        );
+        Ok(())
+    }
+
     #[test]
     fn edited_retries_precede_unedited_work_and_keep_a_failure_at_the_limit() -> Result<()> {
         let mut pack = two_programs();
@@ -515,7 +772,7 @@ mod tests {
             2,
             scratch.path(),
             io::sink(),
-            |_, names, _| {
+            |_, names, _, _| {
                 launched.push(names.clone());
                 if names == ["pending"] {
                     return Ok(None);
@@ -528,6 +785,7 @@ mod tests {
                                 codes: vec![Some(101), None],
                                 retry: true,
                                 crash: None,
+                                ran: true,
                             }
                         } else {
                             vec![Some(0)].into()
@@ -565,7 +823,8 @@ mod tests {
         let stopped = Some((None, false));
         let stopped_after_ok = Some((Some(0), false));
         // What the batch gave, how it ended and its retries. Then whether the
-        // step fails, and how many cases are deferred.
+        // crash fails the step, and how many cases are deferred, which
+        // fails it too.
         let lost = [None, None];
         let rows = [
             (lost, signal, [unstarted, unstarted], true, 2),
@@ -576,22 +835,32 @@ mod tests {
             (lost, signal, [passed, crashed], true, 0),
             // Each case had passed when the process crashed at its end.
             ([Some(0), Some(0)], signal, [unstarted, unstarted], true, 0),
-            // The deadline alone defers.
+            // No crash: the deadline alone.
             (lost, None, [unstarted, unstarted], false, 2),
             (lost, None, [stopped, unstarted], false, 2),
             (lost, None, [passed, stopped_after_ok], false, 0),
         ];
-        for edited in [true, false] {
-            let plan = ["a", "b"].map(|name| planned(0, name, edited));
-            for (row, (codes, crash, retries, fails, deferred)) in rows.into_iter().enumerate() {
+        for group in [Group::Edited, Group::File, Group::Crate(0)] {
+            let plan = ["a", "b"].map(|name| PlannedCase {
+                program: 0,
+                name: name.into(),
+                group,
+            });
+            for (row, (codes, crash, retries, crashes, deferred)) in rows.into_iter().enumerate() {
                 let mut log = Vec::new();
-                let (failed, deferred_edits) =
-                    run_batches(&plan, &pack, 1, scratch.path(), &mut log, |_, names, _| {
+                let (failed, deferred_edits) = run_batches(
+                    &plan,
+                    &pack,
+                    1,
+                    scratch.path(),
+                    &mut log,
+                    |_, names, _, _| {
                         let result = if names.len() > 1 {
                             BatchResult {
                                 codes: codes.to_vec(),
                                 retry: true,
                                 crash: crash.map(String::from),
+                                ran: true,
                             }
                         } else {
                             match retries[usize::from(names[0] == "b")] {
@@ -599,20 +868,34 @@ mod tests {
                                     codes: vec![code],
                                     retry: !finished,
                                     crash: None,
+                                    ran: true,
                                 },
                                 None => return Ok(None),
                             }
                         };
                         Ok(Some(move || (Ok(()), move |_: &mut File| Ok(result))))
-                    })?;
+                    },
+                )?;
                 let log = String::from_utf8(log)?;
-                assert_eq!(failed, fails, "row {row}: {log}");
+                assert_eq!(failed, crashes || deferred != 0, "row {row}: {log}");
                 let named = log.matches("Deferred: calls ").count();
-                let expected = if edited { (deferred, 0) } else { (0, deferred) };
-                assert_eq!((deferred_edits.len(), named), expected, "row {row}");
+                let counted = log
+                    .split_once("Not run before the step limit: ")
+                    .and_then(|(_, line)| line.split(' ').next())
+                    .map_or(Ok(0), str::parse::<usize>)?;
+                let expected = match group {
+                    Group::Edited => (deferred, 0, 0),
+                    Group::File => (0, deferred, 0),
+                    Group::Crate(_) => (0, 0, deferred),
+                };
+                assert_eq!(
+                    (deferred_edits.len(), named, counted),
+                    expected,
+                    "row {row}: {log}"
+                );
                 assert_eq!(
                     log.contains("error: calls: a batch ended without all its results (signal: 6)"),
-                    fails,
+                    crashes,
                     "row {row}: {log}"
                 );
             }
@@ -626,18 +909,20 @@ mod tests {
         let scratch = tempfile::tempdir()?;
         let plan = [planned(0, "only", true)];
         let mut starts = 0;
-        let (failed, _) = run_batches(&plan, &pack, 1, scratch.path(), io::sink(), |_, _, _| {
-            starts += 1;
-            Ok(Some(|| {
-                (Ok(()), |_: &mut File| {
-                    Ok(BatchResult {
-                        codes: vec![Some(134)],
-                        retry: true,
-                        crash: None,
+        let (failed, _) =
+            run_batches(&plan, &pack, 1, scratch.path(), io::sink(), |_, _, _, _| {
+                starts += 1;
+                Ok(Some(|| {
+                    (Ok(()), |_: &mut File| {
+                        Ok(BatchResult {
+                            codes: vec![Some(134)],
+                            retry: true,
+                            crash: None,
+                            ran: true,
+                        })
                     })
-                })
-            }))
-        })?;
+                }))
+            })?;
         assert!(failed);
         assert_eq!(starts, 1);
         Ok(())
@@ -702,7 +987,9 @@ mod tests {
         assert!(deferred_edits.is_empty());
         assert_eq!(
             String::from_utf8(log)?,
-            "ran first\nran second\nran third\nDeferred: calls third\n"
+            "ran first\nran second\nran third\nDeferred: calls third\n\
+             Ran 2 of 3 planned Rust tests\n\
+             error: planned tests without a result at the step limit: 1\n"
         );
         Ok(())
     }
@@ -806,7 +1093,10 @@ mod tests {
                 })
             }))
         })?;
-        assert_eq!(String::from_utf8(out.1)?, "noisy\nshort\nnext\nlast\n");
+        assert_eq!(
+            String::from_utf8(out.1)?,
+            "noisy\nshort\nnext\nlast\nRan 4 of 4 planned Rust tests\n"
+        );
         Ok(())
     }
 

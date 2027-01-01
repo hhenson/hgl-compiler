@@ -565,7 +565,7 @@ fn substitute_expected(
         .filter_map(|(&place, given)| {
             let argument = given.as_ref()?;
             match argument {
-                Argument::Type(Type::Unknown) | Argument::NoResult => None,
+                Argument::Type(Type::Unknown | Type::Hole) | Argument::NoResult => None,
                 Argument::Constant(constant)
                     if matches!(
                         constant.value,
@@ -673,11 +673,7 @@ impl Reader<'_> {
         let list = generic_list(body, node);
         let name = self.name_of(node);
         if let Some(reports) = self.program.default_type_reports_of(self.owner, node) {
-            for report in reports {
-                if !self.diagnostics.as_slice().contains(report) {
-                    self.diagnostics.emit(report.clone());
-                }
-            }
+            self.diagnostics.extend(reports.iter().cloned());
         }
         let binding = self.binding(node);
         // The type the name is bound to, when it is one. A type is one
@@ -1290,6 +1286,17 @@ impl Reader<'_> {
         entries
     }
 
+    /// Whether the arguments of a `<...>` are a callable's: of a call, which
+    /// has no target, or of an `instantiate` (GEN-8).
+    fn has_signature(&self, target: Option<Id>) -> bool {
+        target.is_none_or(|(module, index)| {
+            !matches!(
+                self.program.modules[module].declarations[index].kind,
+                DeclarationKind::Struct | DeclarationKind::NativeType
+            )
+        })
+    }
+
     /// The place of the parameter at `slot` for a report: `` `N` of `S` ``.
     fn parameter_place(
         &self,
@@ -1326,6 +1333,20 @@ impl Reader<'_> {
             });
         }
         ty
+    }
+
+    /// The kind that one argument of `<...>` has of its own, as it was read
+    /// (GEN-14). Each argument that an expansion passes on is a type.
+    fn kind_read(&self, argument: Use, read: Option<&Argument>, expands: bool) -> Kind {
+        match read {
+            _ if expands => Kind::Type,
+            Some(Argument::Constant(_)) => Kind::Value,
+            Some(Argument::Type(ty)) if !ty.is_untold() && !self.named_type(argument) => Kind::Type,
+            Some(Argument::Type(Type::Named { .. })) => Kind::Type,
+            // GEN-14: so is a parameter that is settled as one.
+            Some(Argument::Type(ty)) if self.is_type_parameter(ty) => Kind::Type,
+            _ => Kind::Unknown,
+        }
     }
 
     /// The arguments of `<...>`: each a type or a constant.
@@ -1485,8 +1506,10 @@ impl Reader<'_> {
                     "`{target_name}` takes a value for `{name}`, and `{}` passes on types",
                     self.text(argument)
                 );
-                tries.misplaced.push(self.diagnostics.len());
-                self.argument_kind(argument, Some(message));
+                let at = self.diagnostics.len();
+                if self.argument_kind(argument, Some(message)) {
+                    tries.misplaced.push(at);
+                }
             }
             let start = before;
             before = add(before, (at_least, at_most));
@@ -1537,8 +1560,10 @@ impl Reader<'_> {
             } else if !type_position(self.body(), argument) && !self.indexed_pack(argument) {
                 // An expression is a value (GEN-14).
                 if let Some((name, _)) = type_slot {
-                    tries.misplaced.push(self.diagnostics.len());
-                    self.value_in_type_slot(argument, target_name, name);
+                    let at = self.diagnostics.len();
+                    if self.value_in_type_slot(argument, target_name, name) {
+                        tries.misplaced.push(at);
+                    }
                 }
                 if type_slot.is_none()
                     && defers
@@ -1557,22 +1582,17 @@ impl Reader<'_> {
                         value: ConstantValue::Unevaluated,
                     }));
                 } else {
-                    let read = self.typed_constant(argument, expected.as_ref());
                     // GEN-13a, EXPR-5: a bare callable value slot may get
                     // its type from a struct in the completed signature.
-                    let awaits_signature = target.is_none()
+                    let awaits_signature = self.has_signature(target)
                         && raw_expected.is_none()
-                        && known_at.is_some_and(|slot| given.parameters[slot].1 == Kind::Value)
-                        && read.as_ref().is_ok_and(Typed::evaluation_failed);
-                    let constant = if awaits_signature {
-                        Constant {
-                            text: self.text(argument),
-                            value: ConstantValue::Unevaluated,
-                        }
-                    } else {
-                        self.held(argument, read, expected.as_ref(), place.as_deref())
-                    };
-                    self.note_values_in(argument);
+                        && known_at.is_some_and(|slot| given.parameters[slot].1 == Kind::Value);
+                    let constant = self.constant(
+                        argument,
+                        expected.as_ref(),
+                        place.as_deref(),
+                        awaits_signature,
+                    );
                     arguments.push(Argument::Constant(constant));
                 }
             } else if let Some(found_name) =
@@ -1585,8 +1605,10 @@ impl Reader<'_> {
                     // it needs a value. Keep the failed argument open for
                     // error recovery.
                     (ValueNameKind::Constant(_), Some((name, _))) => {
-                        tries.misplaced.push(self.diagnostics.len());
-                        self.value_in_type_slot(argument, target_name, name);
+                        let at = self.diagnostics.len();
+                        if self.value_in_type_slot(argument, target_name, name) {
+                            tries.misplaced.push(at);
+                        }
                         arguments.push(Argument::Type(Type::Unknown));
                     }
                     (ValueNameKind::ContextualReport, _) => {
@@ -1665,28 +1687,19 @@ impl Reader<'_> {
                 // value; where the packs before leave several, every
                 // one of them is a value slot (GEN-14).
                 if is_type && let Some((name, _)) = value_slots {
-                    tries.misplaced.push(self.diagnostics.len());
-                    self.argument_kind(
-                        argument,
-                        Some(format!(
-                            "`{target_name}` takes a value for `{name}`, and `{}` is a type",
-                            self.text(argument)
-                        )),
+                    let at = self.diagnostics.len();
+                    let message = format!(
+                        "`{target_name}` takes a value for `{name}`, and `{}` is a type",
+                        self.text(argument)
                     );
+                    if self.argument_kind(argument, Some(message)) {
+                        tries.misplaced.push(at);
+                    }
                 }
                 arguments.push(Argument::Type(ty));
             }
-            let own_kind = match arguments.get(argument_index) {
-                _ if source.is_some() => Kind::Type,
-                Some(Argument::Constant(_)) => Kind::Value,
-                Some(Argument::Type(ty)) if *ty != Type::Unknown && !self.named_type(argument) => {
-                    Kind::Type
-                }
-                Some(Argument::Type(Type::Named { .. })) => Kind::Type,
-                // GEN-14: so is a parameter that is settled as one.
-                Some(Argument::Type(ty)) if self.is_type_parameter(ty) => Kind::Type,
-                _ => Kind::Unknown,
-            };
+            let own_kind =
+                self.kind_read(argument, arguments.get(argument_index), source.is_some());
             if own_kind == Kind::Unknown
                 && self.in_signature
                 && let Some(Argument::Type(Type::Parameter { at, .. })) =
@@ -1708,7 +1721,7 @@ impl Reader<'_> {
                 if let Some((_, types)) = &mut held {
                     let one = known_at.is_some() && at_most == Some(1);
                     match (types.as_mut(), arguments.get(argument_index)) {
-                        (Some(types), Some(Argument::Type(ty))) if one && *ty != Type::Unknown => {
+                        (Some(types), Some(Argument::Type(ty))) if one && !ty.is_untold() => {
                             types.push(ty.clone());
                         }
                         _ => *types = None,
@@ -1739,7 +1752,18 @@ impl Reader<'_> {
         }
         // GEN-8, GEN-13: resolve deferred dependent value arguments once
         // every parameter in the same `<...>` list has been read.
-        self.evaluate_deferred(deferred, places, held.as_ref(), &mut bound, &mut arguments);
+        // GEN-3c, GEN-13a: what an `instantiate` leaves out can still be
+        // given by the `requires` of its callable, once that is read.
+        let omitted: Vec<_> = (slots.iter().zip(&given.parameters))
+            .filter(|(slot, (_, kind))| {
+                self.has_signature(target)
+                    && *kind != Kind::Pack
+                    && bound.get(**slot).is_some_and(Option::is_none)
+            })
+            .filter_map(|(slot, _)| places.get(*slot).copied())
+            .collect();
+        let known = (places.as_slice(), omitted.as_slice());
+        self.evaluate_deferred(deferred, known, held.as_ref(), &mut bound, &mut arguments);
         arguments
     }
 
@@ -1807,7 +1831,7 @@ impl Reader<'_> {
     fn evaluate_deferred(
         &mut self,
         mut pending: Vec<DeferredConstant>,
-        places: &[Location],
+        (places, omitted): (&[Location], &[Location]),
         held: Option<&HeldPack>,
         bound: &mut [Option<Argument>],
         arguments: &mut [Argument],
@@ -1829,12 +1853,18 @@ impl Reader<'_> {
                     next.push(item);
                     continue;
                 }
-                self.evaluate_deferred_constant(item, places, held, bound, arguments);
+                self.evaluate_deferred_constant(item, (places, omitted), held, bound, arguments);
                 progressed = true;
             }
             if next.is_empty() || !progressed {
                 for item in next {
-                    self.evaluate_deferred_constant(item, places, held, bound, arguments);
+                    self.evaluate_deferred_constant(
+                        item,
+                        (places, omitted),
+                        held,
+                        bound,
+                        arguments,
+                    );
                 }
                 break;
             }
@@ -1843,11 +1873,13 @@ impl Reader<'_> {
     }
 
     /// Evaluates one deferred dependent value argument using all currently
-    /// resolved arguments in `bound` (GEN-8, GEN-13, EXPR-5).
+    /// resolved arguments in `bound` (GEN-8, GEN-13, EXPR-5). One that fails
+    /// in its own type, where a parameter in `omitted` can still give it
+    /// another, is left to the check of the request.
     fn evaluate_deferred_constant(
         &mut self,
         item: DeferredConstant,
-        places: &[Location],
+        (places, omitted): (&[Location], &[Location]),
         held: Option<&HeldPack>,
         bound: &mut [Option<Argument>],
         arguments: &mut [Argument],
@@ -1861,7 +1893,16 @@ impl Reader<'_> {
                     .value;
                 Constant { text, value }
             }
-            None => self.constant(item.node, expected.as_ref(), item.place.as_deref()),
+            None => {
+                let awaits_omitted =
+                    (omitted.iter()).any(|at| type_mentions_location(&item.raw_type, *at));
+                self.constant(
+                    item.node,
+                    expected.as_ref(),
+                    item.place.as_deref(),
+                    awaits_omitted,
+                )
+            }
         };
         let result = Argument::Constant(evaluated);
         arguments[item.argument_index] = result.clone();
@@ -1889,27 +1930,30 @@ impl Reader<'_> {
         }
     }
 
-    fn argument_kind(&mut self, argument: Use, message: Option<String>) {
-        if let Some(message) = message {
+    /// Reports `message`, where there is one, as the wrong kind of argument
+    /// (GEN-14). True where that added a report.
+    fn argument_kind(&mut self, argument: Use, message: Option<String>) -> bool {
+        message.is_some_and(|message| {
             self.diagnostics.emit(error(
                 Category::Type,
                 codes::GENERIC_ARGUMENT_KIND,
                 self.location(argument),
                 message,
                 "GEN-14",
-            ));
-        }
+            ))
+        })
     }
 
-    /// Reports a value that can only land in type slots (GEN-14).
-    fn value_in_type_slot(&mut self, argument: Use, target: &str, parameter: &str) {
+    /// Reports a value that can only land in type slots (GEN-14). True
+    /// where that added a report.
+    fn value_in_type_slot(&mut self, argument: Use, target: &str, parameter: &str) -> bool {
         self.argument_kind(
             argument,
             Some(format!(
                 "`{target}` takes a type for `{parameter}`, and `{}` is a value",
                 self.text(argument)
             )),
-        );
+        )
     }
 
     /// True for the lone name of a local or a parameter, which holds what
@@ -2021,16 +2065,6 @@ impl Reader<'_> {
 
     // ---- Constants ----
 
-    /// The constant expression `node`, read as a value of `expected`,
-    /// the type its place expects (EXPR-5); `None` where that is not
-    /// known. `place` names the place for a report: `` `X` of `Box` ``.
-    fn constant(&mut self, node: Use, expected: Option<&Type>, place: Option<&str>) -> Constant {
-        let read = self.typed_constant(node, expected);
-        let constant = self.held(node, read, expected, place);
-        self.note_values_in(node);
-        constant
-    }
-
     /// What the constant expression `node` reads as, nothing yet held
     /// to its place's type (`crate::constant`).
     pub(super) fn typed_constant(
@@ -2061,7 +2095,7 @@ impl Reader<'_> {
                 generic.at == at
                     && matches!(
                         generic.kind,
-                        GenericKind::Plain | GenericKind::Value(Type::Unknown)
+                        GenericKind::Plain | GenericKind::Value(Type::Unknown | Type::Hole)
                     )
             })
         };
@@ -2148,11 +2182,13 @@ impl Reader<'_> {
         else {
             return false;
         };
-        self.program.modules[module].declarations[declaration]
-            .kind
-            .binding_role()
-            .is_some()
-            && self.reads_loop_name(node, |_| true)
+        let kind = self.program.modules[module].declarations[declaration].kind;
+        if kind == DeclarationKind::Operator {
+            // GEN-5: each pass selects its own candidate. A field's name
+            // reaches the candidates' requirements first (#2239).
+            return self.reads_range_name(node);
+        }
+        kind.binding_role().is_some() && self.reads_loop_name(node, |_| true)
     }
 
     /// CTRL-16, GEN-7c, condition 5: a generic argument of a struct can read
@@ -2163,15 +2199,35 @@ impl Reader<'_> {
                 .parent_use(node)
                 .and_then(|applied| self.callable_named(applied))
                 .is_none()
-            && self.reads_loop_name(node, |domain| {
-                matches!(
-                    domain,
-                    Term::Apply {
-                        head: Head::Primitive(Primitive::Range),
-                        ..
-                    }
-                )
-            })
+            && self.reads_range_name(node)
+    }
+
+    /// CTRL-16, TYPE-10, TYPE-11: what the size `node` of a list or a window,
+    /// read as `read`, is where it reads the name of a range: open, for the
+    /// pass that reads the type. `None` for any other size.
+    pub(super) fn range_name_size(
+        &self,
+        node: Use,
+        read: &Result<Typed, Fault>,
+    ) -> Option<ConstantValue> {
+        if !matches!(read, Err(Fault::NotConstant)) || !self.reads_range_name(node) {
+            return None;
+        }
+        self.program.keep_query_source(self.owner, node);
+        Some(ConstantValue::DeferredTypeQuery(self.location(node)))
+    }
+
+    /// Whether `node` reads the name of a loop around it over a range.
+    fn reads_range_name(&self, node: Use) -> bool {
+        self.reads_loop_name(node, |domain| {
+            matches!(
+                domain,
+                Term::Apply {
+                    head: Head::Primitive(Primitive::Range),
+                    ..
+                }
+            )
+        })
     }
 
     /// Whether `node` reads the first name of a loop around it, over a domain
@@ -2203,6 +2259,30 @@ impl Reader<'_> {
         })
     }
 
+    /// The constant that the expression `node` is as a value of `expected`, for
+    /// the place that `place` names ([`Self::held`]). Where `may_defer` and its
+    /// evaluation fails, it stays unevaluated: a type that its place gets later
+    /// can still admit it (GEN-13a, EXPR-5).
+    fn constant(
+        &mut self,
+        node: Use,
+        expected: Option<&Type>,
+        place: Option<&str>,
+        may_defer: bool,
+    ) -> Constant {
+        let read = self.typed_constant(node, expected);
+        let constant = if may_defer && read.as_ref().is_ok_and(Typed::evaluation_failed) {
+            Constant {
+                text: self.text(node),
+                value: ConstantValue::Unevaluated,
+            }
+        } else {
+            self.held(node, read, expected, place)
+        };
+        self.note_values_in(node);
+        constant
+    }
+
     /// The constant `node` is, read as `read`, held as a value of
     /// `expected`. Where `place` names its place, a value of another
     /// type is reported (`type.mismatch`, EXPR-5), and so is a member
@@ -2221,11 +2301,7 @@ impl Reader<'_> {
         if self.named_type(node)
             && let Some(reports) = self.program.contextual_type_reports_of(self.owner, node)
         {
-            for report in reports {
-                if !self.diagnostics.as_slice().contains(report) {
-                    self.diagnostics.emit(report.clone());
-                }
-            }
+            self.diagnostics.extend(reports.iter().cloned());
         }
         self.note_held(node, expected);
         if place.is_some() {
@@ -2610,6 +2686,12 @@ impl Reader<'_> {
             .iter()
             .map(|(_, name, _)| Location::new(file, name.span))
             .collect();
+        // GEN-2d.8, TST-1: a default has the value its declaration gives it,
+        // whoever names the struct.
+        let declaring = &self.program.modules[module];
+        let view = crate::TestCandidateScope::of(self.program, declaring, declaration.test_only);
+        let apart = self.constants.apart_in(view);
+        let constants = apart.as_ref().unwrap_or(&self.constants);
         let mut defaults = Vec::new();
         for (position, (parameter, _, form)) in forms.iter().enumerate() {
             let default = match form {
@@ -2629,9 +2711,19 @@ impl Reader<'_> {
                     arguments: &[],
                     type_packs: &[],
                     present: &[],
-                    constants: &self.constants,
+                    constants,
                 };
-                crate::constant::read((owner, default), expected.as_ref(), &scope)
+                let used = (owner, default);
+                match crate::constant::read(used, expected.as_ref(), &scope) {
+                    // GEN-2d.8, GEN-8c: a default that a value function or an
+                    // `if` computes has one value, as an argument written so has.
+                    Err(Fault::NotConstant) => {
+                        crate::constant::computed(used, expected.as_ref(), &scope).and_then(
+                            |read| crate::constant::fit(read, expected.as_ref(), self.program),
+                        )
+                    }
+                    read => read,
+                }
             };
             let at = Location::new(file, body.origin(walk::own(body, default).at).span);
             // What is wrong with a default is reported where it is
@@ -2669,7 +2761,7 @@ impl Reader<'_> {
             let text = walk::text(body, *default);
             let rejected =
                 |why: NoDefault| why.report((&forms[position].1.text, &text), "type", at_name);
-            let known = (self.program, &self.constants);
+            let known = (self.program, constants);
             let value =
                 if let Some(why) = crate::constant::default_failure(value, &given, known, None) {
                     self.diagnostics.emit(rejected(why));
@@ -2682,9 +2774,7 @@ impl Reader<'_> {
             // declared (`signatures`).
             let value = if !crate::constant::worked_out(&value)
                 && !crate::constant::has_deferred_type_query(&value)
-                && self
-                    .constants
-                    .reads_left_out(self.program, (owner, *default))
+                && constants.reads_left_out(self.program, (owner, *default))
             {
                 let by_application = walk::references(body, *default).any(|used| {
                     matches!(

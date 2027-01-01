@@ -587,7 +587,7 @@ fn stable_paths(program: &Program, open: Vec<(String, Type)>) -> Vec<String> {
             order.push(index);
             let is_stable = *stable
                 .entry(type_key(&field))
-                .or_insert_with(|| field != Type::Unknown && is_stable_part(program, &field));
+                .or_insert_with(|| !field.is_untold() && is_stable_part(program, &field));
             if is_stable {
                 found.push((order, path));
                 if found.len() == SUGGESTED_PARTS {
@@ -1816,7 +1816,8 @@ fn parts(ty: &Type) -> Vec<&Type> {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => Vec::new(),
+        | Type::Unknown
+        | Type::Hole => Vec::new(),
     }
 }
 

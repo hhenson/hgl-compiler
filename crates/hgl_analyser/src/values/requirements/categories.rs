@@ -9,7 +9,6 @@ use crate::body::{
 };
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
-use crate::values::requirements::RequirementSource;
 
 use crate::program::Program;
 use crate::types::{NamedKind, Type};
@@ -48,7 +47,7 @@ impl Categories {
     /// a scalar or a native type, and `None` while the type is not known.
     pub(crate) fn of(program: &Program, ty: &Type) -> Option<Option<Self>> {
         match ty {
-            Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+            Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => None,
             Type::Named {
                 kind: NamedKind::Enum,
                 ..
@@ -117,8 +116,9 @@ pub(in crate::values) fn category_disjunction(node: &SourceUse) -> Option<(Sourc
                 .then(|| (left, categories.union(more)))
         }
         Some(Predicate::Membership) => {
-            let (left, right) = node.predicate_pair()?;
-            (right.category_operand()).then(|| (left, Categories::written(&right)))
+            let asked = node.view().category_membership()?.retain();
+            let (_, category) = node.predicate_pair()?;
+            Some((asked, Categories::written(&category)))
         }
         _ => None,
     }

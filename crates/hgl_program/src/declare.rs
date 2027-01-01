@@ -21,12 +21,11 @@ use crate::body::{
     BodyStore, Documented, FileHeader, ImportDescriptor, OwnerBody, OwnerId, OwnerRole, Slot,
     TokenSite, WrittenForm,
 };
-use crate::hir::EndpointOperation;
 use crate::program::{
     BindStatement, Declaration, DeclarationKind, Import, ImportKind, InterfaceKind, Module,
     Program, Role, RunStatement, StoreStatement, Test,
 };
-use crate::{codes, error};
+use crate::{RESERVED_NAMES, codes, error};
 
 /// Fills in a module's imports, declarations, tests and scope from its
 /// files' headers and owners. `omitted` gives each file's omissions
@@ -130,13 +129,15 @@ pub fn declare(
             None
         };
         match wrong {
-            Some(why) => walk.diagnostics.emit(error(
-                Category::Phase,
-                codes::APPLICATION_STATEMENT,
-                item.statement.at,
-                format!("this statement {why}"),
-                "UNIT-14",
-            )),
+            Some(why) => {
+                walk.diagnostics.emit(error(
+                    Category::Phase,
+                    codes::APPLICATION_STATEMENT,
+                    item.statement.at,
+                    format!("this statement {why}"),
+                    "UNIT-14",
+                ));
+            }
             None => module.store.push(item.statement),
         }
     }
@@ -154,13 +155,15 @@ pub fn declare(
             None
         };
         match wrong {
-            Some(why) => walk.diagnostics.emit(error(
-                Category::Phase,
-                codes::APPLICATION_STATEMENT,
-                bind.statement.at,
-                format!("this `bind` {why}"),
-                "SVC-11",
-            )),
+            Some(why) => {
+                walk.diagnostics.emit(error(
+                    Category::Phase,
+                    codes::APPLICATION_STATEMENT,
+                    bind.statement.at,
+                    format!("this `bind` {why}"),
+                    "SVC-11",
+                ));
+            }
             None => module.binds.push(bind.statement),
         }
     }
@@ -207,52 +210,20 @@ fn items<'a>(store: &BodyStore, header: &'a FileHeader) -> Vec<FileItem<'a>> {
     items.into_iter().map(|(_, item)| item).collect()
 }
 
-/// UNIT-10 reserves activation function names; TYPE-18 reserves the descriptor
-/// spelling only on declarations that introduce a type.
+/// Rejects each declaration that takes a name reserved on its kind
+/// ([`RESERVED_NAMES`]: UNIT-10, TYPE-18).
 fn check_reserved_names(module: &Module, diagnostics: &mut Diagnostics) {
-    let name = EndpointOperation::Scheduled.name();
     for declaration in &module.declarations {
-        if declaration.name == "Type"
-            && matches!(
-                declaration.kind,
-                DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
-            )
-        {
-            diagnostics.emit(error(
-                Category::Name,
-                codes::NAME_RESERVED,
-                declaration.at,
-                "the type name `Type` is reserved for the descriptor type".to_string(),
-                "TYPE-18",
-            ));
-        }
-        // UNIT-10, TYPE-18: a call written `type(x)` always queries a type.
-        if declaration.name == "type"
-            && matches!(
-                declaration.kind,
-                DeclarationKind::Function(_)
-                    | DeclarationKind::NativeFunction(_)
-                    | DeclarationKind::Operator
-            )
-        {
-            diagnostics.emit(error(
-                Category::Name,
-                codes::NAME_RESERVED,
-                declaration.at,
-                "the name `type` is reserved for the type query `type(x)`".to_string(),
-                "UNIT-10",
-            ));
-        }
-        if declaration.name == name && declaration.kind.binding_role().is_some() {
-            diagnostics.emit(error(
-                Category::Name,
-                codes::NAME_RESERVED,
-                declaration.at,
-                format!(
-                    "the function name `{name}` is reserved for the activation form `{name}()`"
-                ),
-                "UNIT-10",
-            ));
+        for reserved in &RESERVED_NAMES {
+            if declaration.name == reserved.name && (reserved.refuses)(declaration.kind) {
+                diagnostics.emit(error(
+                    Category::Name,
+                    codes::NAME_RESERVED,
+                    declaration.at,
+                    (reserved.message)(reserved.name),
+                    reserved.rule,
+                ));
+            }
         }
     }
 }
@@ -585,6 +556,9 @@ impl Walk<'_> {
             let mut label = String::new();
             for &(owner, target) in &header.example_targets {
                 let span = target.span;
+                if store.owner(owner).declaration.omitted {
+                    continue;
+                }
                 if omit
                     .iter()
                     .any(|left| left.start <= span.start && span.end <= left.end)
@@ -1305,19 +1279,21 @@ fn check_tests(module: &Module, diagnostics: &mut Diagnostics) {
     let mut first: HashMap<&str, Location> = HashMap::new();
     for test in &module.tests {
         match first.get(test.name.as_str()) {
-            Some(&earlier) => diagnostics.emit(
-                error(
-                    Category::Name,
-                    codes::TEST_DUPLICATE_NAME,
-                    test.at,
-                    format!(
-                        "module `{}` has two tests named `{}`",
-                        module.path, test.name
-                    ),
-                    "TST-2",
-                )
-                .with_related(earlier, "the other is here"),
-            ),
+            Some(&earlier) => {
+                diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::TEST_DUPLICATE_NAME,
+                        test.at,
+                        format!(
+                            "module `{}` has two tests named `{}`",
+                            module.path, test.name
+                        ),
+                        "TST-2",
+                    )
+                    .with_related(earlier, "the other is here"),
+                );
+            }
             None => {
                 first.insert(&test.name, test.at);
             }

@@ -447,6 +447,7 @@ if(BUILD_TESTING)
         tests/connector_dict_run_tests.cpp
         tests/connector_calls_run_tests.cpp
         tests/connector_run_tests.cpp
+        tests/host_run_tests.cpp
         tests/map_entries_run_tests.cpp
         tests/replay_writer_tests.cpp
         tests/services_integration_tests.cpp

@@ -60,6 +60,7 @@ use crate::layout_queries::LayoutChecks;
 use crate::substitution::Specialization;
 use crate::values::InstanceRequests;
 use crate::values::PartEqualities;
+use crate::values::native_collection_callback;
 use crate::values::part_equalities::compared_by_parts;
 use crate::values::part_orders::{
     ConcreteStructs, PartOrder, PartOrdering, PartOrders, compared_parent, part_orders,
@@ -71,8 +72,8 @@ use std::sync::Arc;
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 
 use crate::call_inputs::{
-    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out,
-    native_collection_callback, ordered_list_reduction, runtime_arguments,
+    DefaultValue, LeftOut, applied_field_default, keyed_map_call, left_out, ordered_list_reduction,
+    runtime_arguments,
 };
 use crate::hir::{
     Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Node, Run, Stmt, TypePackArgument,
@@ -679,8 +680,9 @@ impl Monomorphised {
         for (from, report) in comparisons {
             match from {
                 Some(index) => rejected.push((index, vec![report])),
-                None if diagnostics.as_slice().contains(&report) => {}
-                None => diagnostics.emit(report),
+                None => {
+                    diagnostics.emit(report);
+                }
             }
         }
         if rejected.is_empty() {
@@ -714,9 +716,7 @@ impl Monomorphised {
                             here.with_related(at, message)
                         };
                     }
-                    if !diagnostics.as_slice().contains(&here) {
-                        diagnostics.emit(here);
-                    }
+                    diagnostics.emit(here);
                 }
             }
         }
@@ -1501,7 +1501,7 @@ fn resolve_defaults<'a>(
                 Cow::Owned(arguments) => Some(arguments),
                 Cow::Borrowed(_) => None,
             };
-            let crate::known_constants::Evaluated::Value(value) =
+            let crate::known_constants::Outcome::Value(value) =
                 crate::expected_calls::evaluated_default(program, &expression, &resolve)
             else {
                 continue;
@@ -2380,7 +2380,7 @@ const fn by_chain() -> i64 => chained([1, 2, 3])
         )))));
         let set = ConstantValue::set(vec![ConstantValue::Int(1)], vec![at]);
         let expression = Expr::unsettled(program.constant(&set, &ty, at).unwrap(), ty.clone(), at);
-        let crate::known_constants::Evaluated::Value(read) =
+        let crate::known_constants::Outcome::Value(read) =
             crate::expected_calls::evaluated_argument(&program, &expression)
         else {
             panic!()

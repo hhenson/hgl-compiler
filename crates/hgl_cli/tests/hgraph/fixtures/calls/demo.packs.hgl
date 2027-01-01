@@ -132,4 +132,65 @@ test direct_eval_packs {
     assert eval value_homogeneous([1, 8], [_, 5]) == [_, 11]
     assert eval packed_child([[3, 4]], [1], [2]) == [3]
 }
-# eval-run: compiler, 5 tests: baseline 2026-12-06
+
+# FN-8b, EXPR-2: an argument given by name goes to the callback's parameter of
+# that name, in whatever order the call writes them (#5320).
+const fn less(a: f64, b: f64) -> f64 => a - b
+const fn scaled(a: f64, b: i64) -> f64 => if b == 2 { a * 10.0 } else { a }
+const fn weighed(x: f64, a: f64, b: f64) -> f64 => x * 100.0 + a * 10.0 + b
+fn wire_less(a: f64, b: f64) -> f64 => a - b
+
+operator by_name<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64
+impl const fn by_name<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64 => f(...xs)
+operator shared<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64
+impl const fn shared<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64 => f(...xs)
+operator after<...Ps>(f: const fn(f64, ...{Ps}) -> f64, x: f64, xs: ...{Ps}) -> f64
+impl const fn after<...Ps>(f: const fn(f64, ...{Ps}) -> f64, x: f64, xs: ...{Ps}) -> f64 => f(x, ...xs)
+operator beside<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64
+impl const fn beside<...Ps>(given: tuple<...Ps>, f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64 => f(...xs)
+const key_a: str = "a"
+const key_b: str = "b"
+operator entries<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64
+impl const fn entries<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64
+    requires Ps[key_a] == f64 && Ps[key_b] == f64 => xs[key_a] * 10.0 + xs[key_b]
+const fn passes<...Ps>(f: const fn(...{Ps}) -> f64, rest: ...{Ps for f}) -> f64 => by_name(f, ...rest)
+
+operator wired<...Ps>(f: fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64
+impl fn wired<...Ps>(f: fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64 => f(...xs)
+fn wired_swapped(x: f64, y: f64) -> f64 => wired(wire_less, b: x, a: y)
+
+test callback_arguments_by_name {
+    assert by_name(less, a: 1.0, b: 2.0) == -1.0
+    assert by_name(less, b: 2.0, a: 1.0) == -1.0
+    assert by_name(less, 1.0, b: 2.0) == -1.0
+    assert shared(less, b: 2.0, a: 1.0) == -1.0
+    assert after(weighed, 3.0, b: 2.0, a: 1.0) == 312.0
+    assert beside((0.0, 0.0), less, b: 2.0, a: 1.0) == -1.0
+    assert entries(less, b: 2.0, a: 1.0) == 12.0
+    assert passes(less, b: 2.0, a: 1.0) == -1.0
+}
+
+# GEN-7a.1, GEN-17: a forwarded tail keeps its input when it is written first (#5544).
+const fn plainly<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64 => f(...xs)
+const fn tail_last<...Us{1}>(g: const fn(a: f64, ...{Us}) -> f64, xs: tuple<...Us>) -> f64 =>
+    plainly(g, a: 1.0, b: xs[0])
+const fn tail_first<...Us{1}>(g: const fn(a: f64, ...{Us}) -> f64, xs: tuple<...Us>) -> f64 =>
+    plainly(g, b: xs[0], a: 1.0)
+
+test forwarded_tail_by_name {
+    assert tail_last(less, (3.0,)) == -2.0
+    assert tail_first(less, (3.0,)) == -2.0
+    assert plainly(scaled, b: 2, a: 1.5) == 15.0
+}
+
+# EXPR-5: each entry, a literal too, has the type of the parameter it names.
+test callback_arguments_of_two_types_by_name {
+    assert by_name(scaled, b: 2, a: 1.5) == 15.0
+    assert shared(scaled, b: 2, a: 1) == 10.0
+    assert passes(scaled, b: 2, a: 1.5) == 15.0
+}
+
+test wired_callback_arguments_by_name {
+    assert eval wired_swapped(x: [3.0], y: [2.0]) == [-1.0]
+}
+# eval-run: compiler, 8 tests: baseline 2026-12-06

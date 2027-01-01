@@ -60,7 +60,7 @@ test parts {
     assert offset.hour == 8
     assert written.hour == 12
     assert getattr_(day, "month") == 7
-    assert eval month_of([@2024-02-28, @2024-02-29]) == [2, 2]
+    assert eval month_of([@2024-02-28, _, @2024-02-29]) == [2, _, 2]
 }
 
 fn last_three(price: f64) -> rolling_window<f64, 3> {
@@ -154,7 +154,8 @@ fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
 }
 fn sum_prices(price: f64) -> f64 => sum_a(prices_by_key(price))
 
-# TIME-7: an input passed on publishes the arrival it received.
+# TIME-7, TYPE-9: an input passed on publishes the arrival it received, on hgraph and hgl-rust.
+# A whole dictionary of windows has no arrival, so neither target publishes one.
 fn recent_by_key(price: f64) -> dict<str, rolling_window<f64, 2, 1>> {
     when { return delta<dict<str, rolling_window<f64, 2, 1>>>(updated: {"a": price}) }
 }

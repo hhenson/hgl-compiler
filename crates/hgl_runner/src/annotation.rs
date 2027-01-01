@@ -506,6 +506,7 @@ mod tests {
             let report = run(
                 &parsed.sources,
                 &parsed.files,
+                &hgl_analyser::Kept::new(),
                 &parsed.front_end,
                 &nothing,
                 None,

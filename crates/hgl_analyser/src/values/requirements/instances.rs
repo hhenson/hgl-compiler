@@ -4,14 +4,12 @@
 //! [`crate::values::instance_walk`]. Part of [`super`].
 
 use crate::INSTANCES;
-use crate::const_inputs::ConstInputReads;
 use crate::declared::{WEIGHT, argument_weight};
 use crate::substitution::Specialization;
 use std::borrow::Cow;
 
 use super::*;
 use crate::body::TermKey;
-use crate::values::part_equalities::{PartEqualities, compared_by_parts};
 use crate::values::{self, lifting};
 
 /// A call, in a typed body, of a function or a struct with generic
@@ -315,9 +313,7 @@ impl InstanceChain<'_> {
                 // TYPE-18 requires the declared name as primary, even
                 // when GEN-13 determines its kind at a making call.
                 let report = line_reports::with_making_calls(report, &paths);
-                if !diagnostics.as_slice().contains(&report) {
-                    diagnostics.emit(report);
-                }
+                diagnostics.emit(report);
             }
         }
         rejects
@@ -697,24 +693,32 @@ pub(crate) fn emit_labeled_instance_report(
     for (at, paths) in groups {
         let mut here = report.clone().with_related(report.primary, source);
         here.primary = at;
-        for call in paths.into_iter().flatten() {
-            let message = format!("this call makes the instance `{}`", call.instance);
-            if call.at == at {
-                if !here.notes.contains(&message) {
-                    here = here.with_note(message);
-                }
-            } else if !here
-                .related
-                .iter()
-                .any(|label| label.location == call.at && label.message == message)
-            {
-                here = here.with_related(call.at, message);
+        diagnostics.emit(naming_instances(here, paths.into_iter().flatten()));
+    }
+}
+
+/// GEN-7p, conditions 2 and 3: `report`, told at the call outside every
+/// generic body, with the instance that each of `calls` makes: in a note for
+/// that call itself, and at its own place for one on the way.
+fn naming_instances<'c>(
+    mut report: Diagnostic,
+    calls: impl Iterator<Item = &'c MakingCall>,
+) -> Diagnostic {
+    for call in calls {
+        let message = format!("this call makes the instance `{}`", call.instance);
+        if call.at == report.primary {
+            if !report.notes.contains(&message) {
+                report = report.with_note(message);
             }
-        }
-        if !diagnostics.as_slice().contains(&here) {
-            diagnostics.emit(here);
+        } else if !report
+            .related
+            .iter()
+            .any(|label| label.location == call.at && label.message == message)
+        {
+            report = report.with_related(call.at, message);
         }
     }
+    report
 }
 
 /// Gather the paths that make each instance and give it this rejection.
@@ -768,8 +772,15 @@ impl InstanceCallRejections {
                 elsewhere.emit(report.clone());
             }
         }
+        // Most instances have no fault, and a path is as long as the chain.
+        if elsewhere.is_empty() {
+            return;
+        }
         let from: Vec<_> = chain.from.iter().map(|root| root.at).collect();
-        lifting::report_instance_checks(&elsewhere, &from, diagnostics, message, told_at);
+        // One path for each of `from`, in its order.
+        let paths = chain.paths(program, chain.from);
+        let named = |report: Diagnostic, root: usize| naming_instances(report, paths[root].iter());
+        lifting::report_instance_checks(&elsewhere, &from, diagnostics, message, (told_at, &named));
     }
 
     pub(in crate::values) fn record(
@@ -880,17 +891,18 @@ fn selected_call_for_connection(
 /// True where the bound on a requirement's test has been reported at a
 /// span that starts where `at` does (GEN-13, ERR-9).
 pub(super) fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
-    diagnostics.as_slice().iter().any(|earlier| {
-        earlier.code == Code::Catalogued(codes::INSTANCE_LIMIT)
-            && earlier.primary.file == at.file
-            && earlier.primary.span.start == at.span.start
-    })
+    reported_at(diagnostics, codes::INSTANCE_LIMIT, at)
 }
 
 /// True where a `requires.unmet` has been reported at `at` already.
 pub(in crate::values) fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+    reported_at(diagnostics, codes::REQUIRES_UNMET, at)
+}
+
+/// True where `code` has been reported at a span that starts where `at` does.
+fn reported_at(diagnostics: &Diagnostics, code: &'static str, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|earlier| {
-        earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
+        earlier.code == Code::Catalogued(code)
             && earlier.primary.file == at.file
             && earlier.primary.span.start == at.span.start
     })
@@ -920,7 +932,9 @@ pub(in crate::values) fn rejected_instance(
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     diagnostics: &Diagnostics,
 ) -> bool {
-    if !unmet_reported(diagnostics, at) {
+    // EXPR-7: a `requires` with an index outside its tuple rejects as
+    // `tuple.index`.
+    if !unmet_reported(diagnostics, at) && !reported_at(diagnostics, codes::TUPLE_INDEX, at) {
         return false;
     }
     let slots = requirement_slots(program, callee, generics, type_packs);
@@ -1321,11 +1335,11 @@ pub(super) fn plain_forwarding(
                 return false;
             };
             let Some((_, actual)) = value_types.iter_mut().find(|(index, _)| *index == slot) else {
-                return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
+                return mark.is_untold() && forwarded_parameter(argument).is_none();
             };
             // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
             // forwarded list's declared type, with no conversion.
-            if *mark == Type::Unknown
+            if mark.is_untold()
                 && constants::known_list(actual)
                 && forwarded_parameter(argument).is_some()
                 && program.modules[callee.0].declarations[callee.1].kind == DeclarationKind::Struct
@@ -1333,7 +1347,7 @@ pub(super) fn plain_forwarding(
                 return true;
             }
             plain_value_type(actual)
-                && (*mark == Type::Unknown
+                && (mark.is_untold()
                     || declared_value_type(program, parameter, &given).is_some_and(|expected| {
                         if let Type::Nullable(inner) = &expected
                             && same_type(actual, inner) == Some(true)
@@ -1818,17 +1832,14 @@ fn unique_location(mut locations: impl Iterator<Item = Location>) -> Option<Loca
     locations.all(|location| location == first).then_some(first)
 }
 
-/// The calls of generic declarations `expression` makes, at any depth.
-pub(in crate::values) fn made_by(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
-    expression.walk(&mut |expression| {
-        visit_anonymous_bodies(expression, &mut |part| made_at(program, part, made));
-    });
-}
-
 /// Whether an application of the struct `callee` to `arguments` makes an
 /// instance to judge. GEN-10c: a struct whose only parameter is a pack that
 /// admits none is applied to nothing where it is named bare, `Duo`.
-fn applies_arguments(program: &Program, callee: (usize, usize), arguments: &[Argument]) -> bool {
+pub(in crate::values) fn applies_arguments(
+    program: &Program,
+    callee: (usize, usize),
+    arguments: &[Argument],
+) -> bool {
     !arguments.is_empty()
         || matches!(
             program.modules[callee.0].details.get(callee.1),
@@ -1839,69 +1850,9 @@ fn applies_arguments(program: &Program, callee: (usize, usize), arguments: &[Arg
         )
 }
 
-/// The instance a call, function reference, or struct construction makes.
-pub(in crate::values) fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
-    for (at, callee, constants) in program.all_made_const_inputs(expression) {
-        // EXPR-5, CTRL-12: two readings of one site can supply
-        // different argument types. Ask before grouping by instance.
-        make_call(
-            callee,
-            at,
-            constants,
-            rejected_call(program, expression),
-            made,
-        );
-    }
-    // OPS-2, GEN-7: core's structural `==` calls the equality a program
-    // declares for a part's type. A part that names a generic parameter is
-    // compared by the instance, which reads the comparison again.
-    if let Some((compared, scope)) = compared_by_parts(program, expression)
-        && !crate::type_facts::mentions_any(&compared)
-    {
-        for call in program.part_calls(&compared, scope, expression.at) {
-            made_at(program, &call, made);
-        }
-    }
-    match &expression.kind {
-        ExprKind::Construct {
-            module,
-            declaration,
-            defaulted,
-            infer_types,
-            ..
-        } if let Type::Named {
-            arguments, widths, ..
-        } = &expression.ty
-            && applies_arguments(program, (*module, *declaration), arguments) =>
-        {
-            made.push(Made {
-                rejected: false,
-                callee: (*module, *declaration),
-                generics: arguments.clone(),
-                type_packs: crate::key_types::construction_packs(
-                    program,
-                    (*module, *declaration),
-                    arguments,
-                    widths.as_deref(),
-                    *infer_types,
-                ),
-                defaulted: defaulted.clone(),
-                constants: ConstArguments::default(),
-                answers: Vec::new(),
-                laws: Vec::new(),
-                test_candidates: None,
-                required: None,
-                at: expression.at,
-                via: None,
-            });
-        }
-        _ => {}
-    }
-}
-
 /// Record the instance reached by a concrete call or static reference (GEN-7).
 /// A call exposed by forwarding carries the supplying call's location.
-fn make_call(
+pub(in crate::values) fn make_call(
     callee: &Callee,
     at: Location,
     constants: ConstArguments,

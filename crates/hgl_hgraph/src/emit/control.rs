@@ -50,9 +50,9 @@
 use hgl_analyser::hir::{Expr, ExprKind, Local, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Scalar, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::references::{Demand, RouteDemands, SwitchReferences};
 use hgl_lower::choice::{Arm, Block, Choice};
 use hgl_lower::reasons as lowering;
-use hgl_lower::references::{Demand, RouteDemands, SwitchReferences};
 use hgl_lower::selection::{Branch, CapturedField, Form, Key, Output, Selection, Shared, Step};
 use hgl_lower::services::ChildKind;
 use hgl_lower::statement::{Evaluate, Inside, Ordinary, Statement};
@@ -670,12 +670,7 @@ impl Emitter<'_> {
             });
         }
         if let Some(name) = self.configured_capability(scope, configured) {
-            self.unsupported(
-                at,
-                &super::reasons::CHILD_CAPABILITY
-                    .text
-                    .replace("{name}", &name),
-            );
+            self.refuse(at, reasons::with(&reasons::CHILD_CAPABILITY, &[&name]));
             return None;
         }
         // What each is in the C++ written: the key's schema and type, each

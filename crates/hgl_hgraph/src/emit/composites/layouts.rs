@@ -858,7 +858,7 @@ fn constant_argument(
     kind: &GenericKind,
     queries: Option<&[ConstantValue]>,
 ) -> Option<String> {
-    let deduced = matches!(kind, GenericKind::Value(Type::Unknown));
+    let deduced = matches!(kind, GenericKind::Value(Type::Unknown | Type::Hole));
     match value {
         ConstantValue::Int(number) => {
             let literal = integer_literal(*number);
@@ -1238,7 +1238,8 @@ fn pack_only_in_tuples(ty: &Type, at: Location) -> bool {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => true,
+        | Type::Unknown
+        | Type::Hole => true,
         // A function, an endpoint or a trace is not one a pack is
         // written in.
         _ => false,

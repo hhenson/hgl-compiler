@@ -83,11 +83,9 @@ fn an_encoding_error_keeps_the_prefix_without_parser_reports() {
         .add_bytes("m.hgl", b"module m\nfn f(\xff) {}".to_vec())
         .unwrap();
     let mut diagnostics = hgl_diagnostics::Diagnostics::new();
-    let tokens = hgl_lexer::lex(&sources, file, &mut diagnostics);
-    let parsed = hgl_parser::parse(
+    let parsed = hgl_parser::parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         hgl_parser::Limits::DEFAULT,
         &mut diagnostics,
@@ -101,11 +99,51 @@ fn an_encoding_error_keeps_the_prefix_without_parser_reports() {
 }
 
 #[test]
+fn a_date_that_is_none_is_refused_where_a_file_is_read() {
+    // LEX-11: `@2026-02-30` has the shape of a date, so only its value is wrong.
+    let mut sources = hgl_source::SourceMap::new();
+    let text = "module m\nconst d: date = @2026-02-30\n";
+    let file = sources.add("m.hgl", text).unwrap();
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let limits = hgl_parser::Limits::DEFAULT;
+    hgl_parser::parse_file(&sources, file, Entry::SourceFile, limits, &mut diagnostics);
+    assert_eq!(diagnostics.len(), 1);
+    let found = &diagnostics.as_slice()[0];
+    assert_eq!(found.code.as_str(), "date_time.invalid_field");
+    assert_eq!(sources.file(file).slice(found.primary.span), "@2026-02-30");
+}
+
+#[test]
 fn only_closed_documentation_needs_an_attachment() {
     // LEX-2, SDOC-1.
     for (end, code) in [("", "comment.unclosed"), (" */", "doc.unattached")] {
         let outcome = run(Entry::SourceFile, &format!("module m\n/** unfinished{end}"));
         assert_eq!(outcome.findings.len(), 1, "{}", outcome.report);
         assert_eq!(outcome.findings[0].code, code);
+    }
+}
+
+#[test]
+fn a_second_read_into_one_sink_says_nothing_new() {
+    // ERR-9: the sink refuses the lexer's repeated report, and the token is
+    // still malformed (LEX-2, SDOC-1, LEX-18).
+    for (text, code) in [
+        ("module m\n/** unfinished", "comment.unclosed"),
+        (
+            "module m\nconst d: date = @2026-02-29x\n",
+            "date_time.malformed",
+        ),
+    ] {
+        let mut sources = hgl_source::SourceMap::new();
+        let file = sources.add("m.hgl", text).unwrap();
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        for read in 1..=2 {
+            let limits = hgl_parser::Limits::DEFAULT;
+            hgl_parser::parse_file(&sources, file, Entry::SourceFile, limits, &mut diagnostics);
+            let codes: Vec<_> = (diagnostics.as_slice().iter())
+                .map(|report| report.code.as_str())
+                .collect();
+            assert_eq!(codes, [code], "read {read} of {text:?}");
+        }
     }
 }

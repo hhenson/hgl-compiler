@@ -49,6 +49,7 @@ use super::forms::Family;
 use super::graphs::WIRING;
 use super::natives::is_native_value;
 use super::nodes::{Kind, Role};
+use super::reasons;
 use super::statements::Scope;
 use super::structs::{abstract_atomic, bundled};
 use super::types::cpp_type;
@@ -463,9 +464,9 @@ impl Family for Keyed {
                     EndpointOperation::LastModified => "keyed_entry_last_modified",
                     EndpointOperation::DeltaValue => "keyed_entry_delta",
                     _ => {
-                        return Some(emitter.missing(
+                        return Some(emitter.missing_reason(
                             value.at,
-                            &format!("`{}` of a dictionary's entry", operation.name()),
+                            reasons::with(&reasons::ENTRY_OPERATION, &[&operation.name()]),
                         ));
                     }
                 };
@@ -618,9 +619,7 @@ fn entry_of(
         if part_of_payload(emitter, scope, read) {
             return None;
         }
-        return Some(Err(
-            emitter.missing(read.at, "an entry of a dictionary's entry")
-        ));
+        return Some(Err(emitter.missing_reason(read.at, &reasons::NESTED_ENTRY)));
     }
     let view = emitter.view(&scope.body.locals, local)?;
     let key = emitter.expression(scope, index);

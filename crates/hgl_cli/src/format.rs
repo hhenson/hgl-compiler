@@ -1,8 +1,10 @@
 //! Connects `hgl format` to the formatter.
 //!
 //! The formatter gives a file's new text (`hgl_format`). This module finds
-//! the files, and replaces the ones that change.
+//! the files and the width their `hgl.toml` sets, and replaces the files that
+//! change.
 
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -11,19 +13,23 @@ use std::process::ExitCode;
 use clap::Args;
 use hgl_diagnostics::Diagnostics;
 use hgl_driver::report::{count, report};
-use hgl_driver::source::{discover_sources, read_source};
+use hgl_driver::source::{discover_own_sources, read_source};
 use hgl_driver::tree::SourcePath;
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED, out, outln};
 use hgl_format::{Options, Outcome};
+use hgl_manifest::{Manifest, Parsed, WIDTHS, find_manifest};
 use hgl_parser::Limits;
 use hgl_source::SourceMap;
 use tempfile::NamedTempFile;
+
+use crate::project::{failure, in_cache, own_roots, path_libraries};
 
 /// Arguments of `hgl format`.
 #[derive(Args)]
 pub(crate) struct FormatArgs {
     /// The files to format, and the directories to search for `.hgl` files.
-    #[arg(value_name = "PATH", required_unless_present = "stdin")]
+    /// With none, the `source` and `tests` of the hgl.toml here or above.
+    #[arg(value_name = "PATH")]
     paths: Vec<PathBuf>,
 
     /// Write nothing. Name each file that would change, and exit with
@@ -36,7 +42,8 @@ pub(crate) struct FormatArgs {
     #[arg(long, conflicts_with = "paths")]
     stdin: bool,
 
-    /// The name that diagnostics give the text of `--stdin`.
+    /// The path of the text of `--stdin`, for diagnostics and to find its
+    /// hgl.toml.
     #[arg(
         long,
         value_name = "NAME",
@@ -46,14 +53,93 @@ pub(crate) struct FormatArgs {
     name: String,
 
     /// The columns a line may take, from 40 to 400. Lines are broken and
-    /// joined to fit.
+    /// joined to fit. Without it, the `width` under `[format]` in the nearest
+    /// hgl.toml at or above each file, or 120.
     #[arg(
         long,
         value_name = "COLUMNS",
-        default_value_t = 120,
-        value_parser = clap::value_parser!(u16).range(40..=400)
+        value_parser = clap::value_parser!(u16).range(WIDTHS)
     )]
-    width: u16,
+    width: Option<u16>,
+}
+
+/// Why a file in the cache is left as it is.
+const FETCHED: &str = "a fetched library's tree is never changed (LIB-11)";
+
+/// The width of each file.
+struct Widths {
+    /// `--width`, which replaces what any manifest sets.
+    given: Option<u16>,
+    /// What each manifest read so far sets, by its path. `None` for one that
+    /// is refused.
+    read: HashMap<PathBuf, Option<Options>>,
+}
+
+impl Widths {
+    /// The options for the file at `path`. `None` where its manifest cannot be
+    /// read, for which the reason has been printed.
+    fn of(&mut self, path: &Path) -> Option<Options> {
+        if let Some(width) = self.given {
+            return Some(options(Some(width)));
+        }
+        let file = match find_manifest(nearest_directory(path)) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Some(Options::default()),
+            Err(error) => {
+                eprintln!("hgl: {error}");
+                return None;
+            }
+        };
+        if let Some(known) = self.read.get(&file) {
+            return *known;
+        }
+        match Manifest::read(&file) {
+            Ok(parsed) => Some(self.add(&parsed)),
+            Err(error) => {
+                eprintln!("hgl: {error}");
+                self.read.insert(file, None);
+                None
+            }
+        }
+    }
+
+    /// Keeps what a manifest sets, and prints its warnings (LIB-6).
+    fn add(&mut self, parsed: &Parsed) -> Options {
+        for warning in &parsed.warnings {
+            eprintln!("hgl: {warning}");
+        }
+        let set = options(parsed.manifest.format.width);
+        self.read.insert(parsed.manifest.file.clone(), Some(set));
+        set
+    }
+}
+
+/// The directory to look for the manifest of `path` from: its own, or the
+/// nearest one above that is there, as an editor may name a file in a
+/// directory that it has not made yet.
+fn nearest_directory(path: &Path) -> &Path {
+    path.ancestors()
+        .skip(1)
+        .map(|above| {
+            if above.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                above
+            }
+        })
+        // Only one that is missing is passed over. `find_manifest` reports
+        // what else is wrong with one, such as a link that leads nowhere.
+        .find(|above| {
+            !fs::symlink_metadata(above).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        })
+        .unwrap_or(Path::new("."))
+}
+
+/// The formatter's options with `width`, or with its default.
+fn options(width: Option<u16>) -> Options {
+    width.map_or_else(Options::default, |width| Options {
+        width: usize::from(width),
+    })
 }
 
 /// What became of the files, for the last line and the exit status.
@@ -70,25 +156,36 @@ struct Counts {
 /// `hgl format`: a file with a syntax error is reported and left as it is,
 /// and the others are formatted all the same.
 pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
-    let options = Options {
-        width: usize::from(arguments.width),
+    let mut widths = Widths {
+        given: arguments.width,
+        read: HashMap::new(),
     };
     if arguments.stdin {
-        return standard_input(arguments, options);
+        return match widths.of(Path::new(&arguments.name)) {
+            Some(options) => standard_input(arguments, options),
+            None => ExitCode::from(EXIT_FAILED),
+        };
     }
-    let roots: Vec<SourcePath> = arguments
-        .paths
-        .iter()
-        .cloned()
-        .map(SourcePath::given)
-        .collect();
-    let sources = match discover_sources(&roots, |_, _, _| {}) {
+    let (roots, libraries) = if arguments.paths.is_empty() {
+        let manifest = find_manifest(Path::new(".")).map_err(failure);
+        match manifest.and_then(|file| project_roots(file, arguments.check, &mut widths)) {
+            Ok(found) => found,
+            Err(status) => return status,
+        }
+    } else {
+        let given = arguments.paths.iter().cloned();
+        (given.map(SourcePath::given).collect(), BTreeSet::new())
+    };
+    let sources = match discover_own_sources(&roots, &libraries) {
         Ok(sources) => sources,
         Err(status) => return status,
     };
     let mut counts = Counts::default();
     for source in &sources {
-        one_file(&source.path, arguments.check, options, &mut counts);
+        match widths.of(&source.path) {
+            Some(options) => one_file(&source.path, arguments.check, options, &mut counts),
+            None => counts.failed += 1,
+        }
     }
     if arguments.check {
         print_counts(&counts);
@@ -100,6 +197,33 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// The roots of the project whose manifest is `found`, looked for from the
+/// current directory: its `source` and its `tests`. With them come the directories of its `path` libraries,
+/// whose files are not the project's own, also inside one of its roots.
+fn project_roots(
+    found: Option<PathBuf>,
+    check: bool,
+    widths: &mut Widths,
+) -> Result<(Vec<SourcePath>, BTreeSet<PathBuf>), ExitCode> {
+    let Some(file) = found else {
+        return Err(failure(
+            "no hgl.toml was found here or in any parent directory: give a PATH to format",
+        ));
+    };
+    let parsed = Manifest::read_project(&file).map_err(failure)?;
+    let project = &parsed.manifest;
+    // Said once here; `replace` holds each file to it, however it is named.
+    if !check && in_cache(project.directory()) {
+        return Err(failure(format!(
+            "{}: {FETCHED}",
+            project.directory().display()
+        )));
+    }
+    widths.add(&parsed);
+    let roots = own_roots(project, true, &BTreeSet::new()).map_err(failure)?;
+    Ok((roots, path_libraries(project).map_err(failure)?))
 }
 
 /// The last line of `--check`: `1 file would change, 24 have the layout`.
@@ -190,6 +314,9 @@ fn formatted(name: &str, text: Vec<u8>, options: Options) -> Result<Outcome, Exi
 /// it is left as it is. A save between that look and the replacement is not
 /// seen: no system call compares and replaces a file at once.
 fn replace(path: &Path, found: &Path, before: &[u8], text: &str) -> io::Result<()> {
+    if in_cache(found) {
+        return Err(io::Error::other(FETCHED));
+    }
     let directory = found.parent().unwrap_or(Path::new("."));
     let mut written = NamedTempFile::new_in(directory)?;
     written.write_all(text.as_bytes())?;
@@ -236,6 +363,22 @@ fn standard_input(arguments: &FormatArgs, options: Options) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The search itself is not made here: what it finds above a directory is
+    /// up to the machine.
+    #[test]
+    fn with_no_path_and_no_manifest_it_is_refused() {
+        let mut widths = Widths {
+            given: None,
+            read: HashMap::new(),
+        };
+        let Err(status) = project_roots(None, true, &mut widths) else {
+            panic!("there is no project");
+        };
+        // An `ExitCode` can be shown, but not compared.
+        let failed = ExitCode::from(EXIT_FAILED);
+        assert_eq!(format!("{status:?}"), format!("{failed:?}"));
+    }
 
     #[test]
     fn a_file_saved_meanwhile_is_not_replaced() {

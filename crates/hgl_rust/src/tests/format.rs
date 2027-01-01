@@ -1,7 +1,7 @@
 //! Calls of `format` as text (`nodes::format`). The driver's
 //! `generated::format` compiles and runs a program of them.
 
-use crate::tests::module;
+use crate::tests::{module, written};
 
 /// FMT-3, FMT-4: a specifier is a constant of the generated code, with the
 /// fields it gives, and the text beside its place is written as it is.
@@ -50,15 +50,16 @@ fn what_is_not_written_is_named() {
     let (_, said) = module(
         "module m
 const fn quoted(x: str) -> str => format(\"{:>10?}\", x)
-const fn moved(x: tenor) -> str => format(\"{}\", x)
+const fn moved(x: zoned_datetime) -> str => format(\"{}\", x.year)
+const fn told(x: tenor) -> str => format(\"{}\", x)
 ",
     );
     assert_eq!(
         said,
         [
             "2: the specifier `>10?` of the type `str` in `format`",
-            // A tenor has no Rust form yet, so its function is left out before `format`.
-            "3: the parameter type `tenor` of `moved`",
+            // A zoned time has no Rust form yet, so its function is left out. A tenor is written.
+            "3: the parameter type `zoned_datetime` of `moved`",
         ]
     );
 }
@@ -83,6 +84,11 @@ fn both(day: date) -> str => format(\"{:%m}\", day) + format(\"{:%Y}\", day)
 fn keys(source: &str) -> Vec<String> {
     let (text, said) = module(source);
     assert_eq!(said, [""; 0]);
+    keys_in(&text)
+}
+
+/// The same of the generated `text`.
+fn keys_in(text: &str) -> Vec<String> {
     text.split("\"format:")
         .skip(1)
         .map(|rest| rest.split_once("\", ").unwrap().0.to_string())
@@ -252,6 +258,39 @@ fn two(x: Two) -> str => format(\"{}\", x)
     );
     assert_eq!(keys.len(), 2, "{keys:?}");
     assert_ne!(keys[0], keys[1]);
+}
+
+/// Two structs of one name, lists and tuples of them, and a node with a late argument. The
+/// driver's `generated` builds and runs the same files.
+const A: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/a.hgl");
+const B: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/b.hgl");
+const M: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/m.hgl");
+const LATE: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/late.hgl");
+
+/// FN-3, FMT-6: nor do two structs of one name share a node where a list or a tuple
+/// holds them, as the key has the module of each.
+#[test]
+fn the_modules_of_held_types_tell_two_lifted_calls_apart() {
+    let (output, said) = written(&[("a.hgl", A), ("b.hgl", B), ("m.hgl", M)]);
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    let keys = keys_in(&text);
+    assert_eq!(keys.len(), 4, "{keys:?}");
+    for pair in keys.chunks(2) {
+        assert!(pair[0].contains("a::Item"), "{pair:?}");
+        assert_eq!(pair[0].replace("a::Item", "b::Item"), pair[1]);
+    }
+}
+
+/// END-4, EXPR-2: the arguments of a call take a `temp` each, and the last of six can still
+/// ask whether the result was invalidated.
+#[test]
+fn a_late_argument_asks_whether_the_result_is_cleared() {
+    let (text, said) = module(LATE);
+    assert_eq!(said, [""; 0]);
+    let (_, last) = text.split_once("let temp7: i64 = ").unwrap();
+    assert!(last.contains("if _cleared.get()"), "{text}");
+    assert!(!text.contains("temp7.get()"), "{text}");
 }
 
 /// OUT-1, OUT-2, DBG-2: `write` in value code, and as a node where a graph calls it. A

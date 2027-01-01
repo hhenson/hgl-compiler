@@ -1,7 +1,7 @@
 //! Sources as text (`nodes::sources`). The driver's `generated::sources` compiles and runs
 //! programs of them.
 
-use crate::tests::module;
+use crate::tests::{module, refusals};
 
 /// SOURCE-2, SOURCE-4, ERR-17: the body is a machine with a stage after each `yield`, whose
 /// state is in the piece, and a `yield` has its own line.
@@ -135,17 +135,18 @@ fn plain() -> i64 { yield 1us: 1 }
     );
 }
 
-/// Each form that a source does not have yet is named where it stands.
+/// CAP-6, TIME-5: each form that a source does not have yet is named where it stands, with
+/// its name in the catalogue where it has one.
 #[test]
 fn the_other_sources_are_named() {
-    let (_, said) = module(
+    let said = refusals(
         "module m
 fn stored(const key: str) -> i64 {
     inject global_state
     { yield 1us: if has(global_state, key) { 1 } else { 0 } }
 }
 fn listed(const n: i64) -> list<i64> { yield 1us: [n] }
-fn replayed(const items: list<i64>) -> i64 { for item in items { yield 1us: item } }
+fn replayed(const items: set<i64>) -> i64 { for item in items { yield 1us: item } }
 fn kept() -> i64 {
     state seen: any = 1
     { yield 1us: 1 }
@@ -157,14 +158,58 @@ fn opened() -> datetime {
 }
 ",
     );
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            "3: a store key that the node's settings give",
-            "6: the type `list<i64>` of the result",
-            "7: the type `list<i64>` of the setting",
-            "9: the `state` cell `seen`",
-            "14: a capability in the first value of a cell",
+            (
+                Some("STORE_KEY"),
+                "3: a store key that the node's settings give"
+            ),
+            (None, "6: the type `list<i64>` of the result"),
+            (None, "7: the type `set<i64>` of the setting"),
+            (None, "9: the `state` cell `seen`"),
+            (
+                Some("CELL_CAPABILITY"),
+                "14: a capability in the first value of a cell"
+            ),
         ]
     );
+}
+
+/// SOURCE-2, SOURCE-3, TYPE-16f: a `yield` evaluates a computed position, and what the look-up
+/// gives waits with the change. A source that computes none waits with the change alone.
+#[test]
+fn a_computed_position_fails_when_it_is_due() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn delayed(const i: i64) -> list<i64, 2> {
+    yield 1us: [1, 2]
+    yield 1us: delta<list<i64, 2>>(updated: {i: 7})
+}
+fn cut(const name: str) -> Quote { yield 1us: delta<Quote>(removed: {name,}) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "::hgl_engine::Source<::hgl_engine::Late<<",
+        "::hgl_engine::Late::new(Ok(<",
+        "::hgl_engine::Late::new({ let temp4: i64 = ",
+        "(|| -> ::std::result::Result<<",
+        "Ok(temp2) })() })",
+        "\"value.no_field\"",
+        "temp0.publish(temp2.take()?, temp3)?;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    let (text, _) = module(
+        "module m
+fn first() -> list<i64, 2> { yield 1us: delta<list<i64, 2>>(updated: {0: 7}) }
+",
+    );
+    assert!(!text.contains("::hgl_engine::Late"), "{text}");
 }

@@ -15,7 +15,7 @@ use walkdir::WalkDir;
 
 mod sources;
 
-/// The crate whose tests `hgl-rust-cargo` builds and runs.
+/// The crate whose tests `hgl-rust-cargo` runs.
 const DRIVER: &str = "crates/hgl_rust_driver";
 
 /// A tree of files. Each path in and out of it is from its root.
@@ -203,6 +203,9 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     for folder in &crates {
         inputs.extend(crate_inputs(&tree, folder, folder == DRIVER));
     }
+    let plan = tree.table("recipe.toml");
+    let driver = step(&plan, "hgl-rust-cargo");
+    inputs.extend(named_by_command(&tree, driver["run"].as_str().unwrap()));
     // One of each kind, so that a search that finds nothing fails.
     for known in [
         "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
@@ -218,6 +221,7 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
         "runtime/rust/test_host/src/lib.rs",
         "runtime/rust/tests/common/mod.rs",
         "rust-toolchain.toml",
+        "scripts/pack/run-rust-driver-tests",
         "spec/hgl_core/hgl/core/core.hgl",
     ] {
         assert!(inputs.contains(known), "{known} was not found as an input");
@@ -230,9 +234,17 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     ] {
         assert!(!inputs.contains(other), "{other} was found as an input");
     }
-    let plan = tree.table("recipe.toml");
-    let filter = Filter::new(&step(&plan, "hgl-rust-cargo")["paths"]);
-    filter.covers("hgl-rust-cargo", &inputs);
+    Filter::new(&driver["paths"]).covers("hgl-rust-cargo", &inputs);
+
+    // #5593: the step runs the program of `test-programs`, which each of its builds has.
+    let programs = step(&plan, "test-programs");
+    assert_eq!(driver.get("on"), programs.get("on"));
+    assert!(programs.get("paths").is_none(), "test-programs has `paths`");
+    let needs = driver["needs"].as_array().unwrap();
+    let needed = needs
+        .iter()
+        .any(|n| n.as_str() == Some("step:test-programs"));
+    assert!(needed, "{needs:?}");
 }
 
 /// The commands of the eight runtime steps and of each build step that they
@@ -552,9 +564,13 @@ fn each_way_to_name_an_input_is_found() {
         const E: &[&str] = &wrapped![r#include_str!("e.txt")];
         const F: &str = r#include_str!("f.txt");
         #[cfg_attr(unix, doc = include_str!("g.txt"))]
+        const G: &str = hgl_test_paths::fixture!("extra/other.txt");
+        const H: &[&str] = &wrapped![fixture!("extra/new.txt")];
+        #[doc = include_str!("h.txt")]
+        macro_rules! fixture { () => { include_str!("i.txt") }; }
         include!(concat!(env!("OUT_DIR"), "/made.rs"));
     "##;
-    // The file read is the joined one, and neither `in.txt` nor all of `extra`.
+    // The script reads the joined file, and neither `in.txt` nor all of `extra`.
     let script = r#"
         fn main() {
             let here = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("set"));
@@ -578,9 +594,13 @@ fn each_way_to_name_an_input_is_found() {
             "a/src/e.txt",
             "a/src/f.txt",
             "a/src/g.txt",
+            "a/src/h.txt",
+            "a/src/i.txt",
             "a/src/inner/leaf.rs",
             "a/src/lib.rs",
             "extra/in.txt",
+            "extra/new.txt",
+            "extra/other.txt",
         ]
     );
 }
@@ -760,6 +780,107 @@ fn a_build_input_that_cannot_be_told_is_refused() {
         let search = std::panic::AssertUnwindSafe(|| crate_inputs(&tree, "a", false));
         assert!(std::panic::catch_unwind(search).is_err(), "{made}");
     }
+}
+
+/// A name that a macro adds can lead out of the folder before it, as `../in.txt`
+/// does, so neither reader takes that folder for the file.
+#[test]
+fn a_fixture_that_cannot_be_told_is_refused() {
+    for call in [
+        r#"fixture!($name)"#,
+        r#"fixture!(concat!("extra/", $name))"#,
+    ] {
+        let library = format!("macro_rules! text {{ ($name:literal) => {{ {call} }}; }}");
+        let (_root, tree) = crate_with(&library, "fn main() {}");
+        for folder in [None, Some("extra")] {
+            let search = std::panic::AssertUnwindSafe(|| match folder {
+                None => sources::compiled(&tree, "a", "a/src/lib.rs", false),
+                Some(folder) => {
+                    sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, folder)
+                }
+            });
+            let refused = std::panic::catch_unwind(search).unwrap_err();
+            let said = refused.downcast_ref::<String>().unwrap();
+            assert!(said.contains("cannot tell what fixture!"), "{said}");
+        }
+    }
+}
+
+/// The real `fixture!` takes one literal, a crate's own can take more.
+#[test]
+fn all_that_a_macro_named_fixture_is_given_is_read() {
+    let library = r#"
+        macro_rules! fixture {
+            ($name:literal, $text:expr) => { $text };
+            ($name:literal; $text:expr) => { $text };
+        }
+        const A: &str = fixture!("Cargo.toml", include_str!("data.txt"));
+        const B: &[&str] = &wrapped![fixture!("Cargo.toml", include_str!("more.txt"))];
+        const C: &str = fixture!("Cargo.toml"; include_str!("last.txt"));
+    "#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    for found in [
+        sources::compiled(&tree, "a", "a/src/lib.rs", false),
+        sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra"),
+    ] {
+        assert!(found.contains("a/src/data.txt"), "{found:?}");
+        assert!(found.contains("a/src/more.txt"), "{found:?}");
+        assert!(found.contains("a/src/last.txt"), "{found:?}");
+    }
+}
+
+/// The name of a fixture is a path, also where it looks like a command.
+#[test]
+fn the_name_of_a_fixture_is_no_command() {
+    let library = r#"const A: &str = fixture!("cat extra/in.txt");"#;
+    let (_root, tree) = crate_with(library, "fn main() {}");
+    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra");
+    assert!(found.contains("cat extra/in.txt"), "{found:?}");
+    assert!(!found.contains("extra/in.txt"), "{found:?}");
+}
+
+#[test]
+fn a_fixture_inside_a_path_is_found() {
+    let base = r#"Path::new(env!("CARGO_MANIFEST_DIR"))"#;
+    let fixture = r#"hgl_test_paths::fixture!("extra/name.txt")"#;
+    for body in [
+        format!("let p = {base}.join({fixture});"),
+        format!("let p = {base}.join({fixture}).join(\"in.txt\");"),
+        format!("fs::read({base}.join({fixture}));"),
+        format!("fs::read({base}.join({fixture}).join(\"in.txt\"));"),
+        format!("fs::read(&{base}.join({fixture}));"),
+        format!("let p = Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture}));"),
+        format!("fs::read(Path::new(env!(\"CARGO_MANIFEST_DIR\", {fixture})).join(\"in.txt\"));"),
+    ] {
+        let (_root, tree) = crate_with(&format!("fn t() {{ {body} }}"), "fn main() {}");
+        for found in [
+            sources::compiled(&tree, "a", "a/src/lib.rs", true),
+            sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", true, "extra"),
+        ] {
+            assert!(found.contains("extra/name.txt"), "{body}: {found:?}");
+        }
+    }
+}
+
+/// Only the rules of the real `fixture!` are passed over, not its attributes.
+#[test]
+fn the_definition_of_fixture_is_passed_over_in_its_own_file_alone() {
+    let rules = r#"
+        #[doc = include_str!("api.md")]
+        macro_rules! fixture { ($path:literal) => { include_str!($path) }; }
+    "#;
+    let (_root, tree) = crate_with(rules, "fn main() {}");
+    let own = "crates/hgl_test_paths/src/lib.rs";
+    fs::create_dir_all(tree.0.join(parent(own))).unwrap();
+    fs::write(tree.0.join(own), rules).unwrap();
+    let found = sources::compiled(&tree, "crates/hgl_test_paths", own, false);
+    assert!(
+        found.contains("crates/hgl_test_paths/src/api.md"),
+        "{found:?}"
+    );
+
+    let other = || sources::compiled(&tree, "a", "a/src/lib.rs", false);
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(other)).is_err());
 }
 
 #[test]

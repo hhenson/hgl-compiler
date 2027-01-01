@@ -1,4 +1,14 @@
-//! Named refusals from the hgraph C++ emitter.
+//! Named refusals of the hgraph C++ emitter: the forms it does not write yet.
+//!
+//! Each refusal, by one of them or by one of lowering's, is reported through
+//! [`Refusal::report`]. It takes no free text, so each report carries a name
+//! with its text, and the issue that tracks the form where there is one.
+//!
+//! `Emitter::refuse` and `Emitter::missing_reason` report one in the piece being
+//! written. A site that gives its report elsewhere calls [`Refusal::report`]
+//! itself: the replay of a piece's boxes (`equality`), the declaration of a native
+//! type, which is reported only where it is reached (`natives`), and the
+//! providers, which are written apart from any piece (`provider`).
 
 use std::fmt::{self, Display};
 
@@ -7,26 +17,8 @@ use hgl_lower::reasons::Reason;
 
 use crate::codes;
 
-// Declare each reason and put it in the test inventory in the same place.
-macro_rules! catalogue {
-    ($($name:ident = $text:literal, $rule:expr, $issue:expr;)*) => {
-        $(
-            #[doc = $text]
-            pub(super) const $name: Reason = Reason {
-                name: stringify!($name),
-                text: $text,
-                rule: $rule,
-                issue: $issue,
-                untracked: None,
-            };
-        )*
-
-        #[cfg(test)]
-        const CATALOGUE: &[&Reason] = &[$(&$name),*];
-    };
-}
-
-catalogue! {
+hgl_lower::refusal_catalogue! {
+    pub(super) CATALOGUE:
     RESULT_VALUE = "a call's result connection taken as its T", Some("ERR-15"), None;
     RESULT_NULLABLE = "a result connection taken as its `T?`", Some("ERR-15"), None;
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
@@ -40,7 +32,7 @@ catalogue! {
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;
     FIELD_PORT = "a field of a connection", Some("EXPR-7"), None;
-    CHILD_CAPABILITY = "a `{name}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
+    CHILD_CAPABILITY = "a `{}` read as configuration of a selected branch", Some("CAP-1"), Some(1042);
     VALUE_FUNCTION_BODY = "a value function with no body", Some("FN-1"), None;
     EXPECT_INSTANCE = "an `expect` line that does not read in its instance of a generic declaration", Some("FN-20"), None;
     WHOLE_PACK_READ = "a read of a pack as a whole", Some("GEN-10"), None;
@@ -137,6 +129,50 @@ catalogue! {
     VALUE_LIST_COMPREHENSION = "this list comprehension", Some("EXPR-9"), None;
     LIST_COMPREHENSION_SIZE = "a list comprehension with an unresolved fixed size", Some("TYPE-10"), None;
     CHILD_OPERATION = "`{}` of a child", Some("END-8"), None;
+    ADAPTOR_BODY = "an adaptor with no body", Some("SVC-10"), None;
+    CHECKED_DELTA_READ = "this read of a delta into a `result`", Some("ERR-14"), None;
+    CHECKED_WINDOW_READ = "this read of a window into a `result`", Some("ERR-14"), None;
+    CHILD_DESIGNATION = "a designation of this child", Some("TIME-10"), None;
+    CHILD_ENDPOINT_BINDING = "this child endpoint binding", Some("END-8"), None;
+    DELTA_PAYLOAD_CELL = "a payload cell in an expectation of a delta result", Some("TYPE-16"), None;
+    ENDPOINT_OPERAND = "`{}` of this", None, None;
+    ENDPOINT_OPERATION = "`{}` here", None, None;
+    ENDPOINT_VIEW = "this endpoint", None, None;
+    ENTRY_OPERATION = "`{}` of a dictionary's entry", Some("END-8"), None;
+    EVAL_CALL = "an eval of this", Some("TST-5"), None;
+    EVAL_INPUT = "an input of this eval", Some("TST-5"), None;
+    FIELD_OPERATION = "`{}` of a field", Some("END-8"), None;
+    GUARD_STATEMENTS = "a handler's condition that runs statements before it", Some("TIME-3"), None;
+    INJECTION = "an injected `{}`", Some("CAP-1"), None;
+    MIXED_DESIGNATION = "an input designated whole and by a position in one node", Some("TIME-10"), None;
+    MODIFIED_NONE_BESIDE = "`modified([])` beside another `modified` selector", Some("TIME-3"), None;
+    MODIFIED_NONE_VALUE = "`modified([])` as a value", Some("TIME-3"), None;
+    NARROWED_INPUT_READ = "a read of an input narrowed by a test", Some("TIME-1"), None;
+    NESTED_ENTRY = "an entry of a dictionary's entry", Some("END-8"), None;
+    NODE_RETURN = "a `return` with a value here", Some("TIME-7"), None;
+    NODE_STATEMENT = "this statement of a node", Some("FN-2"), None;
+    OUT_ASSIGNMENT = "this assignment to `out`", Some("TIME-7"), None;
+    OUT_CHILD_ASSIGNMENT = "this assignment to a part of `out`", Some("TIME-7"), None;
+    OUT_PART_ASSIGNMENT = "an assignment to a part of `out`", Some("TIME-7"), None;
+    OUT_PART_READ = "a read of a part of `out`", Some("TIME-7"), None;
+    OUT_READ = "a read of `out`", Some("TIME-7"), None;
+    OWN_WINDOW_ARGUMENT = "a native call that borrows a node's own window result in its `when`", Some("TYPE-11"), None;
+    OWN_WINDOW_SELECTION = "a handler that selects on a node's own window result", Some("TYPE-11"), None;
+    PARAMETER_ORDER = "a temporal function whose locals are not its parameters first", None, None;
+    POSITION_DESIGNATION = "a designation of a position of a list", Some("TIME-10"), None;
+    REMOVED_VALUE = "this `removed_value`", Some("TYPE-11"), None;
+    RUN_CONFIGURATION_FIELD = "this field of a run's configuration", Some("RUN-6"), None;
+    RUN_INPUT = "an input of this run", Some("RUN-2"), None;
+    RUN_STATEMENT = "this application's run statement", Some("RUN-2"), None;
+    SOURCE_INJECTION = "an injected `{}` in a source", Some("SOURCE-1"), None;
+    SOURCE_REFERENCE_RESULT = "a `ref` result of a source", Some("FN-16"), None;
+    TEMPORAL_FUNCTION_BODY = "a temporal function with no body", Some("FN-2"), None;
+    TEMPORAL_FUNCTION_PHASE = "a temporal function with no HGL body", Some("FN-2"), None;
+    TEST_BLOCK = "a test with no block", Some("TST-1"), None;
+    TIMED_TRACE = "this timed trace", Some("TST-5"), None;
+    UNFOLLOWED_DESIGNATION = "this designation", Some("TIME-10"), None;
+    UNPLANNED_TRACE = "this trace", Some("TST-5"), None;
+    VALID_GUARD = "a handler that requires this valid", Some("TIME-3"), None;
 }
 
 /// A named reason with the values its diagnostic displays at this site.
@@ -192,7 +228,18 @@ mod tests {
     // uncatalogued names cannot escape the tracker check.
     #[test]
     fn catalogues_match_their_refusal_sites() {
-        let value_and_type_writers = [
+        let target = [
+            include_str!("activity.rs"),
+            include_str!("apps.rs"),
+            include_str!("endpoints.rs"),
+            include_str!("keyed.rs"),
+            include_str!("lifecycle.rs"),
+            include_str!("nodes.rs"),
+            include_str!("references.rs"),
+            include_str!("scheduling.rs"),
+            include_str!("statements/hooks.rs"),
+            include_str!("structs.rs"),
+            include_str!("tests.rs"),
             include_str!("values.rs"),
             include_str!("expectations.rs"),
             include_str!("given.rs"),
@@ -216,15 +263,13 @@ mod tests {
             include_str!("composites/collections.rs"),
             include_str!("composites/construction.rs"),
             include_str!("composites/layouts.rs"),
-        ];
-        let target = value_and_type_writers.into_iter().chain([
             include_str!("control.rs"),
             include_str!("nullables.rs"),
             include_str!("services.rs"),
             include_str!("channels.rs"),
             include_str!("windows.rs"),
-        ]);
-        check_sites(CATALOGUE, target.clone());
+        ];
+        check_sites(CATALOGUE, target);
         // A writer that refuses with a reason of lowering names it through an
         // alias of that catalogue, `lowering::NAME`: it is one of lowering's.
         let mut borrowed = BTreeSet::new();
@@ -270,12 +315,6 @@ mod tests {
                 include_str!("../../../hgl_lower/src/each/returns.rs"),
             ],
         );
-
-        for source in value_and_type_writers {
-            let source = source.replace(".missing(at, otherwise)", "");
-            assert!(!source.contains(".unsupported("));
-            assert!(!source.contains(".missing("));
-        }
     }
 
     /// Adds each `NAME` that the code of `stream` writes as `MODULE::NAME`, with

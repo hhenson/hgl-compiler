@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::values::fit::{display_sized_type, unsized_at_sized_pattern};
+use crate::values::shared_packs::{entries_by_name, fixed_inputs, in_entry_order, key_name};
 use crate::values::unification::whole_parameter;
 
 impl<'a> Typer<'a> {
@@ -34,8 +35,8 @@ impl<'a> Typer<'a> {
                     configuration: parameter.configuration,
                     constant: parameter.constant,
                     ty: match &parameter.ty {
-                        Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Unknown)),
-                        _ => Type::Unknown,
+                        Type::Endpoint(_) => Type::Endpoint(Box::new(Type::Hole)),
+                        _ => Type::Hole,
                     },
                     required: must_be_given(parameter),
                     pack: parameter.pack,
@@ -133,22 +134,23 @@ impl<'a> Typer<'a> {
             .written_pack
             .as_ref()
             .filter(|pack| pack.parameter == index);
-        let entries: Vec<_> = arguments
+        let given: Vec<_> = arguments
             .iter()
             .filter(|argument| argument.parameter == Some(slot))
+            .collect();
+        let names: Vec<_> = given
+            .iter()
+            .map(|argument| argument.pack.as_ref().and_then(key_name))
+            .collect();
+        let inputs = fixed_inputs(&read.read.value_prefixes, index, &names);
+        let mut entries: Vec<_> = given
+            .into_iter()
+            .zip(inputs)
             .enumerate()
-            .map(|(position, argument)| {
+            .map(|(position, (argument, input))| {
                 // GEN-17, TYPE-9, TYPE-10, TYPE-12: a fitted
                 // expression can keep its own type at a fixed input.
-                let fixed = written
-                    .and_then(|pack| pack.types.get(position))
-                    .or_else(|| {
-                        crate::values::shared_packs::fixed_input(
-                            &read.read.value_prefixes,
-                            index,
-                            position,
-                        )
-                    });
+                let fixed = written.and_then(|pack| pack.types.get(position)).or(input);
                 let ty = if let Some(ty) = fixed {
                     ty.clone()
                 } else {
@@ -161,6 +163,16 @@ impl<'a> Typer<'a> {
                 (key, ty)
             })
             .collect();
+        // FN-8b, GEN-17: a forwarding callback gives the pack the order of its
+        // inputs. Types still to come are filled in the order written.
+        if written.is_none()
+            && entries.iter().all(|(_, ty)| whole(ty))
+            && let Some(prefix) = (read.read.value_prefixes.iter())
+                .find(|pack| pack.parameter == index && pack.forwarded_from.is_some())
+        {
+            let order = entries_by_name(&prefix.keys, names.iter().copied());
+            entries = in_entry_order(order, entries);
+        }
         let mut pack = hir::TypePackArgument::keyed(index, entries);
         let deferred_borrow = arguments.iter().any(|argument| {
             argument.parameter == Some(slot)
@@ -233,7 +245,7 @@ impl<'a> Typer<'a> {
             // GEN-13: a pending witness can still supply the place
             // of a written literal. Its retained source is read then.
             let ready = ready_values(program, signature, values, found, &packs.known);
-            self.generic_values(name, signature, &ready, &packs.known, found);
+            self.generic_values(&name.text, signature, &ready, &packs.known, found);
         } else {
             self.settle_omitted_generics(call, read, packs);
         }
@@ -280,7 +292,7 @@ impl<'a> Typer<'a> {
             let mut trial = found.clone();
             settle(self, &defaults, &mut trial);
             let open: Vec<bool> = trial.iter().map(Option::is_none).collect();
-            self.generic_values(name, signature, values, &packs.known, &mut trial);
+            self.generic_values(&name.text, signature, values, &packs.known, &mut trial);
             for (index, value) in trial.into_iter().enumerate() {
                 if open[index] || values.iter().any(|(written, _)| *written == index) {
                     found[index] = value;
@@ -335,6 +347,7 @@ impl<'a> Typer<'a> {
                 found,
             );
         }
+        self.give_struct_fields(generics, found);
     }
 
     /// Checks what was inferred against the arguments and the place it
@@ -567,6 +580,19 @@ impl<'a> Typer<'a> {
             self.env.file,
             Span::new(name.span.start, call.list.span().end),
         );
+        // EXPR-7: an index that this call puts outside a tuple selects no
+        // type. What it leaves unresolved follows from that (ERR-9).
+        if judged && let Some(report) = self.outside_written_tuple(at, callee, generics, found) {
+            if let Some(report) = report {
+                self.results.diagnostics.emit(report);
+            }
+            return Judgement {
+                judged,
+                resolved: unresolved.is_empty(),
+                reports_unresolved: false,
+                invalid_positions: true,
+            };
+        }
         let requires_rejects = judged
             && !unresolved.is_empty()
             && self.pack_requires_rejects(at, callee, found, &packs.known);

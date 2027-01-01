@@ -2,6 +2,7 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
+use crate::services::callable_value_pattern;
 use crate::type_values::TypeStorageLimit;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
@@ -175,6 +176,9 @@ pub(super) struct TrialFacts<'a> {
     pub(super) options: &'a [CandidateOption],
     /// GEN-7c: the parts of the condition the caller's `requires` settles.
     pub(super) stated: &'a [StatedPart],
+    /// GEN-7c.2: the quantifiers of the condition that the caller's `requires`
+    /// makes known for the entries of a pack of its own.
+    pub(super) stated_entries: &'a [super::stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
     /// GEN-10a: trial entries visible only to types(), without placing keys.
@@ -195,6 +199,24 @@ pub(super) struct TrialFacts<'a> {
     /// pack's members that holds, with the constraint call that states
     /// it, read with the member's types ([`Typer::member_answers`]).
     pub(super) member_reads: Option<MemberReads<'a>>,
+}
+
+impl TrialFacts<'_> {
+    /// The declaration's generic parameters and the condition to judge: its
+    /// order condition (GEN-45) or its `requires`, or the given part of it.
+    fn condition<'p>(
+        &self,
+        program: &'p Program,
+        owner: (usize, usize),
+    ) -> Option<(&'p [GenericParameter], SourceUse)> {
+        let slot = if self.order_condition {
+            crate::body::Slot::OrderCondition
+        } else {
+            crate::body::Slot::Requires
+        };
+        let (parameters, condition) = super::holds::required_at(program, owner, slot)?;
+        Some((parameters, self.part.cloned().unwrap_or(condition)))
+    }
 }
 
 /// What one run of [`Typer::flip_run`] found.
@@ -367,9 +389,12 @@ impl<'a> Typer<'a> {
     ) -> Option<bool> {
         // GEN-7c, GEN-5j: splitting a guard preserves the caller's facts.
         let opened = with_open_values(generics.0, value_types);
-        let stated = self.stated_parts(callee, (&opened, generics.1), part);
+        let given = (&opened[..], generics.1);
+        let stated = self.stated_parts(callee, given, part);
+        let stated_entries = self.stated_entries_of(callee, given, part);
         let trial = TrialFacts {
             stated: &stated,
+            stated_entries: &stated_entries,
             reads,
             laws,
             options,
@@ -540,13 +565,7 @@ impl<'a> Typer<'a> {
         let (generics, applied) = arguments_by_slot(program, owner, (generics, type_packs));
         let supplied_packs = trial.supplied_packs || packed_struct(program, owner).is_some();
         let (generics, type_packs) = (&*generics, &*applied);
-        let slot = if trial.order_condition {
-            crate::body::Slot::OrderCondition
-        } else {
-            crate::body::Slot::Requires
-        };
-        let (parameters, condition) = super::holds::required_at(program, owner, slot)?;
-        let condition = trial.part.cloned().unwrap_or(condition);
+        let (parameters, condition) = trial.condition(program, owner)?;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let opened = with_open_values(generics, trial.value_types);
         let asked = AskedArguments::new(program, &own, (generics, &opened));
@@ -651,6 +670,7 @@ impl<'a> Typer<'a> {
                 reads: trial.reads,
                 field: None,
                 stated: trial.stated,
+                stated_entries: trial.stated_entries,
                 deferred: trial.deferred,
                 reflected_views: trial.reflected_views,
                 value_types: trial.value_types,
@@ -1593,9 +1613,11 @@ impl<'a> Typer<'a> {
             };
             found[index] = Some(match &public.generics[index].kind {
                 GenericKind::Type => Argument::Type(argument.ty().clone()),
-                GenericKind::Value(ty) => {
+                GenericKind::Value(_) => {
+                    // GEN-13a: a plain one has the type of its place.
+                    let ty = callable_value_pattern(self.env.program, public, index);
                     let value = self
-                        .given_constant(argument.node.as_ref()?, Some(ty))
+                        .given_constant(argument.node.as_ref()?, ty.as_ref())
                         .unwrap_or(ConstantValue::Unknown);
                     Argument::Constant(Constant {
                         text: crate::values::operands::constant_text(argument.node.as_ref()?),
@@ -1769,9 +1791,7 @@ impl<'a> Typer<'a> {
         };
         if !unmet_reported(self.results.diagnostics, at) {
             let report = unjudged_candidate(self.env.program, unjudged, at);
-            if !self.results.diagnostics.as_slice().contains(&report) {
-                self.results.diagnostics.emit(report);
-            }
+            self.results.diagnostics.emit(report);
         }
         true
     }
@@ -2448,7 +2468,7 @@ pub(in crate::values) fn unjudged_candidate(
 /// `!nullable_operand(T) -> T` so, and a body that states `add_(T, T) -> T`
 /// adds with `{invalid: .identity}` (TADD-1).
 fn may_take(signature: &Signature, operands: &[Type], asked: Option<&Type>) -> bool {
-    let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown);
+    let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown | Type::Hole);
     if asked.is_some_and(|asked| !nullable(asked))
         && matches!(signature.result, Some(Type::Nullable(_)))
     {

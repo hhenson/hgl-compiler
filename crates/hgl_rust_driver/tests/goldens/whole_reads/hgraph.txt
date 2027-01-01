@@ -1,12 +1,12 @@
 target hgraph
 test demo.dictionary_whole_reads::incomplete_entry
-eval 23
+eval 22
 broke value.unset_read
-eval 26
+eval 25
 broke value.unset_read
-eval 29
+eval 28
 broke value.unset_read
-eval 32
+eval 31
 broke value.unset_read
 passed
 test demo.dictionary_whole_reads::complete_entries

@@ -14,9 +14,10 @@ use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 
 use crate::composites::{self, Shape, port_type};
-use crate::graphs::{Piece, STR, indent, scalar_type, unsupported};
+use crate::graphs::{Piece, indent, refused, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
+use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
 use crate::windows::Window;
 
 mod capabilities;
@@ -24,6 +25,7 @@ mod cells;
 mod changes;
 mod checks;
 mod entries;
+mod enums;
 mod format;
 mod functions;
 mod keyed;
@@ -33,25 +35,32 @@ mod ordinary;
 mod outcomes;
 mod parts;
 mod repr;
+mod settings;
 mod sources;
 mod statements;
 mod texts;
 mod values;
 pub(crate) use checks::takes_its_call;
+pub(crate) use enums::{member_of, name_of, number_of};
 pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
-    Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,
+    Code, boolean_equality, constant, expression, fitted, function, in_graph, statements_in_graph,
+    test_code,
 };
 pub(crate) use outcomes::{part_method, test_method};
+pub(crate) use settings::{Setting, setting};
 pub(crate) use texts::{OUTPUT, stream};
 pub(crate) use values::called_at;
-
-/// The most settings that a key of a shared call holds, where one is a text.
-const KEYED_SETTINGS: usize = 12;
 
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
     repr::Repr::of(program, ty).map(|repr| repr.text())
+}
+
+/// Whether Rust moves an ordinary value of `ty` where that is named, so that a second read
+/// needs a clone: a text, a list and what holds one.
+pub(crate) fn moved(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    repr::Repr::of(program, ty).is_some_and(|repr| !repr.copied())
 }
 
 /// TYPE-5. Whether value code can hold the struct at `declaration`, which has no generic
@@ -76,8 +85,13 @@ pub(crate) fn holds_struct(
     ordinary_type(program, &whole).is_some()
 }
 
-/// The local of a node's `run` that says whether the evaluation invalidated the result.
-const CLEARED: &str = "temp7";
+/// END-9. The statement that asks for a wake when the next value leaves a window in the
+/// result, after a write of it.
+const EXITS: &str = "temp0.exits(&mut self.temp6);";
+
+/// The local of a node's `run` that says whether the evaluation invalidated the result. It
+/// is no numbered `temp`, as the arguments of a call take as many of those as they are.
+const CLEARED: &str = "_cleared";
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -108,6 +122,7 @@ pub(crate) fn write(
         gives_result: false,
         arrives: false,
         inline_time: false,
+        exits: false,
         clears: false,
         testing: false,
         nested: None,
@@ -129,16 +144,16 @@ pub(crate) fn write(
     let mut passive = 0u64;
     for &local in &node.settings {
         let parameter = &signature.parameters[local];
-        let ty = writer.scalar(&node.locals[local].ty, parameter.at, "setting");
+        let setting = writer.setting(&node.locals[local].ty, parameter.at);
         let name = &writer.locals[local];
-        parameters[local] = format!("{name}: {ty}");
-        settings.push((local, ty));
+        parameters[local] = format!("{name}: {}", setting.ty);
+        settings.push((local, setting));
     }
     let key = writer.shared(&settings);
-    if key.is_some() && settings.len() > KEYED_SETTINGS {
+    if key.is_some() && settings.len() > MOST_SETTINGS {
         writer.decline(
             node.at,
-            "a node with a text among more than twelve settings",
+            "a node with a text or a list among more than twelve settings",
         );
     }
     for (slot, input) in node.inputs.iter().enumerate() {
@@ -153,8 +168,7 @@ pub(crate) fn write(
                 format_args!("the reader conversion of `{name}`"),
             );
         }
-        // The engine implements Inputs for tuples of up to twelve ports.
-        if slot >= 12 {
+        if slot >= MOST_INPUTS {
             writer.decline(parameter.at, "a node with more than twelve inputs");
         } else if !input.active {
             passive |= 1 << slot;
@@ -220,6 +234,8 @@ pub(crate) fn write(
     }
 
     writer.inline_time = inline_time;
+    writer.exits = writer.edited().is_some_and(|shape| shape.timed())
+        || (writer.publishes_entries()).is_some_and(|entries| entries.shape.timed());
     if writer.formats() {
         writer.cycle = Cycle::Given;
     }
@@ -240,18 +256,33 @@ pub(crate) fn write(
     writer.run_fields(node, &mut cells);
     let marks = writer.run_marks(node);
     let entry = writer.run_entry(node, "temp2", edited.is_some());
-    let mut wakes = "";
+    let mut wakes = String::new();
     let mut expire = String::new();
-    if inline_time {
-        cells.fields.push_str(" temp6: ::hgl_engine::Wakes,");
-        cells.names.push_str(" temp6: ::hgl_engine::Wakes::new(),");
-        wakes = "        fn wakes(&mut self) -> Option<&mut ::hgl_engine::Wakes> { Some(&mut self.temp6) }\n";
+    if inline_time || writer.exits {
+        // The entries of a dictionary have an exit each, and share the wake.
+        let (kind, lent) = if writer.exits && edited.is_none() {
+            ("Exits", "self.temp6.wakes()")
+        } else {
+            ("Wakes", "&mut self.temp6")
+        };
+        let _ = write!(cells.fields, " temp6: ::hgl_engine::{kind},");
+        let _ = write!(cells.names, " temp6: ::hgl_engine::{kind}::new(),");
+        wakes = format!(
+            "        fn wakes(&mut self) -> Option<&mut ::hgl_engine::Wakes> {{ Some({lent}) }}\n"
+        );
         // TIME-3, END-9. An exit alone skips the handlers. A simultaneous loss
         // wakes them even though the withdrawn input no longer reports modified.
         let active = writer.input_woke(node);
+        let expired = if inline_time {
+            "temp0.update_window(None, &mut self.temp6);".to_owned()
+        } else if edited.is_some() {
+            format!("temp0.expire(); {EXITS}")
+        } else {
+            "temp0.expire(&mut self.temp6);".to_owned()
+        };
         let _ = writeln!(
             expire,
-            "            if self.temp6.delivered() {{ temp0.update_window(None, &mut self.temp6); if !({active}) {{ return Ok(()); }} }}"
+            "            if self.temp6.delivered() {{ {expired} if !({active}) {{ return Ok(()); }} }}"
         );
     }
     if writer.piece.reach.broken.is_some() {
@@ -281,14 +312,14 @@ pub(crate) fn write(
     let desc = place(lowered, module, node.at);
     let name = &declared.name;
     let mut given = String::new();
-    for &(local, ty) in &settings {
-        let name = &writer.locals[local];
-        let from = match (settings.len(), ty) {
-            (1, STR) if !placed => "temp1".to_owned(),
-            (1, _) if !placed => "*temp1".to_owned(),
+    for (local, setting) in &settings {
+        let name = &writer.locals[*local];
+        let from = match (settings.len(), setting.is_bits()) {
+            (1, false) if !placed => "temp1".to_owned(),
+            (1, true) if !placed => "*temp1".to_owned(),
             _ => format!("temp1.{name}"),
         };
-        let clone = if ty == STR { ".clone()" } else { "" };
+        let clone = if setting.is_bits() { "" } else { ".clone()" };
         let _ = writeln!(given, "            let {name} = {from}{clone};");
     }
     let lifecycle = writer.lifecycle(node, &given, &input_names);
@@ -324,7 +355,10 @@ pub(crate) fn write(
         ) -> Result<(), Fault> {{
 "
     );
-    text.push_str(&expire);
+    // The parts of a fixed result are written through one edit, which begins below.
+    if edited.is_none() {
+        text.push_str(&expire);
+    }
     text.push_str(&entry);
     if timed {
         let _ = writeln!(text, "            let {CYCLE} = temp2.now();");
@@ -343,6 +377,7 @@ pub(crate) fn write(
             text,
             "            let mut temp0 = temp0.edit_parts::<{leaves}>(temp2);"
         );
+        text.push_str(&expire);
     }
     text.push_str(&body);
     let mut wired = if let Some(key) = key {
@@ -351,10 +386,9 @@ pub(crate) fn write(
             "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_names}, [{endpoints}], settings_key) }}"
         )
     } else {
-        let bits = settings.iter().map(|&(local, _)| {
-            let name = &writer.locals[local];
-            format!("Wiring::setting_bits({name})")
-        });
+        let bits = settings
+            .iter()
+            .map(|(local, setting)| setting.key(&writer.locals[*local]));
         let bits = bits.collect::<Vec<_>>().join(", ");
         format!(
             "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{bits}])"
@@ -424,6 +458,8 @@ struct Writer<'a> {
     arrives: bool,
     /// TIME-7. The written node manages its own timed output and exit wakes.
     inline_time: bool,
+    /// END-9. A window of a duration is a part of the result, whose exits wake the node.
+    exits: bool,
     /// END-4. The node takes its whole value away somewhere, so [`CLEARED`] says whether
     /// this evaluation did, and each write asks it.
     clears: bool,
@@ -455,6 +491,17 @@ impl Writer<'_> {
     /// hooks, storage and checks separately.
     fn decline(&mut self, at: Location, what: impl Display) {
         self.keep_report(unsupported(at, what));
+    }
+
+    /// The same for a refusal of the catalogue ([`crate::reasons`]), with `detail` where
+    /// its text has a place for it.
+    fn decline_for(
+        &mut self,
+        at: Location,
+        reason: &'static hgl_lower::reasons::Reason,
+        detail: Option<&str>,
+    ) {
+        self.keep_report(refused(at, reason, detail));
     }
 
     /// The same for the report of a form.
@@ -492,19 +539,24 @@ impl Writer<'_> {
         name.starts_with("_format_on_")
     }
 
-    /// FN-3. The fields of the key that two equal calls share, where a setting is a text.
-    /// `None` where the bits of the settings are enough.
-    fn shared(&self, settings: &[(LocalId, &str)]) -> Option<String> {
-        settings.iter().any(|(_, ty)| *ty == STR).then(|| {
+    /// FN-3. The fields of the key that two equal calls share, where a setting is a text
+    /// or a list. `None` where the bits of the settings are enough.
+    fn shared(&self, settings: &[(LocalId, Setting)]) -> Option<String> {
+        let bits = settings.iter().all(|(_, setting)| setting.is_bits());
+        (!bits).then(|| {
             let mut key = String::new();
-            for &(local, ty) in settings {
-                let name = &self.locals[local];
-                let _ = match ty {
-                    STR => write!(key, "{name}.clone(), "),
-                    _ => write!(key, "Wiring::setting_bits({name}), "),
-                };
+            for (local, setting) in settings {
+                let _ = write!(key, "{}, ", setting.key(&self.locals[*local]));
             }
             key
+        })
+    }
+
+    /// The form of a setting of the type `ty`, which is declined at `at` where it has none.
+    fn setting(&mut self, ty: &Type, at: Location) -> Setting {
+        setting(ty).unwrap_or_else(|| {
+            self.decline(at, format_args!("the type `{ty}` of the setting"));
+            Setting::NONE
         })
     }
 
@@ -526,16 +578,16 @@ impl Writer<'_> {
     fn settings(
         &self,
         text: &mut String,
-        settings: &[(LocalId, &str)],
+        settings: &[(LocalId, Setting)],
         placed: bool,
     ) -> (String, String) {
         match settings {
             [] if !placed => ("()".into(), "()".into()),
-            [(local, ty)] if !placed => ((*ty).into(), self.locals[*local].clone()),
+            [(local, setting)] if !placed => (setting.ty.clone(), self.locals[*local].clone()),
             several => {
                 let mut fields: Vec<_> = several
                     .iter()
-                    .map(|&(local, ty)| format!("{}: {ty}", self.locals[local]))
+                    .map(|(local, setting)| format!("{}: {}", self.locals[*local], setting.ty))
                     .collect();
                 if placed {
                     fields.push(format!("{}: Place", checks::CALLED));
@@ -547,7 +599,7 @@ impl Writer<'_> {
                 );
                 let mut fields: Vec<_> = several
                     .iter()
-                    .map(|&(local, _)| self.locals[local].as_str())
+                    .map(|(local, _)| self.locals[*local].as_str())
                     .collect();
                 if placed {
                     fields.push(checks::CALLED);

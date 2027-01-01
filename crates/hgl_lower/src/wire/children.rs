@@ -708,7 +708,7 @@ impl Builder<'_, '_> {
             // an `atomic<V?>` among them, and is then never valid.
             let silent_null = matches!(default.ty, Type::Nullable(_));
             let constant = Wired::Constant {
-                value: default_operand(index, default),
+                value: default_operand(index, default, self.steps.len()),
                 ty: taken.clone(),
                 silent_null,
             };

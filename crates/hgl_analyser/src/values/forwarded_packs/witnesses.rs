@@ -532,11 +532,10 @@ impl Typer<'_> {
         }
         values.retain(|value| {
             let of = || crate::constant::given_type(program, value);
-            *ty == Type::Unknown || of().is_some_and(|of| same_type(&of, ty) == Some(true))
+            ty.is_untold() || of().is_some_and(|of| same_type(&of, ty) == Some(true))
         });
         for generic in own {
-            if matches!(&generic.kind, GenericKind::Value(own) if *own == Type::Unknown || own == ty)
-            {
+            if matches!(&generic.kind, GenericKind::Value(own) if own.is_untold() || own == ty) {
                 values.push(ConstantValue::Parameter {
                     name: generic.name.clone(),
                     at: generic.at,
@@ -544,7 +543,7 @@ impl Typer<'_> {
             }
         }
         // They may be more than there are trials, so they come last.
-        if matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64)) {
+        if matches!(ty, Type::Unknown | Type::Hole | Type::Scalar(Scalar::I64)) {
             for pack in packs {
                 // The keys of a pack that takes entries by position count them.
                 if asked.counts(pack.parameter) {
@@ -596,7 +595,7 @@ impl Typer<'_> {
         // GEN-17a: a key is a `str` or an `i64` by the pack it is of.
         let positional = index.is_some_and(|index| asked.counts(index));
         let fits = match &generic.kind {
-            GenericKind::Value(Type::Unknown) => keys,
+            GenericKind::Value(Type::Unknown | Type::Hole) => keys,
             GenericKind::Value(Type::Scalar(Scalar::Str)) => keys && only_names(program, pack),
             GenericKind::Value(Type::Scalar(Scalar::I64)) => keys && positional,
             GenericKind::Type => !keys,

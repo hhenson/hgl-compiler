@@ -7,6 +7,15 @@ use super::of_callee::conjuncts_of_spreads;
 use super::*;
 use crate::declared::{substitute_with_members, weight};
 
+/// GEN-7c: what the caller's `requires` makes known of a callee's condition.
+#[derive(Clone, Copy)]
+struct StatedOfCallee<'s> {
+    /// The parts that it settles, and those that each instance answers.
+    parts: &'s [StatedPart],
+    /// The quantifiers that hold for the entries of one pack of the caller's.
+    entries: &'s [stated::StatedEntry],
+}
+
 impl<'a> Typer<'a> {
     /// The rejection of a call at `at`, in the generic body being read, of
     /// `callee` with `generics`, which pass on the body's own generic
@@ -91,6 +100,7 @@ impl<'a> Typer<'a> {
         let (memberships, past_limit) = (choices.memberships, choices.past_limit);
         let mut combinations = choices.trials;
         let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
+        let entries = self.stated_entries_of(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
         // in each instance.
         stated.extend(stated_to_hold(
@@ -110,6 +120,10 @@ impl<'a> Typer<'a> {
                 .map(SourceUse::site),
         ));
         stated.extend(stated_to_hold(self.left_to_instance.iter().copied()));
+        let stated = StatedOfCallee {
+            parts: &stated,
+            entries: &entries,
+        };
         if !memberships.is_empty() && combinations.is_empty() {
             self.report_branch_admission(untold_with_reason(
                 program,
@@ -239,7 +253,7 @@ impl<'a> Typer<'a> {
                     callee,
                     (&placed_generics, &placed_packs),
                     laws,
-                    (&stated, if wait_for_types { &empty } else { pending }),
+                    (stated, if wait_for_types { &empty } else { pending }),
                     (&[], None),
                 );
                 if held == Some(Some(true)) {
@@ -263,7 +277,7 @@ impl<'a> Typer<'a> {
                         (&placed_generics, &placed_packs),
                         trials,
                         laws,
-                        (&stated, pending),
+                        (stated, pending),
                     ) && self.results.diagnostics.len() == reports
                     {
                         return None;
@@ -368,7 +382,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         given: (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
-        (stated, pending): (&[StatedPart], &Reflection),
+        (stated, pending): (StatedOfCallee<'_>, &Reflection),
         (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
     ) -> Option<Option<bool>> {
         let judge = |typer: &mut Self,
@@ -381,7 +395,8 @@ impl<'a> Typer<'a> {
                     None,
                     TrialFacts {
                         laws,
-                        stated,
+                        stated: stated.parts,
+                        stated_entries: stated.entries,
                         deferred,
                         reflected_views,
                         value_types,
@@ -438,7 +453,7 @@ impl<'a> Typer<'a> {
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
-        (stated, pending): (&[StatedPart], &Reflection),
+        (stated, pending): (StatedOfCallee<'_>, &Reflection),
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();
@@ -456,10 +471,10 @@ impl<'a> Typer<'a> {
         }) && (used_value_type.get() || !pending.favourable.is_empty())
     }
 
-    /// Reports a `requires` that does not hold, or is not told for a
-    /// constant this compiler does not work out, for an instance a call
-    /// at `at` makes: `callee` with `generics`, called at `made` in the
-    /// body of what `at` calls ([`crate::values::instance_walk::instances_hold`]). `path` gives the calls
+    /// Reports a `requires` that does not hold, has an index outside its
+    /// tuple (EXPR-7), or is not told for a constant this compiler does not
+    /// work out, for an instance a call at `at` makes: `callee` with
+    /// `generics`, called at `made` in the body of what `at` calls ([`crate::values::instance_walk::instances_hold`]). `path` gives the calls
     /// from that body's instance out to `at`, which the report names from
     /// the outside in (GEN-7p). True where the application is rejected: it
     /// makes no instance, and what its fields apply is not judged (ERR-9).
@@ -485,12 +500,18 @@ impl<'a> Typer<'a> {
             return false;
         }
         let program = self.env.program;
-        let report = match held {
-            Some(false) => unmet(program, callee, at, &condition),
+        // EXPR-7: an index outside its tuple rejects whatever the condition
+        // comes to. One that names no parameter is reported where it is
+        // written (ERR-9).
+        let outside = self.outside_applied_tuple(at, callee, (generics, packs));
+        let report = match (outside, held) {
+            (Some(None), _) => return true,
+            (Some(Some(report)), _) => report,
+            (None, Some(false)) => unmet(program, callee, at, &condition),
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
             // is not told, at the application that makes the instance. A
             // call rejected already is not told of the bound too (ERR-9).
-            None => match self.past_requiring_since(past_requiring, at) {
+            (None, None) => match self.past_requiring_since(past_requiring, at) {
                 Some(report)
                     if !limit_reported(self.results.diagnostics, at)
                         && !unmet_reported(self.results.diagnostics, at) =>
@@ -507,9 +528,12 @@ impl<'a> Typer<'a> {
                 }
                 None => return false,
             },
-            Some(true) => return false,
+            (None, Some(true)) => return false,
         };
-        let rejected = report.code == Code::Catalogued(codes::REQUIRES_UNMET);
+        let rejected = matches!(
+            report.code,
+            Code::Catalogued(codes::REQUIRES_UNMET | codes::TUPLE_INDEX)
+        );
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let applied = format!(
             "`{name}` is called here, with the generic arguments this call gives the \

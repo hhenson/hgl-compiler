@@ -6,6 +6,7 @@ runner: done
 
 analyser: partial
 
+- The diagnostics sink refuses a report equal to one it holds, so two passes that find the same fault tell it once. A second read of a file, or of an open `bind` with the same arguments, into one sink refuses what the first did (`recovery`, `binds`). Tests in `hgl_diagnostics`.
 - A grouped constructor, a result payload (ERR-2) and a required operand under a unary operator or beside a deferred input still report `constant.failure`. A short-circuited operand is skipped (EXPR-6). Tests in `constant_parts`.
 - A type that is not known is reported once, and nothing is reported of its uses
 - A named test's helper that takes a name imported in any part is reported at its declaration (TST-2). It still binds in its test, so a use in a part without the import is of the helper and is not reported.

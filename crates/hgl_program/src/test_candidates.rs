@@ -15,7 +15,9 @@ use crate::types::Type;
 /// The ordinary view, written `None`, has the candidates of the modules
 /// and those of the program's first application. A program with one
 /// application, or whose applications declare no candidate, needs no
-/// other view for them.
+/// other view for them. A module's constant is read once, in the ordinary
+/// view: where the modules' tests need another value, they have a program of
+/// their own (`Program::application_views`).
 ///
 /// It records candidate visibility only. An operator, type or helper that
 /// a named test declares still belongs to that lexical test.
@@ -188,16 +190,9 @@ impl TestCandidateScope {
     }
 
     /// The part of an instance's key and name that tells the view apart.
-    pub fn text(self) -> String {
-        self.describe(self.module)
-    }
-
-    /// Names the view without depending on the order of the program's modules.
-    pub(crate) fn source_text(self, program: &Program) -> String {
-        self.describe(&program.modules[self.module].path)
-    }
-
-    fn describe(self, module: impl std::fmt::Display) -> String {
+    /// It does not depend on the order of the program's modules.
+    pub fn text(self, program: &Program) -> String {
+        let module = &program.modules[self.module].path;
         match self.view {
             View::Shared => "module candidates".to_string(),
             View::Tests => format!("test candidates[{module}]"),

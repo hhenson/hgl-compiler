@@ -57,7 +57,7 @@ const STATIC: &[Check] = &[
         krate: "hgl_engine",
         program: Program::Lib,
         tests: &[
-            "memory::tests::the_module_is_at_most_1070_lines",
+            "memory::tests::the_module_is_at_most_1150_lines",
             "memory::tests::registrations_are_at_most_150_lines",
             "memory::tests::unsafe_stays_in_memory_and_stored",
         ],
@@ -66,6 +66,14 @@ const STATIC: &[Check] = &[
         krate: "hgl_engine",
         program: Program::Test("types"),
         tests: &["shared_value_pairs"],
+    },
+    Check {
+        krate: "hgl_io",
+        program: Program::Lib,
+        tests: &[
+            "the_kernel_boundary_is_at_most_650_lines",
+            "unsafe_stays_in_kernel",
+        ],
     },
     Check {
         krate: "hgl_net",
@@ -110,6 +118,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "body::tests::every_node_kind_has_one_tag",
             "body::tests::every_tag_has_a_golden",
+            "limits::tests::the_documented_table_is_this_one",
         ],
     },
     Check {
@@ -119,6 +128,8 @@ const STATIC: &[Check] = &[
             "analyser_layers::tests::the_checked_in_table_reads",
             "core_target::tests::every_target_is_found_by_its_word_and_has_a_list",
             "file_length::workspace_crates_fit_within_limit",
+            "judge::tests::todays_baseline_record_and_rust_list_are_a_pack",
+            "judge::tests::todays_hgraph_list_excuses_no_case_that_fails",
             "list_checks::long_steps_need_the_list_checks",
             "list_checks::pull_request_steps_use_their_own_pack",
             "list_checks::no_sdk_case_is_in_both_lists",
@@ -151,6 +162,15 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_cli",
+        program: Program::Test("explain"),
+        tests: &[
+            "the_program_carries_every_chapter_of_the_pins",
+            "every_rule_of_the_pins_is_found",
+            "every_code_and_each_rule_it_cites_is_found",
+        ],
+    },
+    Check {
+        krate: "hgl_cli",
         program: Program::Test("rule_table"),
         tests: &[
             "shared_rule_head_scripts_are_byte_identical_where_both_pins_have_them",
@@ -175,6 +195,11 @@ const STATIC: &[Check] = &[
             "documentation_links_and_headings_resolve",
             "architecture_index_links_every_stage_document",
         ],
+    },
+    Check {
+        krate: "hgl_cli",
+        program: Program::Test("format"),
+        tests: &["the_examples_have_the_layout"],
     },
     Check {
         krate: "hgl_cli",
@@ -207,6 +232,11 @@ const STATIC: &[Check] = &[
         tests: &["the_formatter_uses_only_the_crates_below_it"],
     },
     Check {
+        krate: "hgl_format",
+        program: Program::Test("corpus"),
+        tests: &["std_keeps_its_program_at_each_width"],
+    },
+    Check {
         krate: "hgl_hgraph",
         program: Program::Test("emit"),
         tests: &["file_order::every_sdk_folder_has_a_file_order_test"],
@@ -237,8 +267,12 @@ const STATIC: &[Check] = &[
         tests: &[
             "operations::tests::the_list_is_every_native_function_of_the_pinned_core",
             "operations::tests::every_native_function_is_its_own_operation",
-            "tests::reasons::every_reason_names_its_issue_or_says_why_not",
         ],
+    },
+    Check {
+        krate: "hgl_lower",
+        program: Program::Test("lower"),
+        tests: &["reasons::every_reason_names_its_issue_or_says_why_not"],
     },
     Check {
         krate: "hgl_lexer",
@@ -503,6 +537,7 @@ fn run_cargo(mut command: Command, checks: &[Check], options: &[OsString]) -> Re
 fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
+        "hgl_io" => root.join("runtime/rust/io"),
         "hgl_net" => root.join("runtime/rust/net"),
         _ => root.join("crates").join(krate),
     }
@@ -567,7 +602,8 @@ test shared_more ... ok
     assert_eq!(passes, ["shared", "shared_more"]);
 }
 
-fn passed_name(line: &str) -> Option<&str> {
+/// The test that a line of libtest reports as passed.
+pub(crate) fn passed_name(line: &str) -> Option<&str> {
     line.trim_end()
         .strip_prefix("test ")?
         .strip_suffix(" ... ok")
@@ -809,27 +845,32 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
         }
     }
 
-    // #5317: on each host a pull request builds the C++ test files that it changes.
+    // #5317, #5426: on each host a pull request builds and runs the C++ test files that it changes.
     for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
-        let name = format!("{prefix}runtime-changed");
-        let mut steps = build["step"].as_array().unwrap().iter();
-        let step = steps.find(|s| s["name"].as_str() == Some(&name));
-        let step = step.unwrap_or_else(|| panic!("the step {name}"));
-        for (key, wanted) in [
-            ("platforms", &[host][..]),
-            ("on", &["pull-request"]),
-            (
-                "paths",
-                &[
-                    "runtime/hgraph/tests/*_tests.cpp",
-                    "scripts/pack/build-changed-runtime",
-                    "scripts/pack/changed-runtime-tests",
-                ],
-            ),
-        ] {
-            let found = step[key].as_array().unwrap().iter();
-            let found: Vec<_> = found.filter_map(toml::Value::as_str).collect();
-            assert_eq!(found, wanted, "{name}: {key}");
+        for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
+            let name = format!("{prefix}runtime-changed{suffix}");
+            let mut steps = plan["step"].as_array().unwrap().iter();
+            let step = steps.find(|s| s["name"].as_str() == Some(&name));
+            let step = step.unwrap_or_else(|| panic!("the step {name}"));
+            for (key, wanted) in [
+                ("platforms", &[host][..]),
+                ("on", &["pull-request"]),
+                (
+                    "paths",
+                    &[
+                        "runtime/hgraph/tests/*_tests.cpp",
+                        "scripts/pack/build-changed-runtime",
+                        "scripts/pack/changed-runtime-tests",
+                    ],
+                ),
+            ] {
+                let found = step[key].as_array().unwrap().iter();
+                let found: Vec<_> = found.filter_map(toml::Value::as_str).collect();
+                assert_eq!(found, wanted, "{name}: {key}");
+            }
         }
     }
+    // A landing group runs none of them, and is known as in the other pull-request steps.
+    let script = include_str!("../../../scripts/pack/build-changed-runtime");
+    assert!(script.contains(&format!("if {}; then", crate::pr_steps::GROUP)));
 }

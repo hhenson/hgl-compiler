@@ -24,7 +24,7 @@ use crate::body::TokenSite;
 use crate::body::terms::Operand;
 use crate::declared::names_parameter;
 use crate::hir::{BinaryOperator, Callee, Expr, ExprKind, Form, LocalId, PackKey, ValueCategory};
-use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef};
+use crate::program::{Binding, LocalKind, OperatorRef};
 use crate::program_tables::Given;
 use crate::selections::{Basis, Outcome};
 use crate::types::{CallArguments, Detail, Pack, Scalar, Signature, Type};
@@ -46,7 +46,10 @@ impl Typer<'_> {
             return;
         }
         let key = |given: &Given| {
-            (given.value.ty == Type::Unknown)
+            given
+                .value
+                .ty
+                .is_untold()
                 .then(|| self.pass_key(given.source()))
                 .flatten()
         };
@@ -270,7 +273,7 @@ impl Typer<'_> {
         let read = RefCell::new(None);
         self.name_pass_tests(&spread.name()?, spread.iteration_body(), |typer, entry| {
             let entry_value = typer.read_source(entry, None);
-            let known = entry_value.ty != Type::Unknown;
+            let known = !entry_value.ty.is_untold();
             // The locals of the pass end with it, so only what the entry is
             // stays. A literal keeps its own type (EXPR-5).
             let kind = match typer.category(&entry_value) {
@@ -287,7 +290,7 @@ impl Typer<'_> {
                 _ => ExprKind::DeferredPackRead,
             };
             let ty = match entry_value.ty {
-                Type::Unknown => typer.declared_result(entry).unwrap_or(Type::Unknown),
+                Type::Unknown | Type::Hole => typer.declared_result(entry).unwrap_or(Type::Unknown),
                 ty => ty,
             };
             *read.borrow_mut() = Some(value(kind, ty));
@@ -361,17 +364,13 @@ impl Typer<'_> {
         let parameter = self.parameter_pack(pack)?;
         (parameter.pack == Some(Pack::Positional)).then(|| {
             let (least, most) = pack_bounds(parameter, &self.env.signature.generics, None);
+            let kind = self.env.declaration.kind;
             Length {
                 of: LengthOf::Entries(pack),
                 least,
                 most,
                 // GEN-6: the operator can bound a candidate's pack further.
-                occurs: matches!(
-                    self.env.declaration.kind,
-                    DeclarationKind::Function(_)
-                        | DeclarationKind::Mesh
-                        | DeclarationKind::Dispatch
-                ),
+                occurs: kind.body_role().is_some() && kind.candidate().is_none(),
             }
         })
     }

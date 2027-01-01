@@ -2070,9 +2070,9 @@ fn call_of(program: &hgl_analyser::Program, body: &hgl_analyser::hir::Body, name
     found.unwrap_or_else(|| panic!("no call of `{name}`"))
 }
 
-/// TST-1: "a call inside a function or an operator a test calls" is one in a
-/// default too: it is part of the function (#771). An ordinary caller still
-/// takes the production candidate.
+/// A call in a default that a test's call leaves out selects a test's
+/// candidate (#771). An ordinary caller takes the production candidate. TST-26
+/// proposes that the test's call does too, which is left (#5706).
 #[test]
 fn a_default_selects_among_the_candidates_of_the_tests() {
     for (declared, name) in [
@@ -2304,4 +2304,78 @@ fn a_required_call_of_a_default_has_the_tests_answer() {
         },
     );
     assert_eq!(taken, [true, false]);
+}
+
+/// UNIT-8, GEN-2d, TST-1 (#5324): a generic default that needs itself through a
+/// test's candidate is reported as a parameter's is: of a function, of an
+/// operator's candidate and one that the operator declares. One that the call
+/// in the candidate gives ends.
+#[test]
+fn a_generic_default_that_needs_itself_through_a_tests_candidate_is_reported() {
+    for (declared, call, given, at) in [
+        (
+            "const fn taken<const k: i64 = kind(7)>() -> i64 => k\n",
+            "taken()",
+            "taken<1>()",
+            "4:31",
+        ),
+        (
+            "operator taken(x: i64) -> i64\n\
+             impl const fn taken<const k: i64 = kind(7)>(x: i64) -> i64 => k\n",
+            "taken(1)",
+            "taken(1, k: 2)",
+            "5:36",
+        ),
+        (
+            "operator taken<const k: i64 = kind(7)>(x: i64) -> i64\n\
+             impl const fn taken<const k: i64>(x: i64) -> i64 => k\n",
+            "taken(1)",
+            "taken<2>(1)",
+            "4:31",
+        ),
+    ] {
+        let found = |body: &str| {
+            module(&format!(
+                "{KIND}{declared}test t {{\n    \
+                 impl const fn kind(value: i64) -> i64 => {body}\n    \
+                 assert {call} == 1\n}}\n"
+            ))
+        };
+        let cycle = found(call);
+        assert_eq!(
+            cycle.summary(),
+            [format!("m.hgl:{at} name/default.cycle UNIT-8")],
+            "{declared}\n{}",
+            cycle.report
+        );
+        let ends = found(given);
+        assert!(ends.summary().is_empty(), "{declared}\n{}", ends.report);
+    }
+}
+
+/// GEN-2d, GEN-7, TST-1 (#5324): what a generic default selects in the tests'
+/// view is what the types of each call say. The test's candidate takes an
+/// `i64`, so only the default that reads one needs itself.
+#[test]
+fn a_generic_default_needs_itself_for_the_types_of_its_call() {
+    let found = |asserted: &str| {
+        module(&format!(
+            "{KIND}const fn taken<T, const x: T, const k: i64 = kind(x)>() -> i64 => k\n\
+             test t {{\n    \
+             impl const fn kind(value: i64) -> i64 => taken<i64, 1>()\n{asserted}}}\n"
+        ))
+    };
+    let of_bool = "    assert taken<bool, true>() == 0\n";
+    let of_i64 = "    assert taken<i64, 1>() == 1\n";
+    let apart = found(of_bool);
+    assert!(apart.summary().is_empty(), "{}", apart.report);
+    for asserted in [format!("{of_bool}{of_i64}"), format!("{of_i64}{of_bool}")] {
+        let checked = found(&asserted);
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:46 name/default.cycle UNIT-8"],
+            "{asserted}\n{}",
+            checked.report
+        );
+    }
 }

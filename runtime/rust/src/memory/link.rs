@@ -5,7 +5,7 @@
 use std::{marker::PhantomData, mem::offset_of};
 
 use super::{LayoutId, Off, Stamped, Stored};
-use crate::composite::{Both, InPlace, Row};
+use crate::composite::{Both, InPlace, Rolled, Row};
 use crate::table::endpoint::{Dict, Key};
 
 /// What a node has in a frame: its output, which others read, and its own.
@@ -68,6 +68,12 @@ impl<T: Stored> Link<T> {
         let levels = levels.expect("a graph lies in fewer than 256 others");
         Link { levels, ..self }
     }
+
+    /// The same place, for a reader in the graph around this one. `None` if it lies in this one.
+    pub(crate) fn outer(self) -> Option<Self> {
+        let levels = self.levels.checked_sub(1)?;
+        Some(Link { levels, ..self })
+    }
 }
 
 impl<K: Key, V: Stored> Link<Dict<K, V>> {
@@ -114,11 +120,23 @@ impl<T> Spot<T> {
         let at = self.0.at + offset as u32;
         Spot(Link { at, ..self.0 }, PhantomData)
     }
+
+    /// How far into it that offset of the frame lies. `None` if it lies outside.
+    pub(crate) fn within(self, at: u32) -> Option<usize> {
+        let inside = at.checked_sub(self.0.at)? as usize;
+        (inside < size_of::<T>()).then_some(inside)
+    }
 }
 
 impl<P> Spot<InPlace<P>> {
     pub(crate) fn parts(self) -> Spot<P> {
         self.field(offset_of!(InPlace<P>, 0))
+    }
+}
+
+impl<W> Spot<Rolled<W>> {
+    pub(crate) fn window(self) -> Spot<Stamped<W>> {
+        self.field(offset_of!(Rolled<W>, 0))
     }
 }
 

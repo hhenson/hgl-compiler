@@ -516,56 +516,236 @@ fn quotes(graph: &mut Wiring, by: By, xs: &[i64]) -> (NodeId, Wire<Dict<i64, InP
 /// The time, what is given, and what the readers of the bid and of the ask are told.
 type Quoted = (Time, i64, Option<&'static str>, Option<&'static str>);
 
+/// The sources that are woken beside that of the quotes, each with its step, and one that is
+/// woken alone after every step: no reader hears of that walk.
+type Woken<const W: usize> = ([(usize, NodeId); W], Option<NodeId>);
+
 /// Plays the steps, each a walk, for each way to give the quotes and a reader of each part.
-/// The reader is in a member that starts at the step `enters`.
-fn check_part_readers<const N: usize>(enters: usize, steps: [Quoted; N]) {
+/// `wire` puts the reader of the ask, or of the bid, into the graph.
+fn check_quotes<const N: usize, const W: usize>(
+    steps: [Quoted; N],
+    wire: impl Fn(&mut Wiring, Wire<Dict<i64, InPlace<Quote>>>, bool) -> Woken<W>,
+) {
     let ways = [By::Node, By::Map, By::Gathered, By::Copy];
     for (by, ask) in ways.into_iter().flat_map(|by| [(by, false), (by, true)]) {
         let mut graph = Wiring::new();
         let (source, quotes) = quotes(&mut graph, by, &steps.map(|(_, x, ..)| x));
-        // Its own time is after all of the steps: only the wake below plays it.
-        let who = dict(&mut graph, vec![(100, vec![Set(1, 1)])]);
+        let (wakes, alone) = wire(&mut graph, quotes, ask);
+        let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+        said();
+        for (nth, (now, _, bid, asked)) in steps.into_iter().enumerate() {
+            run.wake(source);
+            for (_, node) in wakes.iter().filter(|(step, _)| *step == nth) {
+                run.wake(*node);
+            }
+            run.cycle(now).unwrap();
+            let told = if ask { asked } else { bid };
+            let told: Vec<_> = told.into_iter().collect();
+            assert_eq!(said(), told, "{by:?}, ask {ask}, step {nth}");
+            if let Some(source) = alone {
+                run.wake(source);
+                run.cycle(now).unwrap();
+                assert!(
+                    said().is_empty(),
+                    "{by:?}, ask {ask}, alone after step {nth}"
+                );
+            }
+        }
+        run.stop().unwrap();
+    }
+}
+
+/// The same for a reader in a member that starts at the step `enters`.
+fn check_part_readers<const N: usize>(enters: usize, steps: [Quoted; N]) {
+    check_quotes(steps, |graph, quotes, ask| {
+        // Its own time is after all of the steps: only the wake at a step plays it.
+        let who = dict(graph, vec![(100, vec![Set(1, 1)])]);
         let result = graph.map(MAP, Join::Inner, (who, quotes), |inner, (_, entry)| {
             let parts = inner.entry_parts(entry);
             let part = if ask { parts.rest.first } else { parts.first };
             inner.node::<Price>((), (part,))
         });
         graph.result(result);
-        let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
-        said();
-        for (nth, (now, _, bid, asked)) in steps.into_iter().enumerate() {
-            run.wake(source);
-            if nth == enters {
-                run.wake(who.node());
-            }
-            run.cycle(now).unwrap();
-            let told = if ask { asked } else { bid };
-            let told: Vec<_> = told.into_iter().collect();
-            assert_eq!(said(), told, "{by:?}, ask {ask}, step {nth}");
-        }
-        run.stop().unwrap();
-    }
+        ([(enters, who.node())], None)
+    });
 }
+
+/// Every kind of edit, in two cycles.
+const EDITS: [Quoted; 11] = [
+    (10, 2, Some("2"), Some("3")),
+    (10, 3, Some("3"), None),
+    (10, 2, Some("2"), Some("3")),
+    (10, 2, Some("2"), Some("3")),
+    (10, -1, Some("-1"), Some("-")),
+    (10, 5, Some("5"), None),
+    (10, 4, Some("4"), Some("5")),
+    (11, 7, Some("7"), None),
+    (11, 9, Some("9"), None),
+    (11, 6, Some("6"), Some("7")),
+    (11, 9, Some("9"), None),
+];
 
 /// TIME-3, TIME-7, TIME-10, CTRL-13. A member that follows one part of its entry hears of it
 /// on the walks that edit it, and not where another walk at the time edits its sibling. An
 /// equal write, a loss and the first value after it count.
 #[test]
 fn a_part_of_an_entry_is_told_once_for_each_edit() {
-    let steps = [
-        (10, 2, Some("2"), Some("3")),
-        (10, 3, Some("3"), None),
-        (10, 2, Some("2"), Some("3")),
-        (10, 2, Some("2"), Some("3")),
-        (10, -1, Some("-1"), Some("-")),
-        (10, 5, Some("5"), None),
-        (10, 4, Some("4"), Some("5")),
-        (11, 7, Some("7"), None),
-        (11, 9, Some("9"), None),
-        (11, 6, Some("6"), Some("7")),
-        (11, 9, Some("9"), None),
+    check_part_readers(0, EDITS);
+}
+
+/// TIME-3, TIME-7, TIME-10. So does a reader of `d[key]`, whoever gives the dictionary. The
+/// same key again is no tick of the part.
+#[test]
+fn a_part_read_by_key_is_told_once_for_each_edit() {
+    check_quotes(EDITS, |graph, quotes, ask| {
+        // Its own times are after all of the steps: only the wakes at a step and after it
+        // play them.
+        let keys = (100..).zip([1; EDITS.len() + 1]).collect();
+        let key = crate::common::members::value(graph, keys);
+        let parts = graph.select_parts(quotes, key);
+        let part = if ask { parts.rest.first } else { parts.first };
+        let price = graph.node::<Price>((), (part,));
+        graph.result(price);
+        ([(0, key.node())], Some(key.node()))
+    });
+}
+
+/// Plays the steps, each a walk at one time: the sources that it wakes, and what the
+/// readers then tell.
+fn check_walks<const N: usize>(graph: Wiring, steps: [(&[NodeId], &[&str]); N]) {
+    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+    said();
+    for (nth, (sources, told)) in steps.into_iter().enumerate() {
+        for source in sources {
+            run.wake(*source);
+        }
+        run.cycle(10).unwrap();
+        let mut heard = said();
+        heard.sort();
+        assert_eq!(heard, told, "step {nth}");
+    }
+    run.stop().unwrap();
+}
+
+/// TIME-3, TIME-10. An edit of another entry on a later walk is no tick of the parts of the
+/// selected one. Another key gives what its entry holds, also from an earlier walk.
+#[test]
+fn a_part_read_by_key_does_not_hear_of_another_entry() {
+    let mut graph = Wiring::new();
+    // Their own times are after all of the steps: only the wakes below play them.
+    let edits = [Set(1, 2), Set(2, 4), Set(1, 7)];
+    let edits = (100..).zip(edits.map(|edit| vec![edit])).collect();
+    let d = dict(&mut graph, edits);
+    let quotes = graph.map(MAP, Join::Inner, (d,), |inner, (x,)| {
+        inner.node::<PartialQuote>((), (x,))
+    });
+    let key = crate::common::members::value(&mut graph, vec![(100, 1), (101, 2)]);
+    let parts = graph.select_parts(quotes, key);
+    tell(&mut graph, 0, parts.first);
+    tell(&mut graph, 1, parts.rest.first);
+    let steps: [(&[_], &[_]); 4] = [
+        (&[d.node(), key.node()], &["0 2", "1 3"]),
+        (&[d.node()], &[]),
+        (&[d.node()], &["0 7"]),
+        (&[key.node()], &["0 4", "1 5"]),
     ];
-    check_part_readers(0, steps);
+    check_walks(graph, steps);
+}
+
+/// ERR-7, TIME-3. A part of a captured value is told on the walks that publish or lose it,
+/// and not where another walk at the time publishes its sibling.
+#[test]
+fn a_part_of_a_captured_value_is_told_once_for_each_edit() {
+    let mut graph = Wiring::new();
+    // Their own times are after all of the steps: only the wakes below play them.
+    let x = maybe(&mut graph, vec![(100, Some(1)), (101, Some(2))]);
+    let y = maybe(
+        &mut graph,
+        vec![(100, Some(7)), (101, Some(7)), (102, None)],
+    );
+    let c = graph.capture(MAP, |part| [part.outer(x), part.outer(y)]);
+    for (number, part) in (0..).zip(c.value) {
+        tell(&mut graph, number, part);
+    }
+    let steps: [(&[_], &[_]); 4] = [
+        (&[x.node(), y.node()], &["0 1", "1 7"]),
+        (&[y.node()], &["1 7"]),
+        (&[x.node()], &["0 2"]),
+        (&[y.node()], &["1 lost"]),
+    ];
+    check_walks(graph, steps);
+}
+
+/// ERR-7, TYPE-5, MAP-10. A member gives on one part of what it captures, and its entry ticks
+/// as that part does.
+#[test]
+fn a_member_gives_on_a_part_of_a_captured_value() {
+    let mut graph = Wiring::new();
+    // Their own times are after all of the steps: only the wakes below play them.
+    let y = maybe(&mut graph, vec![(100, Some(7)), (101, Some(8))]);
+    let xs = dict(
+        &mut graph,
+        vec![(100, vec![Set(1, 1)]), (101, vec![Set(1, 2)])],
+    );
+    let given = graph.map(MAP, Join::Inner, (xs,), |inner, (x,)| {
+        let y = inner.outer(y);
+        let c = inner.capture(MAP, |part| [part.outer(x), part.outer(y)]);
+        c.value[1]
+    });
+    graph.node::<Heard>((), (given,));
+    let steps: [(&[_], &[_]); 3] = [
+        (&[xs.node(), y.node()], &["{1: 7}"]),
+        (&[xs.node()], &[]),
+        (&[y.node()], &["{1: 8}"]),
+    ];
+    check_walks(graph, steps);
+}
+
+node! {
+    /// Fails at its first value.
+    Fails, 8, {}, (x: i64) -> (),
+    |_own, _out, _cx| {
+        if x.valid() {
+            return Err(Fault::new("test.fails", Self::DESC.at));
+        }
+    }
+    const SINK: bool = true;
+}
+
+/// ERR-8.5, TIME-3. The value of a captured part is told once for each edit too, while its
+/// selection lives and after it has ended, on whichever walk it fails.
+#[test]
+fn a_captured_part_is_told_once_for_each_edit() {
+    for fails_at in [1, 2, 5, 8] {
+        for late in [false, true] {
+            check_captured(fails_at, late);
+        }
+    }
+}
+
+/// The part fails at the step `fails_at`, before its selection runs or, if `late`, after.
+fn check_captured(fails_at: usize, late: bool) {
+    check_quotes(EDITS, |graph, quotes, ask| {
+        // Their own times are after all of the steps: only the wakes at a step play them.
+        let key = maybe(graph, vec![(100, Some(1))]);
+        let fails = maybe(graph, vec![(100, Some(1))]);
+        let c = graph.capture_with_restart(MAP, false, |part| {
+            let (quotes, key) = (part.outer(quotes), part.outer(key));
+            // TIME-2. The selection is a rank after the node that fails, or before it.
+            let mut failing = part.outer(fails);
+            let ranks = if late { 3 } else { 0 };
+            for _ in 0..ranks {
+                failing = part.node::<Positive>((), (failing,));
+            }
+            part.node::<Fails>((), (failing,));
+            let key = part.node::<Positive>((), (key,));
+            let parts = part.select_parts(quotes, key);
+            if ask { parts.rest.first } else { parts.first }
+        });
+        let price = graph.node::<Price>((), (c.value,));
+        graph.result(price);
+        ([(0, key.node()), (fails_at, fails.node())], None)
+    });
 }
 
 /// CTRL-2, TIME-3. A member that starts on a later walk takes the part that an earlier cycle
@@ -651,22 +831,11 @@ fn the_last_part_of_a_long_gathered_result_is_told_alone() {
         }
         inner.silent::<()>()
     });
-    let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
-    said();
     let steps: [(&[_], &[&str]); 4] = [
         (&[xs.node(), last.node()], &["0 1", "1 1", "2 3"]),
         (&[last.node()], &["2 4"]),
         (&[xs.node()], &["0 2", "1 2"]),
         (&[last.node()], &["2 lost"]),
     ];
-    for (nth, (sources, told)) in steps.into_iter().enumerate() {
-        for source in sources {
-            run.wake(*source);
-        }
-        run.cycle(10).unwrap();
-        let mut heard = said();
-        heard.sort();
-        assert_eq!(heard, told, "step {nth}");
-    }
-    run.stop().unwrap();
+    check_walks(graph, steps);
 }

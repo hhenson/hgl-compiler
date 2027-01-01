@@ -265,7 +265,7 @@ fn a_nullable_struct_refined_in_a_graph_is_selected() {
 /// TYPE-3, TYPE-9, hgl-compiler#2778 (part 1): `atomic<Shape>`, alone, in a
 /// dictionary, as `atomic<Shape?>`, and inside `atomic<Box>` (where `Box` has a
 /// `Shape` field), emits cleanly, converts `atomic<Round>` connections via
-/// `atomic_parent`. TIME-9a: a plain `Shape`, and a `Box` that has one, have
+/// `atomic_parent`, and `atomic<Round?>` ones to `atomic<Shape?>` (TYPE-14). TIME-9a: a plain `Shape`, and a `Box` that has one, have
 /// the declared fields alone (#3967).
 #[test]
 fn atomic_and_plain_abstract_structs_emit() {
@@ -281,6 +281,7 @@ fn atomic_and_plain_abstract_structs_emit() {
         "fn keyed(book: dict<str, atomic<Shape>>) -> bool { when { return true } }\n",
         "fn boxed(box: atomic<Box>) -> str { when { return box.shape.name } }\n",
         "fn opt(shape: atomic<Shape?>) -> bool { when { return shape == null } }\n",
+        "fn round_opt(round: atomic<Round?>) -> bool => opt(round)\n",
     ));
     let shape = "::hgl::m_hgl::m_::Shape_hgl";
     let low = "::hgl::m_hgl::m_::Low_hgl";
@@ -297,6 +298,7 @@ fn atomic_and_plain_abstract_structs_emit() {
         format!("static constexpr auto members = ::std::tuple{{&{shape}::name_hgl}};"),
         format!("::hgraph::TS<{shape}>"),
         format!("::hglrt::atomic_parent<::hgraph::TS<{shape}>>(wiring_,"),
+        format!("::hglrt::atomic_parent<::hgraph::TS<::std::optional<{shape}>>>(wiring_,"),
         format!("::hgraph::TSD<::hgraph::Str, ::hgraph::TS<{shape}>>"),
         format!("::hgraph::TS<{boxed}>"),
         format!("::hgraph::TS<::std::optional<{shape}>>"),
@@ -1198,6 +1200,88 @@ fn inferred_packs_respect_cardinality_and_repeated_bindings() {
             .iter()
             .any(|line| line.contains("Twice_hgl<::hgraph::Int, ::hgraph::Str>>::value_meta()"))
     );
+}
+
+/// TYPE-3, TYPE-9, TYPE-14: a null field can hide an applied parent two
+/// modules away, and neither module has a unit of its own. What a program
+/// links must still register the parent's leaf. No default makes a
+/// `GenericBox`, as one would name the parent where `Outer` is made.
+#[test]
+fn a_leaf_behind_modules_of_types_is_registered_where_it_is_linked() {
+    let emitted = super::emit_with(
+        &[
+            (
+                "shapes.hgl",
+                "module shapes\n\
+             export abstract struct GenericParent<T> { id: T }\n\
+             export struct Absent<T> : GenericParent<T> {}\n\
+             export struct GenericBox { shape: GenericParent<i64>? = null }\n",
+            ),
+            (
+                "outer.hgl",
+                "module outer\nuse shapes::{GenericBox}\n\
+             export struct Mid { box: GenericBox }\n\
+             export struct Outer { mid: Mid? = null }\n",
+            ),
+            (
+                "nodes.hgl",
+                "module nodes\nuse outer::{Outer}\n\
+             export fn empty_outer(x: i64) -> atomic<Outer> {\n    when { return Outer() }\n}\n\
+             test null_parent {\n    assert eval empty_outer(x: [1]) == [Outer()]\n}\n",
+            ),
+            (
+                "live.hgl",
+                "application live\nuse outer::{Outer}\nuse nodes::{empty_outer}\n\
+             fn once(const n: i64) -> i64 { yield 1s: n }\n\
+             fn held(box: atomic<Outer>) -> i64 { when { return 1 } }\n\
+             fn entry(const n: i64) -> i64 => held(empty_outer(once(n)))\n\
+             eval entry(n: 1)\n",
+            ),
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, [] as [&str; 0]);
+    let output = &emitted.output;
+    // The text of `path` and of each generated header it includes.
+    let reached = |roots: Vec<&str>| {
+        let mut paths: Vec<String> = roots.into_iter().map(String::from).collect();
+        let mut text = String::new();
+        let mut next = 0;
+        while let Some(path) = paths.get(next).cloned() {
+            next += 1;
+            let Some(file) = output.files.iter().find(|file| file.path == path) else {
+                continue;
+            };
+            text.push_str(&file.text);
+            for line in file.text.lines() {
+                if let Some(name) = line.strip_prefix("#include \"") {
+                    let name = name.trim_end_matches('"').rsplit('/').next().unwrap();
+                    let path = format!("modules/{name}");
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+            }
+        }
+        text
+    };
+    let linked = |source: &str, units: &[usize]| {
+        let units = units.iter().map(|&unit| output.units[unit].source.as_str());
+        reached(units.chain([source]).collect())
+    };
+    let [tests] = output.executables.as_slice() else {
+        panic!("one module has tests");
+    };
+    let [live] = output.applications.as_slice() else {
+        panic!("one application");
+    };
+    assert!(live.blocked.is_none(), "{:?}", live.blocked);
+    let leaf = "Absent_hgl<::hgraph::Int>>::value_meta()";
+    let registered = [
+        linked(&tests.source, &tests.units).contains(leaf),
+        linked(live.source.as_ref().unwrap(), &live.units).contains(leaf),
+    ];
+    assert_eq!(registered, [true, true], "the tests, the application");
 }
 
 /// The C++ of `program`, all of whose forms are written.

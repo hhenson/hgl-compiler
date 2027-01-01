@@ -4,7 +4,8 @@
 
 use std::ops::{Deref, DerefMut};
 
-use crate::memory::Stored;
+use crate::keep::{After, Value};
+use crate::memory::{Link, Stored};
 use crate::refs::To;
 use crate::stored::registered;
 
@@ -295,9 +296,9 @@ impl<'c, T> In<'c, T> {
     }
 }
 
-/// What a reader finds changed at an input.
+/// What a reader finds changed at an input. It is `pub` only because `Endpoint` names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum News {
+pub enum News {
     /// Nothing.
     None,
     /// Only keys came or went that have no value. This wakes a `map` over the
@@ -330,14 +331,6 @@ impl<T: Stored> In<'_, T> {
     }
 }
 
-// MESH-5, CTRL-13. Only a selected endpoint needs to save the
-// displaced value. Erase its type at setup so write stays generic.
-struct Retain<'a, T> {
-    mesh: &'a dyn crate::mesh::Access,
-    save: fn(&dyn crate::mesh::Access, T),
-    edit: fn(&dyn crate::mesh::Access, &T, Time),
-}
-
 /// A node's view of its output in one evaluation. Only the engine makes it.
 ///
 /// A write stamps the place at once. The view keeps the stamp it found, so
@@ -347,7 +340,6 @@ pub struct Out<'c, T> {
     place: &'c mut Stamped<T>,
     now: Time,
     entry: Stamp,
-    retain: Option<Retain<'c, T>>,
     /// END-6. For a reference the resolver stamps its designation, while
     /// `entry` tracks the request that wakes the resolver.
     pub(crate) last: Time,
@@ -355,9 +347,8 @@ pub struct Out<'c, T> {
     /// Whether the evaluation changed only keys that have no value (MAP-10), where
     /// `changed` says no.
     pub(crate) keyed: bool,
-    /// What ends the evaluation of a dictionary, once this one has begun to edit
-    /// it.
-    pub(crate) finish: Option<fn(&mut T)>,
+    /// What is left to do as the value changes, or at the end of the evaluation.
+    pub(crate) after: Option<&'c After<'c, T>>,
     /// What a reference named before the evaluation, once it was given a name in
     /// it. Of any other value nothing is kept, nor of a key with an allocation:
     /// an output needs no `drop`.
@@ -370,8 +361,18 @@ pub(crate) struct Evaluation<'c, T>(Out<'c, T>);
 
 impl<'c, T> Evaluation<'c, T> {
     /// See [`Out::new`].
+    #[cfg(test)]
     pub(crate) fn new(place: &'c mut Stamped<T>, now: Time) -> Self {
         Evaluation(Out::new(place, now))
+    }
+
+    /// See [`Out::with`].
+    pub(crate) fn with(
+        place: &'c mut Stamped<T>,
+        now: Time,
+        after: Option<&'c After<'c, T>>,
+    ) -> Self {
+        Evaluation(Out::with(place, now, after))
     }
 }
 
@@ -391,7 +392,7 @@ impl<T> DerefMut for Evaluation<'_, T> {
 
 impl<T> Drop for Evaluation<'_, T> {
     fn drop(&mut self) {
-        if let Some(finish) = self.0.finish {
+        if let Some(After::Finish(finish)) = self.0.after {
             finish(&mut self.0.place.value);
         }
     }
@@ -400,37 +401,26 @@ impl<T> Drop for Evaluation<'_, T> {
 impl<'c, T> Out<'c, T> {
     /// The view of `place` for one evaluation at `now`, which is above 0.
     pub(crate) fn new(place: &'c mut Stamped<T>, now: Time) -> Self {
+        Self::with(place, now, None)
+    }
+
+    /// The same where `after` may want the value that goes (CTRL-13).
+    pub(crate) fn with(
+        place: &'c mut Stamped<T>,
+        now: Time,
+        after: Option<&'c After<'c, T>>,
+    ) -> Self {
         debug_assert!(now > NEVER, "a cycle's time is above 0");
         let entry = place.stamp;
         Out {
             place,
             now,
             entry,
-            retain: None,
+            after,
             last: entry.time(),
             changed: false,
             keyed: false,
-            finish: None,
             named: None,
-        }
-    }
-
-    pub(crate) fn mesh_result(
-        &mut self,
-        lower: &crate::memory::Lower<'c>,
-        link: crate::memory::Link<T>,
-    ) where
-        T: Stored,
-    {
-        if self.entry.time() > NEVER
-            && let Some(mesh) = lower.up.and_then(|up| up.mesh)
-            && mesh.retains(link.offset())
-        {
-            self.retain = Some(Retain {
-                mesh,
-                save: |mesh, old| mesh.save(Box::new(old)),
-                edit: |mesh, old, stamp| mesh.before_edit(old, stamp),
-            });
         }
     }
 
@@ -452,11 +442,10 @@ impl<'c, T> Out<'c, T> {
         } else {
             self.invalidate();
         }
-        // It would end the evaluation of the value that goes. A later edit begins
-        // one of this value.
-        self.finish = None;
-        if let Some(keep) = self.retain.take() {
-            (keep.save)(keep.mesh, std::mem::replace(&mut self.place.value, value));
+        // To finish would end the evaluation of the value that goes. A later edit
+        // begins one of this value.
+        if let Some(After::Keep(keep)) = self.after.take() {
+            keep.save(std::mem::replace(&mut self.place.value, value));
         } else {
             self.place.value = value;
         }
@@ -503,8 +492,24 @@ impl<'c, T> Out<'c, T> {
     /// CTRL-13. An edit that knows how to preserve the old value can do so
     /// here, even when the output type alone cannot supply a snapshot.
     pub(crate) fn inside_saving(&mut self, save: impl FnOnce(&mut T) -> T) -> &mut T {
-        if let Some(keep) = self.retain.take() {
-            (keep.save)(keep.mesh, save(&mut self.place.value));
+        if let Some(After::Keep(keep)) = self.after {
+            self.after = None;
+            keep.save(save(&mut self.place.value));
+        }
+        &mut self.place.value
+    }
+
+    /// The same for an output with parts (TYPE-5). Where one part of it is the wanted
+    /// result, `part` copies that alone: it is given where the output lies and the
+    /// offset of the part. Else `whole` copies all.
+    pub(crate) fn inside_saving_parts(
+        &mut self,
+        whole: impl FnOnce(&T) -> T,
+        part: impl FnOnce(&T, Link<T>, u32) -> Option<Box<Value>>,
+    ) -> &mut T {
+        if let Some(After::Keep(keep)) = self.after {
+            self.after = None;
+            keep.before_parts(&self.place.value, whole, part);
         }
         &mut self.place.value
     }
@@ -513,10 +518,16 @@ impl<'c, T> Out<'c, T> {
     pub(crate) fn inside(&mut self) -> &mut T {
         // The first mutable access starts an in-place edit. A silent
         // evaluation never gets here, and a whole write moves instead.
-        if let Some(keep) = self.retain.take() {
-            (keep.edit)(keep.mesh, &self.place.value, self.entry.time());
+        if let Some(After::Keep(keep)) = self.after {
+            self.after = None;
+            keep.before_edit(&self.place.value, self.entry.time());
         }
         &mut self.place.value
+    }
+
+    /// Whether this evaluation has begun to edit a collection in place.
+    pub(crate) fn edits(&self) -> bool {
+        matches!(self.after, Some(After::Finish(_)))
     }
 
     /// CTRL-13. A loss on an earlier walk still carries this cycle's

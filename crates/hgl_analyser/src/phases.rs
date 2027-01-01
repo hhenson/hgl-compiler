@@ -40,7 +40,7 @@ use crate::body::{
         TypeConstructor,
     },
 };
-use crate::program::{Declaration, DeclarationKind, Module, Phase, Program, Role};
+use crate::program::{Declaration, DeclarationKind, Injectable, Module, Phase, Program, Role};
 use crate::types::Detail;
 use crate::{codes, error};
 
@@ -63,10 +63,7 @@ pub(crate) fn classify(module: &mut Module, store: &BodyStore) {
 fn phase_of(store: &BodyStore, declaration: &Declaration) -> Option<Phase> {
     let body = store.owner(declaration.owner?);
     match declaration.kind {
-        DeclarationKind::Function(Role::Temporal)
-        | DeclarationKind::Mesh
-        | DeclarationKind::Dispatch
-        | DeclarationKind::Implementation(Role::Temporal, _) => {}
+        kind if kind.body_role() == Some(Role::Temporal) => {}
         // SVC-10 item 2: an adaptor's body is composition whatever is in
         // it, and a construct of a node rejects there (`in_adaptor`).
         DeclarationKind::Adaptor => return Some(Phase::Graph),
@@ -1009,10 +1006,20 @@ fn source_body(
                 );
             }
             // It injects `clock`, `logger` and `global_state`, "and not
-            // `out`, `scheduler`, or `alarm`".
+            // `out`, `scheduler`, or `alarm`". No source reads a pool
+            // (TIME-13, condition 4), so it injects no `buffer_pool`
+            // either (hgl-compiler#5718).
             Some(Construct::Inject) => {
                 let taken: Vec<String> = names(body, site)
-                    .filter(|name| matches!(&*name.text, "out" | "scheduler" | "alarm"))
+                    .filter(|name| {
+                        matches!(
+                            Injectable::of(&name.text),
+                            Injectable::Out
+                                | Injectable::Scheduler
+                                | Injectable::Alarm
+                                | Injectable::BufferPool
+                        )
+                    })
                     .map(|name| format!("`{}`", name.text))
                     .collect();
                 if !taken.is_empty() {
@@ -1020,8 +1027,8 @@ fn source_body(
                         diagnostics,
                         span(site),
                         format!(
-                            "`{name}` is a source, and does not inject {}: `yield` writes its \
-                             output and sets its next evaluation",
+                            "`{name}` is a source, and does not inject {}: it injects `clock`, \
+                             `logger` and `global_state` alone",
                             taken.join(" or ")
                         ),
                     );
@@ -1333,16 +1340,18 @@ fn node_body(
             if let Construct::Lifecycle(marker) = kind {
                 // TIME-5: "At most one start and one stop are admitted."
                 match lifecycle.iter().find(|(earlier, _)| *earlier == marker) {
-                    Some((_, first)) => diagnostics.emit(
-                        error(
-                            Category::Phase,
-                            codes::NODE_DUPLICATE_HOOK,
-                            at,
-                            format!("a node has one `{}`, and this is a second", word.text),
-                            "TIME-5",
-                        )
-                        .with_related(*first, "the first"),
-                    ),
+                    Some((_, first)) => {
+                        diagnostics.emit(
+                            error(
+                                Category::Phase,
+                                codes::NODE_DUPLICATE_HOOK,
+                                at,
+                                format!("a node has one `{}`, and this is a second", word.text),
+                                "TIME-5",
+                            )
+                            .with_related(*first, "the first"),
+                        );
+                    }
                     None => lifecycle.push((marker, at)),
                 }
             }

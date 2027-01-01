@@ -14,12 +14,14 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `all_(true, 1 < 2)`, `any_(false, true)` | `&&` or <code>&#124;&#124;</code> of any number | `all_`, `any_` | [EXPR-20][expr] |
 | `and_(market_open, venue_ready)`, `not_(market_open)` | Lifted Boolean calls on hgraph and `hgl-rust`; `or_` also lifts | `and_`, `not_` | [OPS-5][ops], [FN-6][fn] |
 | `const EMPTY: BufferPool = make_buffer_pool{buffer_size: zero()}()` | `zero()` returns 0. A buffer size below 1 gives `constant.failure` even if the pool is unused | none | [CAP-9][cap] |
-| `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own | none | [TIME-13][time], [CAP-9][cap] |
+| `const FEEDS: BufferPool = make_buffer_pool{buffer_size: 65_536}()` | A pool of memory for each run, which `bind link{pool: FEEDS} at "a"` gives a native adaptor and a hook reads, `FEEDS.used_bytes`; `inject buffer_pool` is the run's own, in a node. In a source it gives `source.statement`, even if the pool is unused | none | [TIME-13][time], [SOURCE-1][ctrl], [CAP-9][cap] |
 | `null_sink(charge(x))` | Pass a result to a sink to keep the node. A bare `charge(x)` with no effect warns in a graph | none | [ERR-10][err], [FN-3][fn] |
 | `@suppress_warning("name.hides_declaration")` | No such warning for this function. Refused for the compiler's own `sequence.braces_expected` and `operator.sequence_reading` | none | [ERR-10][err] |
 | `# format: off` | `hgl format` leaves the next statement, member or declaration as it is written | none | [SDOC-5][sdoc] |
+| `[format] width = 100` | In `hgl.toml`, the columns that `hgl format` lays lines out for, from 40 to 400; 120 by default. A long name, string or comment stays longer, and deep code keeps 40 columns of its own. `--width` replaces it for one run | none | [SDOC-5][sdoc] |
 
 [cap]: https://github.com/hhenson/hgl_core/blob/main/spec/capabilities.md
+[ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md

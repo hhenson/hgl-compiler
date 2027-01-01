@@ -22,8 +22,10 @@ use key::HeldKey;
 use std::any::Any;
 use std::marker::PhantomData;
 
+use crate::beyond::{self, Beyond, Endpoint};
 use crate::flow::{Flow, Job};
-use crate::memory::{Called, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
+use crate::keep::Kept;
+use crate::memory::{Called, FrameMut, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
 use crate::piece::{Cx, NodeDesc, Place};
 use crate::publications::Report;
 use crate::stored::registered;
@@ -352,6 +354,8 @@ pub(crate) trait Entries<T>: Send + Sync {
     fn target<'c>(&self, lower: &Lower<'c>, now: Time, entry: EntryId) -> Option<&'c Stamped<T>>;
     /// Whether the entry was published on this walk (TIME-2, TIME-3).
     fn published(&self, lower: &Lower<'_>, now: Time, entry: EntryId, report: Report<'_>) -> bool;
+    /// The entry for who observes it after the resolver has ended (ERR-8.5).
+    fn endpoint(&self, entry: EntryId) -> Beyond<T>;
     /// Asks the host for the changes of a key of this dictionary, which has the
     /// number `dict` there. Gives whether there is such a key.
     fn want(
@@ -404,6 +408,10 @@ impl<K: Key, T: Stored> Entries<T> for Link<Dict<K, T>> {
         lower.publication(*self, report) == News::Value
             && dict_at(*self, lower, now)
                 .is_some_and(|dict| dict.slots().look(entry.slot).news == News::Value)
+    }
+
+    fn endpoint(&self, entry: EntryId) -> Beyond<T> {
+        Some(Box::new(beyond::Entry { dict: *self, entry }))
     }
 
     fn want(
@@ -560,6 +568,18 @@ impl<T: Selected> Resolver<T> {
         }
     }
 
+    /// ERR-8.5. The endpoint for who observes it after this resolver has ended.
+    fn beyond(&self, to: To<i64>) -> Beyond<T> {
+        match to {
+            To::At(at) => match &self.candidates[at as usize] {
+                Candidate::At(link) => link.again(),
+                _ => None,
+            },
+            To::Entry { at, entry } => self.entries(at).endpoint(entry),
+            To::Nothing | To::Expired | To::Key { .. } => None,
+        }
+    }
+
     /// A candidate can wake this resolver for another key. A stamp from a
     /// previous walk must not repeat the selected value (TIME-2, TIME-3).
     fn published(&self, lower: &Lower<'_>, now: Time, to: To<i64>, report: Report<'_>) -> bool {
@@ -652,16 +672,22 @@ impl<T: Selected> Resolver<T> {
         if selection.moved { now } else { cell.stamp() }
     }
 
-    fn run(&self, lower: &Lower<'_>, node: &mut Node<T, Follower<T>>, cx: &mut Cx<'_>) -> Changed {
+    fn run(
+        &self,
+        lower: &Lower<'_>,
+        node: &mut Node<T, Follower<T>>,
+        cx: &mut Cx<'_>,
+        kept: Option<&Kept>,
+    ) -> Changed {
         #[cfg(test)]
         crate::trial::count(|counts| counts.resolved += 1);
         let now = cx.now();
         let Node { out: cell, own } = &mut node.own;
-        let mut name = Out::new(cell, now);
+        let after = kept.and_then(|kept| kept.after(self.at.second()));
+        let mut name = Out::with(cell, now, after.as_ref());
         let want = &mut own.own;
-        let mut value = Out::new(&mut node.out, now);
-        value.mesh_result(lower, self.at.link());
-        name.mesh_result(lower, self.at.second());
+        let after = kept.and_then(|kept| kept.after(self.at.link()));
+        let mut value = Out::with(&mut node.out, now, after.as_ref());
         let (asked, said) = self.source.read(lower, now, cx.report());
         let had = name.value().map(|had| had.to);
         let Selection {
@@ -701,6 +727,30 @@ impl<T: Selected> Resolver<T> {
             name: name.changed(),
         }
     }
+
+    /// One evaluation, with who hears of it.
+    fn turn<'p>(
+        &self,
+        frame: FrameMut<'_>,
+        readers: &'p [u32],
+        cx: &mut Cx<'_>,
+        kept: Option<&Kept>,
+    ) -> Flow<'p> {
+        let (lower, node) = frame.split(self.at);
+        let Changed { value, name } = self.run(&lower, node, cx, kept);
+        if value {
+            cx.record(self.at.link(), News::Value);
+        }
+        if name {
+            cx.record(self.at.second(), News::Value);
+        }
+        match (value, name) {
+            (true, true) => Flow::Ran(readers),
+            (true, false) => Flow::Ran(&readers[..self.values]),
+            (false, true) => Flow::Ran(&readers[self.names..]),
+            (false, false) => Flow::Idle,
+        }
+    }
 }
 
 impl<T: Selected> Called for Resolver<T> {
@@ -721,28 +771,20 @@ impl<T: Selected> Called for Resolver<T> {
                 let out = Stamped::never(T::default());
                 start.make(self.at, Node { out, own });
             }
-            Job::Run(frame, cx) => {
-                let (lower, node) = frame.split(self.at);
-                let Changed { value, name } = self.run(&lower, node, cx);
-                if value {
-                    cx.record(self.at.link(), News::Value);
-                }
-                if name {
-                    cx.record(self.at.second(), News::Value);
-                }
-                return match (value, name) {
-                    (true, true) => Flow::Ran(readers),
-                    (true, false) => Flow::Ran(&readers[..self.values]),
-                    (false, true) => Flow::Ran(&readers[self.names..]),
-                    (false, false) => Flow::Idle,
-                };
-            }
+            Job::Run(frame, cx) => return self.turn(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => return self.turn(frame, readers, cx, Some(kept)),
             Job::Stop(frame, cx) => {
                 let (lower, node) = frame.split(self.at);
                 let stamp = self.stop_stamp(&lower, cx.now(), &node.own.out);
                 node.own.own.out.replace_stamp(stamp);
             }
             Job::Describe(node) => *node = Some(DESC),
+            Job::Beyond(frame, _, into) => {
+                let name = &frame.split(self.at).1.own.out;
+                if name.stamp() > crate::NEVER {
+                    beyond::tell(self.beyond(name.inside().to), into);
+                }
+            }
             Job::Start(..) | Job::Mesh(..) | Job::Find(..) => {}
         }
         Flow::Idle

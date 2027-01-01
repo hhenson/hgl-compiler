@@ -81,6 +81,7 @@ fn a_build_shows_its_phases_off_a_terminal() {
     );
 
     let again = hgl_in(&build, &plain, &unset);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
     let stderr = text(&again.stderr);
     assert_eq!(
         text(&again.stdout),
@@ -101,6 +102,8 @@ fn a_build_shows_its_phases_off_a_terminal() {
         &unset,
     );
     let stderr = text(&tested.stderr);
+    // One of the two cases fails.
+    assert_eq!(tested.status.code(), Some(1), "{stderr}");
     let lines = phases(&stderr);
     assert!(
         lines.contains(&"hgl: testing: 2 of 2 cases".to_string()),
@@ -113,6 +116,7 @@ fn a_build_shows_its_phases_off_a_terminal() {
         &plain,
         &unset,
     );
+    assert_eq!(quiet.status.code(), Some(1), "{}", text(&quiet.stderr));
     assert_eq!(text(&quiet.stdout), text(&tested.stdout));
     assert!(
         !text(&quiet.stderr).contains("hgl: "),
@@ -212,6 +216,7 @@ fn json_documents_are_those_of_a_quiet_run_on_the_sdk() {
         assert!(built.status.success(), "{}", text(&built.stderr));
         let shown = hgl_in(arguments, &auto, &unset);
         let again = hgl_in(&quiet, &auto, &unset);
+        assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
         assert!(shown.status.success(), "{}", text(&shown.stderr));
         assert_eq!(text(&shown.stdout), text(&again.stdout));
         // A quiet run writes no event.
@@ -240,6 +245,7 @@ fn json_documents_are_those_of_a_quiet_run_on_the_sdk() {
     let sessions = argument(&application.join("sessions"));
     let run = ["run", &argument(&application), "--debug-build", &sessions];
     let quiet = hgl_in(&[&run[..], &["--quiet"]].concat(), &auto, &unset);
+    assert_eq!(quiet.status.code(), Some(0), "{}", text(&quiet.stderr));
     let shown = hgl_in(&run, &auto, &unset);
     assert!(shown.status.success(), "{}", text(&shown.stderr));
     assert_eq!(

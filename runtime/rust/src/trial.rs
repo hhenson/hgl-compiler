@@ -8,10 +8,14 @@
 use std::cell::{Cell, RefCell};
 use std::thread::LocalKey;
 
+use crate::common::START;
+use crate::common::members::drive_seeing;
 use crate::piece::NodeDesc;
 use crate::sched::InstanceId;
+use crate::{Bounds, Driver, FOREVER, Failures, Given, In, Shared, Stored, Time, Wiring, Work};
 
-/// What the walks of this thread did.
+/// What the walks of this thread did, beside the work that each run counts
+/// ([`Work`](crate::Work)).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
     /// Words of the due sets that were looked at.
@@ -21,15 +25,9 @@ pub(crate) struct Counts {
     pub(crate) cleared_words: usize,
     /// Individual due word accesses during teardown, excluding gathering.
     pub(crate) end_accesses: usize,
-    /// Members that were walked.
-    pub(crate) members: usize,
-    /// Nodes that were evaluated.
-    pub(crate) nodes: usize,
     /// Slots that a host went through to tell its members of a value from
     /// outside that they read as a whole.
     pub(crate) told: usize,
-    /// Nodes whose body did not run, as only a passive input had news.
-    pub(crate) filtered: usize,
     /// Nodes that were asked what woke them: see [`was_woken`].
     pub(crate) asked: usize,
     /// Runs of the resolver of a reference.
@@ -44,14 +42,23 @@ pub(crate) struct Counts {
     pub(crate) touches: usize,
     /// Slots of sets and dictionaries that a walk over a whole one gave.
     pub(crate) walked: usize,
+    /// What was done for a mesh: a value to keep, a journal that was lent, an ask
+    /// or its end, and each step to a selection that is woken.
+    pub(crate) mesh: usize,
+    /// Steps to find the slots of members on the way to a selection: blocks that were
+    /// listed and lookups in the list.
+    pub(crate) probes: usize,
+    /// Leaves of a result that a graph was asked for as a `capture` failed.
+    pub(crate) reached: usize,
 }
 
 thread_local! {
     static WATCH_END: Cell<bool> = const { Cell::new(false) };
     static COUNTS: Cell<Counts> = const {
         Cell::new(Counts {
-            words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
-            member_hints: 0, hint_lookups: 0, touches: 0, walked: 0,
+            words: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
+            member_hints: 0, hint_lookups: 0, touches: 0, walked: 0, mesh: 0, probes: 0,
+            reached: 0,
             pending_words: 0, cleared_words: 0, end_accesses: 0,
         })
     };
@@ -218,6 +225,23 @@ pub(crate) fn starts(number: InstanceId) {
 /// The numbers of the members that started since the last call.
 pub(crate) fn numbers() -> Vec<InstanceId> {
     NUMBERS.take()
+}
+
+/// Runs a graph to its end as [`drive`](crate::common::members::drive) does. `after` has the
+/// work of the run so far as well.
+pub(crate) fn drive_working<T: Stored>(
+    wiring: Wiring,
+    before: impl FnMut(Time),
+    mut after: impl FnMut(Work, Time, In<'_, T>),
+) -> Result<(), Failures> {
+    let bounds = Bounds {
+        start: START,
+        end: FOREVER,
+    };
+    let given = Given::simulation();
+    let after =
+        |shared: &Shared, time, result: In<'_, T>| after(shared.state.work.get(), time, result);
+    drive_seeing(bounds, Driver::Simulation, given, wiring, before, after)
 }
 
 mod tests {

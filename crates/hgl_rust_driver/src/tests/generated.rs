@@ -7,6 +7,10 @@
 //! hgraph's record of it, made in that directory with
 //! `hgl test hgl --target hgraph --record hgraph.txt`.
 
+use std::collections::BTreeMap;
+
+use hgl_runner::CaseKind;
+
 use super::*;
 
 mod arithmetic;
@@ -15,6 +19,7 @@ mod candidates;
 mod capabilities;
 mod captures;
 mod composites;
+mod graph_code;
 mod hooks;
 mod keyed;
 mod lines;
@@ -23,6 +28,7 @@ mod nodes;
 mod ordinary;
 mod reductions;
 mod shapes;
+mod signals;
 mod sinks;
 mod sources;
 mod windows;
@@ -200,9 +206,45 @@ fn passed((status, record): (ExitCode, String)) -> String {
     assert_eq!(
         format!("{status:?}"),
         format!("{:?}", ExitCode::SUCCESS),
-        "{record}"
+        "{}",
+        not_passed(&record)
     );
     record
+}
+
+/// The part of `record` that is of the tests that did not pass.
+fn not_passed(record: &str) -> String {
+    let tests = record.split("\ntest ").skip(1);
+    let rest = tests.filter(|test| !test.trim_end().ends_with("\npassed"));
+    rest.collect::<Vec<_>>().join("\n")
+}
+
+/// Where the record `made` first differs from `expected`: the test, and the two lines.
+fn first_difference(made: &str, expected: &str) -> Option<String> {
+    let (mut made, mut expected) = (made.lines(), expected.lines());
+    let mut test = "";
+    loop {
+        let (ours, theirs) = (made.next(), expected.next());
+        if ours != theirs {
+            return Some(format!("{test}: {ours:?}, and {theirs:?} was expected"));
+        }
+        let line = ours?;
+        if line.starts_with("test ") {
+            test = line;
+        }
+    }
+}
+
+#[test]
+fn a_difference_of_two_records_names_its_test_and_lines() {
+    let record = "target hgraph\ntest m::a\neval 2\npassed\ntest m::b\neval 5\nfailed 5\n";
+    assert_eq!(first_difference(record, record), None);
+    let moved = record.replace("eval 5", "eval 6");
+    assert_eq!(
+        first_difference(&moved, record).unwrap(),
+        "test m::b: Some(\"eval 6\"), and Some(\"eval 5\") was expected"
+    );
+    assert_eq!(not_passed(record), "m::b\neval 5\nfailed 5\n");
 }
 
 /// Holds the program `source` to `expected`, hgraph's record of it. Nor does
@@ -211,6 +253,7 @@ fn one_record_on_both_targets(source: &str, expected: &str) {
     let directory = scratch();
     let made = record(directory.path(), &[("shared.hgl", source)]);
     let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(first_difference(&made, &expected), None);
     assert_eq!(made, expected);
 }
 
@@ -237,7 +280,81 @@ fn ends_uncaught(
     assert_eq!(record, expected);
 }
 
-/// Builds the seven record fixtures in one workspace, with one crate per
+/// Each executable case of the program at `root`, with what keeps it from being built, if
+/// anything does: the target blocks its test or writes none. The error is what the check
+/// reports. It needs no Cargo.
+fn executable_cases(root: &Path) -> Result<BTreeMap<String, Option<String>>, String> {
+    let (sources, prepared) = Checked::prepare(&arguments(root, root));
+    let Some(program) = prepared.program else {
+        let problems = prepared.report.problems.iter();
+        let mut text: String = problems
+            .map(|problem| format!("{}\n", problem.message))
+            .collect();
+        let surviving = &prepared.report.surviving;
+        text.push_str(&hgl_diagnostics::render::to_string(&sources, surviving));
+        return Err(text);
+    };
+    let output = transpiled(&program, &mut Diagnostics::new());
+    let cases = prepared.report.cases.iter();
+    let cases = cases.filter(|case| case.kind == CaseKind::Executable);
+    let cases: BTreeMap<_, _> = cases
+        .map(|case| {
+            let mut tests = output.tests.iter();
+            let reason = match tests.find(|test| test.identity() == case.identity) {
+                None => Some(format!("the target wrote no test {}", case.identity)),
+                Some(test) => test.blocked.as_ref().map(|blocked| {
+                    let outcome = CaseOutcome::blocked(blocked, &sources);
+                    said(&outcome).to_owned()
+                }),
+            };
+            (case.identity.clone(), reason)
+        })
+        .collect();
+    assert!(!cases.is_empty(), "no executable cases in the program");
+    Ok(cases)
+}
+
+/// The executable cases of the program at `root` that the target does not write, with the
+/// reason of each.
+fn unwritten(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let cases = executable_cases(root)?.into_iter();
+    Ok(cases
+        .filter_map(|(case, reason)| Some((case, reason?)))
+        .collect())
+}
+
+/// The fixtures with a record of hgraph check, and the target writes each of their tests.
+/// The tests that build them need Cargo and run on main alone (#5400). This one runs with
+/// a change that breaks a fixture.
+#[test]
+fn the_record_fixtures_are_written_whole() {
+    let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens");
+    let files = fs::read_dir(&goldens).unwrap();
+    let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
+    files.retain(|file| {
+        file.extension().is_some_and(|of| of == "hgl") && file.with_extension("txt").exists()
+    });
+    files.sort();
+    assert!(!files.is_empty());
+    files.push(goldens.join("captures/captures.hgl"));
+    files.push(goldens.join("format/format.hgl"));
+    files.push(goldens.join("temporal_records/temporal_records.hgl"));
+    // The fixture of `windows::a_window_passes_on_what_arrived`, which hgraph runs too.
+    files.push(
+        hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl"),
+    );
+    let mut problems = Vec::new();
+    for file in files {
+        match unwritten(&file) {
+            Ok(tests) => problems.extend(tests.into_iter().map(|(_, reason)| reason)),
+            Err(text) => problems.push(text),
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Builds the record fixtures in one workspace, with one crate per
 /// module. Each module's complete record is checked against its own golden.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -250,8 +367,8 @@ fn record_fixtures_match_hgraph() {
         (
             "branches.hgl",
             "demo.branches",
-            include_str!("../../tests/goldens/branches.hgl"),
-            include_str!("../../tests/goldens/branches.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/branches.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/branches.txt"),
         ),
         // TYPE-16c, FN-6, FN-11, FN-15, LIST-1, LIST-2, COLL-4, COLL-5, COLL-11, SET-1,
         // EXPR-3, EXPR-18, ERR-6: what a change has, a call lifted over a collection, a local
@@ -260,8 +377,17 @@ fn record_fixtures_match_hgraph() {
         (
             "changes.hgl",
             "demo.collection_changes",
-            include_str!("../../tests/goldens/changes.hgl"),
-            include_str!("../../tests/goldens/changes.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/changes.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/changes.txt"),
+        ),
+        // END-3, ERR-14, TYPE-16c to TYPE-16i, TST-5: what a scalar and a composite published
+        // and lost, and a change of each that is written. The test
+        // `composite_deltas_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "deltas.hgl",
+            "demo.composite_deltas",
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/deltas/deltas.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/deltas/deltas.txt"),
         ),
         // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
         // each and gives, and what a graph reads of that. The test
@@ -269,8 +395,8 @@ fn record_fixtures_match_hgraph() {
         (
             "composites.hgl",
             "demo.fixed_parts",
-            include_str!("../../tests/goldens/composites.hgl"),
-            include_str!("../../tests/goldens/composites.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/composites.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/composites.txt"),
         ),
         // TIME-1, TIME-7, TIME-10, TYPE-9, TYPE-16, TST-5: what a node and a graph read and
         // write of an entry that has parts, whole and by a part. The test
@@ -278,8 +404,8 @@ fn record_fixtures_match_hgraph() {
         (
             "entries.hgl",
             "demo.entry_parts",
-            include_str!("../../tests/goldens/entries.hgl"),
-            include_str!("../../tests/goldens/entries.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/entries.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/entries.txt"),
         ),
         // FMT-2, FMT-4 to FMT-9, FN-6, EXPR-2, OPS-4, OPS-6, OUT-1, DBG-1: in a value
         // function that a graph lifts, lifted itself, in a written node and beside a
@@ -288,8 +414,8 @@ fn record_fixtures_match_hgraph() {
         (
             "format.hgl",
             "desk.text",
-            include_str!("../../tests/goldens/format.hgl"),
-            include_str!("../../tests/goldens/format.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format/format.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/format/format.txt"),
         ),
         // TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
         // of each and publishes, and a graph that follows one entry. The test
@@ -297,8 +423,8 @@ fn record_fixtures_match_hgraph() {
         (
             "keyed.hgl",
             "demo.keyed_parts",
-            include_str!("../../tests/goldens/keyed.hgl"),
-            include_str!("../../tests/goldens/keyed.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/keyed.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/keyed.txt"),
         ),
         // FN-1, TYPE-5, TYPE-10, TYPE-14, EXPR-7, EXPR-8, OPS-2, OPS-12, UNIT-13, ERR-6: what a
         // value function takes and gives, how two values are compared, and a constant that is
@@ -307,8 +433,8 @@ fn record_fixtures_match_hgraph() {
         (
             "ordinary.hgl",
             "demo.ordinary_values",
-            include_str!("../../tests/goldens/ordinary.hgl"),
-            include_str!("../../tests/goldens/ordinary.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/ordinary.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/ordinary.txt"),
         ),
         // FN-15, LIST-1, LIST-2, COLL-4, TYPE-16c, END-3: a call that changes a place inside
         // a local, and what the change of an entry with parts has. The test
@@ -316,8 +442,21 @@ fn record_fixtures_match_hgraph() {
         (
             "places.hgl",
             "demo.places_and_changes",
-            include_str!("../../tests/goldens/places.hgl"),
-            include_str!("../../tests/goldens/places.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/places.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/places.txt"),
+        ),
+        // TST-4, TYPE-2, LEX-11, LEX-12: a date, a time and a datetime is its literal in a
+        // set, a dictionary, a list, a tuple, a struct and an `atomic`. The test
+        // `temporal_records_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "temporal_records.hgl",
+            "demo.temporal_records",
+            hgl_test_paths::fixture!(
+                "crates/hgl_rust_driver/tests/goldens/temporal_records/temporal_records.hgl"
+            ),
+            hgl_test_paths::fixture!(
+                "crates/hgl_rust_driver/tests/goldens/temporal_records/hgraph.txt"
+            ),
         ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.
@@ -326,8 +465,8 @@ fn record_fixtures_match_hgraph() {
         (
             "windows.hgl",
             "desk.windows",
-            include_str!("../../tests/goldens/windows.hgl"),
-            include_str!("../../tests/goldens/windows.txt"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/windows.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/windows.txt"),
         ),
     ];
     let directory = scratch();
@@ -346,10 +485,20 @@ fn record_fixtures_match_hgraph() {
         let module = module.expect("record must start with a test name");
         modules.entry(module).or_default().push_str(line);
     }
+    // Each fixture that differs is named, and not the first alone.
+    let mut different = Vec::new();
     for (file, module, _, expected) in fixtures {
         let expected = expected.strip_prefix("target hgraph\n").unwrap();
-        assert_eq!(modules.remove(module).as_deref(), Some(expected), "{file}");
+        let made = modules.remove(module).unwrap_or_default();
+        if made != expected {
+            let what = first_difference(&made, expected);
+            different.push(format!(
+                "{file}: {}",
+                what.as_deref().unwrap_or("line ends")
+            ));
+        }
     }
+    assert!(different.is_empty(), "{}", different.join("\n"));
     assert!(modules.is_empty(), "unexpected record modules: {modules:?}");
     assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
 }
@@ -462,6 +611,46 @@ fn any_name_compiles_and_nothing_is_warned_of() {
     ] {
         assert!(workspace.join("crates").join(name).is_dir(), "{name}");
     }
+}
+
+/// Two structs of one name in two modules, and a node that can publish inside the last of
+/// six arguments, where it asks whether its result was invalidated. `tests/format.rs` of
+/// `hgl_rust` reads the code written for the same files.
+const SHARED_NAMES: [(&str, &str); 4] = [
+    (
+        "a.hgl",
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/a.hgl"),
+    ),
+    (
+        "b.hgl",
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/b.hgl"),
+    ),
+    (
+        "m.hgl",
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/m.hgl"),
+    ),
+    (
+        "late.hgl",
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shared_names/late.hgl"),
+    ),
+];
+
+/// FN-3, END-4. The target writes each test of them.
+#[test]
+fn shared_names_are_written() {
+    let directory = scratch();
+    for (path, text) in SHARED_NAMES {
+        fs::write(directory.path().join(path), text).unwrap();
+    }
+    assert_eq!(unwritten(directory.path()), Ok(Vec::new()));
+}
+
+/// The same, compiled and run: two lifted calls of `format` keep the type of their own
+/// module, and no argument of a call hides what says that the result was invalidated.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn shared_names_keep_their_own_meaning() {
+    record(scratch().path(), &SHARED_NAMES);
 }
 
 /// CRUN-2, CRUN-3, CEVAL-2: the last admissible cycle publishes. A
@@ -841,10 +1030,13 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn scalar_value_functions_and_assertions() {
     ends_uncaught(
-        ("desk.hgl", include_str!("../../tests/goldens/desk.hgl")),
+        (
+            "desk.hgl",
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/desk.hgl"),
+        ),
         "test uncaught { eval count([0]) }",
         (5, "desk.hgl:27: numeric.division_by_zero"),
-        include_str!("../../tests/goldens/desk.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/desk.txt"),
     );
 }
 
@@ -856,8 +1048,8 @@ fn scalar_value_functions_and_assertions() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn statements_of_a_test_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../tests/goldens/statements.hgl"),
-        include_str!("../../tests/goldens/statements.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/statements.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/statements.txt"),
     );
 }
 
@@ -1042,12 +1234,27 @@ test siblings { assert eval many([7]) == [7] }
     assert_eq!(outcomes[1], CaseOutcome::Passed);
 }
 
-/// FN-20, ERR-17.3. A lifted value function fails at its call, and the report names the
-/// condition and its line. So does the conversion of a part of a text (FMT-5).
+/// FN-3, RUN-4. A program nested 100 deep is within the bound, built with no optimisation.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
-fn a_lifted_expect_reports_the_condition() {
-    let source = r#"module m
+fn a_program_nested_100_deep_runs() {
+    let mut source = String::from(
+        "module m\nfn n0(x: i64) -> i64 => x\ntest nested { assert eval n99([7]) == [7] }\n",
+    );
+    for graph in 1..100 {
+        let called = graph - 1;
+        source.push_str(&format!("fn n{graph}(x: i64) -> i64 => n{called}(x)\n"));
+    }
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, &source).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    assert_eq!(outcomes, [CaseOutcome::Passed]);
+}
+
+/// A lifted value function with a condition of its own, and one that makes text of a part
+/// that has one.
+const LIFTED_EXPECT: &str = r#"module m
 const fn positive(x: i64) -> i64
     expect x > 0 raises "numeric.out_of_range"
 { return x }
@@ -1062,9 +1269,24 @@ const fn listed(x: Lot) -> str =>
 fn h(x: Lot) -> str => listed(x)
 test bad_part { eval h([Lot(size: 0)]) }
 "#;
+
+/// FN-12, FN-20. The target writes both calls.
+#[test]
+fn a_lifted_expect_is_written() {
     let directory = scratch();
     let file = directory.path().join("m.hgl");
-    fs::write(&file, source).unwrap();
+    fs::write(&file, LIFTED_EXPECT).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// FN-20, ERR-17.3. A lifted value function fails at its call, and the report names the
+/// condition and its line. So does the conversion of a part of a text (FMT-5).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_lifted_expect_reports_the_condition() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, LIFTED_EXPECT).unwrap();
     let (outcomes, _) = recorded(&file, directory.path());
     assert_eq!(outcomes.len(), 2);
     for (outcome, [call, written, declared]) in outcomes.iter().zip([
@@ -1159,7 +1381,7 @@ fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let mut output = Checked::from_source(directory.path(), source).output;
     if grow_stack {
         // Leave 256 KiB live at each level. Without the growth check,
-        // the probe's 8 MiB stack runs out before the 64-call limit.
+        // the probe's stack runs out before the limit of 512 calls.
         let text = &mut emitted(&mut output, "crates/wide/src/lib.rs").text;
         let start = text.find("pub fn again(").unwrap();
         let body = start + text[start..].find('{').unwrap() + 1;
@@ -1176,8 +1398,10 @@ fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let probe = format!(
         r#"
 fn main() {{
-    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {{
-        let mut wiring = hgl_engine::Wiring::new();
+    let settings = hgl_engine::Settings::default();
+    let stack = settings.host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(move || {{
+        let mut wiring = hgl_engine::Wiring::with(settings);
         let x = wiring.replay(vec![(0, 1_i64)]);
         let row = [x; 1024];
         wide::again(&mut wiring, x{rows});
@@ -1222,7 +1446,7 @@ test depth { eval copied([1], [false], [7]) }
         r#"
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 65);
+        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 513);
     "#,
     );
     run_probe(
@@ -1230,14 +1454,18 @@ test depth { eval copied([1], [false], [7]) }
         &mut output,
         r#"
 fn main() {
-    let mut wiring = hgl_engine::Wiring::new();
-    let n = wiring.replay(vec![(0, 1_i64)]);
-    let ended = wiring.replay(vec![(0, false)]);
-    let x = wiring.replay(vec![(0, 7_i64)]);
-    m::copied(&mut wiring, n, ended, x);
-    let failure = wiring.failure().unwrap();
-    assert_eq!(failure.code, "graph.depth_limit");
-    assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    let settings = hgl_engine::Settings::default();
+    let stack = settings.host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(move || {
+        let mut wiring = hgl_engine::Wiring::with(settings);
+        let n = wiring.replay(vec![(0, 1_i64)]);
+        let ended = wiring.replay(vec![(0, false)]);
+        let x = wiring.replay(vec![(0, 7_i64)]);
+        m::copied(&mut wiring, n, ended, x);
+        let failure = wiring.failure().unwrap();
+        assert_eq!(failure.code, "graph.depth_limit");
+        assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    }).unwrap().join().unwrap();
 }
 "#,
     );

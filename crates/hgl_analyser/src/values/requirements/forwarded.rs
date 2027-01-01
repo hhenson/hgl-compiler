@@ -6,6 +6,7 @@
 use super::*;
 use crate::constant::Fault;
 use crate::declared::{forward_match, mentions};
+use crate::types::Scalar;
 
 /// GEN-8: recover the generic entry even inside a larger annotation.
 /// A constructor's recorded type ends at `>`, before its field values.
@@ -127,12 +128,15 @@ impl Typer<'_> {
         given: impl IntoIterator<Item = (usize, &'g Argument, F)>,
     ) -> bool {
         let mut found = false;
+        let size = Type::Scalar(Scalar::I64);
         for (slot, argument, at) in given {
             let slot = &generics[slot];
             let (GenericKind::Value(ty), Argument::Constant(value)) = (&slot.kind, argument) else {
                 continue;
             };
-            let expected = substitute_within(ty, map);
+            // TYPE-10: a plain parameter that is the size of a list is an `i64`.
+            let sizes = slot.inferred_list_size && *ty == Type::Unknown;
+            let expected = substitute_within(if sizes { &size } else { ty }, map);
             let refused = match &value.value {
                 ConstantValue::Parameter { at: own, .. } => {
                     // The callee's parameters the call has still to infer.
@@ -153,9 +157,7 @@ impl Typer<'_> {
             };
             found = true;
             let place = format!("`{}` of `{callee}`", slot.name);
-            if let Some(report) = refused.report(at(), &place, &expected)
-                && !self.results.diagnostics.as_slice().contains(&report)
-            {
+            if let Some(report) = refused.report(at(), &place, &expected) {
                 self.results.diagnostics.emit(report);
             }
         }

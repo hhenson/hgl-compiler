@@ -1,5 +1,9 @@
 # Parser
 
+`hgl_parser::parse_file` is the one way from source text to a tree: it lexes the
+file, with the checks of its literals, and hands the tokens to the parser.
+The parser is a private function that takes tokens and never runs the lexer.
+
 The recursive descent parser has one hand-written function per production,
 named after it. Parsing is total (any token list gives a `rowan` tree) and
 lossless (its text is the source text, whitespace and comments included).
@@ -111,13 +115,10 @@ The language is exactly GEN-14; only the stage that applies it differs.
 
 ## A `return` before a label
 
-`return case default:` returns `case` and begins the default (CTRL-6). The
-parser takes that reading. It also keeps the label `case default:`, which
-`case` would begin had the `return` no value, beside the readings of GEN-14
-(`Parse::comparisons`). `with_return_ended` puts that label in the tree
-without parsing again. The analyser asks for it to warn. The label can nest
-deeper than the one it replaces, as `case(2)` is a call in `case case(2):`.
-It is kept only where the tree with it is within `Limits::tree_depth`.
+`return case default:` returns `case` and begins the default (CTRL-6), and the
+tree holds that reading alone. `name_before_label` tells from the tree whether
+a `return` takes a name with a label behind it on the same line. The analyser
+warns of each.
 
 ## A type or a constant
 

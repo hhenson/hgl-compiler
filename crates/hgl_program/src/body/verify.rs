@@ -7,11 +7,11 @@
 //! * every rowan node of each input file has exactly one written origin,
 //!   of its form and span, whose `written_node_count` is its
 //!   `descendants().count()`;
-//! * every owner's site index answers as `Typer::node_at` does, for every
+//! * every owner's site index answers as a preorder scan does, for every
 //!   node span, every token span, the empty span at every token boundary,
 //!   a span past the owner, and a location in another file: the outermost
 //!   node of an equal span, and no answer for a miss. A literal
-//!   `descendants().find` scan, `node_at`'s own code, checks every answer
+//!   `descendants()` scan of the syntax checks every answer
 //!   of a small owner and a sample of a large one;
 //! * every site the index gives is of the same file and span;
 //! * every written use is at its origin, a wrapper or a recovery gap, and
@@ -43,6 +43,7 @@ use super::terms::{
     Head, Operand, Predicate, Primitive, ReadMode, Role, Term, TermId, TypeConstructor, Use,
 };
 use crate::ParsedFile;
+use crate::limits::Tuning;
 use rowan::WalkEvent;
 
 /// The counts of one verification.
@@ -64,7 +65,7 @@ pub struct Stats {
     pub(crate) hits: usize,
     /// Of those, lookups where an equal-span wrapper was outermost.
     pub(crate) equal_spans: usize,
-    /// Lookups also compared with `node_at`'s literal scan.
+    /// Lookups also compared with the literal scan of the syntax.
     pub(crate) literal: usize,
     /// Written origins that record a use.
     pub(crate) uses: usize,
@@ -76,11 +77,6 @@ pub struct Stats {
     /// none for a clean parse.
     pub(crate) gaps: usize,
 }
-
-/// Above this many nodes, an owner's literal scans are sampled.
-const LITERAL_ALL: usize = 256;
-/// How many literal scans a large owner gets.
-const LITERAL_SAMPLE: usize = 64;
 
 /// Checks `store` against `files`' trees. Panics on a difference.
 pub(super) fn verify(store: &BodyStore, files: &[impl Borrow<ParsedFile>]) -> Stats {
@@ -263,8 +259,8 @@ fn verify_file(store: &BodyStore, file: usize, parsed: &ParsedFile, first: usize
     stats
 }
 
-/// The site index of `owner` against the preorder answer and `node_at`'s
-/// literal scan. Compare preorder positions to distinguish equal spans.
+/// The site index of `owner` against the preorder answer and a
+/// literal scan of the syntax. Compare preorder positions to distinguish equal spans.
 fn sites(
     store: &BodyStore,
     owner: OwnerId,
@@ -299,10 +295,10 @@ fn sites(
     queries.extend(past(root.span()));
     queries.sort();
     queries.dedup();
-    let literal_every = if first.len() <= LITERAL_ALL {
+    let literal_every = if first.len() <= Tuning::DEFAULT.verify_all {
         1
     } else {
-        (queries.len() / LITERAL_SAMPLE).max(1)
+        (queries.len() / Tuning::DEFAULT.verify_sample).max(1)
     };
     for (index, span) in queries.iter().enumerate() {
         let at = Location::new(file, *span);
@@ -327,12 +323,12 @@ fn sites(
         let expected = first.get(span).cloned();
         assert_eq!(found, expected, "owner {}: site at {span:?}", owner.0);
         if index % literal_every == 0 {
-            // `Typer::node_at`'s own code.
+            // The scan the index stands for.
             let literal = root
                 .descendants()
                 .position(|node| node.span() == *span)
                 .map(|offset| start + offset as u32);
-            assert_eq!(found, literal, "owner {}: node_at at {span:?}", owner.0);
+            assert_eq!(found, literal, "owner {}: scan at {span:?}", owner.0);
             stats.literal += 1;
         }
         stats.lookups += 1;

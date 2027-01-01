@@ -11,13 +11,16 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use hgl_analyser::hir::{Body, Callee, Expr, ExprKind, Node, walk_statement_nodes};
-use hgl_analyser::{Detail, ParsedFile, Program, analyse};
+use hgl_analyser::{Detail, Kept, ParsedFile, Program, analyse_production, analyse_with};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources_as_written};
-use hgl_lexer::{TokenKind, lex, literal};
+use hgl_lexer::{TokenKind, lex};
 use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits};
 use hgl_source::{SourceMap, Span};
+
+/// Core resolved once for every program of a test target (UNIT-11).
+pub static KEPT: Kept = Kept::new();
 
 /// Parse one input as the driver does, leaving source attachment to the caller.
 pub fn parse_file(
@@ -27,12 +30,9 @@ pub fn parse_file(
     diagnostics: &mut Diagnostics,
 ) -> ParsedFile {
     let file = sources.add(name, text).expect("a source file");
-    let tokens = lex(sources, file, diagnostics);
-    literal::validate_literals(sources, file, &tokens, diagnostics);
-    let tree = parse(
+    let tree = hgl_parser::parse_file(
         sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         diagnostics,
@@ -157,16 +157,7 @@ fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {
     let mut sources = SourceMap::new();
     let file = sources.add(name, text).expect("a source file");
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let tree = parse(
-        &sources,
-        file,
-        &tokens,
-        entry,
-        Limits::default(),
-        &mut diagnostics,
-    );
+    let tree = hgl_parser::parse_file(&sources, file, entry, Limits::default(), &mut diagnostics);
     let parsed_root = tree.syntax();
     let limits = Limits::default();
     let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);
@@ -205,6 +196,13 @@ pub struct Finding {
     pub notes: Vec<String>,
     /// Related spans and their labels.
     pub related: Vec<hgl_diagnostics::Related>,
+}
+
+impl Finding {
+    /// Whether it is among those of [`Checked::judging`].
+    fn judges(&self) -> bool {
+        self.rule != "GEN-16i"
+    }
 }
 
 /// What the compiler makes of a program.
@@ -253,9 +251,7 @@ impl Checked {
     /// body does not use, or uses with an option the test is about.
     /// `requirement_matches_body.rs` tests the warnings.
     pub fn judging(&self) -> impl Iterator<Item = &Finding> {
-        self.findings
-            .iter()
-            .filter(|finding| finding.rule != "GEN-16i")
+        self.findings.iter().filter(|finding| finding.judges())
     }
 
     /// [`Checked::summary`] of [`Checked::judging`].
@@ -442,7 +438,7 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
     let front_end_findings = format_findings(front_end.as_slice(), false);
 
     let mut main_diagnostics = front_end.clone();
-    let program = analyse(&without(None, true), &mut main_diagnostics);
+    let program = analyse_with(&without(None, true), &KEPT, &mut main_diagnostics);
     let mut findings = format_findings(&main_diagnostics.as_slice()[front_end_errors..], true);
 
     let mut report = if main_diagnostics.is_empty() {
@@ -466,7 +462,7 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
                 )
         };
         let mut isolated_diagnostics = Diagnostics::new();
-        analyse(&without(Some(idx), false), &mut isolated_diagnostics);
+        analyse_with(&without(Some(idx), false), &KEPT, &mut isolated_diagnostics);
         rejected |= isolated_diagnostics.has_errors();
         let owned: Vec<_> = isolated_diagnostics
             .as_slice()
@@ -513,19 +509,25 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
 /// The driver supplies `<core>/...` when no input declares `module core`
 /// (UNIT-11). Omitting declarations leaves the file header in place.
 pub fn check_with(files: &[(&str, &str)], omit: impl Fn(&str, &str) -> Vec<Span>) -> Checked {
-    check_configured(files, omit, None)
+    check_configured(files, omit, None, false)
+}
+
+/// As [`check`], for a production build, which judges the tests too (TST-1).
+pub fn check_production(files: &[(&str, &str)]) -> Checked {
+    check_configured(files, |_, _| Vec::new(), None, true)
 }
 
 /// Analyses `files` with the named file marked as a rejection-case owner
 /// (TST-18, TST-20).
 pub fn check_with_rejection_owner(files: &[(&str, &str)], owner: &str) -> Checked {
-    check_configured(files, |_, _| Vec::new(), Some(owner))
+    check_configured(files, |_, _| Vec::new(), Some(owner), false)
 }
 
 fn check_configured(
     files: &[(&str, &str)],
     omit: impl Fn(&str, &str) -> Vec<Span>,
     rejection_owner: Option<&str>,
+    production: bool,
 ) -> Checked {
     let Parsed {
         sources,
@@ -543,7 +545,11 @@ fn check_configured(
     }
     let front_end_errors = diagnostics.len();
 
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = if production {
+        analyse_production(&parsed, &KEPT, &mut diagnostics)
+    } else {
+        analyse_with(&parsed, &KEPT, &mut diagnostics)
+    };
     let to_findings = |slice: &[hgl_diagnostics::Diagnostic], require_rule: bool| -> Vec<Finding> {
         let mut items = slice.to_vec();
         items.sort_by_key(|diagnostic| {
@@ -646,6 +652,19 @@ fn check_configured(
 /// `local:category/code`, as in [`Checked::summary`].
 #[track_caller]
 pub fn marked(files: &[(&str, &str)]) -> Checked {
+    marked_among(files, |_| true)
+}
+
+/// As [`marked`], of the findings of [`Checked::judging`] alone: a stub that
+/// states a requirement its body does not use needs no mark for it.
+#[track_caller]
+pub fn marked_judging(files: &[(&str, &str)]) -> Checked {
+    marked_among(files, Finding::judges)
+}
+
+/// [`marked`], of the findings that `counts` holds of.
+#[track_caller]
+fn marked_among(files: &[(&str, &str)], counts: impl Fn(&Finding) -> bool) -> Checked {
     let mut wanted: Vec<String> = Vec::new();
     for (name, text) in files {
         for (index, line) in split_lines(text).into_iter().enumerate() {
@@ -661,6 +680,7 @@ pub fn marked(files: &[(&str, &str)]) -> Checked {
     let mut found: Vec<String> = checked
         .findings
         .iter()
+        .filter(|finding| counts(finding))
         .map(|finding| {
             // `file:line:column`: the marks give no column.
             let (line, _) = finding.at.rsplit_once(':').expect("a position");
@@ -842,6 +862,27 @@ pub fn selected_in_instances(checked: &Checked, function: &str) -> Vec<String> {
     let mut found = Vec::new();
     each_instance_body(checked, function, &mut |program, body| {
         candidates_of(program, body, &mut found);
+    });
+    found
+}
+
+/// The types that each instance of `function` of module `m` gives its locals,
+/// as `local: type`, and then its dictionary literals.
+pub fn types_in_instances(checked: &Checked, function: &str) -> Vec<Vec<String>> {
+    let mut found = Vec::new();
+    each_instance_body(checked, function, &mut |_, body| {
+        let locals = body.locals.iter();
+        let mut types: Vec<String> = locals
+            .map(|local| format!("{}: {}", local.name, local.ty))
+            .collect();
+        walk_statement_nodes(&body.statements, &mut |node| {
+            if let Node::Expression(value) = node
+                && matches!(value.kind, ExprKind::Pairs(_))
+            {
+                types.push(value.ty.to_string());
+            }
+        });
+        found.push(types);
     });
     found
 }
@@ -1116,12 +1157,9 @@ fn parse_documented_comments(text: &str) -> Vec<(Span, usize, usize)> {
     let mut sources = SourceMap::new();
     let file = sources.add("<sample>", text).expect("a source file");
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let tree = parse(
+    let tree = hgl_parser::parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,
@@ -1139,12 +1177,9 @@ pub fn owner_spans(text: &str) -> Vec<(std::ops::RangeInclusive<usize>, Span)> {
     let mut sources = SourceMap::new();
     let file = sources.add("<sample>", text).expect("a source file");
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let tree = parse(
+    let tree = hgl_parser::parse_file(
         &sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,

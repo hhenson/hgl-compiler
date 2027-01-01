@@ -39,9 +39,6 @@ pub(crate) fn up<'a>(
         valid: 0,
         started: if later { -started } else { started },
         stops,
-        mesh: None,
-        step: (cx.node, 0),
-        others: None,
     }
 }
 
@@ -76,7 +73,7 @@ pub(crate) fn end(
         cx.now(),
         child_walk(&up, cx),
         u32::MAX,
-        cx.given(),
+        cx.shared(),
     )
 }
 
@@ -143,7 +140,7 @@ impl Whole<'_> {
                 plan.levels.add(region.write().due(), hint.node);
             }
         }
-        let mut child = Cx::new(now, InstanceId(0), hints, true).of(plan, cx.given());
+        let mut child = Cx::new(now, InstanceId(0), hints, true).of(plan, cx.shared());
         child.walk = child_walk(&up, cx);
         if child.walk != 0 {
             let all = publications.get_or_insert_with(Box::default);

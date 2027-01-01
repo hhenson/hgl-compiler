@@ -120,7 +120,7 @@ impl Typer<'_> {
         else {
             return;
         };
-        if pattern.value.ty == Type::Unknown || matches!(pattern.value.kind, ExprKind::Unread) {
+        if pattern.value.ty.is_untold() || matches!(pattern.value.kind, ExprKind::Unread) {
             return;
         }
         let source = self.checked_operand(sites, index);
@@ -258,7 +258,7 @@ impl Typer<'_> {
             };
             let effective = payload.unwrap_or(ty);
             let text_type = not_null(Some(effective)).unwrap_or(effective);
-            if names_parameter(effective) || effective == &Type::Unknown {
+            if names_parameter(effective) || effective.is_untold() {
                 continue;
             }
             if place.marked && payload.is_none() {
@@ -654,7 +654,9 @@ const fn show() -> str => format(P, 1)
         .observe(Some(&reports), crate::selections::Part::Body);
     let expected = Type::Scalar(Scalar::Str);
     let mark = typer.mark();
-    let (_, clean) = typer.trial_expression(&call, &expected).unwrap();
+    let (_, clean) = typer
+        .trial_reading(&call, &expected, super::read_state::ExpressionFit::Value)
+        .unwrap();
     assert!(clean);
     assert_eq!(program.pattern_mark(), 1);
     // GEN-5: verify the journal itself, before any grouping by source.

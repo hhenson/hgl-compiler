@@ -24,13 +24,12 @@ use super::structs::struct_of;
 use super::{CMP, scalar_type};
 use crate::collections::{Keyed, listed, nested};
 use crate::composites::{PATH, Shape, port_type};
+use crate::nodes::ordinary_type;
+use crate::roles::MOST_SPLITS;
 
 /// What is said of a `map` whose join is no literal (MAP-5). It is evaluated once as the graph
 /// is built, even where it changes nothing (EXPR-2), and that is not written.
 pub(super) const UNKNOWN_JOIN: &str = "a `map` whose join is not known in the source";
-
-/// The most connections that the engine splits in one `map`, its `keys` among them.
-const MOST_SPLITS: usize = 4;
 
 /// How a connection passes between a `map` and its members.
 pub(super) enum Passed {
@@ -50,7 +49,8 @@ impl Passed {
         if let Some(keyed) = Keyed::of(ty) {
             return Some(Self::Whole(keyed.endpoint()));
         }
-        let shape = Shape::of(program, ty).filter(Shape::is_kept)?;
+        // A member starts with what its entry holds, and a window has no arrival then.
+        let shape = Shape::whole(program, ty).filter(Shape::is_kept)?;
         Some(Self::Parts(shape))
     }
 
@@ -193,10 +193,11 @@ fn takes(input: &Type, value: &Type) -> bool {
 }
 
 /// MAP-2, END-9. What all members share: any connection that a graph has, or an ordinary
-/// scalar. A new member samples what is held. `Err` names any other.
+/// value of any type that has a Rust form. A new member samples what is held. `Err` names
+/// any other.
 fn shared(program: &Program, ty: &Type, ordinary: bool) -> Result<(), String> {
     let written = if ordinary {
-        scalar_type(ty).is_some()
+        ordinary_type(program, ty).is_some()
     } else {
         carried(program, ty)
     };

@@ -86,6 +86,18 @@ export const fn running_position(quantities: list<i64>) -> list<i64> {
     return held
 }
 
+/** No entries of any kind. */
+const fn nothing<T>() -> list<T> => []
+
+/** The fills of several batches as one list, in order. */
+export const fn joined(batches: list<list<Fill>>) -> list<Fill> {
+    var fills: list<Fill> = []
+    for batch in batches {
+        for fill in batch { append(fills, fill) }
+    }
+    return fills
+}
+
 /** Each of `fills` in turn, `every` apart. */
 export fn fill_feed(const fills: list<Fill>, const every: duration = 1s) -> atomic<Fill> {
     for fill in fills {
@@ -168,6 +180,29 @@ test a_running_position_adds_each_fill_to_the_last {
     assert running_position(fills["AAPL"]) == [0, 100, 60]
 }
 
+# EXPR-9, GEN-8: the other batch says what the empty one holds.
+test a_quiet_venue_sends_an_empty_batch {
+    let batches = [nothing(), [Fill(instrument: "AAPL", quantity: 100)]]
+    assert by_instrument(joined(batches)) == {"AAPL": [100]}
+}
+
+# EXPR-9, CTRL-10, TYPE-14: a closed venue sends null. The other arm says what
+# the empty batch holds.
+const fn batches_sent(batch: list<Fill>, closed: bool) -> i64 {
+    let batches = [nothing(), if closed { null } else { batch }]
+    var sent = 0
+    for each_batch in batches {
+        if each_batch != null { sent += 1 }
+    }
+    return sent
+}
+
+test a_closed_venue_sends_no_batch {
+    let fills = [Fill(instrument: "AAPL", quantity: 100)]
+    assert batches_sent(fills, false) == 2
+    assert batches_sent(fills, true) == 1
+}
+
 test a_change_says_what_moved_and_what_left {
     assert eval moved_position(
         book: [{"AAPL": 100}, delta<dict<str, i64>>(updated: {"MSFT": 50}), {"AAPL": 60}],
@@ -195,7 +230,9 @@ fn trial_prices(prices: dict<str, f64>, instrument: str, trial: f64) -> dict<str
 
 test a_trial_price_follows_the_instrument {
     assert eval trial_prices(
-        prices: [{"AAPL": 10.0}], instrument: ["AAPL", "MSFT", "AAPL"], trial: [12.0],
+        prices: [{"AAPL": 10.0}],
+        instrument: ["AAPL", "MSFT", "AAPL"],
+        trial: [12.0],
     ) == [{"AAPL": 12.0}, {"AAPL": 10.0, "MSFT": 12.0}, {"AAPL": 12.0}]
 }
 
@@ -234,8 +271,7 @@ fn watch_list(instrument: str, const limit: i64) -> set<str> {
 }
 
 test a_full_watch_list_admits_no_other {
-    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) ==
-        [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
+    assert eval watch_list(instrument: ["AAPL", "MSFT", "VOD", "AAPL"], limit: 2) == [{"AAPL",}, {"AAPL", "MSFT"}, _, _]
 }
 
 /** The last fill of each instrument, each entry the whole fill. */
@@ -493,11 +529,15 @@ fn quote_sessions(prices: dict<str, f64>) -> dict<str, i64> {
 # FN-9, MAP-7: the child that starts for the returning price takes the next number.
 test a_returning_price_starts_a_new_session {
     assert eval quote_sessions(prices: [
-        {"AAPL": 10.0}, {"AAPL": 11.0},
-        delta<dict<str, f64>>(removed: {"AAPL",}), {"AAPL": 12.0},
+        {"AAPL": 10.0},
+        {"AAPL": 11.0},
+        delta<dict<str, f64>>(removed: {"AAPL",}),
+        {"AAPL": 12.0},
     ]) == [
-        {"AAPL": 1}, {"AAPL": 1},
-        delta<dict<str, i64>>(removed: {"AAPL",}), {"AAPL": 2},
+        {"AAPL": 1},
+        {"AAPL": 1},
+        delta<dict<str, i64>>(removed: {"AAPL",}),
+        {"AAPL": 2},
     ]
 }
 
@@ -538,13 +578,15 @@ struct ShareQuote : Quote {}
 struct ContractQuote : Quote { lot: f64 }
 
 dispatch lot_value(quote: atomic<Quote>) -> f64 => quote.price
+
 impl fn lot_value(quote: atomic<ContractQuote>) -> f64 {
     when { return quote.price * quote.lot }
 }
 
 test a_contract_quote_prices_the_whole_lot {
     assert eval lot_value(quote: [
-        ShareQuote(price: 3.0), ContractQuote(price: 4.0, lot: 50.0),
+        ShareQuote(price: 3.0),
+        ContractQuote(price: 4.0, lot: 50.0),
     ]) == [3.0, 200.0]
 }
 

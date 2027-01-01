@@ -28,6 +28,12 @@ fn a_failure_is_reported_at_its_statement() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     let rows: Vec<&str> = stdout.lines().collect();
     assert_eq!(
         rows[0], "FAILED   executable  demo.index::outside",
@@ -118,6 +124,12 @@ fn a_negative_constant_index_follows_a_growing_lists_end() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     assert_eq!(
         stdout.lines().collect::<Vec<&str>>(),
         [

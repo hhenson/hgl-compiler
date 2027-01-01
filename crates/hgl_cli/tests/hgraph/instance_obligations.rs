@@ -3,7 +3,9 @@
 
 use super::{hgl_in, scratch, sdk_named, text, write};
 
-const SOURCE: &str = include_str!("fixtures/full/types/demo.instance_obligations.hgl");
+const SOURCE: &str = hgl_test_paths::fixture!(
+    "crates/hgl_cli/tests/hgraph/fixtures/full/types/demo.instance_obligations.hgl"
+);
 
 /// GEN-7: the declarations admit the uses their instances decide, and
 /// the program checks.

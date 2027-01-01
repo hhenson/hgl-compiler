@@ -107,6 +107,7 @@ in a checkout of this repository:
 
 ```text
 hgl check examples/pricing
+hgl explain type.mismatch
 hgl test examples/pricing --target hgraph
 hgl run examples/pricing --application examples.pricing.backtest
 ```
@@ -173,7 +174,9 @@ its modules, declarations, imports, names and written types; `--modules`
 lists what it found. Editors can use `--json` for codes, severity, UTF-16
 ranges and related locations; `--open-calls` lists the calls of a library
 that a program's own candidates could redirect or that the analyser cannot settle.
-It exits with status 1 when the list has findings. `--deny debug-print`, on `check`,
+It exits with status 1 when the list has findings. `hgl explain` prints the
+rule or the code that a report names, such as `EXPR-5` or `type.mismatch`, from the
+specification this `hgl` was built with. `--deny debug-print`, on `check`,
 `test`, `run`, `emit` and `build`, rejects each call of core's `debug_print`, so that
 a project can keep it out of production code. Core's module, which every program has and every
 module uses with no `use`, is the one `hgl` is built with unless the
@@ -233,8 +236,8 @@ and uses CMake and Ninja. See
 before anything is read, with `error: invalid value 'unknown' for
 '--target <TARGET>'` and the values it takes, and status 2.
 
-This source tree writes for hgraph 0.9.41 (`HGRAPH_TAG`), locked to public
-commit `c1fd3d24781cabf96e0528163e1f466497c14ebf` (`HGRAPH_COMMIT`), whose
+This source tree writes for hgraph 0.9.46 (`HGRAPH_TAG`), locked to public
+commit `4e7c87cc45c9d6ee015563eee3044386629a0e4c` (`HGRAPH_COMMIT`), whose
 files' tree is `HGRAPH_SOURCE_TREE`. `scripts/provision-hgraph-sdk.sh` builds
 its C++ SDK without Arrow from that commit, and records the tag and commit in
 the SDK's `hgl-sdk.txt`; `hgl`, the runtime library's build and a release
@@ -243,7 +246,8 @@ made with micromamba where it does not exist. hgraph's scheduler excludes the
 current delivery from pending wakes and withdraws a cancelled wake.
 
 The compiler reports nesting deeper than 100 levels and a syntax tree deeper
-than 500. `--nesting-limit` and `--tree-depth-limit` raise them.
+than 500. `--nesting-limit` and `--tree-depth-limit` raise them. The
+[limits of lowering](docs/architecture/cli.md#limits-of-lowering) have options too.
 
 The specification and core are pinned under `spec/` as submodules; tests read
 HGL from them.

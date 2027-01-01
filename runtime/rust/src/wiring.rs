@@ -23,6 +23,7 @@ use std::slice;
 use crate::branch::{BranchResult, BranchWires};
 use crate::collections::{Collection, EntriesRecord, Held, ListRecord};
 use crate::composite::{AtomicRecord, Described, EntryParts, InPlace};
+use crate::config::{Settings, StackStart};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
@@ -42,6 +43,9 @@ mod mesh;
 mod parts;
 mod reduce;
 mod refs;
+#[cfg(test)]
+mod role_tests;
+mod signals;
 
 pub use branch::{Cases, Selector};
 pub use capture::Captured;
@@ -52,6 +56,7 @@ pub use mesh::{Asks, Implementations};
 pub use parts::PartWires;
 pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
+pub use signals::{Reads, Signal};
 
 /// The result of a node of a [`Wiring`], to be given to other nodes.
 ///
@@ -677,6 +682,8 @@ pub(crate) struct RunResult {
 /// }
 /// ```
 pub struct Wiring {
+    /// The engine's tuning figures. Child wiring has the same.
+    settings: Settings,
     /// FN-3. Active graph calls, shared with child wiring.
     depth: Rc<GraphDepth>,
     /// The layout of the graph's frames. It is empty until the plan is made.
@@ -692,8 +699,6 @@ pub struct Wiring {
     /// The nodes that stay though nothing reads them.
     pub(crate) sinks: Vec<u32>,
     pub(crate) result: Option<RunResult>,
-    /// Only these nodes can supply a direct forwarding result (MESH-5).
-    pub(crate) mesh_aliases: Vec<u32>,
     pub(crate) storage: Storage,
     /// The nodes that are called as the graph ends. A `map` whose members use one of them
     /// is too.
@@ -720,17 +725,19 @@ pub struct Wiring {
     pub(crate) late: u32,
 }
 
-/// FN-3. Leave room for unoptimised frames and branch closures.
-const GRAPH_DEPTH_LIMIT: usize = 64;
-/// FN-3. Limit growth between entry checks independently of the call count.
-const GRAPH_STACK_LIMIT: usize = 1024 * 1024;
+/// FN-3. The most graph calls wired one inside another, as on hgraph
+/// (`graph_depth_limit` of `hglrt/composing.h`).
+const GRAPH_DEPTH_LIMIT: usize = 512;
 
 /// FN-3. Large fixed lists can use the stack long before the count runs out.
-/// Measure from the first active call, including any intervening branch frames.
+/// Measure from the host's [`StackStart`] where it gave one, and otherwise from the
+/// first active call, including any intervening branch frames.
 #[derive(Default)]
 struct GraphDepth {
     active: Cell<usize>,
     base: Cell<usize>,
+    /// Whether `base` is the mark that the host gave.
+    given: bool,
 }
 
 /// FN-3. Leaving the call block releases its slot on every exit.
@@ -749,11 +756,44 @@ impl Default for Wiring {
 }
 
 impl Wiring {
-    /// A graph with no node.
+    /// A graph with no node, at the default [`Settings`] but for the stack: nothing
+    /// says how large that of this thread is, so calls of graphs may use 1 MiB (FN-3).
+    /// A host that makes its thread with a larger one says so to [`Wiring::with`].
     pub fn new() -> Self {
+        Self::with(Settings::for_any_thread())
+    }
+
+    /// A graph with no node, at these settings, as are the graphs wired inside it.
+    /// Panics if the slots of a slab's blocks are no powers of two, or the first
+    /// block has more than the most.
+    ///
+    /// The stack is counted from the first graph call. A host that may use much of it
+    /// before that gives its start to [`Wiring::on_stack`].
+    ///
+    /// ```standalone_crate
+    /// #![forbid(unsafe_code)]
+    /// use hgl_engine::{Settings, Wiring};
+    ///
+    /// // A `map` of thousands of keys, and deep graphs.
+    /// let settings = Settings {
+    ///     slab_first_slots: 1024,
+    ///     slab_block_slots: 1024,
+    ///     host_stack_bytes: 32 * 1024 * 1024,
+    /// };
+    /// let host = std::thread::Builder::new().stack_size(settings.host_stack_bytes);
+    /// let wired = host.spawn(move || {
+    ///     let mut wiring = Wiring::with(settings);
+    ///     let x = wiring.replay::<i64>(vec![(0, 1), (2, 2)]);
+    ///     wiring.result(x);
+    ///     let _plan = wiring.plan();
+    /// });
+    /// wired.unwrap().join().unwrap();
+    /// ```
+    pub fn with(settings: Settings) -> Self {
         Wiring {
+            settings,
             depth: Rc::default(),
-            layout: Layout::new(),
+            layout: Layout::new(settings),
             graph: Graph::default(),
             kinds: Kinds::default(),
             lifted: HashMap::new(),
@@ -761,7 +801,6 @@ impl Wiring {
             parts: HashMap::new(),
             sinks: Vec::new(),
             result: None,
-            mesh_aliases: Vec::new(),
             storage: Storage::default(),
             stops: Vec::new(),
             clocked: Vec::new(),
@@ -776,12 +815,24 @@ impl Wiring {
         }
     }
 
-    /// FN-3. Reserve space in the generated test host for the test itself,
-    /// the next graph frame and cleanup beyond the wiring stack budget.
-    pub const HOST_STACK_BYTES: usize = 16 * 1024 * 1024;
+    /// As [`Wiring::with`], on the thread where `start` was taken. What the thread uses
+    /// from that mark to the first graph call counts against the half that calls may use
+    /// (FN-3, RUN-4). The frames above the mark do not.
+    pub fn on_stack(settings: Settings, start: StackStart) -> Self {
+        Wiring {
+            depth: Rc::new(GraphDepth {
+                active: Cell::new(0),
+                base: Cell::new(start.address),
+                given: true,
+            }),
+            ..Self::with(settings)
+        }
+    }
 
     /// FN-3, RUN-4. Check before taking the next graph's stack frame.
-    /// Keep the returned guard until the call finishes.
+    /// Keep the returned guard until the call finishes. However few the calls,
+    /// they may use half of [`Settings::host_stack_bytes`], as on hgraph. The
+    /// other half is for the next graph's frame, the run and the cleanup.
     #[inline(never)]
     pub fn enter_graph(&mut self, at: crate::Place) -> Option<impl Drop + use<>> {
         // Keep the probe in its own frame so each call measures the same
@@ -789,11 +840,11 @@ impl Wiring {
         let marker = 0_u8;
         let here = std::ptr::from_ref(&marker).addr();
         let active = self.depth.active.get();
-        if active == 0 {
+        if active == 0 && !self.depth.given {
             self.depth.base.set(here);
         }
         let used = self.depth.base.get().abs_diff(here);
-        if active >= GRAPH_DEPTH_LIMIT || used >= GRAPH_STACK_LIMIT {
+        if active >= GRAPH_DEPTH_LIMIT || used >= self.settings.host_stack_bytes / 2 {
             self.fail(crate::Fault::new("graph.depth_limit", at));
             return None;
         }
@@ -943,7 +994,7 @@ impl Wiring {
     fn branch_result<W: BranchWires>(&mut self, wires: W) {
         assert!(self.result.is_none(), "a branch has one result");
         let mut nodes = Vec::new();
-        wires.nodes(&mut |node| nodes.push(node.of(self.layout.id())));
+        wires.nodes(&mut |node, _| nodes.push(node.of(self.layout.id())));
         self.result = Some(RunResult {
             nodes,
             ty: TypeId::of::<W::Out>(),
@@ -1175,6 +1226,106 @@ fn a_child_shares_the_graph_call_bound() {
     assert_eq!(failure.at, at);
     drop(calls);
     assert_eq!(root.depth.active.get(), 0);
+}
+
+/// FN-3, RUN-4. Graph calls may use half of the stack of the settings and no more, in a
+/// child too. The place of the first call is moved, as if so many bytes lay between.
+#[test]
+fn half_the_host_stack_bounds_graph_calls() {
+    let at = crate::Place {
+        file: "m.hgl",
+        line: 3,
+    };
+    let host_stack_bytes = 4 * 1024 * 1024;
+    // Calls from one frame measure nearly the same point.
+    let (half, near) = (host_stack_bytes / 2, 16 * 1024);
+    let mut root = Wiring::with(Settings {
+        host_stack_bytes,
+        ..Settings::default()
+    });
+    let _first = root.enter_graph(at).unwrap();
+    let base = root.depth.base.get();
+    root.depth.base.set(base + half - near);
+    assert!(root.enter_graph(at).is_some());
+    let mut child = root.child(None);
+    assert!(child.enter_graph(at).is_some());
+    assert!(child.failure().is_none());
+    root.depth.base.set(base + half + near);
+    assert!(child.enter_graph(at).is_none());
+    root.finish_child(&mut child);
+    assert_eq!(root.failure().unwrap().code, "graph.depth_limit");
+    assert!(root.enter_graph(at).is_none());
+}
+
+/// FN-3, RUN-4. Where the host gives a mark, what it used from there to the first
+/// graph counts, in a child too. Without one, only the calls themselves do.
+#[test]
+fn the_stack_in_use_before_the_first_graph_counts() {
+    #[inline(never)]
+    fn failed(mut wiring: Wiring, in_child: bool) -> Option<&'static str> {
+        let frame = [0_u8; 3 * 1024 * 1024];
+        std::hint::black_box(&frame);
+        let at = crate::Place {
+            file: "m.hgl",
+            line: 3,
+        };
+        if in_child {
+            let mut child = wiring.child(None);
+            drop(child.enter_graph(at));
+            wiring.finish_child(&mut child);
+        } else {
+            drop(wiring.enter_graph(at));
+        }
+        // The frame stays in use until here.
+        std::hint::black_box(&frame);
+        wiring.failure().map(|failure| failure.code)
+    }
+    let settings = |host_stack_bytes| Settings {
+        host_stack_bytes,
+        ..Settings::default()
+    };
+    // The thread has at least what each of the settings says, so none can end it.
+    let thread = std::thread::Builder::new().stack_size(16 * 1024 * 1024);
+    let wired = thread.spawn(move || {
+        let start = StackStart::here();
+        let (small, large) = (settings(4 * 1024 * 1024), settings(16 * 1024 * 1024));
+        let limit = Some("graph.depth_limit");
+        for in_child in [false, true] {
+            assert_eq!(failed(Wiring::on_stack(small, start), in_child), limit);
+            assert_eq!(failed(Wiring::on_stack(large, start), in_child), None);
+            assert_eq!(failed(Wiring::with(small), in_child), None);
+        }
+    });
+    wired.unwrap().join().unwrap();
+}
+
+/// FN-3, RUN-4. Wiring that is told no stack may use 1 MiB, half of that of a thread as
+/// Rust makes it. Where each call takes 256 KiB, one inside three others is wired, and
+/// calls without end fail before the stack ends.
+#[test]
+fn large_frames_may_use_half_of_a_default_stack() {
+    fn nest(wiring: &mut Wiring, calls: usize) {
+        let frame = [0_u8; 256 * 1024];
+        std::hint::black_box(&frame);
+        let at = crate::Place {
+            file: "m.hgl",
+            line: 3,
+        };
+        if calls > 0
+            && let Some(_graph) = wiring.enter_graph(at)
+        {
+            nest(wiring, calls - 1);
+        }
+    }
+    for (calls, code) in [(4, None), (usize::MAX, Some("graph.depth_limit"))] {
+        let thread = std::thread::Builder::new().stack_size(2 * 1024 * 1024);
+        let wired = thread.spawn(move || {
+            let mut wiring = Wiring::new();
+            nest(&mut wiring, calls);
+            wiring.failure().map(|failure| failure.code)
+        });
+        assert_eq!(wired.unwrap().join().unwrap(), code, "{calls} calls");
+    }
 }
 
 // TST-16. A trace records only an arrival, even when the window also loses a value.

@@ -44,9 +44,10 @@ pub(crate) use link::{Link, Node, Spot};
 pub(crate) use records::{Called, Records, Room};
 pub(crate) use slab::{Others, Slab};
 
+use crate::config::Settings;
 use crate::outer::Up;
 pub(crate) use crate::places::LayoutId;
-use crate::places::{BLOCK_ALIGN, frame_place};
+use crate::places::{BLOCK_ALIGN, Slots, frame_place};
 pub use crate::wakes::Wakes;
 
 /// What a use of an offset on a frame of another layout reports.
@@ -71,6 +72,13 @@ pub unsafe trait Stored: 'static + Send + Sync {
     /// null where it is not valid (TIME-1). Its `Default` is that null.
     #[doc(hidden)]
     const OPTIONAL: bool = false;
+
+    /// TIME-1, END-9. Whether a value that is there can be read whole. A window cannot
+    /// before its minimum.
+    #[doc(hidden)]
+    fn readable(&self) -> bool {
+        true
+    }
 
     /// TIME-7, TIME-9. Carry child history into a whole write and report validity.
     #[doc(hidden)]
@@ -103,6 +111,16 @@ pub unsafe trait Stored: 'static + Send + Sync {
     where
         Self: Sized,
     {
+    }
+
+    /// CTRL-13, TYPE-5. Moves the part at the offset `part` out of a displaced value of
+    /// the output `whole`. `None` where no part with a value lies there.
+    #[doc(hidden)]
+    fn into_part(self, _whole: Link<Self>, _part: u32) -> Option<Box<dyn Any + Send + Sync>>
+    where
+        Self: Sized,
+    {
+        None
     }
 
     /// END-11. Retire any children on whole-output invalidation.
@@ -160,6 +178,8 @@ const STARTED: u64 = size_of::<Time>() as u64;
 /// The places of the values in the frames of one graph.
 pub(crate) struct Layout {
     id: LayoutId,
+    /// The blocks of a slab of these frames.
+    slots: Slots,
     /// How many due words a frame has.
     words: u32,
     /// The bytes used, at most 4 GiB.
@@ -171,10 +191,11 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// A layout with no value.
-    pub(crate) fn new() -> Self {
+    /// A layout with no value. A slab of its frames has the blocks of `settings`.
+    pub(crate) fn new(settings: Settings) -> Self {
         Layout {
             id: LayoutId::next(),
+            slots: Slots::new(settings.slab_first_slots, settings.slab_block_slots),
             words: 0,
             size: STARTED,
             places: Vec::new(),
@@ -194,10 +215,7 @@ impl Layout {
     /// Gives the frames so many due words, and has room for so many values.
     /// Panics if there is a value already.
     pub(crate) fn begin(&mut self, words: u32, values: usize) {
-        assert!(
-            self.places.is_empty(),
-            "the due words lie before all values"
-        );
+        assert!(self.places.is_empty(), "the due words lie first");
         self.words = words;
         self.size = STARTED + u64::from(words) * size_of::<u64>() as u64;
         self.places.reserve_exact(values);
@@ -217,10 +235,15 @@ impl Layout {
         }
     }
 
+    /// The number of the value that lies at `at`, or around it.
+    pub(crate) fn number(&self, at: u32) -> usize {
+        self.places.partition_point(|place| *place <= at) - 1
+    }
+
     /// The values that need a `drop`, by their numbers in the order of the
     /// places: those that are still to be made in a copy.
     pub(crate) fn owners(&self) -> Box<[u32]> {
-        let number = |dropped: &Dropped| self.places.partition_point(|at| *at < dropped.at) as u32;
+        let number = |dropped: &Dropped| self.number(dropped.at) as u32;
         self.drops.iter().map(number).collect()
     }
 }
@@ -301,8 +324,7 @@ impl<'a> Start<'a> {
     /// another frame of this layout, only the values that need a `drop` are left
     /// to make. If it fails or panics, those made so far are dropped, last first.
     ///
-    /// Safe where `layout.size` bytes are there, aligned as a block, and nothing
-    /// else uses them.
+    /// Safe where `layout.size` bytes are there, aligned as a block, and nothing else uses them.
     unsafe fn frame<E>(
         bytes: Bytes,
         layout: &'a Layout,
@@ -353,9 +375,8 @@ impl<'a> Start<'a> {
             next == Some(at.at),
             "a start makes each value once, in order"
         );
-        // SAFETY: the offset is of this layout, so its place is inside the
-        // frame, aligned for `T` and `T`'s alone. No value is there yet: what an
-        // image left there is another frame's.
+        // SAFETY: the offset is of this layout, so its place is inside the frame, aligned for `T`
+        // and `T`'s alone. No value is there yet: what an image left there is another frame's.
         unsafe { self.bytes.at(at.at).cast::<T>().write(value) }
         self.made += 1;
     }
@@ -532,6 +553,11 @@ impl<'c> Lower<'c> {
             up,
             of: PhantomData,
         }
+    }
+
+    /// Where the frame lies, as no other that lives, and the offset that it is split at.
+    pub(crate) fn place(&self) -> (usize, u32) {
+        (self.bytes.0.addr().get(), self.end as u32)
     }
 
     /// When the instance of the frame started.

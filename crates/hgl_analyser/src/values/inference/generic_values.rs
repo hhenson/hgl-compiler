@@ -133,7 +133,7 @@ impl<'a> Typer<'a> {
         }
         let reported = self.results.diagnostics.len();
         let value = self.read_generic_argument(&node, &ty);
-        if ty != Type::Unknown {
+        if !ty.is_untold() {
             let name = &signature.generics[slot].name;
             self.fit(value, &ty, &format!("the generic value parameter `{name}`"));
         }
@@ -217,9 +217,7 @@ impl<'a> Typer<'a> {
         {
             return value;
         }
-        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected)
-            && !self.results.diagnostics.as_slice().contains(&report)
-        {
+        if let Some(report) = Fault::Mismatch(Some(Box::new(actual))).report(at, place, expected) {
             self.results.diagnostics.emit(report);
         }
         ConstantValue::Unknown
@@ -228,7 +226,7 @@ impl<'a> Typer<'a> {
     /// GEN-13a, EXPR-5: fit written generic values after their places settle.
     pub(in crate::values) fn generic_values(
         &mut self,
-        callee: &TokenSite,
+        callee: &str,
         signature: &Signature,
         named: &[(usize, SourceUse)],
         packs: &[hir::TypePackArgument],
@@ -264,7 +262,7 @@ impl<'a> Typer<'a> {
                 .program
                 .is_field_name_argument(node.owner, node.used)
             {
-                let place = format!("`{}` of `{}`", generics[*index].name, callee.text.as_ref());
+                let place = format!("`{}` of `{callee}`", generics[*index].name);
                 for ty in &patterns {
                     let expected = slot_type(ty, found);
                     if whole(&expected)
@@ -332,7 +330,9 @@ impl<'a> Typer<'a> {
             // Store the constant in its fitted type (EXPR-5).
             if whole(&expected) {
                 let read = self.computed_constant(node, Some(&expected));
-                let known = matches!(&read, Ok(value) if crate::constant::worked_out(value));
+                let known = matches!(&read, Ok(value)
+                    if crate::constant::worked_out(value)
+                        && !crate::constant::unsettled_comparison(value, self.env.program, &self.constants));
                 let quiet = self.results.diagnostics.len() == reported;
                 let value = if !known && quiet && inferred_value_place(signature, *index, pattern) {
                     self.resolve_deferred_constant(
@@ -357,16 +357,13 @@ impl<'a> Typer<'a> {
                     }
                     read.unwrap_or(ConstantValue::Unknown)
                 };
-                found[*index] = Some(Argument::Constant(Constant {
-                    text: constant_text(node),
-                    value,
-                }));
+                found[*index] = Some(self.fitted_named_value(node, value, &expected));
             }
         }
         // GEN-13a, EXPR-5: check all alternatives of a forwarded value.
         if !named.is_empty() {
             self.misforwarded_in(
-                &callee.text,
+                callee,
                 generics,
                 &known_arguments(generics, found, None),
                 named.iter().filter_map(|(slot, node)| {
@@ -374,6 +371,21 @@ impl<'a> Typer<'a> {
                 }),
             );
         }
+    }
+
+    /// UNIT-13: the argument that `node`, written by the parameter's name,
+    /// gives as `value` of the type `expected`: the one that the same constant
+    /// written after the callee's name gives.
+    fn fitted_named_value(
+        &self,
+        node: &SourceUse,
+        value: ConstantValue,
+        expected: &Type,
+    ) -> Argument {
+        Argument::Constant(Constant {
+            text: constant_text(node),
+            value: self.normalize_struct_argument(node.view(), value, Some(expected)),
+        })
     }
 
     /// TYPE-11: use declared parameter types for both written and inferred arguments.
@@ -559,7 +571,7 @@ impl<'a> Typer<'a> {
             value.clone(),
             // GEN-13b: an unmarked struct parameter has the type of
             // its argument. Its placeholder must not hide that type.
-            slot.filter(|ty| *ty != Type::Unknown)
+            slot.filter(|ty| !ty.is_untold())
                 .or_else(|| self.value_type_from_signature(value)),
         );
         let described = crate::constant::described(&read);
@@ -597,7 +609,7 @@ impl<'a> Typer<'a> {
         let mut said: Vec<_> = found
             .iter()
             .map(|given| match given {
-                Some(Argument::Constant(_) | Argument::Type(Type::Unknown)) => None,
+                Some(Argument::Constant(_) | Argument::Type(Type::Unknown | Type::Hole)) => None,
                 other => other.clone(),
             })
             .collect();

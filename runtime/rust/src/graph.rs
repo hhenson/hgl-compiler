@@ -8,10 +8,11 @@ use std::any::Any;
 
 use crate::failure::{Failure, Failures, Phase, caught};
 use crate::flow::{Flow, Job};
-use crate::given::Given;
+use crate::keep::Kept;
 use crate::memory::{FrameMut, Start};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
+use crate::sched::Shared;
 use crate::views::Time;
 
 /// How a walk ended that did not fail.
@@ -109,7 +110,7 @@ pub(crate) fn start(
     let node = cx.node;
     let started = started.unwrap_or_else(|said| Err(panicked(plan, said, node, Phase::Start)));
     started.map_err(|first| {
-        let ended = end(plan, frame, cx.now(), cx.walk, node, cx.given());
+        let ended = end(plan, frame, cx.now(), cx.walk, node, cx.shared());
         let mut failures = Failures::new(*first, ended);
         if let Some(stop) = cx.rollback.take() {
             failures.stop = Some(stop);
@@ -128,6 +129,37 @@ pub(crate) fn walk(
     frame: &mut FrameMut<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Walked, Box<Failure>> {
+    walk_by(plan, frame, cx, |seq, frame, cx| {
+        plan.records.call(seq, Job::Run(frame, cx))
+    })
+}
+
+/// The same for a member of a mesh whose result `node` gives: `kept` gets the
+/// value that goes (CTRL-13). A walk of its own, so that no other one asks.
+pub(crate) fn walk_keeping(
+    plan: &Plan,
+    frame: &mut FrameMut<'_>,
+    cx: &mut Cx<'_>,
+    (node, kept): (u32, &Kept),
+) -> Result<Walked, Box<Failure>> {
+    walk_by(plan, frame, cx, |seq, frame, cx| {
+        let job = if seq == node {
+            Job::Keep(frame, cx, kept)
+        } else {
+            Job::Run(frame, cx)
+        };
+        plan.records.call(seq, job)
+    })
+}
+
+/// The walk, with what evaluates a node. Each caller gets code of its own.
+#[inline]
+fn walk_by<'p, 'r>(
+    plan: &'p Plan,
+    frame: &mut FrameMut<'_>,
+    cx: &mut Cx<'r>,
+    run: impl for<'a> Fn(u32, FrameMut<'a>, &'a mut Cx<'r>) -> Flow<'p>,
+) -> Result<Walked, Box<Failure>> {
     let walked = caught(|| {
         while let Some(seq) = plan.levels.take(frame.due()) {
             // For a hint that the node needs, and for the report of a panic.
@@ -137,10 +169,9 @@ pub(crate) fn walk(
                 plan.levels.add(frame.due(), seq);
                 return Ok(Walked::Waits);
             }
-            #[cfg(test)]
-            crate::trial::count(|counts| counts.nodes += 1);
+            cx.count(|work| work.evaluated += 1);
             cx.parts = None;
-            match plan.records.call(seq, Job::Run(frame.again(), cx)) {
+            match run(seq, frame.again(), &mut *cx) {
                 Flow::Idle => {}
                 Flow::Ran(readers) => {
                     let due = frame.due();
@@ -179,7 +210,7 @@ pub(crate) fn end(
     now: Time,
     walk: u64,
     started: u32,
-    given: &Given,
+    shared: &Shared,
 ) -> Result<(), Failure> {
     #[cfg(test)]
     let before = crate::trial::before_end(frame.due());
@@ -189,21 +220,21 @@ pub(crate) fn end(
         crate::trial::after_end(before, frame.due());
     }
     let started = plan.stops.partition_point(|seq| *seq < started);
-    let mut cx = Cx::ending(now).of(plan, given);
+    let mut cx = Cx::ending(now).of(plan, shared);
     cx.walk = walk;
     let mut first = Ok(());
     for &seq in plan.stops[..started].iter().rev() {
         cx.node = seq;
-        let failed = given.failed_stops();
+        let failed = shared.state.failed_stops();
         let stop = || answer(plan.records.call(seq, Job::Stop(frame.again(), &mut cx)));
         let stopped = caught(stop)
             .unwrap_or_else(|said| Err(panicked(plan, said, seq, Phase::Stop)))
             .map_err(|failure| *failure);
         // A failure from a graph inside the node is counted there.
         if let Err(failure) = &stopped
-            && given.failed_stops() == failed
+            && shared.state.failed_stops() == failed
         {
-            given.stop_failed(failure);
+            shared.state.stop_failed(failure);
         }
         first = first.and(stopped);
     }

@@ -4,7 +4,6 @@
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Diagnostics, Location};
-use hgl_lexer::{lex, literal::validate_literals};
 use hgl_source::{FileId, SourceFile, SourceMap, Span};
 use rowan::{GreenNode, GreenNodeBuilder, GreenToken, Language, NodeOrToken, WalkEvent};
 
@@ -202,12 +201,9 @@ fn read_test(
     let mut fragment = SourceMap::new();
     let fragment_file = fragment.add("<documentation example>", text).ok()?;
     let mut reports = Diagnostics::new();
-    let tokens = lex(&fragment, fragment_file, &mut reports);
-    validate_literals(&fragment, fragment_file, &tokens, &mut reports);
     let parsed = parse_among(
         &fragment,
         fragment_file,
-        &tokens,
         Entry::Declarations,
         limits,
         aliases,
@@ -268,14 +264,6 @@ fn read_test(
         comparisons
             .1
             .insert(positions.span(guard), (positions.span(outer), tree));
-    }
-    for (name, fragment) in parsed.comparisons.2 {
-        let tree = at_source_positions(
-            &SyntaxNode::new_root(fragment),
-            &positions,
-            name.start as usize,
-        );
-        comparisons.2.insert(positions.span(name), tree);
     }
     Some((
         start,

@@ -1,10 +1,14 @@
 //! A temporal switch or if. The host owns the output and one queue of
 //! wakes. Only the selected branch has a live frame (CTRL-2, CTRL-13).
 
+use std::any::Any;
+
+use crate::beyond::Reach;
 use crate::failure::{Failure, Phase, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::Hints;
+use crate::keep::After;
 use crate::memory::{
     Called, Frame, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes,
 };
@@ -130,10 +134,17 @@ pub(crate) struct State<K> {
     wakes: Wakes,
     /// Failure of a stop during rollback of a failed start (ERR-17).
     unstopped: Option<Box<Failure>>,
+    /// ERR-8.5, CTRL-6. What the result of the last branch observed outside it, a
+    /// [`BranchResult::Held`], once an unmatched selector has ended that branch and left
+    /// its result. A `capture` around the switch asks after that failure.
+    left: Option<Left>,
 }
 
+/// It does not name the type of the result, as [`State`] does not.
+type Left = Box<dyn Any + Send + Sync>;
+
 registered! {
-    [K: Stored] State<K> { Self { storage, active, started_walk, walking, wakes, unstopped } }
+    [K: Stored] State<K> { Self { storage, active, started_walk, walking, wakes, unstopped, left } }
 }
 
 impl<K> State<K> {
@@ -145,6 +156,7 @@ impl<K> State<K> {
             walking: false,
             wakes: Wakes::new(),
             unstopped: None,
+            left: None,
         }
     }
 }
@@ -170,7 +182,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         };
         let branch = &self.branches[index];
         let region = own.storage.frame.as_mut().expect("the branch is live");
-        let failed_stops = cx.given().failed_stops();
+        let failed_stops = cx.state().failed_stops();
         let stopped = whole::end(
             &branch.plan,
             region,
@@ -179,7 +191,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             own.started_walk,
             &own.storage.unseen,
         );
-        cx.given().stops_inside(failed_stops, || self.step(&key));
+        cx.state().stops_inside(failed_stops, || self.step(&key));
         // A failed stop ends the run (ERR-8). Only save buffers for reuse
         // after every stop completed successfully.
         if stopped.is_ok()
@@ -195,21 +207,37 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         stopped.map_err(|failure| self.inside(Box::new(failure), &key))
     }
 
+    /// What the result of the live branch observes outside it, if anything (ERR-8.5).
+    fn reach(&self, own: &mut State<K>) -> Option<Left> {
+        let (_, index) = own.active.as_ref()?;
+        let Branch { plan, result, .. } = &self.branches[*index];
+        let region = own.storage.frame.as_mut().expect("the branch is live");
+        let mut from = Reach::new(plan, region.write());
+        let left: Left = Box::new(V::reach(result, &mut from));
+        from.found.then_some(left)
+    }
+
+    /// The branch for this value of the selector.
+    fn chosen(&self, key: &K) -> Option<usize> {
+        let of = |key: Option<&K>| self.branches.iter().position(|b| b.key.as_ref() == key);
+        of(Some(key)).or_else(|| of(None))
+    }
+
     /// Stops before starting, even where the same default is chosen again.
     fn select(&self, host: Lower<'_>, own: &mut State<K>, cx: &Cx<'_>) -> Result<(), Box<Failure>> {
         let value = host.input(self.selector, cx.now()).value();
         if value == own.active.as_ref().map(|(key, _)| key) {
             return Ok(());
         }
+        let chosen = value.map(|key| (key, self.chosen(key)));
+        if matches!(chosen, Some((_, None))) && !self.omitted_else {
+            // ERR-8.5. The result stays, and its branch is asked before it goes.
+            own.left = self.reach(own);
+        }
         self.stop(host, own, cx)?;
-        let Some(key) = value else {
+        let Some((key, index)) = chosen else {
             return Ok(());
         };
-        let index = self
-            .branches
-            .iter()
-            .position(|b| b.key.as_ref() == Some(key))
-            .or_else(|| self.branches.iter().position(|b| b.key.is_none()));
         let Some(index) = index else {
             if self.omitted_else {
                 return Ok(());
@@ -242,10 +270,10 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         let mut frame = region.write().inside(&up);
         own.storage.hints.reserve_for_flip(plan.nodes(), 1);
         let mut child =
-            Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.given());
-        let failed_stops = cx.given().failed_stops();
+            Cx::new(cx.now(), InstanceId(0), &mut own.storage.hints, true).of(plan, cx.shared());
+        let failed_stops = cx.state().failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut child) {
-            cx.given().stops_inside(failed_stops, || self.step(key));
+            cx.state().stops_inside(failed_stops, || self.step(key));
             own.storage.hints.retire(InstanceId(0));
             own.unstopped = failed.stop.map(|failure| self.inside(failure, key));
             return Err(self.inside(Box::new(failed.first), key));
@@ -297,7 +325,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
             started_walk: own.started_walk,
             walking: &mut own.walking,
         };
-        let failed_stops = cx.given().failed_stops();
+        let failed_stops = cx.state().failed_stops();
         let walked = child.walk(
             plan,
             host,
@@ -311,8 +339,40 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
                 .first_wake(|at, hint| find(plan, region, at, hint))
                 .unwrap_or(NEVER);
         }
-        cx.given().stops_inside(failed_stops, || self.step(key));
+        cx.state().stops_inside(failed_stops, || self.step(key));
         walked.map_err(|failure| self.inside(failure, key))
+    }
+
+    /// One entry of the host in the walk of the graph around.
+    fn run<'p>(
+        &self,
+        frame: FrameMut<'_>,
+        readers: &'p [u32],
+        cx: &mut Cx<'_>,
+        after: Option<&After<'_, V>>,
+    ) -> Flow<'p> {
+        let (host, Node { out, own }) = frame.split(self.at);
+        let mut told = Told::new(cx.report().is_some());
+        let walked = {
+            let mut out = Evaluation::with(out, cx.now(), after);
+            self.walk(host, own, (&mut out, &mut told), cx)
+        };
+        if V::PARTS {
+            cx.record_parts(&told.parts);
+        } else if told.news != News::None {
+            cx.record(self.at.link(), told.news);
+        }
+        match walked {
+            Ok(Walked::Waits) => return Flow::Waits,
+            Err(failure) => return Flow::Fail(failure),
+            Ok(Walked::Done) => {}
+        }
+        own.wakes.after(cx.now() + 1, cx);
+        match told.news {
+            News::Value => Flow::Ran(readers),
+            News::Keys if self.splitters > 0 => Flow::Ran(&readers[..self.splitters]),
+            News::Keys | News::None => Flow::Idle,
+        }
     }
 }
 
@@ -327,32 +387,10 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
                 },
             ),
             Job::Start(..) => {}
-            Job::Run(frame, cx) => {
-                let (host, Node { out, own }) = frame.split(self.at);
-                let mut told = Told::new(cx.report().is_some());
-                let walked = {
-                    let mut out = Evaluation::new(out, cx.now());
-                    out.mesh_result(&host, self.at.link());
-                    self.walk(host, own, (&mut out, &mut told), cx)
-                };
-                if V::PARTS {
-                    cx.record_parts(&told.parts);
-                } else if told.news != News::None {
-                    cx.record(self.at.link(), told.news);
-                }
-                match walked {
-                    Ok(Walked::Waits) => return Flow::Waits,
-                    Err(failure) => return Flow::Fail(failure),
-                    Ok(Walked::Done) => {}
-                }
-                own.wakes.after(cx.now() + 1, cx);
-                match told.news {
-                    News::Value => return Flow::Ran(readers),
-                    News::Keys if self.splitters > 0 => {
-                        return Flow::Ran(&readers[..self.splitters]);
-                    }
-                    News::Keys | News::None => {}
-                }
+            Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
+            Job::Keep(frame, cx, kept) => {
+                let after = kept.after(self.at.link());
+                return self.run(frame, readers, cx, after.as_ref());
             }
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
@@ -360,14 +398,27 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
                     return Flow::Fail(failure);
                 }
             }
-            Job::Mesh(frame, path) => {
+            Job::Mesh(frame, way) => {
                 let own = &mut frame.split(self.at).1.own;
                 let (_, index) = own.active.as_ref().expect("a live selection");
                 let region = own.storage.frame.as_mut().expect("live branch");
-                crate::mesh::wake(&self.branches[*index].plan, region.write(), &path[1..]);
+                way.down(&self.branches[*index].plan, region.write());
             }
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);
+            }
+            Job::Beyond(frame, output, into) => {
+                let own = &mut frame.split(self.at).1.own;
+                if let Some((_, index)) = &own.active {
+                    let Branch { plan, result, .. } = &self.branches[*index];
+                    let region = own.storage.frame.as_mut().expect("the branch is live");
+                    let mut from = Reach::new(plan, region.write());
+                    V::seek(result, &mut from, self.at.link(), output, into);
+                } else if let Some(left) = &own.left
+                    && let Some(left) = left.downcast_ref::<V::Held>()
+                {
+                    V::give(left, self.at.link(), output, into);
+                }
             }
             Job::Describe(node) => *node = Some(self.desc),
         }

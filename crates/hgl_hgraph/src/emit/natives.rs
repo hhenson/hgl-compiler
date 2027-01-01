@@ -15,12 +15,12 @@
 use hgl_analyser::{Argument, DeclarationKind, Detail, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 
+use super::Emitter;
 use super::channels::{Converters, Way, applied};
 use super::names::{self, identifier};
 use super::provider::{crosses, declared_type};
 use super::reasons;
 use super::values::{INDENT, parameter_type};
-use super::{Emitter, unsupported};
 use crate::runtime;
 
 /// True where `ty` is a native type that a module of the program declares,
@@ -145,10 +145,8 @@ impl Emitter<'_> {
             why => why,
         };
         if let Some(why) = why {
-            self.piece.reach.broken = Some(unsupported(
-                at,
-                reasons::with(&reasons::NATIVE_TYPE, &[&declaration.name, &why]),
-            ));
+            self.piece.reach.broken =
+                Some(reasons::with(&reasons::NATIVE_TYPE, &[&declaration.name, &why]).report(at));
             return;
         }
         let Some(Detail::Native(read)) = declared.details.get(index) else {

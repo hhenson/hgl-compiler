@@ -622,7 +622,7 @@ impl<'a> Typer<'a> {
             // another field gave its open part a type.
             let partial = source.map_or(&[][..], |source| &source.partial);
             for (pattern, ty) in inputs {
-                if ty == Type::Unknown {
+                if ty.is_untold() {
                     continue;
                 }
                 let ty = without_packs(&pattern, ty, generics, partial);
@@ -1293,7 +1293,8 @@ impl<'a> Typer<'a> {
             // FN-17: a parameter whose type was rejected may take a function.
             Some((
                 Slot {
-                    ty: Type::Unknown, ..
+                    ty: Type::Unknown | Type::Hole,
+                    ..
                 },
                 _,
             )) if self.deferred_function(node) => self.unknown_operand(node),
@@ -1531,6 +1532,13 @@ impl<'a> Typer<'a> {
         self.composes(value)
             && (self.lifted_atomic(expected, true, value, Takes::Parameters)
                 || self.lifted_window(expected, true, value, Takes::Parameters))
+    }
+
+    /// EXPR-33, FN-12: the type of the value that lifting passes for `entry`,
+    /// an entry of a set or a dictionary that is a call: an `atomic<V>` is
+    /// its V, and a window the list of its values.
+    pub(super) fn passed_entry(&self, entry: &Expr) -> Type {
+        self.inferred_from(true, entry, Takes::Parameters)
     }
 
     /// FN-12, TYPE-10: a parameter or block tail may also give a fixed list.
@@ -1783,7 +1791,9 @@ pub(super) fn applies(read: &StructType, given: &[Argument]) -> bool {
                 taken.iter().map(move |given| (&generic.kind, given))
             })
             .all(|pair| match pair {
-                (GenericKind::Value(_), Argument::Type(ty)) => matches!(ty, Type::Unknown),
+                (GenericKind::Value(_), Argument::Type(ty)) => {
+                    matches!(ty, Type::Unknown | Type::Hole)
+                }
                 (GenericKind::Value(_), _) | (_, Argument::Type(_) | Argument::NoResult) => true,
                 (_, Argument::Constant(_)) => false,
             })

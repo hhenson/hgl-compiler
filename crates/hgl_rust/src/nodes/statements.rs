@@ -10,12 +10,24 @@ use hgl_analyser::hir::LocalId;
 use hgl_lower::code::{
     Append, Block, Change, Collection, Effect, Otherwise, Over, StatementKind, ValueKind,
 };
+use hgl_lower::nodes::Role;
+use hgl_lower::reasons::Reason;
 
 use crate::composites::Shape;
+use crate::graphs::refused;
 use crate::program::place;
 
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
+
+/// A statement that lowering gives as the typed tree alone.
+const TYPED_STATEMENT: Reason = Reason {
+    name: "TYPED_STATEMENT",
+    text: "a `Typed` statement",
+    rule: None,
+    issue: None,
+    untracked: Some("it stands for every statement that lowering has not moved"),
+};
 
 impl Writer<'_> {
     /// EXPR-18. Decide the representation at declaration time. Expression
@@ -37,7 +49,19 @@ impl Writer<'_> {
         let tab = indent(depth);
         for statement in &block.statements {
             // A `var` and a loop of a hook are typed, with what they do beside them.
-            match statement.plan.as_deref().unwrap_or(&statement.kind) {
+            match statement.action() {
+                // ERR-14, TYPE-11. The name of a part that is a window holds its view.
+                StatementKind::Let { local, value, .. } if self.held_window(*local).is_some() => {
+                    let of = value.part();
+                    // A later write would change what a part of the result holds.
+                    let of = of.filter(|of| self.bindings[of.root].role == Role::Input);
+                    match of.and_then(|of| self.part_place(of, value.at, depth)) {
+                        Some(view) => {
+                            let _ = writeln!(text, "{tab}let {} = {view};", self.locals[*local]);
+                        }
+                        None => self.decline(statement.at, "a name for this window"),
+                    }
+                }
                 StatementKind::Let { local, value, .. } => {
                     // EXPR-3, FN-13. Bind an owned snapshot.
                     let ty = &self.bindings[*local].ty;
@@ -62,17 +86,18 @@ impl Writer<'_> {
                     }
                     text.push('\n');
                 }
-                // TIME-7, TYPE-11. Only an input passed on has the type of a window.
+                // TIME-7, TYPE-11. Only an input passed on, or a part of one, has the type of
+                // a window. One that is written to a part of the result is in `entries`.
                 StatementKind::Publish {
+                    to,
                     change: Change::Whole(value),
-                    ..
-                } if matches!(value.ty, Type::RollingWindow { .. }) => {
+                } if to.path.is_empty() && matches!(value.ty, Type::RollingWindow { .. }) => {
                     // A departure, or a wake by another input, brings no arrival.
-                    let Some(local) = self.window(value) else {
+                    let Some(view) = self.window_view(value, depth) else {
                         self.decline(statement.at, "a part that is a window, passed on");
                         continue;
                     };
-                    let (view, publish) = (self.view(local), self.whole_write());
+                    let publish = self.whole_write();
                     let _ = writeln!(
                         text,
                         "{tab}if let Some(temp2) = {view}.arrival().cloned() {{ temp0.{publish}; }}"
@@ -362,7 +387,7 @@ impl Writer<'_> {
                 }
                 StatementKind::Typed(source) => match self.nested.as_mut() {
                     Some(nested) => text.push_str(&(**nested)(source, depth)),
-                    None => self.decline(statement.at, "a `Typed` statement"),
+                    None => self.keep_report(refused(statement.at, &TYPED_STATEMENT, None)),
                 },
             }
         }
@@ -387,7 +412,7 @@ impl Writer<'_> {
 /// is the plan that is visited. A block inside another value is not.
 fn each_statement(block: &Block, visit: &mut impl FnMut(&StatementKind)) {
     for statement in &block.statements {
-        let kind = statement.plan.as_deref().unwrap_or(&statement.kind);
+        let kind = statement.action();
         visit(kind);
         match kind {
             StatementKind::For { body, .. } | StatementKind::While { body, .. } => {
@@ -432,7 +457,7 @@ pub(super) fn clears_whole(block: &Block) -> bool {
         clears |= matches!(
             kind,
             StatementKind::Do { value, .. }
-                if matches!(value.collection.as_deref(), Some(Collection::Invalidate(None)))
+                if matches!(value.collection(), Some(Collection::Invalidate(None)))
         );
     });
     clears

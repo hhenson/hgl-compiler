@@ -41,7 +41,7 @@ use hgl_analyser::{
     DeclarationKind, Detail, NamedKind, PartEquality, PartOrdering, Program, Role,
     TestCandidateScope, Type,
 };
-use hgl_diagnostics::Location;
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::pieces::Used;
 
 use super::Emitter;
@@ -150,8 +150,8 @@ impl Emitter<'_> {
             reached: None,
             constructed: &[],
         };
-        if let Some(reason) = self.equality.box_refusal(ty, view) {
-            self.report_unsupported(at, reason);
+        if let Some(refusal) = self.equality.box_refusal(at, ty, view) {
+            self.record(refusal);
             return false;
         }
         self.piece.boxes.push((at, ty.clone()));
@@ -274,18 +274,16 @@ impl<'a> Boxes<'a> {
 
     /// TST-1, UNIT-14: replay the conversion in the calling entry's
     /// view. A test can introduce leaves even without a new candidate.
-    pub(crate) fn refusal(
-        &self,
-        piece: &super::Piece,
-        view: View<'_>,
-    ) -> Option<hgl_diagnostics::Diagnostic> {
-        piece.boxes.iter().find_map(|(at, ty)| {
-            self.box_refusal(ty, view)
-                .map(|reason| super::unsupported(*at, reason))
-        })
+    pub(crate) fn refusal(&self, piece: &super::Piece, view: View<'_>) -> Option<Diagnostic> {
+        piece
+            .boxes
+            .iter()
+            .find_map(|(at, ty)| self.box_refusal(*at, ty, view))
     }
 
-    fn box_refusal(&self, ty: &Type, view: View<'_>) -> Option<String> {
+    /// The refusal, at `at`, of a part of `ty` whose declared equality a box
+    /// does not keep in `view`.
+    fn box_refusal(&self, at: Location, ty: &Type, view: View<'_>) -> Option<Diagnostic> {
         let mut waiting = vec![(ty.clone(), hgl_analyser::EqualityPath::default())];
         let mut seen = Vec::new();
         while let Some((part, mut path)) = waiting.pop() {
@@ -298,9 +296,9 @@ impl<'a> Boxes<'a> {
                 if *ty == Type::Scalar(hgl_analyser::Scalar::Any)
                     || hgl_lower::types::is_nullable_any(ty)
                 {
-                    return Some(reasons::with(&reasons::COMPARED_BOXES, &[&part]).to_string());
+                    return Some(reasons::with(&reasons::COMPARED_BOXES, &[&part]).report(at));
                 }
-                return Some(reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]).to_string());
+                return Some(reasons::with(&reasons::BOXED_EQUALITY, &[ty, &part]).report(at));
             }
             let children = if let Type::Named {
                 module,
@@ -314,7 +312,7 @@ impl<'a> Boxes<'a> {
                 // growth prevents checking them, even on an implicit path.
                 if !path.enter((*module, *declaration), &part) {
                     return Some(
-                        reasons::with(&reasons::STORED_GENERIC_TYPE_LIMIT, &[]).to_string(),
+                        reasons::with(&reasons::STORED_GENERIC_TYPE_LIMIT, &[]).report(at),
                     );
                 }
                 self.leaves(&part, view)
@@ -973,8 +971,7 @@ fn parts_declare(
 mod tests {
     use hgl_analyser::{CORE_FILES, NamedKind, ParsedFile, Type, analyse};
     use hgl_diagnostics::{Diagnostics, render};
-    use hgl_lexer::lex;
-    use hgl_parser::{Entry, Limits, parse};
+    use hgl_parser::{Entry, Limits, parse_file};
     use hgl_source::SourceMap;
 
     use super::parts_declare;
@@ -1000,11 +997,9 @@ mod tests {
         let mut trees = Vec::new();
         for (name, text) in std::iter::once(("m.hgl", source.as_str())).chain(CORE_FILES) {
             let file = sources.add(name, text).expect("add a file");
-            let tokens = lex(&sources, file, &mut diagnostics);
-            let tree = parse(
+            let tree = parse_file(
                 &sources,
                 file,
-                &tokens,
                 Entry::SourceFile,
                 Limits::default(),
                 &mut diagnostics,

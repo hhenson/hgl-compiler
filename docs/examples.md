@@ -102,7 +102,8 @@ expected output.
 7. **The cheat sheet.** `docs/cheat-sheet.md` is the index, and links each
    topic's page. The pages share the sources, and are one entry in
    `checked_documents`. On each page, the code in the first cell of each
-   table row is in a source, line breaks aside. What the release refuses or the target
+   table row is in a source or an `hgl.toml` of the sources, line breaks
+   aside. What the release refuses or the target
    declines is in the sources named `not_yet_*.hgl`, and a row says "not
    yet" where its code is only there. The pages show no command: the tests
    of their sources run on `hgraph`, where each passes but those of the
@@ -125,6 +126,11 @@ where it runs no test, as with no target it runs none. A rejection case
   the program lists as ignored.
 - `cargo test --workspace --features nightly` also checks that the sources
   of every document are accepted.
+- A pull request runs the tests that it adds or edits in the sources of an
+  example or of the cheat sheet, and no other test or command of the
+  document. Changes of a page, a comment beside a test or a helper select
+  none. They run after the changed SDK fixtures, in the ten minutes that both
+  share. A document that does not fit fails the step and is named.
 - The plain SDK gate runs the pricing example. The full SDK suite runs
   item 1 for every document, and the run of item 7, in
   `crates/hgl_cli/tests/hgraph/documents.rs`, one test per document. Run

@@ -6,7 +6,7 @@
 //!
 //! A finding is written `file:line:column category/code rule`.
 
-use crate::common::check;
+use crate::common::{check, check_production};
 use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 
 /// No lines.
@@ -211,6 +211,315 @@ fn a_modules_tests_see_no_applications_candidate() {
         check(&[("lib.hgl", &lib), ("p.hgl", &p)]).summary(),
         ["lib.hgl:4:12 operator/operator.no_candidate GEN-5"]
     );
+}
+
+/// The module whose candidate the constant `base` of `lib` selects, in each
+/// of the programs that are read apart.
+fn selected(program: &hgl_analyser::Program) -> Vec<&str> {
+    let views = program.application_views.iter();
+    views
+        .map(|view| {
+            let unit = view.module("lib").unwrap();
+            let base = unit.constants[unit.scope["base"][0]].as_ref().unwrap();
+            let ExprKind::Call {
+                callee: Callee::Candidate { module, .. },
+                ..
+            } = &base.value.kind
+            else {
+                panic!("{:?}", base.value);
+            };
+            view.modules[*module].path.as_str()
+        })
+        .collect()
+}
+
+/// UNIT-14, UNIT-13, GEN-5: a module's tests read its constant with the
+/// module's own candidate, whether the program has one application or two,
+/// and each application reads it with its own (#5296).
+#[test]
+fn a_modules_tests_read_its_constants_without_an_application() {
+    let lib = "module lib
+export operator o<T>(x: T) -> T
+impl const fn o<T>(x: T) -> T => x
+const base: i64 = o(3)
+test own { assert base == 3 }
+";
+    let (p, q) = (
+        application("p", &times(2)),
+        application(
+            "q",
+            &format!("{}\ntest mine {{ assert f(3) == 21 }}", times(7)),
+        ),
+    );
+    let tests = |program: &hgl_analyser::Program| -> Vec<Vec<String>> {
+        let views = program.application_views.iter();
+        views
+            .map(|view| {
+                let units = view.modules.iter();
+                units
+                    .flat_map(|unit| unit.tests.iter().map(|test| test.name.clone()))
+                    .collect()
+            })
+            .collect()
+    };
+    let one = check(&[("lib.hgl", lib), ("p.hgl", &p)]);
+    assert_eq!(one.summary(), NONE);
+    assert_eq!(selected(&one.program), ["lib", "p"]);
+    assert_eq!(tests(&one.program), [vec!["own"], vec![]]);
+    for files in [
+        [("lib.hgl", lib), ("p.hgl", &*p), ("q.hgl", &*q)],
+        [("q.hgl", &*q), ("p.hgl", &*p), ("lib.hgl", lib)],
+    ] {
+        let two = check(&files);
+        assert_eq!(two.summary(), NONE);
+        assert_eq!(selected(&two.program), ["lib", "p", "q"]);
+        assert_eq!(tests(&two.program), [vec!["own"], vec![], vec!["mine"]]);
+    }
+}
+
+/// UNIT-14, TST-1: where the first application selects as the modules alone
+/// do, the modules' tests are read with it, and not with the second one.
+#[test]
+fn a_modules_tests_are_not_read_with_a_later_application() {
+    let lib = "module lib
+export operator o<T>(x: T) -> T
+impl const fn o<T>(x: T) -> T => x
+const base: i64 = o(3)
+test own { assert base == 3 }
+";
+    let (p, q) = (application("p", ""), application("q", &times(7)));
+    let checked = check(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    assert_eq!(checked.summary(), NONE);
+    assert_eq!(selected(&checked.program), ["lib", "q"]);
+    let tests = |view: usize| {
+        let lib = checked.program.application_views[view].module("lib");
+        lib.unwrap().tests.len()
+    };
+    assert_eq!([tests(0), tests(1)], [1, 0]);
+}
+
+/// A module that leaves `hook` to the applications, with this test, another
+/// module, and an application that implements it.
+fn hooked(test: &str) -> [(&'static str, String); 3] {
+    let lib = format!(
+        "module lib
+export operator o<T>(x: T) -> T
+impl const fn o<T>(x: T) -> T => x
+export operator hook(x: i64) -> i64
+export const base: i64 = o(3)
+const scaled: i64 = hook(2)
+export const fn h(x: i64) -> i64 => hook(x)
+struct Money {{ v: i64 }}
+impl const fn add_(lhs: Money, rhs: Money) -> Money => Money(v: hook(lhs.v + rhs.v))
+const fn f(x: i64 = hook(2)) -> i64 => x
+struct Held {{ v: i64 = hook(2) }}
+test own {{ {test} }}
+"
+    );
+    let other = "module other\nuse lib::{h, base}\nexport const fn k(x: i64) -> i64 => h(x)\ntest own { assert base == 3 }\n";
+    let p = application(
+        "p",
+        "use lib::{o, hook}\nimpl const fn o(x: i64) -> i64 => x * 2\nimpl const fn hook(x: i64) -> i64 => x",
+    );
+    [("lib.hgl", lib), ("other.hgl", other.into()), ("p.hgl", p)]
+}
+
+/// The files of [`hooked`], as a check takes them.
+fn named<'a>(files: &'a [(&'static str, String); 3]) -> [(&'a str, &'a str); 3] {
+    files.each_ref().map(|(name, text)| (*name, text.as_str()))
+}
+
+/// UNIT-14, GEN-5: an operator that a module leaves to the applications has
+/// no candidate for the module's tests. That is an error of a constant that
+/// a test reads, and none of what no test reaches, in any module.
+#[test]
+fn a_modules_tests_need_a_candidate_only_for_what_they_reach() {
+    let unreached = check(&named(&hooked("assert base == 3")));
+    assert_eq!(unreached.summary(), NONE);
+    assert_eq!(unreached.program.application_views.len(), 2);
+    assert_eq!(
+        check(&named(&hooked("assert scaled == 2"))).summary(),
+        ["lib.hgl:6:21 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// GEN-5, UNIT-8, TYPE-5: a test needs the candidate that a symbol selects,
+/// and a default that its call leaves out, and no other.
+#[test]
+fn a_modules_tests_need_what_they_select_and_leave_out() {
+    for given in ["f(base) == 3", "Held(v: base).v == 3"] {
+        let checked = check(&named(&hooked(&format!("assert {given}"))));
+        assert_eq!(checked.summary(), NONE, "{given}");
+    }
+    for left_out in [
+        "f() == 2",
+        "Held().v == 2",
+        "(Money(v: 1) + Money(v: 2)).v == 3",
+    ] {
+        let found = check(&named(&hooked(&format!("assert {left_out}")))).summary();
+        assert!(
+            !found.is_empty()
+                && (found.iter())
+                    .all(|line| line.ends_with("operator/operator.no_candidate GEN-5")),
+            "{left_out}: {found:?}"
+        );
+    }
+}
+
+/// TST-1, UNIT-14: a production build judges the modules' tests without an
+/// application too, and keeps no program of them.
+#[test]
+fn a_production_build_judges_the_modules_tests_alone() {
+    let clean = check_production(&named(&hooked("assert base == 3")));
+    assert_eq!(clean.summary(), NONE);
+    assert_eq!(clean.program.application_views.len(), 0);
+    assert_eq!(
+        check_production(&named(&hooked("assert scaled == 2"))).summary(),
+        ["lib.hgl:6:21 operator/operator.no_candidate GEN-5"]
+    );
+}
+
+/// TST-24, GEN-6: a production build reports the option to which two tests of
+/// a module give two kinds, as the tests' view does, and keeps the body of
+/// neither candidate (TST-1).
+#[test]
+fn a_production_build_judges_the_option_kinds_of_tests() {
+    let text = "module lib
+export operator taste<T>(value: T) -> i64
+impl const fn taste<T>(value: T) -> i64 => 0
+test generic_option {
+    impl const fn taste<const mode: i64 = 3>(value: i64) -> i64 => mode
+    assert true
+}
+test parameter_option {
+    impl const fn taste{mode: i64 = 4}(value: i64) -> i64 => mode
+    assert true
+}
+";
+    let files = [("lib.hgl", text)];
+    let built = check_production(&files);
+    assert_eq!(
+        built.summary(),
+        ["lib.hgl:9:25 operator/impl.option_kind GEN-6"]
+    );
+    assert_eq!(built.summary(), check(&files).summary());
+    // The declarations stay, with no body for a target to write.
+    let kept = (built.program.modules.iter()).flat_map(|module| {
+        let declared = module.declarations.iter().zip(&module.bodies);
+        declared.filter(|(declaration, _)| declaration.test_owner.is_some())
+    });
+    let kept: Vec<_> = kept.map(|(_, body)| body.is_some()).collect();
+    assert_eq!(kept, [false, false]);
+}
+
+/// TIME-12, UNIT-14: a module's test and an application give one key one type,
+/// also where they are read apart, whichever application it is.
+#[test]
+fn a_modules_test_and_an_application_give_a_key_one_type() {
+    let lib = "module lib
+export operator o<T>(x: T) -> T
+impl const fn o<T>(x: T) -> T => x
+const base: i64 = o(3)
+fn save(const key: str) {
+    inject global_state
+    put(global_state, key, 7)
+}
+test own {
+    assert base == 3
+    eval save(key: \"k\")
+}
+";
+    let keeping = |name: &str, value: &str| {
+        application(
+            name,
+            &format!(
+                "use lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * 2\nfn keep() {{\n    inject global_state\n    put(global_state, \"k\", {value})\n}}"
+            ),
+        )
+    };
+    let (same, other) = (keeping("p", "7"), keeping("p", "\"text\""));
+    let found = |files: &[(&str, &str)]| check(files).summary();
+    assert_eq!(found(&[("lib.hgl", lib), ("p.hgl", &same)]), NONE);
+    assert_eq!(
+        found(&[("lib.hgl", lib), ("p.hgl", &other)]),
+        ["p.hgl:6:5 injectable/store.key_type TIME-12"]
+    );
+    // The tests are read with `p` here, which selects as the modules do.
+    let (p, q) = (application("p", ""), keeping("q", "\"text\""));
+    assert_eq!(
+        found(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]),
+        ["q.hgl:6:5 injectable/store.key_type TIME-12"]
+    );
+}
+
+/// TIME-12, UNIT-13, UNIT-14: a constant can set the type of a key. A test and
+/// an application are compared by the types that each has in its own reading.
+#[test]
+fn a_key_is_compared_by_the_types_of_each_reading() {
+    let inject = "    inject global_state\n";
+    let put = "    put(global_state";
+    let list = |size: usize| {
+        let items = vec!["1"; size].join(", ");
+        format!("    let xs: list<i64, {size}> = [{items}]\n")
+    };
+    // The module puts a list of `base` items, and its test one of seven.
+    let lib = format!(
+        "module lib\nconst seed: i64 = 3\nexport operator o(x: i64? = seed) -> i64\nconst base: i64 = o()\nfn keep(const xs: list<i64, base>) {{\n{inject}{put}, \"k\", xs)\n}}\nfn seven(const key: str) {{\n{inject}{}{put}, key, xs)\n}}\ntest own {{ eval seven(key: \"k\") }}\n",
+        list(7)
+    );
+    let giving = |name: &str, size: usize| {
+        application(
+            name,
+            &format!(
+                "use lib::{{o}}\nimpl const fn o(x: i64?) -> i64 => if x == null {{ 1 }} else {{ {size} }}"
+            ),
+        )
+    };
+    let found = |sizes: [usize; 2]| {
+        let (p, q) = (giving("p", sizes[0]), giving("q", sizes[1]));
+        check(&[("lib.hgl", &lib), ("p.hgl", &p), ("q.hgl", &q)]).summary()
+    };
+    assert_eq!(found([7, 7]), NONE);
+    let later = ["lib.hgl:12:5 injectable/store.key_type TIME-12"];
+    assert_eq!(found([7, 9]), later);
+    assert_eq!(found([9, 7]), later);
+
+    // The test puts the three items that `base` says without an application,
+    // where `p` has 6. No candidate is generic, and that of `p` is the more
+    // exact one, so the size is known in both readings (TYPE-10).
+    let lib = format!(
+        "module lib\nexport operator o<T>(x: T) -> i64\nimpl const fn o(x: i64?) -> i64 => 3\nconst base: i64 = o(3)\nfn fill(const key: str, const xs: list<i64, base>) {{\n{inject}{put}, key, xs)\n}}\ntest own {{\n    assert base == 3\n    eval fill(key: \"k\", xs: [1, 2, 3])\n}}\n"
+    );
+    let holding = |size: usize| {
+        let p = application(
+            "p",
+            &format!(
+                "use lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * 2\nfn own() {{\n{inject}{}{put}, \"k\", xs)\n}}",
+                list(size)
+            ),
+        );
+        check(&[("lib.hgl", &lib), ("p.hgl", &p)])
+    };
+    let same = holding(3);
+    assert_eq!(same.summary(), NONE, "{}", same.report);
+    let other = holding(6);
+    assert_eq!(
+        other.summary(),
+        ["p.hgl:7:5 injectable/store.key_type TIME-12"],
+        "{}",
+        other.report
+    );
+}
+
+/// TYPE-18, UNIT-13: a test that asks for the type of a constant does not
+/// evaluate it. Its value in error is left out of the tests' program.
+#[test]
+fn a_modules_test_asks_for_a_type_without_the_value() {
+    let files = hooked("assert type(scaled) == type(2)\n    assert base == 3");
+    let checked = check(&named(&files));
+    assert_eq!(checked.summary(), NONE);
+    let lib = checked.program.application_views[0].module("lib").unwrap();
+    assert!(lib.constants[lib.scope["scaled"][0]].is_none());
 }
 
 /// GEN-6g, UNIT-13, TYPE-10: a nullable implementation inherits the

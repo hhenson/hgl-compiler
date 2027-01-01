@@ -165,7 +165,7 @@ impl<'a> Typer<'a> {
         // A call with a settled type already has a result. Only an
         // unknown type needs the callee's signature to distinguish absence.
         if value_use == ValueUse::Required
-            && value.ty == Type::Unknown
+            && value.ty.is_untold()
             && self.results.diagnostics.len() == reported
             && let ExprKind::Call { callee, .. } = &value.kind
             && self.call_has_no_result(callee)
@@ -597,15 +597,17 @@ impl<'a> Typer<'a> {
                 // An `any` place makes it an `any?` (TYPE-8), and a
                 // type not known leaves it unknown.
                 Some(expected) => type_null_tails(&mut value, &nullable(expected.clone())),
-                None => self.results.diagnostics.emit(error(
-                    Category::Type,
-                    codes::NULL_CONTEXT,
-                    at,
-                    "this is null when its condition does not hold, and nothing here \
+                None => {
+                    self.results.diagnostics.emit(error(
+                        Category::Type,
+                        codes::NULL_CONTEXT,
+                        at,
+                        "this is null when its condition does not hold, and nothing here \
                      gives that a type: write the type"
-                        .to_string(),
-                    "TYPE-14",
-                )),
+                            .to_string(),
+                        "TYPE-14",
+                    ));
+                }
             }
             return (value, source);
         }
@@ -630,7 +632,7 @@ impl<'a> Typer<'a> {
     ) -> Expr {
         let at = node.site();
         let key = Expected::Closed(result.clone(), value_use, fit);
-        let agreeing = expected.is_none_or(|ty| *ty == Type::Unknown || *ty == result);
+        let agreeing = expected.is_none_or(|ty| ty.is_untold() || *ty == result);
         let trial = self.readings.trials > 0;
         if agreeing {
             if let Some((read_state::Read::Value(value), true)) = self.reading(at, &key, !trial) {

@@ -7,8 +7,7 @@
 use std::sync::Arc;
 
 use hgl_diagnostics::{Diagnostics, Location};
-use hgl_lexer::lex;
-use hgl_parser::{Entry, Limits, SyntaxKind, parse};
+use hgl_parser::{Entry, Limits, SyntaxKind, parse_file};
 use hgl_source::{SourceMap, Span};
 
 use super::dump::{View, store as dump_store};
@@ -297,9 +296,9 @@ fn a_compound_update_reads_its_place_once() {
 }
 
 #[test]
-fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
+fn the_site_index_answers_as_a_preorder_scan_for_equal_spans_and_misses() {
     // An expression statement and its call cover the same bytes: the
-    // outermost, the statement, answers, as `node_at`'s scan finds it.
+    // outermost, the statement, answers, as a preorder scan finds it.
     let text = "module m\ntest t {\n    f(x)\n}\n";
     let (files, built) = built(text);
     let body = &built.owners[0];
@@ -319,7 +318,7 @@ fn the_site_index_answers_as_node_at_for_equal_spans_and_misses() {
 }
 
 #[test]
-fn a_test_indexes_its_helpers_as_node_at_scans_them() {
+fn a_test_indexes_its_helpers_as_a_scan_of_the_test_does() {
     // TST-1: a helper is an owner of its own, written inside the test.
     let text = "module m\ntest t {\n    fn h() -> i64 => 1\n    assert h() == 1\n}\n";
     let (files, built) = built(text);
@@ -362,7 +361,7 @@ fn a_documentation_example_is_an_owner_in_the_original_comment() {
             .is_some()
     }));
     assert!(store.files[0].fence_root.is_some());
-    // The comment is a token of the declaration: `node_at` over it finds
+    // The comment is a token of the declaration: a scan of it finds
     // no node of the example, and neither does its index.
     let documented = &store.owners[body.key.parent.expect("a parent").index()];
     assert!(documented.children.is_empty());
@@ -1513,11 +1512,9 @@ fn angle_overlap_charges_visits_to_a_wide_shared_argument() {
 
 fn silent_parse(sources: &SourceMap, file: hgl_source::FileId) -> hgl_parser::Parse {
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(sources, file, &mut diagnostics);
-    let tree = parse(
+    let tree = parse_file(
         sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::DEFAULT,
         &mut diagnostics,
