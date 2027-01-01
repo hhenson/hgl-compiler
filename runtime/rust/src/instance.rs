@@ -59,7 +59,7 @@ impl Instance {
     /// instances are left alone.
     ///
     /// What the wiring put in the store is not put there again: it is the run that
-    /// begins with it ([`Given::stored`]).
+    /// begins with it ([`Given::stored`](crate::Given::stored)).
     ///
     /// Panics if `now` is no time of a run (CRUN-3), and in the middle of a cycle also if
     /// a node reads how long that takes and [`Sched::may_hold`] did not say so before.

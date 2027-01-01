@@ -599,7 +599,7 @@ impl Values<'_> {
         }
     }
 
-    /// CTRL-10. `expr`, a block that stands as a statement of a test.
+    /// CTRL-10. `expr`, a block that stands as a statement, whose value is dropped.
     pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
         let block = self.discarded(expr);
         self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
