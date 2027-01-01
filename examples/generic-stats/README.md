@@ -457,8 +457,14 @@ In `left_in_coins` each instance chooses for its own currency
 # GEN-6, GEN-8d. No parameter and no result names Held, so a candidate takes it
 # by that name, and the call says which amounts the desk holds.
 operator smallest_note<Held>() -> i64
-impl const fn smallest_note<Held>() -> i64 requires Held == Amount<"GBP"> => 500
-impl const fn smallest_note<Held>() -> i64 requires Held == Amount<"USD"> => 100
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"GBP">
+    => 500
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"USD">
+    => 100
 
 /** The minor units left over once an amount is paid out in notes. */
 const fn left_in_coins<Held>(amount: Held) -> i64

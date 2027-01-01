@@ -420,6 +420,10 @@ fn type_parameter(signature: &Signature, name: &str) -> Option<usize> {
 
 /// GEN-6 (hgl_spec#754): the first type parameter of the operator `declared`
 /// that a candidate takes by its name and that `signature` does not declare.
+///
+/// GEN-13a: a plain `N` that the candidate uses as a value, as in
+/// `type(N) in {i64}`, is a value parameter without a declared type. It is
+/// written as the operator's is, and is no `const` of another kind.
 pub(in crate::values) fn missing_type_parameter<'s>(
     program: &Program,
     declared: &Declaration,
@@ -428,7 +432,13 @@ pub(in crate::values) fn missing_type_parameter<'s>(
 ) -> Option<&'s GenericParameter> {
     (taken_by_name(program, declared, public).into_iter())
         .map(|(_, generic)| generic)
-        .find(|generic| type_parameter(signature, &generic.name).is_none())
+        .find(|generic| {
+            let plain_value = |own: &GenericParameter| {
+                own.name == generic.name && own.kind == GenericKind::Value(Type::Unknown)
+            };
+            type_parameter(signature, &generic.name).is_none()
+                && !signature.generics.iter().any(plain_value)
+        })
 }
 
 /// GEN-8.1, GEN-8d (hgl_spec#754): a type that a call writes for a parameter
