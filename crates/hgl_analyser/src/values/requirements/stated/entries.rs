@@ -21,6 +21,17 @@ use hgl_diagnostics::Location;
 /// entries alone it is known to hold.
 pub(in crate::values::requirements) type StatedEntry = (Site, Location);
 
+/// The conditions that `condition` joins by `&&`, or itself alone.
+fn conjuncts_of(condition: &SourceUse) -> Vec<SourceUse> {
+    let mut terms = Vec::new();
+    conjoined_terms(
+        condition,
+        &|node| node.predicate() != Some(Predicate::And),
+        &mut terms,
+    );
+    terms
+}
+
 impl Typer<'_> {
     /// GEN-7c.2: the quantifiers of `condition`, the `requires` of `callee`,
     /// that the body's own `requires` makes known for the entries of a pack of
@@ -95,8 +106,9 @@ impl Typer<'_> {
     }
 
     /// Whether the callee's quantifier `part` holds for the entries of `source`,
-    /// by one quantifier of the body's `conjuncts` over that pack, or by what
-    /// they state of each of its members.
+    /// by the quantifiers of the body's `conjuncts` over that pack, or by what
+    /// they state of each of its members. Each term of the body of `part` is
+    /// looked for alone: every entry has what any `each` states of it.
     fn states_entries(
         &self,
         part: &SourceUse,
@@ -104,38 +116,59 @@ impl Typer<'_> {
         conjuncts: &[SourceUse],
         given: &Given<'_>,
     ) -> bool {
-        let any = part.quantifier() == Some(CollectionMode::Any);
-        conjuncts.iter().any(|own| {
-            let own = own.condition_term();
-            // GEN-10a: an `each` gives an `any` its witness where there is an entry.
-            let follows = own.quantifier() == part.quantifier()
-                || any
-                    && own.quantifier() == Some(CollectionMode::All)
-                    && self.given_pack(source).fewest > 0;
-            follows && self.same_entry_test(part, &own, source, given) == Some(true)
-        }) || self.states_members(part, source, conjuncts, given)
+        let asked = part.iteration_body().map(|body| conjuncts_of(&body));
+        let asked = asked.unwrap_or_default();
+        let own = |mode: CollectionMode| {
+            (conjuncts.iter())
+                .map(|own| own.condition_term())
+                .filter(|own| {
+                    own.quantifier() == Some(mode)
+                        && (own.iteration_domain())
+                            .and_then(|domain| self.pack_of(domain))
+                            .is_some_and(|(pack, _)| pack == source)
+                })
+                .collect::<Vec<_>>()
+        };
+        let states = |own: &SourceUse, term: &SourceUse| {
+            self.states_entry_term((part, term), own, source, given) == Some(true)
+        };
+        let every = own(CollectionMode::All);
+        let of_every = |term: &SourceUse| every.iter().any(|own| states(own, term));
+        let stated = !asked.is_empty()
+            && if part.quantifier() == Some(CollectionMode::Any) {
+                // GEN-10a: an `each` gives an `any` its witness where there is an
+                // entry. The witness of an `any` has what each entry has too.
+                self.given_pack(source).fewest > 0 && asked.iter().all(of_every)
+                    || (own(CollectionMode::Any).iter())
+                        .any(|own| asked.iter().all(|term| states(own, term) || of_every(term)))
+            } else {
+                asked.iter().all(of_every)
+            };
+        stated || self.states_members(part, source, conjuncts, given)
     }
 
-    /// GEN-10, GEN-17: whether the bodies of the callee's quantifier `part` and
-    /// of `own`, one of the body's over `source`, are one condition of an entry,
-    /// whichever of the two visits the types and which the keys.
-    fn same_entry_test(
+    /// GEN-10, GEN-17: whether `term`, of the body of the callee's quantifier
+    /// `part`, is a conjunct of the body of `own`, one of the body's over
+    /// `source`, whichever of the two visits the types and which the keys.
+    fn states_entry_term(
         &self,
-        part: &SourceUse,
+        (part, term): (&SourceUse, &SourceUse),
         own: &SourceUse,
         source: Location,
         given: &Given<'_>,
     ) -> Option<bool> {
-        let (pack, by_key) = self.pack_of(own.iteration_domain()?)?;
-        if pack != source {
-            return Some(false);
-        }
+        let (_, by_key) = self.pack_of(own.iteration_domain()?)?;
         let name = own.quantifier_name()?;
         let at = Location::new(own.view().at().file, name.span);
         let member_of = (source, self.own_pack_name(source)?);
         let ty = quantified_type((name.text.as_ref(), at), by_key.then_some(member_of));
         let given = self.visiting_entry(part, ty, given)?;
-        Some(self.same_condition(&part.iteration_body()?, &own.iteration_body()?, &given))
+        let stated = conjuncts_of(&own.iteration_body()?);
+        Some(
+            stated
+                .iter()
+                .any(|own| self.same_condition(term, own, &given)),
+        )
     }
 
     /// GEN-17: whether the `conjuncts` state of the members of `source` by their
@@ -175,12 +208,7 @@ impl Typer<'_> {
         let named = keyed_by_name(self.env.program, source);
         let ty = indexed_member((source, name), index, named, None);
         let given = self.visiting_entry(part, ty, given)?;
-        let mut terms = Vec::new();
-        conjoined_terms(
-            &part.iteration_body()?,
-            &|node| node.predicate() != Some(Predicate::And),
-            &mut terms,
-        );
+        let terms = conjuncts_of(&part.iteration_body()?);
         let stated =
             |term: &SourceUse| (conjuncts.iter()).any(|own| self.same_condition(term, own, &given));
         Some(!terms.is_empty() && terms.iter().all(stated))

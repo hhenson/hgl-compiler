@@ -2178,6 +2178,78 @@ fn a_statement_of_a_pack_holds_beside_what_the_call_writes() {
             false,
         ),
         (any, "{2}", "Us[ONE] == i64", "\"a\", ...xs", true),
+        // Each conjunct of a universal condition is a fact of its own (#5723).
+        (
+            each,
+            "",
+            "each U in types(Us) { U == i64 && U != str }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            each,
+            "",
+            "each U in types(Us) { U != str && U == i64 }",
+            "...xs, 7",
+            true,
+        ),
+        (
+            each,
+            "",
+            "each k in arg_keys(Us) { Us[k] == i64 && k != 9 }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            each,
+            "",
+            "each U in types(Us) { U == i64 || U != str }",
+            "7, ...xs",
+            false,
+        ),
+        (
+            each,
+            "",
+            "any U in types(Us) { U == i64 && U != str }",
+            "7, ...xs",
+            false,
+        ),
+        (
+            "each T in types(Ts) { T != str && T == i64 }",
+            "",
+            "each U in types(Us) { U == i64 } && each V in types(Us) { V != str }",
+            "7, ...xs",
+            true,
+        ),
+        (
+            "each T in types(Ts) { T == i64 && T in {i64, str} }",
+            "",
+            "each U in types(Us) { U in {i64, str} }",
+            "7, ...xs",
+            false,
+        ),
+        // One entry has to be the witness of all that an `any` asks.
+        (
+            any,
+            "",
+            "any U in types(Us) { U == i64 && U != str }",
+            "\"a\", ...xs",
+            true,
+        ),
+        (
+            "any T in types(Ts) { T == i64 && T != f64 }",
+            "",
+            "any U in types(Us) { U == i64 } && each V in types(Us) { V != f64 }",
+            "\"a\", ...xs",
+            true,
+        ),
+        (
+            "any T in types(Ts) { T in {i64, f64} && T in {i64, bool} }",
+            "",
+            "any U in types(Us) { U in {i64, f64} } && any V in types(Us) { V in {i64, bool} }",
+            "\"a\", ...xs",
+            false,
+        ),
         // What is stated of the pairs in `Us` says nothing of one with `7`.
         (
             alike,
@@ -4106,27 +4178,40 @@ fn an_any_binds_a_parameter_that_is_no_option_before_its_default() {
 }
 
 /// EXPR-5: where two types print the same, a note says what differs: the
-/// modules of two structs of one name.
+/// declarations of one name, also inside a constant argument (TYPE-18).
 #[test]
 fn a_mismatch_of_types_that_print_the_same_says_what_differs() {
     let library = "module lib\n\
         export struct Price { v: i64 }\n\
-        export const fn worth(price: Price) -> i64 => price.v\n";
-    let text = "module m\n\
-        use lib as lib\n\
-        struct Price { v: i64 }\n\
-        const fn f(price: Price) -> i64 => lib::worth(price)\n";
-    let checked = check(&[("lib.hgl", library), ("m.hgl", text)]);
-    let [finding] = &checked.findings[..] else {
-        panic!("one finding: {}", checked.report);
-    };
-    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
-    let note = "`Price` is of module `m` in the first type and of module `lib` in the second";
-    assert!(
-        finding.notes.iter().any(|own| own == note),
-        "{}",
-        checked.report
-    );
+        export enum Mode { fast, slow }\n\
+        export struct Tag<const K: Type> { v: i64 }\n\
+        export struct Held<const K: any> { v: i64 }\n\
+        export const fn worth(given: Price) -> i64 => given.v\n\
+        export const fn tagged(given: Tag<type(Price(v: 1))>) -> i64 => given.v\n\
+        export const fn listed(given: Tag<type([Price(v: 1)])>) -> i64 => given.v\n\
+        export const fn moded(given: Held<Mode.fast>) -> i64 => given.v\n";
+    for (given, callee, name) in [
+        ("Price", "worth", "Price"),
+        ("lib::Tag<type(Price(v: 1))>", "tagged", "Price"),
+        ("lib::Tag<type([Price(v: 1)])>", "listed", "Price"),
+        ("lib::Held<Mode.fast>", "moded", "Mode"),
+    ] {
+        let text = format!(
+            "module m\n\
+             use lib as lib\n\
+             struct Price {{ v: i64 }}\n\
+             enum Mode {{ fast, slow }}\n\
+             const fn f(given: {given}) -> i64 => lib::{callee}(given)\n"
+        );
+        let checked = check(&[("lib.hgl", library), ("m.hgl", &text)]);
+        let [finding] = &checked.findings[..] else {
+            panic!("one finding for {given}: {}", checked.report);
+        };
+        assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+        let note =
+            format!("`{name}` is `m::{name}` in the first type and `lib::{name}` in the second");
+        assert!(finding.notes.contains(&note), "{}", checked.report);
+    }
 }
 
 /// EXPR-5: the same for a size that has no known value. TST-1: the size in the
