@@ -1015,6 +1015,18 @@ test a_program_member {
     assert side.is_buy
     assert getattr_(side, "is_buy")
 }
+
+# GEN-19. A program's own type has the brackets that its candidate gives.
+struct BidStack { bids: list<i64> }
+impl const fn getitem_(container: BidStack, key: i64) -> i64 => container.bids[key]
+fn best_bid(stack: atomic<BidStack>) -> i64 => stack[0]
+
+test a_program_element {
+    let stack = BidStack(bids: [7, 5])
+    assert stack[0] == 7
+    assert getitem_(stack, 0) == 7
+    assert eval best_bid(stack: [stack]) == [7]
+}
 struct Level {
     side: Side
     price: i64
