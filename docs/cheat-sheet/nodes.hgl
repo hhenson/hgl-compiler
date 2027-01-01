@@ -32,6 +32,20 @@ fn first_bid<...Ts>(items: ...Ts) -> i64 {
     }
 }
 
+# ERR-14, FN-19. The same for a whole entry of a pack, which is one input.
+fn first_valid(items: ...i64) -> i64 {
+    when valid([]) {
+        let v = items[0]
+        if valid(v) { return v }
+    }
+}
+
+fn first_of_two(a: i64, b: i64) -> i64 => first_valid(a, b)
+
+test reads_a_pack_entry_by_another_name {
+    assert eval first_of_two(a: [_, 2], b: [1, _]) == [_, 2]
+}
+
 # ERR-14, TIME-4. An untyped `let` is another name of the input, read under its guard.
 fn once_valid(price: i64) -> i64 {
     when valid([]) {
@@ -248,6 +262,18 @@ fn gathered(price: i64) -> list<i64> {
 
 test kept {
     assert eval gathered(price: [7]) == [[0, 7, 7, 7]]
+}
+
+# FN-15, LIST-1, LIST-2. Each argument is read before the list grows.
+const fn stepped(first: i64) -> list<i64> {
+    var steps = [first]
+    append(steps, steps[0] + 1)
+    extend(steps, steps)
+    return steps
+}
+
+test a_list_grown_from_itself {
+    assert stepped(4) == [4, 5, 4, 5]
 }
 
 # TIME-3, TIME-5: an implicit selection can give temporal inputs to an operation.

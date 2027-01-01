@@ -3,6 +3,7 @@
 use super::{At, Operand, Output, Step, Temp, Wire, Wired, lifted, program, returned, steps, wire};
 use crate::wire::{Follow, Parts, Position, Selector};
 use crate::work::{Work, counted};
+use hgl_analyser::Type;
 use hgl_analyser::hir::{ExprKind, Value};
 
 const CHILDREN: &str = include_str!("../../fixtures/children/m.hgl");
@@ -246,7 +247,7 @@ fn positions_and_keys_have_distinct_selection_rules() {
         };
         assert!(matches!(
             (name, by),
-            ("entry", Follow::Key) | ("last" | "unknown", Follow::Offset(_))
+            ("entry", Follow::Key(_)) | ("last" | "unknown", Follow::Offset(_))
         ));
         use crate::wire::shape::IndexSource;
         assert_eq!(
@@ -263,11 +264,58 @@ fn positions_and_keys_have_distinct_selection_rules() {
     assert!(matches!(
         child(&run[0]).1,
         Selector::Followed {
-            by: Follow::Key,
+            by: Follow::Key(_),
             key: Ok(Operand::Local { .. }),
             ..
         }
     ));
+}
+
+/// GEN-21a.2, TYPE-3: a key given as an atomic is followed in that form. An
+/// atomic of a child struct is first converted to one of the key struct.
+#[test]
+fn an_atomic_key_is_followed_in_its_own_form() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Named { name: str }
+struct Share : Named {}
+struct Key { n: i64 }
+fn same(d: dict<Key, i64>, k: atomic<Key>) -> i64 => d[k]
+fn child(d: dict<Named, i64>, k: atomic<Share>) -> i64 => d[k]
+"#,
+    )]);
+    let same = steps(&program, "same");
+    assert_eq!(same.len(), 1);
+    assert!(matches!(
+        child(&same[0]).1,
+        Selector::Followed {
+            by: Follow::Key(Type::Atomic(_)),
+            key: Ok(Operand::Local { .. }),
+            ..
+        }
+    ));
+    let widened = steps(&program, "child");
+    let [
+        Step::Wire(Wire {
+            what: Wired::View { ty: view, .. },
+            ..
+        }),
+        selection,
+    ] = widened.as_slice()
+    else {
+        panic!("expected the converted key before the child")
+    };
+    let Selector::Followed {
+        by: Follow::Key(form),
+        key: Ok(Operand::Temp { name: Temp(0) }),
+        ..
+    } = child(selection).1
+    else {
+        panic!("expected a followed child")
+    };
+    assert!(matches!(form, Type::Atomic(_)));
+    assert_eq!(form, view);
 }
 
 /// IDX-6, GEN-19d, GEN-21a, EXPR-2: a known nonnegative position,
@@ -718,8 +766,8 @@ fn nested_elements_are_not_copied() {
 #[test]
 fn a_constant_that_many_indices_name_is_read_once() {
     use crate::tests::declaration;
+    use hgl_analyser::Scalar;
     use hgl_analyser::hir::{NodeMut, walk_statement_nodes_mut};
-    use hgl_analyser::{Scalar, Type};
 
     for (first, count) in [("0", 32), ("0", 64), ("-1", 32), ("-1", 64)] {
         let constants: String = (0..count)
