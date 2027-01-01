@@ -404,6 +404,14 @@ const fn first_two<...As>(args: ...As) -> i64
 const fn with_reserve<...Us{1:*}>(sizes: ...Us) -> i64
     requires each U in types(Us) { U == i64 } => first_two(7, ...sizes)
 
+# GEN-7c: each side of the `&&` is stated of every entry.
+const fn with_whole_reserve<...Us{1:*}>(sizes: ...Us) -> i64
+    requires each U in types(Us) { U in {i64, f64} && U == i64 } => first_two(7, ...sizes)
+
+test a_second_condition_beside_a_forwarded_pack {
+    assert with_whole_reserve(2) == 9
+}
+
 test an_entry_beside_a_forwarded_pack {
     assert with_reserve(2) == 9
     assert with_reserve(2, 5) == 9

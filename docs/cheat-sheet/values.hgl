@@ -239,6 +239,17 @@ const fn named_ladders(lots: i64) -> dict<str, list<i64>> {
     return ladders
 }
 
+# CTRL-10, TYPE-14: an `if` with a null arm gives its type too, as a `T?`.
+const fn open_ladders(lots: i64, trading: bool) -> list<list<i64>?> {
+    let ladders = [no_rungs(), if trading { [lots] } else { null }]
+    return ladders
+}
+
+test a_null_arm_gives_a_call_its_type {
+    assert open_ladders(3, true) == [[], [3]]
+    assert open_ladders(3, false) == [[], null]
+}
+
 test an_entry_gives_a_call_its_type {
     assert venue_ladders(3) == [[], [3]]
     assert named_ladders(3) == {"a": [], "b": [3]}
