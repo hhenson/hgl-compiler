@@ -143,11 +143,9 @@ pub fn read_path(value: &Expr) -> Option<Path<'_>> {
 
 /// TIME-7: whether an endpoint declared `from` is passed on to a place declared
 /// `place`, as the delta it received ([`Type::passes_delta`]). The place has its
-/// type or the nullable of it. Not a window itself: the analyser admits no write
-/// of one yet (hgl-compiler#2417).
+/// type or the nullable of it.
 pub fn passes_to(from: &Type, place: &Type) -> bool {
     from.passes_delta()
-        && !matches!(from.omission_removed(), Type::RollingWindow { .. })
         && (place == from || matches!(place, Type::Nullable(inner) if **inner == *from))
 }
 

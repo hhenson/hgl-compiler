@@ -150,6 +150,10 @@ test divisions {
     assert raises("numeric.division_by_zero") { let bad = a /{zero: policy()} b }
     assert raises("numeric.division_by_zero") { let bad = div_(a, b, zero: policy()) }
     assert div_(a, 2.0, zero: policy()) == 0.5
+    # NUM-12: floor division of two `i64`, with its default policy written.
+    var n = 7
+    n = n //{zero: .fail} 2
+    assert n == 3
     let whole = 7 //{zero: .error} 2
     assert is_ok(whole) && whole.value == 3
     let rest = 7 %{zero: .error} 2

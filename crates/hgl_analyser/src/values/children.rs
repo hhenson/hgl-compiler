@@ -751,6 +751,40 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TIME-7, TYPE-11: whether `value`, read in a hook as the list a window
+    /// holds, names an input, or a child of one, that is declared as `window`.
+    /// It is then passed on to a place of that type. `out` is no input. The read
+    /// of a `ref` input has reported itself (FN-16), and needs no second report.
+    pub(super) fn names_window(&self, value: &Expr, window: &Type) -> bool {
+        if !self.reads_children() {
+            return false;
+        }
+        let endpoint = match &value.kind {
+            ExprKind::CheckedChild {
+                read,
+                result: false,
+                ..
+            } => read,
+            _ => value,
+        };
+        let declared = match &endpoint.kind {
+            ExprKind::Local(local) | ExprKind::Narrowed(local) => self
+                .is_temporal_input(*local)
+                .then(|| self.flow.locals()[*local].ty.clone()),
+            ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => {
+                self.packed_read_type(endpoint).cloned()
+            }
+            ExprKind::Field { .. } | ExprKind::Index { .. } | ExprKind::BoundChild(_) => self
+                .input_of(endpoint)
+                .and_then(|_| self.child_type(endpoint)),
+            _ => None,
+        };
+        declared.is_some_and(|declared| {
+            let declared = declared.omission_removed();
+            matches!(declared, Type::RollingWindow { .. }) && agree(window, declared)
+        })
+    }
+
     /// True when `local` is a temporal input of the node, or its `out`.
     fn input_or_out(&self, local: LocalId) -> bool {
         self.is_temporal_input(local) || Some(local) == self.flow.out()

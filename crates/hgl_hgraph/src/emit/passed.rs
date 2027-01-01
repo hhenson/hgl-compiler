@@ -5,6 +5,7 @@
 //! | HGL | C++ |
 //! | --- | --- |
 //! | `return quote`, `out = quote`, of an input, a child of one, or a name that a `let` or a `for` gives to either | `::hglrt::pass_on(out_, quote, where);` |
+//! | `return prices` of a window, to a window (TYPE-11) | the same as of a part, with `arrival_.hold(given);` inside: the evaluation holds its one arrival |
 //! | `out.quote = quote`, `out[key] = rows[0]` | `::hglrt::passed_on(quote, standing, [&](const auto& given) { ... });`, with the publication of the part inside |
 //!
 //! No value is read, so a struct with a field that has none yet passes on what it

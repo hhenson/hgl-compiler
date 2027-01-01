@@ -52,6 +52,33 @@ fn withdrawn(prices: dict<str, f64>) -> i64 {
     when modified(prices) { return len(delta_value(prices).removed) }
 }
 
+/** The two prices at which an instrument trades. */
+export struct Market {
+    bid: f64
+    ask: f64
+}
+
+/** How many instruments each change of the markets gave a new bid. */
+fn new_bids(markets: dict<str, Market>) -> i64 {
+    when modified(markets) {
+        var count = 0
+        for instrument, change in delta_value(markets).updated {
+            if change.bid != null { count += 1 }
+        }
+        return count
+    }
+}
+
+/** The quantities of `fills`, under their instruments, in the order filled. */
+export const fn by_instrument(fills: list<Fill>) -> dict<str, list<i64>> {
+    var groups: dict<str, list<i64>> = {:}
+    for fill in fills {
+        if !has(groups, fill.instrument) { groups[fill.instrument] = [] }
+        append(groups[fill.instrument], fill.quantity)
+    }
+    return groups
+}
+
 /** Each of `fills` in turn, `every` apart. */
 export fn fill_feed(const fills: list<Fill>, const every: duration = 1s) -> atomic<Fill> {
     for fill in fills {
@@ -107,6 +134,22 @@ test a_fill_changes_one_entry {
         delta<dict<str, i64>>(updated: {"AAPL": 100}),
         delta<dict<str, i64>>(updated: {"MSFT": 50}),
     ]
+}
+
+test a_new_ask_is_no_new_bid {
+    assert eval new_bids(markets: [
+        {"AAPL": Market(bid: 10.0, ask: 11.0), "MSFT": Market(bid: 20.0, ask: 21.0)},
+        delta<dict<str, Market>>(updated: {"AAPL": delta<Market>(ask: 12.0)}),
+        delta<dict<str, Market>>(updated: {"MSFT": delta<Market>(bid: 19.0)}),
+    ]) == [2, 0, 1]
+}
+
+test fills_are_listed_by_instrument {
+    assert by_instrument([
+        Fill(instrument: "AAPL", quantity: 100),
+        Fill(instrument: "MSFT", quantity: 50),
+        Fill(instrument: "AAPL", quantity: -40),
+    ]) == {"AAPL": [100, -40], "MSFT": [50]}
 }
 
 test a_change_says_what_moved_and_what_left {

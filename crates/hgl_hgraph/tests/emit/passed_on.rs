@@ -131,3 +131,30 @@ fn another_write_reads_the_value() {
         );
     }
 }
+
+/// TIME-7, TYPE-11, END-5: a window passes its arrival on to what the evaluation
+/// holds, and to a window in a part of the result.
+#[test]
+fn a_window_passes_on_what_arrived() {
+    for window in [
+        "rolling_window<i64, 3, 1>",
+        "rolling_window<i64, 3us, 0us>",
+        "rolling_window<i64?, 3, 1>",
+    ] {
+        let whole = unit(&format!(
+            "fn on(w: {window}) -> {window} {{ when {{ return w }} }}"
+        ));
+        in_order(
+            &whole,
+            &["::hglrt::passed_on(w_hgl, ", "arrival_.hold(given_", "});"],
+        );
+        assert!(!whole.contains("checked_whole(w_hgl)"), "{whole}");
+        let part = module(&format!(
+            "module m\nstruct Recent {{ prices: {window} }}\nexport fn on(w: {window}) -> Recent {{\n    inject out\n    when {{ out.prices = w }}\n}}\n"
+        ));
+        in_order(
+            &part,
+            &["::hglrt::passed_on(w_hgl, ", "::hglrt::publish(", "});"],
+        );
+    }
+}

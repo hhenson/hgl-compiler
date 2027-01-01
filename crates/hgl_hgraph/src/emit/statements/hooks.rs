@@ -5,6 +5,8 @@
 use super::{Alternatives, Emitter, INDENT, Scope, Type};
 use crate::emit::expressions::leaf;
 use crate::emit::given::local_leaf;
+use crate::emit::names::temporary;
+use crate::emit::nodes::OUT;
 use crate::emit::passed::Passed;
 use crate::emit::windows;
 use hgl_analyser::hir::{Expr, ExprKind};
@@ -185,6 +187,16 @@ impl Emitter<'_> {
                     return false;
                 };
                 if let Some(passed) = self.returned_endpoint(scope, value, &result) {
+                    if matches!(result.omission_removed(), Type::RollingWindow { .. }) {
+                        // TYPE-11, END-5: the evaluation holds the one arrival.
+                        let given = temporary("given", self.temporary());
+                        let held = self.temporal_publish(&result, OUT, &given, statement.at);
+                        text.push_str(&format!(
+                            "{indent}{}\n{indent}{INDENT}{held}\n{indent}}});\n",
+                            passed.opened(&given)
+                        ));
+                        return true;
+                    }
                     let at = self.source_location(statement.at);
                     text.push_str(&format!("{indent}{}\n", self.pass_on(&passed, &at)));
                     return true;

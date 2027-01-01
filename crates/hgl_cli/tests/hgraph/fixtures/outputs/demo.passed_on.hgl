@@ -119,6 +119,26 @@ test a_position_of_a_list_selected_later {
     ) == [delta<Level>(bid: 1, ask: 2), delta<Level>(bid: 5, removed: {"ask",})]
 }
 
+# CTRL-13.1 at every depth: a quiet dictionary that both lists share is given with its
+# entries. The quiet set names no change, so it has no update.
+struct Desk {
+    book: dict<str, i64>
+    ids: set<i64>
+    tag: i64
+}
+fn of_desk(rows: list<Desk, 1>) -> Desk { when valid(rows[0]) { return rows[0] } }
+fn shared_book(second: bool, book: dict<str, i64>, ids: set<i64>, low: i64, high: i64) -> Desk {
+    let near: list<Desk, 1> = [Desk(book: book, ids: ids, tag: low)]
+    let far: list<Desk, 1> = [Desk(book: book, ids: ids, tag: high)]
+    return of_desk(if second { far } else { near })
+}
+test a_shared_dictionary_is_sampled {
+    assert eval shared_book(second: [false, true], book: [{"a": 1}, _], ids: [{7,}, _], low: [2, _], high: [3, _]) == [
+        delta<Desk>(book: delta<dict<str, i64>>(updated: {"a": 1}), ids: delta<set<i64>>(added: {7,}), tag: 2),
+        delta<Desk>(book: delta<dict<str, i64>>(updated: {"a": 1}), tag: 3),
+    ]
+}
+
 # ERR-14: a key that the dictionary has not names a child with no delta.
 fn of_entry(book: dict<str, Level>, key: str) -> Level { when { return book[key] } }
 test an_entry {
@@ -201,6 +221,48 @@ test a_window_in_a_field {
     assert eval kept_prices([1, 2]) == [[1], [1, 2]]
 }
 
+# ---- A window ---------------------------------------------------------------------------
+
+# An eval of a window gives each arrival. Another wake adds none.
+fn of_window(poke: i64, w: rolling_window<i64, 3, 1>) -> rolling_window<i64, 3, 1> {
+    when {
+        let same = w
+        return same
+    }
+}
+fn arrivals(poke: i64, price: i64) -> rolling_window<i64, 3, 1> => of_window(poke, collect(price))
+fn held_prices(w: rolling_window<i64, 3, 1>) -> list<i64> { when all_valid(w) { return w } }
+fn samples(poke: i64, price: i64) -> list<i64> => held_prices(arrivals(poke, price))
+test a_window {
+    assert eval arrivals(poke: [1, 2, _], price: [4, _, 5]) == [4, _, 5]
+    assert eval samples(poke: [1, 2, _], price: [4, _, 5]) == [[4], _, [4, 5]]
+}
+
+# A value that leaves the window wakes the node, and nothing arrives.
+fn collect_recent(price: i64) -> rolling_window<i64, 2us, 0us> { when { return price } }
+fn of_recent(w: rolling_window<i64, 2us, 0us>) -> rolling_window<i64, 2us, 0us> { when { return w } }
+fn recent_arrivals(price: i64) -> rolling_window<i64, 2us, 0us> => of_recent(collect_recent(price))
+test a_window_of_a_duration {
+    assert eval recent_arrivals([4, _, _, _, 5]) == [4, _, _, _, 5]
+}
+
+fn collect_maybe(price: i64?) -> rolling_window<i64?, 3, 1> { when { return price } }
+fn of_maybe(w: rolling_window<i64?, 3, 1>) -> rolling_window<i64?, 3, 1> { when { return w } }
+fn maybe_arrivals(price: i64?) -> rolling_window<i64?, 3, 1> => of_maybe(collect_maybe(price))
+test a_null_that_arrived {
+    assert eval maybe_arrivals([4, null, 5]) == [4, null, 5]
+}
+
+fn from_field(r: Recent) -> rolling_window<i64, 3, 1> { when valid(r.prices) { return r.prices } }
+fn into_field(w: rolling_window<i64, 3, 1>) -> Recent {
+    inject out
+    when { out.prices = w }
+}
+fn through_fields(price: i64) -> rolling_window<i64, 3, 1> => from_field(into_field(collect(price)))
+test a_window_from_and_to_a_field {
+    assert eval through_fields([4, 5]) == [4, 5]
+}
+
 # ---- More than one write (END-4, END-11) -------------------------------------------------
 
 fn cleared(clear: bool, q: Level) -> Level {
@@ -218,4 +280,4 @@ test a_delta_after_an_invalidation {
     }
 }
 
-# eval-run: compiler, 21 tests: TIME-7: each form of an input passed on, and its delta (#5233)
+# eval-run: compiler, 26 tests: TIME-7: each form of an input passed on, and its delta (#5233)
