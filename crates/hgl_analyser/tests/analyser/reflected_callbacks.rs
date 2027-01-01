@@ -203,7 +203,9 @@ test t {{ assert judge({callback}, 0) == 70 }}",
 }
 
 /// The static argument after FN-17 matching, independently of what
-/// the enclosing call resolves from the argument's reflected slots.
+/// the enclosing call resolves from the argument's reflected slots. The
+/// `caller` returns the call, or first declares a local with it, which
+/// expects no result type of the call.
 fn callback<'a>(checked: &'a Checked, caller: &str) -> (&'a Callee, &'a FunctionType) {
     let module = checked.program.module("m").unwrap();
     let index = module
@@ -212,13 +214,22 @@ fn callback<'a>(checked: &'a Checked, caller: &str) -> (&'a Callee, &'a Function
         .position(|declaration| declaration.name == caller)
         .unwrap();
     let body = module.bodies[index].as_ref().unwrap();
-    let [
+    let ([
         Stmt::Return {
             value: Some(call), ..
         },
-    ] = body.statements.as_slice()
+    ]
+    | [
+        Stmt::Declare {
+            value: Some(call), ..
+        },
+        ..,
+    ]) = body.statements.as_slice()
     else {
-        panic!("expected the caller to return the call: {}", checked.report);
+        panic!(
+            "expected the caller to return or declare the call: {}",
+            checked.report
+        );
     };
     let ExprKind::Call { arguments, .. } = &call.kind else {
         panic!("expected a call: {}", checked.report);
