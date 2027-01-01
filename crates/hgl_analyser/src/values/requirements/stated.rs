@@ -8,7 +8,7 @@
 
 use super::equated::unwritten;
 use super::fields::FieldCondition;
-use super::options::written_options;
+use super::options::{written_marks, written_options};
 use super::pack_predicates::quantified_type;
 use super::{
     Categories, FiniteDomains, StatedPack, StatedPart, Told, category_holds, conjoined_terms,
@@ -129,6 +129,11 @@ pub(in crate::values) fn matching_requirement(
         options.sort_by(|(a, _), (b, _)| a.text.cmp(&b.text));
         options
     };
+    let marks = |call: &SourceUse| {
+        written_marks(call)
+            .map(|mark| mark.map(|(mark, _)| mark))
+            .collect::<Vec<_>>()
+    };
     let named = named_operator(program, left);
     let (left_inputs, right_inputs) = (inputs(left), inputs(right));
     let (left_options, right_options) = (options(left), options(right));
@@ -139,6 +144,8 @@ pub(in crate::values) fn matching_requirement(
             .iter()
             .zip(&right_inputs)
             .all(|(a, b)| matching_term(a, b, term))
+        // GEN-16g: and the same modifiers before them.
+        && marks(left) == marks(right)
         && left_options.len() == right_options.len()
         && left_options
             .iter()
@@ -1082,6 +1089,7 @@ impl Typer<'_> {
             |(ty, own): (&Type, &Type)| whole(ty) && whole(own) && same_type(ty, own) == Some(true);
         operator == stated
             && asking == own_asking
+            && asking.marks == own_asking.marks
             && operands.len() == own_operands.len()
             && operands.iter().zip(&own_operands).all(same)
             && match (&result, &own_result) {

@@ -86,6 +86,7 @@ written_forms! {
         ConstraintBinary = ConstraintBinary,
         ConstraintNot = ConstraintNot, ConstraintParen = ConstraintParen,
         ConstraintRelation = ConstraintRelation, ConstraintCall = ConstraintCall,
+        ConstraintArg = ConstraintArg,
         ConstraintEach = ConstraintEach, ConstraintAny = ConstraintAny,
         ConstraintValue = ConstraintValue, ConstraintSet = ConstraintSet,
         ConstraintCategory = ConstraintCategory,
@@ -346,6 +347,11 @@ impl TokenSite {
     /// True for the `var` keyword.
     pub fn is_var(&self) -> bool {
         self.kind == SyntaxKind::KwVar
+    }
+
+    /// True for the word `const`, a contextual name (LEX-9).
+    pub fn is_const(&self) -> bool {
+        self.kind == SyntaxKind::Ident && &*self.text == "const"
     }
 
     /// True for the `<` of a comparison or a generic application.

@@ -508,15 +508,16 @@ hgl-rust: partial
 
 ## EXPR-18
 
-parser: planned
+parser: done
 
-- Compound assignments with optional operator configuration (`#1051`).
+- A compound assignment with an optional configuration after its token.
 
 analyser: partial
 
 - A compound assignment to a place that is never written rejects: a module `const` (`binding.immutable`, EXPR-3) and `out` of a `ref` result (`binding.immutable`, FN-16); one outside a `when` reports what a write of `out` does (`out.lifecycle`, TIME-7).
 - A keyed right operand takes its schema as it does after a binary symbol (EXPR-10). An atomic `out` is updated as its payload and publishes the whole value (TYPE-9). A local holding a value is checked for definite assignment after the right operand. A connection must already be assigned before it, even when the operand first assigns it. A temporal pack entry establishes this immediately. Graph placement checks a deferred candidate in the enclosing graph and in each anonymous graph that captures its result (EXPR-3, FN-7, FN-14, FN-19, tests in `phases.rs` and `graphs.rs`).
-- Left: compound assignment operator identity binding and `var` endpoint calls (`#1051`).
+- Its configuration is its symbol's, read before the right operand. On an ordinary value the symbol gives the type of the place, or the statement is `operator.no_candidate` (ASG-7). Tests: `var_parameters`, `demo.result_forms`.
+- Left: the compound identities, and a place in `out` given as its endpoint. They wait for core's declarations (`#1051`, hgl_core#187). Until then the symbol's candidate stands for the identity's.
 
 lowering: partial
 

@@ -2937,6 +2937,72 @@ fn a_constraint_call_names_its_options_in_braces() {
 }
 
 #[test]
+fn an_argument_of_a_constraint_call_states_a_modifier() {
+    // GEN-16g: "An argument of a requirement may state a modifier, `var`
+    // or `const`, before its type".
+    assert_eq!(
+        declarations("fn f() requires bump(var T, const list<T>, T) {}"),
+        "FnDecl[\"fn\" \"f\" ParamList[\"(\" \")\"] RequiresClause[\"requires\" \
+         ConstraintCall[\"bump\" \"(\" ConstraintArg[\"var\" NamedType[\"T\"]] \",\" \
+         ConstraintArg[\"const\" ListType[\"list\" \"<\" NamedType[\"T\"] \">\"]] \",\" \
+         NamedType[\"T\"] \")\"]] Block[\"{\" \"}\"]]"
+    );
+    // LEX-5: line breaks do not count inside the parentheses.
+    same_tree(
+        Entry::Declarations,
+        "fn f() requires bump(\n    var T,\n    var\n    T) {}",
+        "fn f() requires bump(var T, var T) {}",
+    );
+    // LEX-9: `const` is a name where no operand follows it.
+    for text in [
+        "fn f() requires bump(const, T) {}",
+        "fn f() requires bump(const) {}",
+        "fn f() requires bump(const + 1) {}",
+    ] {
+        let tree = declarations(text);
+        assert!(!tree.contains("ConstraintArg["), "{text}: {tree}");
+    }
+    // One modifier, and an operand after it.
+    for text in [
+        "fn f() requires bump(var) {}",
+        "fn f() requires bump(var var T) {}",
+        "fn f() requires bump(ref T) {}",
+    ] {
+        assert!(
+            !run(Entry::Declarations, text).findings.is_empty(),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_compound_assignment_takes_a_configuration() {
+    // EXPR-3: "assignment = place, ( "=" | compound_operator,
+    // [ operator_configuration ] ), expression". EXPR-18: it "may carry
+    // configuration after its token, `count //={zero: .fail} step`".
+    assert_eq!(
+        statements("count //={zero: .fail} step"),
+        "AssignStmt[NameExpr[\"count\"] \"//=\" OperatorConfig[\"{\" \
+         ConfigArg[\"zero\" \":\" ImpliedMember[\".\" \"fail\"]] \"}\"] NameExpr[\"step\"]]"
+    );
+    for operator in ["+=", "-=", "*=", "/=", "//=", "%="] {
+        let tree = statements(&format!("a.b[0] {operator}{{mode: 1}} {{ 2 }}"));
+        assert!(tree.contains("OperatorConfig["), "{operator}: {tree}");
+        assert!(tree.contains("Block["), "{operator}: {tree}");
+    }
+    // "A brace after the token is read as one after a symbol is (EXPR-10)".
+    let keyed = statements("point += ({x: 1.0})");
+    assert!(!keyed.contains("OperatorConfig["), "{keyed}");
+    assert!(!statements("a += { b }").contains("OperatorConfig["));
+    assert_eq!(
+        rejected(Entry::Statements, "a +={} b"),
+        ["EXPR-10 1:5: an operator configuration has at least one entry"]
+    );
+    // A plain assignment has none: the brace is its value.
+    assert!(!statements("a = {x: 1}").contains("OperatorConfig["));
+}
+
+#[test]
 fn a_brace_after_a_requires_opens_options_only_before_a_call() {
     // The grammar's note: a `{` opens `constraint_options` only where a
     // `(` directly follows its `}`. Any other opens the body.

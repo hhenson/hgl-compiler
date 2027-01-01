@@ -208,6 +208,9 @@ impl Typer<'_> {
                 .is_some_and(|(stated, types, arrow, stated_asking)| {
                     stated == operator
                         && stated_asking.options == asking.options
+                        // GEN-16g: `!bump(var T)` says nothing of a
+                        // candidate that takes a T as a value.
+                        && asking.covers(&stated_asking)
                         && types.iter().eq(operands.iter().map(|(_, ty)| ty))
                         && arrow.as_ref() == result
                 })
@@ -293,7 +296,7 @@ impl Typer<'_> {
                 let at = Location::new(self.env.file, bound.span);
                 self.stated_guarantees(&body, &[(at, Argument::Type(field.clone()))])
             },
-            &Tested::eq,
+            &same_guarantee,
         )
     }
 
@@ -312,7 +315,7 @@ impl Typer<'_> {
                     Vec::new()
                 }
             },
-            &Tested::eq,
+            &same_guarantee,
         )
     }
 
@@ -845,6 +848,12 @@ fn said_result(stating: &[Stating]) -> Result<Option<Type>, ()> {
     } else {
         Err(())
     }
+}
+
+/// Whether two requirements are one, the modifiers they state among what
+/// they ask (GEN-16g).
+fn same_guarantee(left: &Tested, right: &Tested) -> bool {
+    left == right && left.3.marks == right.3.marks
 }
 
 /// GEN-6d, GEN-16: the result that every candidate which meets a
