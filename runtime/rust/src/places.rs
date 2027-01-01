@@ -52,39 +52,62 @@ pub(crate) fn frame_place<T>(used: u64) -> (u32, u64) {
     (at, end)
 }
 
-/// How many slots a block of a slab has at most. The first blocks are smaller:
-/// 4, 4, 8, 16 and 32 slots, so that a `map` of a few keys stays small.
-const BLOCK_SLOTS: u32 = 64;
-const FIRST_SLOTS: u32 = 4;
-/// How many blocks lie before the first one of [`BLOCK_SLOTS`].
-const SMALL_BLOCKS: u32 = (BLOCK_SLOTS / FIRST_SLOTS).ilog2() + 1;
-
-/// The block that a slot lies in, and its place there.
-pub(crate) fn place(slot: u32) -> (u32, u32) {
-    if slot >= BLOCK_SLOTS {
-        let block = SMALL_BLOCKS + slot / BLOCK_SLOTS - 1;
-        (block, slot % BLOCK_SLOTS)
-    } else if slot >= FIRST_SLOTS {
-        // Each of these begins at a power of two and is as long as all before.
-        let begin = 1 << slot.ilog2();
-        ((begin / FIRST_SLOTS).ilog2() + 1, slot - begin)
-    } else {
-        (0, slot)
-    }
+/// How many slots the blocks of a slab have, each figure as its power of two. The
+/// first two blocks are equal, and each later one is twice as long, up to the most.
+#[derive(Clone, Copy)]
+pub(crate) struct Slots {
+    first: u8,
+    most: u8,
 }
 
-/// How many slots a block has.
-pub(crate) fn slots(block: u32) -> u32 {
-    if block >= SMALL_BLOCKS {
-        BLOCK_SLOTS
-    } else {
-        FIRST_SLOTS << block.saturating_sub(1)
+impl Slots {
+    /// Panics if a figure is no power of two, or the first is above the most.
+    pub(crate) fn new(first: u32, most: u32) -> Self {
+        assert!(
+            first.is_power_of_two() && most.is_power_of_two() && first <= most,
+            "a slab cannot have blocks of {first} to {most} slots: \
+             both are powers of two, the first no more than the other"
+        );
+        Slots {
+            first: first.ilog2() as u8,
+            most: most.ilog2() as u8,
+        }
+    }
+
+    /// How many blocks lie before the first one of the most slots.
+    fn small(self) -> u32 {
+        u32::from(self.most - self.first) + 1
+    }
+
+    /// The block that a slot lies in, and its place there.
+    pub(crate) fn place(self, slot: u32) -> (u32, u32) {
+        let most = 1_u32 << self.most;
+        if slot >= most {
+            let block = self.small() + (slot >> self.most) - 1;
+            (block, slot & (most - 1))
+        } else if slot >= 1_u32 << self.first {
+            // Each of these begins at a power of two and is as long as all before.
+            let power = slot.ilog2();
+            let block = power - u32::from(self.first) + 1;
+            (block, slot - (1_u32 << power))
+        } else {
+            (0, slot)
+        }
+    }
+
+    /// How many slots a block has.
+    pub(crate) fn of(self, block: u32) -> u32 {
+        if block >= self.small() {
+            1_u32 << self.most
+        } else {
+            1_u32 << (u32::from(self.first) + block.saturating_sub(1))
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{frame_place, place, slots};
+    use super::{Slots, frame_place};
 
     /// Even two zero-sized values get distinct offsets before the next
     /// aligned value.
@@ -102,13 +125,33 @@ mod tests {
     /// The slots lie one after the other, block after block.
     #[test]
     fn each_slot_has_its_place() {
-        let mut next = 0;
-        for block in 0..9 {
-            for nth in 0..slots(block) {
-                assert_eq!(place(next), (block, nth));
-                next += 1;
+        for (first, most, blocks) in [
+            (4, 64, [4, 4, 8, 16, 32, 64, 64]),
+            (1, 4, [1, 1, 2, 4, 4, 4, 4]),
+            (8, 8, [8; 7]),
+            (1, 1, [1; 7]),
+        ] {
+            let slots = Slots::new(first, most);
+            let mut next = 0;
+            for (block, count) in (0..).zip(blocks) {
+                assert_eq!(slots.of(block), count, "block {block}, {first} to {most}");
+                for nth in 0..count {
+                    assert_eq!(slots.place(next), (block, nth));
+                    next += 1;
+                }
             }
         }
-        assert_eq!(next, 4 + 4 + 8 + 16 + 32 + 4 * 64);
+    }
+
+    #[test]
+    #[should_panic(expected = "blocks of 3 to 64 slots")]
+    fn a_block_has_a_power_of_two_of_slots() {
+        Slots::new(3, 64);
+    }
+
+    #[test]
+    #[should_panic(expected = "blocks of 8 to 4 slots")]
+    fn the_first_block_has_no_more_slots_than_the_most() {
+        Slots::new(8, 4);
     }
 }

@@ -521,7 +521,7 @@ impl Wiring {
                 key: None,
             }),
             globals: std::mem::take(&mut self.globals),
-            ..Wiring::new()
+            ..Wiring::with(self.settings)
         }
     }
 

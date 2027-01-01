@@ -1143,7 +1143,8 @@ test uncaught_policy { eval quotient([3], [0]) }
 }
 
 /// FN-3, RUN-4. A range can recurse during construction. Completed calls
-/// in successive passes no longer count toward the bound.
+/// in successive passes no longer count toward the bound. A program nested
+/// 100 deep is within it, in an unoptimised build too.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn wiring_bounds_active_graph_calls() {
@@ -1159,8 +1160,12 @@ fn many(x: i64) -> i64 {
     for i in 0..<1024 { last = pass(last) }
     return last
 }
+fn nest(const depth: i64, x: i64) -> i64 {
+    if depth == 0 { x } else { nest(depth - 1, x) }
+}
 test depth { eval again([1]) }
 test siblings { assert eval many([7]) == [7] }
+test nested { assert eval nest(100, x: [7]) == [7] }
 "#;
     let directory = scratch();
     let file = directory.path().join("m.hgl");
@@ -1171,7 +1176,7 @@ test siblings { assert eval many([7]) == [7] }
         failure.contains("m.hgl:4: graph.depth_limit, in build"),
         "{failure}"
     );
-    assert_eq!(outcomes[1], CaseOutcome::Passed);
+    assert_eq!(outcomes[1..], [CaseOutcome::Passed, CaseOutcome::Passed]);
 }
 
 /// A lifted value function with a condition of its own, and one that makes text of a part
@@ -1303,7 +1308,7 @@ fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let mut output = Checked::from_source(directory.path(), source).output;
     if grow_stack {
         // Leave 256 KiB live at each level. Without the growth check,
-        // the probe's 8 MiB stack runs out before the 64-call limit.
+        // the probe's stack runs out before the limit of 512 calls.
         let text = &mut emitted(&mut output, "crates/wide/src/lib.rs").text;
         let start = text.find("pub fn again(").unwrap();
         let body = start + text[start..].find('{').unwrap() + 1;
@@ -1320,7 +1325,8 @@ fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let probe = format!(
         r#"
 fn main() {{
-    std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {{
+    let stack = hgl_engine::Settings::default().host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(|| {{
         let mut wiring = hgl_engine::Wiring::new();
         let x = wiring.replay(vec![(0, 1_i64)]);
         let row = [x; 1024];
@@ -1366,7 +1372,7 @@ test depth { eval copied([1], [false], [7]) }
         r#"
         use std::sync::atomic::{AtomicUsize, Ordering};
         static CALLS: AtomicUsize = AtomicUsize::new(0);
-        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 65);
+        assert!(CALLS.fetch_add(1, Ordering::Relaxed) < 513);
     "#,
     );
     run_probe(
@@ -1374,14 +1380,17 @@ test depth { eval copied([1], [false], [7]) }
         &mut output,
         r#"
 fn main() {
-    let mut wiring = hgl_engine::Wiring::new();
-    let n = wiring.replay(vec![(0, 1_i64)]);
-    let ended = wiring.replay(vec![(0, false)]);
-    let x = wiring.replay(vec![(0, 7_i64)]);
-    m::copied(&mut wiring, n, ended, x);
-    let failure = wiring.failure().unwrap();
-    assert_eq!(failure.code, "graph.depth_limit");
-    assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    let stack = hgl_engine::Settings::default().host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(|| {
+        let mut wiring = hgl_engine::Wiring::new();
+        let n = wiring.replay(vec![(0, 1_i64)]);
+        let ended = wiring.replay(vec![(0, false)]);
+        let x = wiring.replay(vec![(0, 7_i64)]);
+        m::copied(&mut wiring, n, ended, x);
+        let failure = wiring.failure().unwrap();
+        assert_eq!(failure.code, "graph.depth_limit");
+        assert_eq!(failure.phase, hgl_engine::Phase::Build);
+    }).unwrap().join().unwrap();
 }
 "#,
     );

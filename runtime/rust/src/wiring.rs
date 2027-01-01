@@ -23,6 +23,7 @@ use std::slice;
 use crate::branch::{BranchResult, BranchWires};
 use crate::collections::{Collection, EntriesRecord, Held, ListRecord};
 use crate::composite::{AtomicRecord, Described, EntryParts, InPlace};
+use crate::config::Settings;
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
@@ -677,6 +678,8 @@ pub(crate) struct RunResult {
 /// }
 /// ```
 pub struct Wiring {
+    /// The engine's tuning figures. Child wiring has the same.
+    settings: Settings,
     /// FN-3. Active graph calls, shared with child wiring.
     depth: Rc<GraphDepth>,
     /// The layout of the graph's frames. It is empty until the plan is made.
@@ -720,10 +723,9 @@ pub struct Wiring {
     pub(crate) late: u32,
 }
 
-/// FN-3. Leave room for unoptimised frames and branch closures.
-const GRAPH_DEPTH_LIMIT: usize = 64;
-/// FN-3. Limit growth between entry checks independently of the call count.
-const GRAPH_STACK_LIMIT: usize = 1024 * 1024;
+/// FN-3. The most graph calls wired one inside another, as on hgraph
+/// (`graph_depth_limit` of `hglrt/composing.h`).
+const GRAPH_DEPTH_LIMIT: usize = 512;
 
 /// FN-3. Large fixed lists can use the stack long before the count runs out.
 /// Measure from the first active call, including any intervening branch frames.
@@ -749,11 +751,19 @@ impl Default for Wiring {
 }
 
 impl Wiring {
-    /// A graph with no node.
+    /// A graph with no node, at the default [`Settings`].
     pub fn new() -> Self {
+        Self::with(Settings::default())
+    }
+
+    /// A graph with no node, at these settings, as are the graphs wired inside it.
+    /// Panics if the slots of a slab's blocks are no powers of two, or the first
+    /// block has more than the most.
+    pub fn with(settings: Settings) -> Self {
         Wiring {
+            settings,
             depth: Rc::default(),
-            layout: Layout::new(),
+            layout: Layout::new(settings),
             graph: Graph::default(),
             kinds: Kinds::default(),
             lifted: HashMap::new(),
@@ -776,12 +786,10 @@ impl Wiring {
         }
     }
 
-    /// FN-3. Reserve space in the generated test host for the test itself,
-    /// the next graph frame and cleanup beyond the wiring stack budget.
-    pub const HOST_STACK_BYTES: usize = 16 * 1024 * 1024;
-
     /// FN-3, RUN-4. Check before taking the next graph's stack frame.
-    /// Keep the returned guard until the call finishes.
+    /// Keep the returned guard until the call finishes. However few the calls,
+    /// they may use half of [`Settings::host_stack_bytes`], as on hgraph. The
+    /// other half is for the next graph's frame, the run and the cleanup.
     #[inline(never)]
     pub fn enter_graph(&mut self, at: crate::Place) -> Option<impl Drop + use<>> {
         // Keep the probe in its own frame so each call measures the same
@@ -793,7 +801,7 @@ impl Wiring {
             self.depth.base.set(here);
         }
         let used = self.depth.base.get().abs_diff(here);
-        if active >= GRAPH_DEPTH_LIMIT || used >= GRAPH_STACK_LIMIT {
+        if active >= GRAPH_DEPTH_LIMIT || used >= self.settings.host_stack_bytes / 2 {
             self.fail(crate::Fault::new("graph.depth_limit", at));
             return None;
         }
@@ -1175,6 +1183,24 @@ fn a_child_shares_the_graph_call_bound() {
     assert_eq!(failure.at, at);
     drop(calls);
     assert_eq!(root.depth.active.get(), 0);
+}
+
+/// FN-3, RUN-4. The stack of the settings bounds the calls, in a child too.
+#[test]
+fn half_the_host_stack_bounds_graph_calls() {
+    let at = crate::Place {
+        file: "m.hgl",
+        line: 3,
+    };
+    let mut root = Wiring::with(Settings {
+        host_stack_bytes: 0,
+        ..Settings::default()
+    });
+    let mut child = root.child(None);
+    assert!(child.enter_graph(at).is_none());
+    root.finish_child(&mut child);
+    assert_eq!(root.failure().unwrap().code, "graph.depth_limit");
+    assert!(root.enter_graph(at).is_none());
 }
 
 // TST-16. A trace records only an arrival, even when the window also loses a value.
