@@ -1,0 +1,14 @@
+module demo.entries_beside_packs
+
+# GEN-7c: an entry beside a pack given on is judged by its type, and the pack
+# by what its caller states of it. The cheat sheet shows this call.
+const fn first_two<...As>(args: ...As) -> i64
+    requires each A in types(As) { A == i64 } => args[0] + args[1]
+
+const fn with_reserve<...Us{1:*}>(sizes: ...Us) -> i64
+    requires each U in types(Us) { U == i64 } => first_two(7, ...sizes)
+
+test an_entry_beside_a_forwarded_pack {
+    assert with_reserve(2) == 9
+    assert with_reserve(2, 5) == 9
+}

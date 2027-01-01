@@ -14,8 +14,8 @@ mod spec;
 use std::fs;
 
 use hgl_diagnostics::{Category, Diagnostics, render};
-use hgl_lexer::{Token, TokenKind, lex, literal};
-use hgl_parser::{Comparisons, Entry, Limits, SyntaxKind, SyntaxNode, outline, parse};
+use hgl_lexer::{Token, TokenKind, lex};
+use hgl_parser::{Comparisons, Entry, Limits, SyntaxKind, SyntaxNode, outline, parse_file};
 use hgl_source::SourceMap;
 pub use spec::hgl_blocks;
 use spec::{files_under, spec_root};
@@ -85,9 +85,7 @@ pub fn run_within(limits: Limits, entry: Entry, text: &str) -> Outcome {
     let mut sources = SourceMap::new();
     let file = sources.add("test.hgl", text).unwrap();
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(&sources, file, &mut diagnostics);
-    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-    let parsed = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
+    let parsed = parse_file(&sources, file, entry, limits, &mut diagnostics);
     let tree = parsed.syntax();
     diagnostics.sort_by_location();
 

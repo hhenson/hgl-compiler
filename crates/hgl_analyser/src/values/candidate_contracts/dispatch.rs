@@ -1246,7 +1246,7 @@ fn parameter_types(
                 // GEN-40: the mesh key can bind a size under a new name.
                 // An independent option still needs its declared name (GEN-39b).
                 let inferred = match input {
-                    Argument::Type(Type::Unknown) => output.as_ref(),
+                    Argument::Type(Type::Unknown | Type::Hole) => output.as_ref(),
                     argument => Some(*argument),
                 };
                 let paired = match inferred {

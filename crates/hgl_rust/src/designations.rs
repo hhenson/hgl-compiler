@@ -5,8 +5,8 @@
 //! noticed(if on { bid } else { ask })     the selection leads to `bid` and then to `ask`. The
 //!                                         engine copies the value, so `noticed` would be told
 //!                                         of one connection that stays
-//! capture{restart: false}(pick, a, b)     `.value` leads to `a` after the part has ended
-//!                                         (ERR-8.5), and the engine's copy ends with it
+//! noticed(capture(pick, a, b).value)      the same: `.value` is a copy beside the part, also
+//!                                         where that copy goes on with `a` (ERR-8.5)
 //! ```
 //!
 //! A connection crosses such a boundary where a branch, a member of a `map`, a step of a
@@ -53,7 +53,8 @@ const REDUCED: &str = "a `ref` input that is given what a `reduce` gives, or a s
 const CAPTURED: &str = "a `ref` input that is given the value of a `capture`";
 /// The same for a connection whose value a node of the engine gives on.
 const COPIED: &str = "a `ref` input that is given another form of a reference";
-/// A `capture` whose result is a reference.
+/// A `capture` whose result is a reference. The engine goes on with what that leads to after
+/// the part has ended (ERR-8.5), but no record shows it yet for a node's own reference (#5710).
 const KEPT: &str = "a `capture` of a call that gives a reference";
 /// A `capture` that gives an argument to a `ref` input, itself or through graph calls.
 pub(crate) const REFERRED: &str = "a `capture` that gives a connection to a `ref` parameter";
