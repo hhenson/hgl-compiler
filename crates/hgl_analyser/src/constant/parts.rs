@@ -940,7 +940,7 @@ fn compare_scalars(
     let select = select?;
     let view = constants.left_out.borrow().view();
     let selections = super::ComparisonSelections::default();
-    let selected = program.comparisons.compare_scalars(&ty, || {
+    let selected = program.comparisons.compare_once(&ty, || {
         select(program, &ty, view, operator, [left, right], &selections)
     })?;
     match selected {
@@ -1159,7 +1159,7 @@ pub(super) fn abstract_struct(program: &Program, of: (usize, usize)) -> Option<b
 /// number of parents. What is not known of a generic argument leaves it so, as
 /// in [`fits`]. Before the declarations are read the parents are taken as they
 /// are written, by declaration alone, and the typing pass compares arguments.
-pub(super) fn inherits(ty: &Type, expected: &Type, program: &Program) -> bool {
+pub(crate) fn inherits(ty: &Type, expected: &Type, program: &Program) -> bool {
     let named = |ty: &Type| match ty {
         Type::Named {
             module,

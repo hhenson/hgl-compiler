@@ -12,6 +12,21 @@ test required_tuple_text {
     assert relay(((4, false, 2), true)) == "((4, false, 2), true)"
 }
 
+# GEN-7b: each entry has its text by one side of the condition, and the next
+# entry may have its by the other.
+const fn pick<...Ts{2:*}>(value: tuple<...Ts>) -> str
+    requires each T in types(Ts) {
+        T in {str, str?, date, date?, time, time?, datetime, datetime?, duration, duration?}
+            || convert(T) -> str
+    } => convert<str>(value)
+const fn less<T>(a: T, b: T) -> bool requires T in {i64} || lt_(T, T) -> bool => a < b
+
+test text_by_either_side {
+    assert pick((4, true)) == "(4, true)"
+    assert pick(("item", 2, true)) == "(\"item\", 2, true)"
+    assert less(1, 2) && less(1.5, 2.5)
+}
+
 struct Cents { n: i64 }
 impl const fn convert(value: Cents) -> result<str, error> => ok("fallible")
 struct Price { n: i64 }
