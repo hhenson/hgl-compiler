@@ -1342,6 +1342,10 @@ mod tests {
             "const fn outside() -> bool => pick(1)\n",
             "const fn nested() -> bool => deep(1)\n",
             "const fn copied() -> bool => takes(\"abcd\")\n",
+            "const ENTRIES: dict<i64, bool> = {1: true}\n",
+            "const fn entry(k: i64) -> bool => ENTRIES[k]\n",
+            "const fn missing() -> bool => entry(2)\n",
+            "const WHEN: zoned_datetime = @2026-09-03T09:30+01:00[Europe/London]\n",
             "const FLAG: bool = pick(0)\n",
         ));
         let unit = &program.modules[0];
@@ -1367,6 +1371,16 @@ mod tests {
             panic!("an entry past the end fails");
         };
         assert_eq!(written(at), "[true][n]");
+        let Outcome::Failed(at) = evaluated_argument(&program, &returned("missing")) else {
+            panic!("a key that is not held fails");
+        };
+        assert_eq!(written(at), "ENTRIES[k]");
+
+        let when = unit.constants[unit.scope["WHEN"][0]].as_ref().unwrap();
+        let Outcome::Provider(at) = evaluated_argument(&program, &when.value) else {
+            panic!("the run's provider checks a zone");
+        };
+        assert_eq!(written(at), "@2026-09-03T09:30+01:00[Europe/London]");
 
         let parameter = returned("pick");
         let Outcome::RuntimeInput(at) = evaluated_argument(&program, &parameter) else {

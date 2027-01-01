@@ -705,7 +705,7 @@ impl<'a> Typer<'a> {
                 self.awaits_instance(inner)
             }
             Type::Parameter { .. } | Type::PackMember { .. } => true,
-            Type::Unknown => !self.env.generic_locations().is_empty(),
+            Type::Unknown | Type::Hole => !self.env.generic_locations().is_empty(),
             _ => false,
         }
     }

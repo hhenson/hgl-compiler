@@ -6,6 +6,8 @@
 
 mod evaluation;
 
+use evaluation::Around;
+
 pub(crate) use evaluation::{
     Counter, INPUT_BUDGET, INPUT_DEPTH, Limits, Outcome, Reader, ValueCalls,
 };
@@ -545,12 +547,13 @@ impl<'a> Reader<'a> {
                     value: Some(value),
                     ..
                 } => {
+                    let operand = Around {
+                        at: expression.at,
+                        locals: &[],
+                    };
                     // A `return` here would leave the function from inside
                     // an operand, which this reader does not follow.
-                    if self
-                        .run(statements, expression.at, next, generics)?
-                        .is_some()
-                    {
+                    if self.run(statements, operand, next, generics)?.is_some() {
                         return Err(unread());
                     }
                     return self.read(value, next, generics);
@@ -792,7 +795,8 @@ impl<'a> Reader<'a> {
             ExprKind::Index { base, index } => {
                 // The bounded const-input reader normalizes tuples, lists and dictionaries.
                 if matches!(base.ty, Type::Dict { .. }) {
-                    self.dictionary_entry(base, index, next, generics)?.kind
+                    self.dictionary_entry((base, index), expression.at, next, generics)?
+                        .kind
                 } else if base.ty == Type::Scalar(Scalar::Str) {
                     // EXPR-7: an element of a `str` is a `str` of one character.
                     let ConstantValue::Str(text) = self.scalar(base, next, generics)? else {
@@ -1262,12 +1266,13 @@ impl<'a> Reader<'a> {
         let mut dependencies = Vec::new();
         let mut fault = None;
         let mut visit = |value: &Expr| {
+            let unsupported = Outcome::Unsupported(value.at);
             if let Err(limit) = self.step(value.at) {
                 fault = Some(limit);
                 return;
             }
             if opaque_type(&value.ty) {
-                fault = Some(unread());
+                fault.get_or_insert(unsupported.clone());
             }
             match &value.kind {
                 ExprKind::Constant {
@@ -1285,10 +1290,12 @@ impl<'a> Reader<'a> {
                     {
                         dependencies.push(called)
                     }
-                    _ => fault = Some(unread()),
+                    _ => {
+                        fault.get_or_insert(unsupported);
+                    }
                 },
                 ExprKind::Call { .. } if !builtin_operation(program, value) => {
-                    fault = Some(unread())
+                    fault.get_or_insert(unsupported);
                 }
                 _ => {}
             }
@@ -1341,14 +1348,14 @@ impl<'a> Reader<'a> {
 
     /// An ordinary dictionary supplies its last entry for a key (EXPR-7,
     /// EXPR-9). An unread key could replace earlier entries.
+    /// `at` is the whole lookup.
     fn dictionary_entry(
         &mut self,
-        base: &Expr,
-        index: &Expr,
+        (base, index): (&Expr, &Expr),
+        at: Location,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Expr, Outcome> {
-        let at = index.at;
         let unread = || Outcome::Unsupported(at);
         let ExprKind::Pairs(entries) = self.read(base, depth, generics)?.kind else {
             return Err(unread());
@@ -2229,6 +2236,31 @@ mod tests {
         }
     }
 
+    /// UNIT-13: a helper that is not admitted stops at the part of its body
+    /// that this reader does not follow, and not at the call.
+    #[test]
+    fn a_rejected_helper_names_the_part_that_is_not_read() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add(
+                "m.hgl",
+                "module m\nstruct Held { text: str }\n\
+                 const fn pattern(s: str) -> str => Held(text: s).text\n",
+            )
+            .unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let unit = &program.modules[0];
+        let pattern = unit.scope["pattern"][0];
+        let call = unit.declarations[pattern].at;
+        let Err(Outcome::Unsupported(at)) = Reader::new(&program).helper_edges((0, pattern), call)
+        else {
+            panic!("a struct is no part of a helper");
+        };
+        assert_eq!(sources.file(file).slice(at.span), "Held(text: s)");
+    }
+
     /// Equal composite values have the same identity even when their named
     /// fields are given in a different order. Floating keys keep their bits.
     #[test]
@@ -2364,7 +2396,7 @@ const D: dict<i64, i64> = {3: 4, 1: 2}
             widened: false,
         };
         let found = Reader::new(&program)
-            .dictionary_entry(&outer, &normalized, INPUT_DEPTH, &[])
+            .dictionary_entry((&outer, &normalized), at, INPUT_DEPTH, &[])
             .unwrap();
         assert!(matches!(found.kind, ExprKind::Literal(Value::Str(text)) if text == "{}"));
     }

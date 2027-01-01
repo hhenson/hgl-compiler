@@ -1202,7 +1202,8 @@ fn inferred_packs_respect_cardinality_and_repeated_bindings() {
 
 /// TYPE-3, TYPE-9, TYPE-14: a null field can hide an applied parent two
 /// modules away, and neither module has a unit of its own. What a program
-/// links must still register the parent's leaf.
+/// links must still register the parent's leaf. No default makes a
+/// `GenericBox`, as one would name the parent where `Outer` is made.
 #[test]
 fn a_leaf_behind_modules_of_types_is_registered_where_it_is_linked() {
     let emitted = super::emit_with(
@@ -1217,7 +1218,8 @@ fn a_leaf_behind_modules_of_types_is_registered_where_it_is_linked() {
             (
                 "outer.hgl",
                 "module outer\nuse shapes::{GenericBox}\n\
-             export struct Outer { box: GenericBox = GenericBox() }\n",
+             export struct Mid { box: GenericBox }\n\
+             export struct Outer { mid: Mid? = null }\n",
             ),
             (
                 "nodes.hgl",

@@ -14,7 +14,7 @@ use super::{
 };
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
-    Argument, Body, Callee, Expectation, Expr, ExprKind, LocalId, Stmt, Value, selected_case,
+    Argument, Body, Callee, Expectation, Expr, ExprKind, Local, LocalId, Stmt, Value, selected_case,
 };
 use crate::instance_set::{Instance, whole_generics};
 use crate::program_tables::ConstInputFault;
@@ -111,6 +111,16 @@ pub(super) type Frame = Vec<(LocalId, Option<Rc<Expr>>)>;
 /// FN-17: the functions that the parameters of one declaration hold, by slot.
 /// `Rc` lets each lambda written there share them.
 pub(super) type Functions = Rc<Vec<(LocalId, Supplied)>>;
+
+/// The code that statements stand in.
+#[derive(Clone, Copy)]
+pub(super) struct Around<'b> {
+    /// Where it is written.
+    pub(super) at: Location,
+    /// The locals of its body, for the place of a declaration. Empty for a
+    /// block read as an operand, which does not know its body.
+    pub(super) locals: &'b [Local],
+}
 
 /// A function given for a parameter.
 #[derive(Clone)]
@@ -701,7 +711,11 @@ impl<'a> Reader<'a> {
                 _ => return Err(Outcome::Unsupported(line.condition.at)),
             }
         }
-        self.run(&body.statements, at, depth, generics)?
+        let around = Around {
+            at,
+            locals: &body.locals,
+        };
+        self.run(&body.statements, around, depth, generics)?
             .ok_or(Outcome::Unsupported(at))
     }
 
@@ -712,13 +726,14 @@ impl<'a> Reader<'a> {
     pub(super) fn run(
         &mut self,
         statements: &[Stmt],
-        around: Location,
+        around: Around<'_>,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Option<Expr>, Outcome> {
-        let next = self.inside(depth, around)?;
+        let next = self.inside(depth, around.at)?;
         for statement in statements {
-            let at = place_of(statement, around);
+            let at = statement.at(around.locals).unwrap_or(around.at);
+            let inner = Around { at, ..around };
             let unread = || Outcome::Unsupported(at);
             self.step(at)?;
             let returned = match statement {
@@ -740,13 +755,13 @@ impl<'a> Reader<'a> {
                 Stmt::Return {
                     value: Some(value), ..
                 } => Some(self.read(value, next, generics)?),
-                Stmt::Expr(value) => self.run_expression(value, next, generics)?,
+                Stmt::Expr(value) => self.run_expression(value, inner, next, generics)?,
                 Stmt::For {
                     names,
                     sequence,
                     body,
                     ..
-                } => self.run_for(names, sequence, body, next, generics)?,
+                } => self.run_for(names, (sequence, body.as_slice()), inner, next, generics)?,
                 Stmt::While {
                     condition: Some(condition),
                     body,
@@ -757,7 +772,7 @@ impl<'a> Reader<'a> {
                         self.step(at)?;
                         match self.scalar(condition, next, generics)? {
                             ConstantValue::Bool(true) => {
-                                returned = self.run(body, at, next, generics)?;
+                                returned = self.run(body, inner, next, generics)?;
                             }
                             ConstantValue::Bool(false) => break,
                             _ => return Err(unread()),
@@ -775,7 +790,7 @@ impl<'a> Reader<'a> {
                     let selected = selected_case(&selector, cases).ok_or_else(unread)?;
                     let body = selected.map(|position| &cases[position].body);
                     match body.or(default.as_ref()) {
-                        Some(body) => self.run(body, at, next, generics)?,
+                        Some(body) => self.run(body, inner, next, generics)?,
                         // CTRL-6: `switch.unmatched`.
                         None => return Err(Outcome::Failed(at)),
                     }
@@ -829,6 +844,7 @@ impl<'a> Reader<'a> {
     fn run_expression(
         &mut self,
         expression: &Expr,
+        around: Around<'_>,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Option<Expr>, Outcome> {
@@ -842,19 +858,25 @@ impl<'a> Reader<'a> {
                 otherwise,
                 ..
             } => match (self.scalar(condition, next, generics)?, otherwise) {
-                (ConstantValue::Bool(true), _) => self.run_expression(then, next, generics),
+                (ConstantValue::Bool(true), _) => self.run_expression(then, around, next, generics),
                 (ConstantValue::Bool(false), Some(branch)) => {
-                    self.run_expression(branch, next, generics)
+                    self.run_expression(branch, around, next, generics)
                 }
                 (ConstantValue::Bool(false), None) => Ok(None),
                 _ => Err(unread()),
             },
             ExprKind::Block {
                 statements, value, ..
-            } => match (self.run(statements, expression.at, next, generics)?, value) {
-                (None, Some(value)) => self.run_expression(value, next, generics),
-                (returned, _) => Ok(returned),
-            },
+            } => {
+                let block = Around {
+                    at: expression.at,
+                    ..around
+                };
+                match (self.run(statements, block, next, generics)?, value) {
+                    (None, Some(value)) => self.run_expression(value, around, next, generics),
+                    (returned, _) => Ok(returned),
+                }
+            }
             _ => self.read(expression, next, generics).map(|_| None),
         }
     }
@@ -864,8 +886,8 @@ impl<'a> Reader<'a> {
     fn run_for(
         &mut self,
         names: &[LocalId],
-        sequence: &Expr,
-        body: &[Stmt],
+        (sequence, body): (&Expr, &[Stmt]),
+        around: Around<'_>,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Option<Expr>, Outcome> {
@@ -888,7 +910,7 @@ impl<'a> Reader<'a> {
                     sequence.at,
                 );
                 self.bind(name, Some(value));
-                if let Some(returned) = self.run(body, sequence.at, depth, generics)? {
+                if let Some(returned) = self.run(body, around, depth, generics)? {
                     return Ok(Some(returned));
                 }
             }
@@ -900,7 +922,7 @@ impl<'a> Reader<'a> {
                 for entry in entries {
                     self.step(sequence.at)?;
                     self.bind(name, Some(entry));
-                    if let Some(returned) = self.run(body, sequence.at, depth, generics)? {
+                    if let Some(returned) = self.run(body, around, depth, generics)? {
                         return Ok(Some(returned));
                     }
                 }
@@ -910,7 +932,7 @@ impl<'a> Reader<'a> {
                     self.step(sequence.at)?;
                     self.bind(key, Some(k));
                     self.bind(value, Some(v));
-                    if let Some(returned) = self.run(body, sequence.at, depth, generics)? {
+                    if let Some(returned) = self.run(body, around, depth, generics)? {
                         return Ok(Some(returned));
                     }
                 }
@@ -977,22 +999,6 @@ fn collection_entries(read: Expr) -> Result<ExprKind, Outcome> {
             Ok(ExprKind::Pairs(held.into_values().collect()))
         }
         _ => Err(unread()),
-    }
-}
-
-/// Where `statement`, one of those at `around`, is written.
-fn place_of(statement: &Stmt, around: Location) -> Location {
-    match statement {
-        Stmt::Declare {
-            value: Some(value), ..
-        }
-        | Stmt::Expr(value) => value.at,
-        Stmt::Assign { at, .. }
-        | Stmt::Return { at, .. }
-        | Stmt::For { at, .. }
-        | Stmt::While { at, .. }
-        | Stmt::Switch { at, .. } => *at,
-        _ => around,
     }
 }
 

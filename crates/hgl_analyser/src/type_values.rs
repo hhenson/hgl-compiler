@@ -192,11 +192,7 @@ pub(crate) fn check_deltas(program: &Program, diagnostics: &mut Diagnostics) {
                 &|part| matches!(part, Type::Delta(payload) if holds_or_report(program, payload, written.at, &mut limits.borrow_mut())),
                 &|_| false,
             );
-            for report in limits.into_inner().as_slice() {
-                if !diagnostics.as_slice().contains(report) {
-                    diagnostics.emit(report.clone());
-                }
-            }
+            diagnostics.extend(limits.into_inner().as_slice().iter().cloned());
             if !forbidden {
                 continue;
             }
@@ -588,7 +584,8 @@ impl StoredTypes {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => {}
+            | Type::Unknown
+            | Type::Hole => {}
         }
         result
     }

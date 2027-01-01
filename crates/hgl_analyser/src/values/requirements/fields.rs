@@ -37,7 +37,7 @@ pub(in crate::values) fn over_fields(node: &SourceUse) -> bool {
 /// is not known.
 pub(in crate::values) fn field_types(program: &Program, ty: &Type) -> Option<Option<Vec<Type>>> {
     match ty {
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. } => None,
         Type::Named {
             module,
             declaration,
