@@ -36,14 +36,14 @@ use hgl_source::FileId;
 use crate::body::{OwnerId, Slot};
 use crate::cycles::Needed;
 use crate::program::{Binding, Declaration, DeclarationKind, Module, Program};
-use crate::store_keys::{KeyTypes, StoreKeys};
+use crate::store_keys::{KeyTypes, ReadKeys};
 use crate::types::Detail;
 
 /// The uses of the store keys in each program of an analysis: one for each
 /// application, by its file, where they are read apart (UNIT-14), after one for
 /// the modules alone where their tests need it, or else the one program of all
 /// the files. The first has the modules' tests.
-pub(crate) type ProgramKeys = Vec<(Option<FileId>, StoreKeys)>;
+pub(crate) type ProgramKeys = Vec<(Option<FileId>, ReadKeys)>;
 
 /// What the analysis of the surviving source leaves for its cases.
 ///
@@ -96,7 +96,7 @@ impl Surviving {
     /// surviving source uses too has the type it has there. Two applications
     /// can give one key two types (UNIT-14), so none answers for another. The
     /// first program has the modules' tests, whose uses count in each.
-    pub(crate) fn agrees(&self, case: &[(Option<FileId>, StoreKeys)]) -> bool {
+    pub(crate) fn agrees(&self, case: &[(Option<FileId>, ReadKeys)]) -> bool {
         let same = |types: &KeyTypes, known: &KeyTypes| {
             (types.iter()).all(|(key, types)| known.get(key).is_none_or(|known| known == types))
         };

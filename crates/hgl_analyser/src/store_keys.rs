@@ -121,7 +121,7 @@ impl KeyUses {
 pub(crate) type KeyTypes = BTreeMap<String, BTreeSet<String>>;
 
 /// The uses of the store keys in one program.
-pub(crate) struct StoreKeys {
+pub(crate) struct ReadKeys {
     /// The types of each key.
     pub(crate) types: KeyTypes,
     /// Each use, in the order written.
@@ -209,8 +209,8 @@ fn positions(program: &Program) -> impl Fn(Location) -> (Option<(usize, usize)>,
 /// between the two readings (UNIT-13), which are of two programs.
 pub(crate) fn check_apart(
     program: &Program,
-    (tests, is_test): (&StoreKeys, &dyn Fn(Location) -> bool),
-    other: &StoreKeys,
+    (tests, is_test): (&ReadKeys, &dyn Fn(Location) -> bool),
+    other: &ReadKeys,
     diagnostics: &mut Diagnostics,
 ) {
     let known: HashSet<_> = (tests.seen.iter())
@@ -253,7 +253,7 @@ pub(crate) fn key_types(
         ..
     }: KeyUses,
     diagnostics: &mut Diagnostics,
-) -> StoreKeys {
+) -> ReadKeys {
     let mut uses = Vec::new();
     for module in &program.modules {
         let bodies = module
@@ -348,7 +348,7 @@ pub(crate) fn key_types(
             seen[index].reject(&seen[earlier], diagnostics);
         }
     }
-    StoreKeys { types, seen }
+    ReadKeys { types, seen }
 }
 
 /// GEN-7p: the calls from the instance of `found` out to the first one
