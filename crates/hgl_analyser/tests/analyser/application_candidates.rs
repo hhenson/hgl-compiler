@@ -419,6 +419,64 @@ test own {
     );
 }
 
+/// TIME-12, UNIT-13: a constant that sets the type of a key has one value where
+/// a test and an application are compared.
+#[test]
+fn a_key_is_compared_with_one_value_of_a_constant() {
+    let inject = "    inject global_state\n";
+    let put = "    put(global_state";
+    let list = |size: usize| {
+        let items = vec!["1"; size].join(", ");
+        format!("    let xs: list<i64, {size}> = [{items}]\n")
+    };
+    // The module puts a list of `base` items, and its test one of seven.
+    let lib = format!(
+        "module lib\nconst seed: i64 = 3\nexport operator o(x: i64? = seed) -> i64\nconst base: i64 = o()\nfn keep(const xs: list<i64, base>) {{\n{inject}{put}, \"k\", xs)\n}}\nfn seven(const key: str) {{\n{inject}{}{put}, key, xs)\n}}\ntest own {{ eval seven(key: \"k\") }}\n",
+        list(7)
+    );
+    let giving = |name: &str, size: usize| {
+        application(
+            name,
+            &format!(
+                "use lib::{{o}}\nimpl const fn o(x: i64?) -> i64 => if x == null {{ 1 }} else {{ {size} }}"
+            ),
+        )
+    };
+    let found = |sizes: [usize; 2]| {
+        let (p, q) = (giving("p", sizes[0]), giving("q", sizes[1]));
+        check(&[("lib.hgl", &lib), ("p.hgl", &p), ("q.hgl", &q)]).summary()
+    };
+    assert_eq!(found([7, 7]), NONE);
+    let later = ["lib.hgl:12:5 injectable/store.key_type TIME-12"];
+    assert_eq!(found([7, 9]), later);
+    assert_eq!(found([9, 7]), later);
+
+    // A test's own key has the type that the application sees.
+    let lib = format!(
+        "module lib\nexport operator o<T>(x: T) -> T\nimpl const fn o<T>(x: T) -> T => x\nconst base: i64 = o(3)\nfn fill(const key: str, const xs: list<i64, base>) {{\n{inject}{put}, key, xs)\n}}\ntest own {{\n    assert base == 3\n    eval fill(key: \"k\", xs: [1, 2, 3])\n}}\n"
+    );
+    let p = application(
+        "p",
+        &format!(
+            "use lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * 2\nfn six() {{\n{inject}{}{put}, \"k\", xs)\n}}",
+            list(6)
+        ),
+    );
+    let checked = check(&[("lib.hgl", &lib), ("p.hgl", &p)]);
+    assert_eq!(checked.summary(), NONE);
+}
+
+/// TYPE-18, UNIT-13: a test that asks for the type of a constant does not
+/// evaluate it. Its value in error is left out of the tests' program.
+#[test]
+fn a_modules_test_asks_for_a_type_without_the_value() {
+    let files = hooked("assert type(scaled) == type(2)\n    assert base == 3");
+    let checked = check(&named(&files));
+    assert_eq!(checked.summary(), NONE);
+    let lib = checked.program.application_views[0].module("lib").unwrap();
+    assert!(lib.constants[lib.scope["scaled"][0]].is_none());
+}
+
 /// GEN-6g, UNIT-13, TYPE-10: a nullable implementation inherits the
 /// operator's default in the operator's module before falling back to null.
 #[test]

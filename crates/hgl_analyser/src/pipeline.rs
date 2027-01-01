@@ -15,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_program::lookup::CoreScope;
-use hgl_source::Span;
+use hgl_source::{FileId, Span};
 
 use crate::ParsedFile;
 use crate::rejection_cases::{ModuleTests, ProgramKeys, Surviving};
@@ -650,10 +650,13 @@ impl Apart<'_> {
         diagnostics: &mut Diagnostics,
     ) -> ProgramKeys {
         let mut keys = ProgramKeys::new();
-        let applications = program.modules.iter().filter(|unit| unit.application);
-        for (index, module) in applications.enumerate() {
+        let applications: Vec<_> = (program.modules.iter())
+            .filter(|unit| unit.application)
+            .map(|unit| (unit.files[0].header, unit.files[0].file))
+            .collect();
+        for (index, &(header, file)) in applications.iter().enumerate() {
             let mut single = self.unbound.clone();
-            single.keep_application(Some(module.files[0].header));
+            single.keep_application(Some(header));
             if alone || index > 0 {
                 for owner in tests.into_iter().flat_map(ModuleTests::owners) {
                     single.omit(owner);
@@ -661,7 +664,6 @@ impl Apart<'_> {
             }
             let mut local = Diagnostics::new();
             let (typed, its_keys) = (self.analyse)(single, None, &mut local);
-            let file = module.files[0].file;
             keys.extend(its_keys.into_iter().map(|(_, types)| (Some(file), types)));
             for report in local.as_slice() {
                 if !diagnostics.as_slice().contains(report) {
@@ -678,16 +680,43 @@ impl Apart<'_> {
                 // First, as the modules' tests are taken from the first view.
                 program.application_views.insert(0, typed);
             }
-            // TIME-12: a test's key is the program's, whichever reading the
-            // test is in.
-            if let Some(((_, of_tests), others)) = keys.split_first() {
-                let is_test = |at| tests.are_at(at);
-                for (_, other) in others {
-                    store_keys::check_apart(program, (of_tests, &is_test), other, diagnostics);
-                }
-            }
+            self.keys_of_tests(tests, &applications, &mut keys, diagnostics);
         }
         keys
+    }
+
+    /// TIME-12: reports the store keys that a test of the modules gives another
+    /// type than one of `applications` does, for those whose reading in `keys`
+    /// is without the tests.
+    ///
+    /// A constant can decide the type of a key (UNIT-13). So the two are
+    /// compared with one value of each constant: each application is read once
+    /// more with the tests, for its keys alone. What else that reading reports
+    /// is of no program.
+    fn keys_of_tests(
+        &self,
+        tests: &ModuleTests,
+        applications: &[(usize, FileId)],
+        keys: &mut ProgramKeys,
+        diagnostics: &mut Diagnostics,
+    ) {
+        let is_test = |at| tests.are_at(at);
+        let Some(((_, with_tests), others)) = keys.split_first_mut() else {
+            return;
+        };
+        if !with_tests.any_in(&is_test) {
+            return;
+        }
+        let read_with_them = applications.len() - others.len();
+        for ((_, read), &(header, _)) in others.iter_mut().zip(&applications[read_with_them..]) {
+            let mut single = self.unbound.clone();
+            single.keep_application(Some(header));
+            let (_, its_keys) = (self.analyse)(single, None, &mut Diagnostics::new());
+            for (_, together) in its_keys {
+                together.check_tests(&is_test, diagnostics);
+                *read = together;
+            }
+        }
     }
 
     /// The program of the modules with no application, which `tests`, the
@@ -708,7 +737,7 @@ impl Apart<'_> {
         loop {
             let mut local = Diagnostics::new();
             let needed = RefCell::default();
-            let made = (self.analyse)(modules.clone(), Some(&needed), &mut local);
+            let (mut typed, keys) = (self.analyse)(modules.clone(), Some(&needed), &mut local);
             let needed = needed.into_inner();
             let errors = || {
                 let all = local.as_slice().iter();
@@ -741,7 +770,23 @@ impl Apart<'_> {
                     diagnostics.emit(report.clone().with_note(note));
                 }
             }
-            return made;
+            // A value in error that no test evaluates is none to a target.
+            let in_error = |value: Location| {
+                needed.in_unread_value(value)
+                    && errors().any(|report| {
+                        let at = report.primary;
+                        value.file == at.file
+                            && value.span.start <= at.span.start
+                            && at.span.end <= value.span.end
+                    })
+            };
+            for module in &mut typed.modules {
+                let defaults = module.defaults.iter_mut().flatten();
+                for value in module.constants.iter_mut().chain(defaults) {
+                    value.take_if(|value| in_error(value.value.at));
+                }
+            }
+            return (typed, keys);
         }
     }
 }

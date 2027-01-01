@@ -20,9 +20,9 @@ use std::sync::Arc;
 use hgl_diagnostics::Location;
 
 use super::callbacks::{CallbackUses, supplied_slots};
-use super::{Declared, PackBodies, Part, parts_of, reads_of};
+use super::{Declared, PackBodies, Part, constant_reads, part_at, parts_of, reads_of};
 use crate::TestCandidateScope;
-use crate::body::{OwnerId, Slot, Use};
+use crate::body::{OwnerId, TermId, TermKey, Use};
 use crate::call_inputs::{LeftOut, left_out};
 use crate::constant_terms::bare_struct_generic_defaults;
 use crate::expected_calls::instance_of;
@@ -40,8 +40,8 @@ use crate::values::{BranchTables, HeaderConstants};
 pub(crate) struct Needed {
     /// The declarations it reads.
     owners: HashSet<OwnerId>,
-    /// Where each default of those is written that no call leaves to it.
-    unread_defaults: Vec<Location>,
+    /// Where each value of those is written that nothing evaluates.
+    unread_values: Vec<Location>,
 }
 
 impl Needed {
@@ -58,8 +58,8 @@ impl Needed {
             |&(module, position): &Declared| program.modules[module].declarations[position].owner;
         Self {
             owners: walk.declared.iter().filter_map(owner).collect(),
-            unread_defaults: (walk.declared.iter())
-                .flat_map(|&declared| walk.unread_defaults(declared))
+            unread_values: (walk.declared.iter())
+                .flat_map(|&declared| walk.unread_values(declared))
                 .collect(),
         }
     }
@@ -69,12 +69,13 @@ impl Needed {
         self.owners.contains(&owner)
     }
 
-    /// Whether `at` is in a default that the tests give no call.
-    pub(crate) fn in_unread_default(&self, at: Location) -> bool {
-        self.unread_defaults.iter().any(|default| {
-            default.file == at.file
-                && default.span.start <= at.span.start
-                && at.span.end <= default.span.end
+    /// Whether `at` is in a value that the tests do not evaluate: a default
+    /// that each call gives, or a constant that only its type is asked of.
+    pub(crate) fn in_unread_value(&self, at: Location) -> bool {
+        self.unread_values.iter().any(|value| {
+            value.file == at.file
+                && value.span.start <= at.span.start
+                && at.span.end <= value.span.end
         })
     }
 }
@@ -185,12 +186,23 @@ impl<'a> Walk<'a> {
         };
         self.waiting.extend(self.parts.keys().filter(of_tests));
         // A size and a generic argument are values in the typed test.
-        for (owner, in_skipped_branch, declared) in names(program) {
-            if !tests.contains(&owner) || in_skipped_branch {
+        for (owner, term, declared) in names(program) {
+            // CTRL-16: nothing reads a branch that no type selects.
+            if !tests.contains(&owner)
+                || term.is_some_and(|term| program.in_skipped_branch(TermKey::new(owner, term)))
+            {
                 continue;
             }
+            let body = program.body_tree.owner(owner);
+            let node = term.map(|term| Use {
+                term,
+                at: body.term_site(term),
+            });
             match kind(program, declared) {
-                DeclarationKind::Constant => self.waiting.push(Part::Constant(declared)),
+                DeclarationKind::Constant => {
+                    let reads = constant_reads(program, owner, body, (node, declared));
+                    self.waiting.extend(reads);
+                }
                 DeclarationKind::Struct
                     if bare_struct_generic_defaults(program, declared.0, declared.1).is_some() =>
                 {
@@ -422,7 +434,7 @@ impl<'a> Walk<'a> {
     fn default_of(&self, callee: &Callee, declared: Declared, slot: usize) -> Option<Part> {
         let program = self.program;
         let own = Part::Default(declared, slot);
-        if (defaults_of(program, declared)).any(|(part, _)| part == own) {
+        if (values_of(program, declared)).any(|(part, _)| part == own) {
             return Some(own);
         }
         let Callee::Candidate { operator, .. } = callee else {
@@ -439,9 +451,9 @@ impl<'a> Walk<'a> {
             .map(|slot| Part::Default(*operator, slot))
     }
 
-    /// Where each default of `declared` is written that nothing read. All of
+    /// Where each value of `declared` is written that nothing read. All of
     /// what is declared for testing alone is the tests' own.
-    fn unread_defaults(&self, declared: Declared) -> Vec<Location> {
+    fn unread_values(&self, declared: Declared) -> Vec<Location> {
         let program = self.program;
         let declaration = &program.modules[declared.0].declarations[declared.1];
         let Some(owner) = declaration.owner.filter(|_| !declaration.test_only) else {
@@ -450,36 +462,29 @@ impl<'a> Walk<'a> {
         let store = &program.body_tree;
         let body = store.owner(owner);
         let file = store.files[body.key.file as usize].file;
-        (defaults_of(program, declared))
+        (values_of(program, declared))
             .filter(|(part, _)| !self.read.contains(part))
             .map(|(_, root)| Location::new(file, body.origin(root.at).span))
             .collect()
     }
 }
 
-/// Each default that `declared` is written with, and its expression.
-fn defaults_of(program: &Program, declared: Declared) -> impl Iterator<Item = (Part, Use)> + '_ {
+/// Each value that `declared` is written with and can be needed without: a
+/// default, or what a constant is, whose type a query asks for alone (TYPE-18).
+fn values_of(program: &Program, declared: Declared) -> impl Iterator<Item = (Part, Use)> + '_ {
     let owner = program.modules[declared.0].declarations[declared.1].owner;
-    let is_struct = kind(program, declared) == DeclarationKind::Struct;
     let body = owner.map(|owner| program.body_tree.owner(owner));
     body.into_iter().flat_map(move |body| {
-        let written = &body.declaration;
-        body.roots.iter().filter_map(move |&(slot, root)| {
-            let part = match slot {
-                Slot::ConfigDefault(n) => Part::Default(declared, n as usize),
-                Slot::ParamDefault(n) => {
-                    Part::Default(declared, written.configuration.len() + n as usize)
-                }
-                Slot::GenericDefault(n) => Part::GenericDefault(declared, n as usize),
-                // TYPE-4: only a named field has a position.
-                Slot::MemberValue(n) if is_struct => {
-                    let before = &written.members[..n as usize];
-                    let position = before.iter().filter(|one| one.name.is_some()).count();
-                    Part::FieldDefault(declared, position)
-                }
-                _ => return None,
-            };
-            Some((part, root))
+        let parts = (body.roots.iter())
+            .map(move |&(slot, root)| (part_at(program, declared, body, Some(slot)), root));
+        parts.filter(|(part, _)| {
+            matches!(
+                part,
+                Part::Constant(_)
+                    | Part::Default(..)
+                    | Part::FieldDefault(..)
+                    | Part::GenericDefault(..)
+            )
         })
     })
 }
@@ -488,18 +493,15 @@ fn kind(program: &Program, (module, position): Declared) -> DeclarationKind {
     program.modules[module].declarations[position].kind
 }
 
-/// Each declaration that a name of a module is bound to: the owner that names
-/// it, and whether that is in a branch no type selects (CTRL-16).
-fn names(program: &Program) -> impl Iterator<Item = (OwnerId, bool, Declared)> + '_ {
+/// Each declaration that a name of a module is bound to, with the owner and
+/// the term that name it.
+fn names(program: &Program) -> impl Iterator<Item = (OwnerId, Option<TermId>, Declared)> + '_ {
     let core = program.core();
     let modules =
         (program.modules.iter().enumerate()).filter(move |(index, _)| Some(*index) != core);
     modules
         .flat_map(|(_, module)| module.resolved_names())
-        .flat_map(move |(owner, term, used)| {
-            let skipped = term.is_some_and(|term| {
-                program.in_skipped_branch(crate::body::TermKey::new(owner, term))
-            });
+        .flat_map(|(owner, term, used)| {
             let (at, found) = match &used.binding {
                 Binding::Declarations {
                     module,
@@ -507,7 +509,7 @@ fn names(program: &Program) -> impl Iterator<Item = (OwnerId, bool, Declared)> +
                 } => (*module, declarations.as_slice()),
                 _ => (0, &[][..]),
             };
-            (found.iter()).map(move |&declaration| (owner, skipped, (at, declaration)))
+            (found.iter()).map(move |&declaration| (owner, term, (at, declaration)))
         })
 }
 

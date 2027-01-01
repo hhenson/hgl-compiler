@@ -538,8 +538,9 @@ which has those tests (`unlike_released`, `pipeline::Apart`). What is in
 error only there, and no test evaluates, is left out of it: `cycles::Needed`
 follows the typed tests to the candidates they select and the defaults they
 leave out. A production build makes that reading for its reports alone. Where
-programs are read apart, a store key of a module's test is compared with each
-application's own uses (`store_keys::check_apart`, TIME-12).
+programs are read apart and a module's test uses a store key, each application
+is read once more with those tests, and only their keys are compared
+(`ReadKeys::check_tests`, TIME-12).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,

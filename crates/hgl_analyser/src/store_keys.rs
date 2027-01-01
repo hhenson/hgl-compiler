@@ -199,46 +199,45 @@ fn positions(program: &Program) -> impl Fn(Location) -> (Option<(usize, usize)>,
     move |at| (order.get(&at.file).copied(), at.span.start)
 }
 
-/// TIME-12, UNIT-14: compares the keys that the modules' tests use, in one
-/// reading of `program`, with those of `other`, a reading of an application
-/// without them. `tests` is the reading that has the tests, and what tells
-/// where one is. The later use is reported.
-///
-/// What both readings have is compared in each. Only what the tests' reading
-/// does not have is compared here: a type of the modules' own code can differ
-/// between the two readings (UNIT-13), which are of two programs.
-pub(crate) fn check_apart(
-    program: &Program,
-    (tests, is_test): (&ReadKeys, &dyn Fn(Location) -> bool),
-    other: &ReadKeys,
-    diagnostics: &mut Diagnostics,
-) {
-    let known: HashSet<_> = (tests.seen.iter())
-        .map(|used| (&used.key, used.at, used.outermost))
-        .collect();
-    let of_tests = (tests.seen.iter())
-        .filter(|used| is_test(used.outermost))
-        .map(|used| (true, used));
-    let others = (other.seen.iter())
-        .filter(|used| !known.contains(&(&used.key, used.at, used.outermost)))
-        .map(|used| (false, used));
-    let mut seen: Vec<_> = of_tests.chain(others).collect();
-    let position = positions(program);
-    seen.sort_by_key(|(_, used)| (position(used.at), position(used.outermost)));
-    for (index, (in_test, found)) in seen.iter().enumerate() {
-        let earlier = seen[..index].iter().find(|(of_test, earlier)| {
-            of_test != in_test && earlier.key == found.key && earlier.ty != found.ty
-        });
-        let at = found.rejected_at();
-        let told = |report: &Diagnostic| {
-            report.code == Code::Catalogued(codes::STORE_KEY_TYPE)
-                && report.primary == at
-                && report.message.starts_with(&named(&found.key))
-        };
-        if let Some((_, earlier)) = earlier
-            && !diagnostics.as_slice().iter().any(told)
-        {
-            found.reject(earlier, diagnostics);
+impl ReadKeys {
+    /// Whether a use is where `is_test` says, in itself or by the call outside
+    /// every instance that leads to it.
+    pub(crate) fn any_in(&self, is_test: &dyn Fn(Location) -> bool) -> bool {
+        self.seen.iter().any(|used| is_test(used.outermost))
+    }
+
+    /// TIME-12, UNIT-14: reports each use of a key that has another type on
+    /// the other side before it, where the modules' tests are one side and the
+    /// rest of the program the other. `is_test` tells where a test is. What
+    /// `diagnostics` has of a use and its key is not told again.
+    pub(crate) fn check_tests(
+        &self,
+        is_test: &dyn Fn(Location) -> bool,
+        diagnostics: &mut Diagnostics,
+    ) {
+        // The first use of each key on each side, and the first one of another
+        // type: where an earlier use differs from one, so does one of the two.
+        let mut first: HashMap<(&str, bool), Vec<&SeenUse>> = HashMap::new();
+        for found in &self.seen {
+            let in_test = is_test(found.outermost);
+            let key = found.key.as_str();
+            let others = first.get(&(key, !in_test)).into_iter().flatten();
+            let earlier = others.copied().find(|other| other.ty != found.ty);
+            let own = first.entry((key, in_test)).or_default();
+            if own.len() < 2 && own.iter().all(|known| known.ty != found.ty) {
+                own.push(found);
+            }
+            let at = found.rejected_at();
+            let told = |report: &Diagnostic| {
+                report.code == Code::Catalogued(codes::STORE_KEY_TYPE)
+                    && report.primary == at
+                    && report.message.starts_with(&named(key))
+            };
+            if let Some(earlier) = earlier
+                && !diagnostics.as_slice().iter().any(told)
+            {
+                found.reject(earlier, diagnostics);
+            }
         }
     }
 }

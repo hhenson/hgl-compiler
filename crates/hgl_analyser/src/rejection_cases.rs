@@ -36,13 +36,13 @@ use hgl_source::FileId;
 use crate::body::{OwnerId, Slot};
 use crate::cycles::Needed;
 use crate::program::{Binding, Declaration, DeclarationKind, Module, Program};
-use crate::store_keys::{KeyTypes, ReadKeys};
+use crate::store_keys::ReadKeys;
 use crate::types::Detail;
 
 /// The uses of the store keys in each program of an analysis: one for each
 /// application, by its file, where they are read apart (UNIT-14), after one for
 /// the modules alone where their tests need it, or else the one program of all
-/// the files. The first has the modules' tests.
+/// the files. Where the modules' tests use a key, each has their uses.
 pub(crate) type ProgramKeys = Vec<(Option<FileId>, ReadKeys)>;
 
 /// What the analysis of the surviving source leaves for its cases.
@@ -94,21 +94,14 @@ impl Surviving {
     /// TIME-12: whether the key uses of a case that left bodies unread say
     /// all that the whole case would: in each program, each key that the
     /// surviving source uses too has the type it has there. Two applications
-    /// can give one key two types (UNIT-14), so none answers for another. The
-    /// first program has the modules' tests, whose uses count in each.
+    /// can give one key two types (UNIT-14), so none answers for another.
     pub(crate) fn agrees(&self, case: &[(Option<FileId>, ReadKeys)]) -> bool {
-        let same = |types: &KeyTypes, known: &KeyTypes| {
-            (types.iter()).all(|(key, types)| known.get(key).is_none_or(|known| known == types))
-        };
-        let (Some((_, known_first)), Some((_, first))) = (self.keys.first(), case.first()) else {
-            return self.keys.len() == case.len();
-        };
         self.keys.len() == case.len()
             && (self.keys.iter().zip(case)).all(|((of, known), (at, keys))| {
                 of == at
-                    && same(&keys.types, &known.types)
-                    && same(&keys.types, &known_first.types)
-                    && same(&first.types, &known.types)
+                    && (keys.types.iter()).all(|(key, types)| {
+                        (known.types.get(key)).is_none_or(|known| known == types)
+                    })
             })
     }
 
@@ -357,10 +350,10 @@ impl ModuleTests {
         found
     }
 
-    /// Whether `report` is in something that the tests evaluate. A default of
-    /// a declaration they need is none where each call gives the argument.
+    /// Whether `report` is in something that the tests evaluate. A declaration
+    /// they need can have a value that they do not.
     pub(crate) fn holds(&self, report: &Diagnostic, needed: &Needed) -> bool {
-        !needed.in_unread_default(report.primary)
+        !needed.in_unread_value(report.primary)
             && (self.around(report.primary))
                 .any(|owner| self.tests.contains(&owner) || needed.has(owner))
     }
