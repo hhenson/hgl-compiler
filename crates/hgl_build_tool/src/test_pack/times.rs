@@ -6,9 +6,10 @@
 //! libtest writes `test NAME ... ok <1.234s>` with `--report-time`. The readers
 //! of such a line in this repository want `ok` at its end: `passed_name` in
 //! `list_checks.rs` and, with several threads, `scripts/check-hgraph-sdk.sh`.
-//! The farm's own parser is not here. So the step prints its log without the
-//! times. Only where that copy of the log cannot be made does it print the
-//! first one, in which the times still stand.
+//! So does the parser of the farm's tester. So the step prints its log without
+//! the times. Only where that copy of the log cannot be made does it print the
+//! first one, with the times: the tester then misses that program's tests, and
+//! the exit code still decides the step.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Seek, Write};
