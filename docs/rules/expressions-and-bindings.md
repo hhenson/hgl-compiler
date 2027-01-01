@@ -348,7 +348,7 @@ lowering: done
 - A list literal of connections wires each entry in order to its own list position, one with no size in its type too.
 - A dictionary written with ordinary keys and a value that is a connection keeps each key beside the connection it holds (`Parts::Keyed`). A set with an entry that is a connection, and a dictionary with such a key, are EXPR-33's calls.
 
-hgraph: done
+hgraph: partial
 
 - Writes list, set and dictionary literals, and sequence-of-pairs where a timed trace is
   expected.
@@ -356,6 +356,8 @@ hgraph: done
 - A dictionary literal whose keys the compiler cannot tell apart holds the value written
   last for a key (`dict_of`'s `insert_or_assign`).
 - Writes a list of connections as a structural port where its type has a size (#1327). hgraph has no such port of a growing list or of a dictionary, so one node holds the children of each and gives each the changes of its connection in the same cycle (`hglrt::made_list`, `hglrt::made_dictionary`). The list has its elements from the first cycle in which one is valid or holds a key. The dictionary has every key from when the graph starts (#1584). A child with a dictionary in it is watched for its keys too, which change with no tick of it where they have no value (`hglrt::key_ticks`, SET-1), also as a sibling ticks and while the child has no value (#2919).
+- Left: a member or a key that is or holds a `list<T, N>`, a `timezone`, a `zoned_time`, an `any` or a `tuple<>` is declined (`emit/keyed.rs`, TYPE-1).
+- Left: a dictionary whose values are a nullable struct, tuple, list, set or dictionary, `dict<str, list<i64>?>`, has no temporal value, whatever its key (`entry_form` in `emit/keyed.rs`, `entry` in `emit/nullables.rs`, TYPE-9).
 
 ## EXPR-10
 
@@ -528,7 +530,8 @@ lowering: partial
 - One of an ordinary value marks the operand its candidate reads last (`code::Argument::last`, #3713).
 - A local compound assignment in a value function stores the call result with `Do` or uses the in-place `Append` plan (TYPE-1, #4426). The `functions` golden shows the operand marked `last`.
 - A whole atomic output uses the publication action with the compound call's target argument read last (TYPE-9, TIME-7).
-- Left in graph wiring: writes through list or dictionary indices and atomic fields.
+- A position of a fixed list is a place, `next[i] += by` (GEN-21e, #2858).
+- Left in graph wiring: compound writes through the indices of a growing list or a dictionary, and through atomic fields.
 
 hgraph: partial
 
@@ -645,15 +648,18 @@ analyser: planned
 analyser: done
 
 - A set written with an entry that is a connection, `{bid, ask}`, and a dictionary with a key that is one select among the candidates of core's `make_set_` and `make_dict_`, with the type the place expects requested (GEN-5). One a program adds (GEN-4a) makes the literal its call, in each instance of a generic graph too (GEN-7). Core's leaves it the literal.
+- Each entry is taken as lifting passes it, an `atomic<V>` as its V and a window as its list, also where the literal's type is inferred, so an `f64` in one is `key.unstable` (FN-12, TYPE-1). A pair is the tuple of its columns' types, as `{name: bid}` is at a `dict<str, f64?>`, and so is a window at a `list<V>?` or an `atomic<V>` at a `V?`.
+- An instance of a generic graph decides which entries are connections (GEN-7). Where none is, or core's candidate is selected, the call is the literal again. Of a dictionary only the keys are asked. While they are unsettled, a value that only the call takes waits, and so do the column that it gives and the check that the values wired into a lifted call are of one type. With ordinary keys, where no lifted call takes the dictionary, such a value is `type.mismatch` at the call that makes the instance. Tests: `lifted_outputs` (#2918).
 - EXPR-9's checks are of the literal and come first: `type.mismatch`, `set.duplicate_member`, `dict.duplicate_key`, `signal.position`.
 
 lowering: done
 
 - Where core's candidate is selected, the literal is a lifted value function whose parameters are its parts, a key and a value each its own (`wire::written`, FN-6, FN-11): a pair waits as they would, not as their tuple.
 
-hgraph: done
+hgraph: partial
 
 - Writes the lifted call as any other's: its node evaluates the literal and publishes the change from the one before (`emit/composites/collections.rs`).
+- Left: the members and keys that EXPR-9 declines, and the nullable value types. The analyser types a window at a `list<V>?` and an `atomic<V>` at a `V?`, and no such dictionary is emitted.
 
 ## EXPR-34
 

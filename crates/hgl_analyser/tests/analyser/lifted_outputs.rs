@@ -4,7 +4,7 @@
 
 use crate::common;
 
-use common::{Checked, call_generics, check, selected, selected_in_instances};
+use common::{Checked, call_generics, check, selected, selected_in_instances, types_in_instances};
 
 /// The operators and functions called below. Each caller is checked on its
 /// own, so that a rejection hides nothing of another.
@@ -465,5 +465,309 @@ fn an_instance_takes_the_value_of_its_candidates_connection() {
         chosen.iter().any(|one| one.contains("recent")),
         "{chosen:?}\n{}",
         checked.report
+    );
+}
+
+/// EXPR-33, FN-12: an entry of a set or a dictionary that is a call is given
+/// as lifting passes it, with a place for the literal and with none. A key
+/// written later makes the dictionary a call too.
+#[test]
+fn a_connected_literal_takes_what_lifting_passes() {
+    let mut rejected = Vec::new();
+    for caller in [
+        "fn members(p: atomic<Order>) -> set<Order> => {p,}",
+        "fn mixed(p: atomic<Order>, q: Order) -> set<Order> { let s = {p, q}\n    return s }",
+        "fn by_order(p: atomic<Order>, v: f64) -> dict<Order, f64> => {p: v}",
+        "fn by_name(k: str, p: atomic<Order>) -> dict<str, Order> { let d = {k: p}\n    return d }",
+        "fn window(k: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>> => {k: w}",
+        "fn called(k: str, p: f64) -> dict<str, list<f64>> => {k: recent(p)}",
+        "fn later(k: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>> => {\"a\": w, k: [1]}",
+        "fn sizes(a: rolling_window<i64, 2>, b: rolling_window<i64, 3>) -> set<list<i64>> {\n    let s = {a, b}\n    return s\n}",
+        "fn generic<T>(p: atomic<T>, q: atomic<T>) -> set<T> => {p, q}\nfn use_it(p: atomic<Order>) -> set<Order> => generic(p, p)",
+    ] {
+        let checked = module(caller);
+        if !checked.summary().is_empty() {
+            rejected.push(format!("{caller}\n{}", checked.report));
+        }
+    }
+    assert!(rejected.is_empty(), "{}", rejected.join("\n"));
+    // EXPR-9: with constant keys each value is wired as the connection it is.
+    let wired = module("fn wired(p: atomic<Order>) -> dict<str, Order> => {\"a\": p}");
+    assert!(
+        wired
+            .judged()
+            .iter()
+            .any(|report| report.contains("type/type.mismatch")),
+        "{}",
+        wired.report
+    );
+}
+
+/// TYPE-1, FN-12: the `f64` of an `atomic` or a window is in the key that
+/// lifting passes.
+#[test]
+fn a_lifted_key_holds_its_float() {
+    for literal in ["{q,}", "{w,}", "{q: 1}", "{w: 1}"] {
+        let checked = module(&format!(
+            "struct Quote {{ bid: f64 }}\nfn unstable(q: atomic<Quote>, w: rolling_window<f64, 2>) -> i64 {{\n    let taken = {literal}\n    return 1\n}}"
+        ));
+        let judged = checked.judged();
+        assert!(
+            judged.len() == 1 && judged[0].contains("type/key.unstable"),
+            "{literal}\n{}",
+            checked.report
+        );
+    }
+}
+
+/// A program's candidates of both identities, and an operator that gives a
+/// connection for one type and a value for another.
+const CANDIDATES: &str = r#"module m
+impl const fn make_set_(members: ...i64) -> set<i64> => {7,}
+impl const fn make_dict_(entries: ...tuple<i64, i64>) -> dict<i64, i64> => {1: 2}
+operator chosen<T>(x: T) -> i64
+impl fn chosen(const x: i64) -> i64 { yield 0s: x }
+impl const fn chosen(x: str) -> i64 => 3
+"#;
+
+/// EXPR-33, EXPR-9, GEN-5: a pair is the tuple of its columns' types, so
+/// core's candidate takes a widened one beside a program's. So it does of a
+/// connection that lifting reads, at a `V?` of its V (FN-12).
+#[test]
+fn a_widened_pair_selects_cores_candidate() {
+    let mut rejected = Vec::new();
+    for caller in [
+        "fn widened(name: str, bid: f64) -> dict<str, f64?> => {name: bid}",
+        "fn with_null(name: str, other: str) -> dict<str, i64?> => {name: 1, other: null}",
+        "fn inferred(name: str, other: str, x: i64) -> i64 {\n    let d = {name: x, other: null}\n    return x\n}",
+        "abstract struct Base { x: i64 }\nstruct Child: Base { y: i64 }\nfn parent(name: str, c: atomic<Child>) -> dict<str, Base> => {name: c}",
+        "fn window(name: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>?> => {name: w}",
+        "struct Order { qty: i64 }\nfn whole(name: str, p: atomic<Order>) -> dict<str, Order?> => {name: p}",
+    ] {
+        let checked = check(&[("m.hgl", &format!("{CANDIDATES}{caller}\n"))]);
+        if !checked.summary().is_empty() {
+            rejected.push(format!("{caller}\n{}", checked.report));
+        }
+    }
+    assert!(rejected.is_empty(), "{}", rejected.join("\n"));
+}
+
+/// EXPR-9, FN-12, GEN-5: a window fits the `list<i64>?` of a program's pair, and
+/// an `atomic<Order>` its `Order?`. Core's candidate leaves the literal. Only the
+/// selection is checked: hgraph has no temporal value of such a dictionary.
+#[test]
+fn a_lifted_value_fits_the_nullable_column_of_a_programs_pair() {
+    const NULLABLE: &str = "struct Order { qty: i64 }\nimpl const fn make_dict_(entries: ...tuple<bool, list<i64>?>) -> dict<bool, list<i64>?> => {true: null}\nimpl const fn make_dict_(entries: ...tuple<bool, Order?>) -> dict<bool, Order?> => {true: null}";
+    for (caller, pair) in [
+        (
+            "fn caller(k: bool, w: rolling_window<i64, 2>) -> dict<bool, list<i64>?> => {k: w}",
+            Some("tuple<bool, list<i64>?>"),
+        ),
+        (
+            "fn caller(k: bool, p: atomic<Order>) -> dict<bool, Order?> => {k: p}",
+            Some("tuple<bool, Order?>"),
+        ),
+        (
+            "fn caller(k: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>?> => {k: w}",
+            None,
+        ),
+    ] {
+        let checked = check(&[("m.hgl", &format!("{CANDIDATES}{NULLABLE}\n{caller}\n"))]);
+        assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
+        let chosen = selected(&checked, "caller");
+        let made: Vec<_> = (chosen.iter())
+            .filter(|one| one.contains("make_dict_"))
+            .collect();
+        assert_eq!(
+            made.len(),
+            usize::from(pair.is_some()),
+            "{caller}: {chosen:?}"
+        );
+        if let Some(pair) = pair {
+            assert!(made[0].contains(pair), "{caller}: {chosen:?}");
+        }
+    }
+}
+
+/// EXPR-33, GEN-7: the keys alone say whether a dictionary is a call. A
+/// connection beside an ordinary key is wired as its value.
+#[test]
+fn an_instance_asks_only_the_keys_of_its_dictionary() {
+    for (given, calls) in [("5", 1), ("\"a\"", 0)] {
+        let checked = check(&[(
+            "m.hgl",
+            &format!(
+                "{CANDIDATES}fn late<T>(const x: T, v: i64) -> dict<i64, i64> requires chosen(T) -> i64 => {{chosen(x): v}}\nfn caller(v: i64) -> dict<i64, i64> => late({given}, v)\n"
+            ),
+        )]);
+        assert!(checked.summary().is_empty(), "{given}\n{}", checked.report);
+        let chosen = selected_in_instances(&checked, "late");
+        let count = (chosen.iter())
+            .filter(|one| one.contains("make_dict_"))
+            .count();
+        assert_eq!(count, calls, "{given}: {chosen:?}");
+    }
+}
+
+/// GEN-7, FN-12: a value that only a call takes waits for its key. Where no
+/// place asks for the list, either outcome has a type of its own.
+#[test]
+fn a_lifted_value_waits_for_its_key() {
+    const PLACED: &str = "fn late<T>(const x: T, w: rolling_window<i64, 2>) -> dict<i64, list<i64>> requires chosen(T) -> i64 => {chosen(x): w}\nfn caller(w: rolling_window<i64, 2>) -> dict<i64, list<i64>> =>";
+    const INFERRED: &str = "fn late<T>(const x: T, w: rolling_window<i64, 2>) -> i64 requires chosen(T) -> i64 {\n    let d = {chosen(x): w}\n    return len(d)\n}\nfn caller(w: rolling_window<i64, 2>) -> i64 =>";
+    const NESTED: &str = "const fn counted(book: dict<i64, list<i64>>) -> i64 => len(book)\nfn late<T>(const x: T, w: rolling_window<i64, 2>) -> i64 requires chosen(T) -> i64 => counted({chosen(x): w})\nfn caller(w: rolling_window<i64, 2>) -> i64 =>";
+    let mut wrong = Vec::new();
+    for (text, given, fits) in [
+        (PLACED, "5", true),
+        // EXPR-9: with an ordinary key the window is wired as it is.
+        (PLACED, "\"a\"", false),
+        (INFERRED, "5", true),
+        (INFERRED, "\"a\"", true),
+        (NESTED, "5", true),
+        (NESTED, "\"a\"", true),
+    ] {
+        let source = format!("{CANDIDATES}{text} late({given}, w)\n");
+        let checked = check(&[("m.hgl", &source)]);
+        let judged = checked.judged();
+        let expected = if fits {
+            judged.is_empty()
+        } else {
+            judged.len() == 1 && judged[0].contains("type/type.mismatch")
+        };
+        if !expected {
+            wrong.push(format!("{text} late({given}, w)\n{}", checked.report));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// EXPR-33, GEN-7, FN-12: the column that a waiting value gives stays open
+/// until the instance knows the keys, with core's candidate alone too.
+#[test]
+fn an_inferred_column_waits_for_its_key() {
+    const CORE: &str = "module m\noperator chosen<T>(x: T) -> i64\nimpl fn chosen(const x: i64) -> i64 { yield 0s: x }\nimpl const fn chosen(x: str) -> i64 => 3\n";
+    const RECENT: &str =
+        "fn recent<V>(value: V) -> rolling_window<V, 2> { when { return value } }\n";
+    for candidates in [CORE, CANDIDATES] {
+        for value in ["w", "recent(v)"] {
+            for (given, column) in [("5", "list<i64>"), ("\"a\"", "rolling_window<i64, 2>")] {
+                let source = format!(
+                    "{candidates}{RECENT}fn late<T>(const x: T, w: rolling_window<i64, 2>, v: i64) -> i64 requires chosen(T) -> i64 {{\n    let d = {{chosen(x): {value}}}\n    return len(d)\n}}\nfn caller(w: rolling_window<i64, 2>, v: i64) -> i64 => late({given}, w, v)\n"
+                );
+                let checked = check(&[("m.hgl", &source)]);
+                assert!(checked.summary().is_empty(), "{source}\n{}", checked.report);
+                let made = types_in_instances(&checked, "late");
+                assert_eq!(made.len(), 1, "{source}\n{made:?}");
+                let dictionary = format!("dict<i64, {column}>");
+                let local = format!("d: {dictionary}");
+                assert!(
+                    made[0].contains(&local) && made[0].last() == Some(&dictionary),
+                    "{source}\n{made:?}"
+                );
+            }
+        }
+    }
+}
+
+/// EXPR-33, EXPR-9, GEN-7: two windows each give their list where the key is a
+/// connection. Only with ordinary keys do they have to be of one type, and
+/// the instance says which it is. Its place gives the column of the call.
+#[test]
+fn wired_values_are_compared_once_the_keys_settle() {
+    const SIZES: &str = "const fn counted(book: dict<i64, list<i64>>) -> i64 => len(book)\nfn late<T>(const x: T, a: rolling_window<i64, 2>, b: rolling_window<i64, 3>) -> i64 requires chosen(T) -> i64 => counted({chosen(x): a, 9: b})\nfn caller(a: rolling_window<i64, 2>, b: rolling_window<i64, 3>) -> i64 => late(GIVEN, a, b)";
+    const PARENT: &str = "abstract struct Base { x: i64 }\nstruct Child: Base { y: i64 }\nconst fn counted(book: dict<i64, Base>) -> i64 => len(book)\nfn late<T>(const x: T, a: atomic<Child>) -> i64 requires chosen(T) -> i64 => counted({chosen(x): a})\nfn caller(a: atomic<Child>) -> i64 => late(GIVEN, a)";
+    const NULLABLE: &str = "const fn counted(book: dict<i64, list<i64>?>) -> i64 => len(book)\nfn late<T>(const x: T, a: rolling_window<i64, 2>) -> i64 requires chosen(T) -> i64 => counted({chosen(x): a})\nfn caller(a: rolling_window<i64, 2>) -> i64 => late(GIVEN, a)";
+    for (text, given, column) in [
+        (SIZES, "5", Some("list<i64>")),
+        (SIZES, "\"a\"", None),
+        (PARENT, "5", Some("Base")),
+        (PARENT, "\"a\"", Some("atomic<Base>")),
+        (NULLABLE, "5", Some("list<i64>?")),
+    ] {
+        let source = format!("{CANDIDATES}{}\n", text.replace("GIVEN", given));
+        let checked = check(&[("m.hgl", &source)]);
+        let Some(column) = column else {
+            let judged = checked.judged();
+            assert!(
+                judged.len() == 1 && judged[0].contains("type/type.mismatch"),
+                "{source}\n{}",
+                checked.report
+            );
+            continue;
+        };
+        assert!(checked.summary().is_empty(), "{source}\n{}", checked.report);
+        let made = types_in_instances(&checked, "late");
+        let dictionary = format!("dict<i64, {column}>");
+        assert!(
+            made.len() == 1 && made[0].last() == Some(&dictionary),
+            "{source}\n{made:?}"
+        );
+    }
+}
+
+/// EXPR-9, GEN-7, FN-12: brackets that a parameter reads as a dictionary wait
+/// for their keys as braces do. They have their own warning until #4064.
+#[test]
+fn a_bracketed_dictionary_waits_for_its_keys() {
+    for (given, column) in [("5", "list<i64>"), ("\"a\"", "rolling_window<i64, 2>")] {
+        let source = format!(
+            "{CANDIDATES}const fn counted(book: dict<i64, list<i64>>) -> i64 => len(book)\nfn late<T>(const x: T, w: rolling_window<i64, 2>) -> i64 requires chosen(T) -> i64 => counted([chosen(x): w])\nfn caller(w: rolling_window<i64, 2>) -> i64 => late({given}, w)\n"
+        );
+        let checked = check(&[("m.hgl", &source)]);
+        let judged = checked.judged();
+        assert!(
+            judged.len() == 1 && judged[0].contains("warning/sequence.braces_expected"),
+            "{source}\n{}",
+            checked.report
+        );
+        let made = types_in_instances(&checked, "late");
+        let dictionary = format!("dict<i64, {column}>");
+        assert!(
+            made.len() == 1 && made[0].last() == Some(&dictionary),
+            "{source}\n{made:?}"
+        );
+    }
+}
+
+/// EXPR-33, GEN-7: an instance says whether an entry is a connection, and
+/// which candidate its types select. Core's leaves the literal.
+#[test]
+fn an_instance_selects_the_candidate_of_its_literal() {
+    let checked = check(&[(
+        "m.hgl",
+        &format!(
+            "{CANDIDATES}{}",
+            concat!(
+                "fn source<T>(const x: T) -> set<i64> requires chosen(T) -> i64 => {chosen(x), 2}\n",
+                "fn keyed<K, V>(key: K, const held: V) -> dict<K, V> => {key: held}\n",
+                "fn connected() -> set<i64> => source(5)\n",
+                "fn numbers(key: i64) -> dict<i64, i64> => keyed(key, 4)\n",
+                "fn texts(key: str) -> dict<str, i64> => keyed(key, 4)\n",
+            )
+        ),
+    )]);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let of = |function: &str, name: &str| {
+        let chosen = selected_in_instances(&checked, function);
+        let count = chosen.iter().filter(|one| one.contains(name)).count();
+        (count, chosen)
+    };
+    let (sets, chosen) = of("source", "make_set_");
+    assert_eq!(sets, 1, "{chosen:?}");
+    // Two instances: a program's candidate for `i64`, and core's for `str`.
+    let (dictionaries, chosen) = of("keyed", "make_dict_");
+    assert_eq!(dictionaries, 1, "{chosen:?}");
+
+    let value = check(&[(
+        "m.hgl",
+        &format!(
+            "{CANDIDATES}fn source<T>(const x: T) -> set<i64> requires chosen(T) -> i64 => {{chosen(x), 2}}\nfn ordinary() -> set<i64> => source(\"a\")\n"
+        ),
+    )]);
+    assert!(value.summary().is_empty(), "{}", value.report);
+    let chosen = selected_in_instances(&value, "source");
+    assert!(
+        !chosen.iter().any(|one| one.contains("make_set_")),
+        "{chosen:?}"
     );
 }
