@@ -178,16 +178,19 @@ where its item is, or changes:
 - an item of core, an operator of core, a dispatch or a mesh
 - a struct with a parent, or what reaches one in a program with a dispatch or
   a mesh (GEN-39d)
+- an import, in a program with a dispatch or a mesh: it leads to structs that
+  no name shows (GEN-39d.1)
 - an interface, an adaptor, a part of a native declaration, a run statement,
   an application's file, or an `errors` block beside another
 - a name that an import or a candidate of the same module has too
-- a store key that the surviving source uses with another type (TIME-12):
-  this case is read twice
+- a store key that the surviving source uses with another type in the same
+  application (TIME-12, UNIT-14): this case is read twice
 
 The runner reports a case's bracket warnings too (EXPR-9), which this check
 keeps. `RejectionChecks::check` gives every diagnostic. The two are compared
 on samples by the tests of `hgl_runner`, and on the cheat sheet and core's
-conformance tree by its nightly ones.
+conformance tree by its nightly ones. The sheet's test prints which of its
+cases are read whole, and fails if they are a quarter of them.
 
 ## Case results
 

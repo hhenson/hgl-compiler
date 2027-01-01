@@ -641,8 +641,8 @@ impl Restored<'_> {
     /// Adds the case's errors to `reported`. A case is judged by its errors
     /// (TST-13), so no ties between candidates are looked for, which only
     /// warn (GEN-6h). The warnings of brackets (EXPR-9) are still among what
-    /// it adds.
-    fn errors(&self, reported: &mut Diagnostics) {
+    /// it adds. Gives whether the analyser read the case whole.
+    fn errors(&self, reported: &mut Diagnostics) -> bool {
         match self {
             Restored::File(checks, files) => checks.check_file_errors(files, reported),
             Restored::Item(checks, at) => checks.check_errors(*at, reported),

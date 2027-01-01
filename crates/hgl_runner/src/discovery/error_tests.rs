@@ -18,6 +18,9 @@ struct Compared {
     errors: Vec<String>,
     /// The tie warnings of the full check, and of the check for errors.
     ties: [usize; 2],
+    /// Whether the check for errors left no body unread, at once or in a
+    /// second reading.
+    whole: bool,
 }
 
 /// Checks every case of `parsed` both ways, on `threads` threads, and
@@ -34,7 +37,7 @@ fn compare(parsed: &Parsed, threads: usize) -> Vec<Compared> {
     let sources = &parsed.sources;
     let judge = |owner, case: &Restored<'_>, front_end: Diagnostics| {
         let mut found = front_end.clone();
-        case.errors(&mut found);
+        let whole = case.errors(&mut found);
         // The reference: every diagnostic, by the analyser's public checks.
         let mut full = front_end;
         match case {
@@ -58,6 +61,7 @@ fn compare(parsed: &Parsed, threads: usize) -> Vec<Compared> {
                 .map(|error| error.code.as_str().to_string())
                 .collect(),
             ties: [ties(&full), ties(&found)],
+            whole,
         }
     };
     discovery.each_case(&parsed.files, &discovery.owning, &checks, threads, &judge)
@@ -231,9 +235,98 @@ const SURVIVING_BODIES: [(&str, &str); 2] = [
     ),
 ];
 
+/// Checks every case of `program` both ways, and gives the errors of each,
+/// with whether it was read whole, in the order of the cases' names.
+fn read_whole(program: &[(&str, &str)]) -> Vec<(String, bool)> {
+    let mut cases = compare(&parsed(program), 2);
+    cases.sort_by(|a, b| a.identity.cmp(&b.identity));
+    let told = cases.iter().map(|case| (case.errors.join(" "), case.whole));
+    told.collect()
+}
+
+/// GEN-39d.1: an import that nothing names makes a surviving test cover the
+/// private struct of the module it leads to.
+#[test]
+fn a_restored_import_adds_to_the_structs_a_surviving_test_covers() {
+    on_analyser_stack(|| {
+        let told = read_whole(&[
+            (
+                "base.hgl",
+                concat!(
+                    "module base\n",
+                    "export abstract struct Item { id: str }\n",
+                    "export struct Visible : Item {}\n",
+                    "export dispatch describe(x: atomic<Item>) -> str\n",
+                    "impl fn describe(x: atomic<Visible>) -> str => x.id\n",
+                ),
+            ),
+            (
+                "hidden.hgl",
+                "module hidden\nuse base::{Item}\nstruct Hidden : Item {}\n",
+            ),
+            (
+                "user.hgl",
+                concat!(
+                    "module user\n",
+                    "use base::{Visible, describe}\n",
+                    "# expect-error(operator, \"impl.missing\")\n",
+                    "use hidden as unused\n",
+                    "test covered {\n",
+                    "    assert eval describe(x: [Visible(id: \"a\")]) == [\"a\"]\n",
+                    "}\n",
+                ),
+            ),
+        ]);
+        assert_eq!(told, [("impl.missing".to_string(), true)]);
+    });
+}
+
+/// TIME-12, UNIT-14: `base` is 3 in one application and 21 in the other, so a
+/// key's types are 3 and 21 in the surviving source and 21 and 3 in the item:
+/// the same two over both programs, and a conflict in each.
+#[test]
+fn a_store_keys_types_are_compared_within_each_application() {
+    on_analyser_stack(compare_two_applications);
+}
+
+fn compare_two_applications() {
+    let application = |name: &str, by: i64| {
+        format!(
+            "application {name}\nuse lib::{{o}}\n\
+             impl const fn o(x: i64) -> i64 => x * {by}\n\
+             fn g() -> i64 => 1\neval g()\n"
+        )
+    };
+    let reads = |name: &str, size: &str| {
+        format!(
+            "fn {name}() -> i64 {{\n    inject global_state\n    when {{\n        \
+             let xs = get<list<i64, {size}>>(global_state, \"xs\")\n        \
+             return xs[0]\n    }}\n}}\n"
+        )
+    };
+    let lib = format!(
+        "module lib\nexport operator o(x: i64) -> i64\n\
+         const fn via(x: i64) -> i64 => o(x)\nconst base: i64 = via(3)\n\
+         {}\
+         # expect-error(injectable, \"store.key_type\")\n{}\
+         # expect-error(type, \"type.mismatch\")\nconst fn wrong() -> i64 => true\n",
+        reads("kept", "base"),
+        reads("other", "24 - base"),
+    );
+    let (p, q) = (application("p", 1), application("q", 7));
+    let told = read_whole(&[("lib.hgl", &lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    // The second case uses no key, so both applications leave `kept` unread.
+    let [(key, true), (mismatch, false)] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert!(key.contains("store.key_type"), "{key}");
+    assert!(mismatch.contains("type.mismatch"), "{mismatch}");
+}
+
 /// TST-13, TST-18: every rejection case of the cheat sheet, which are of many
 /// kinds: functions, constants, tests, imports, candidates, statements of an
-/// application and whole files.
+/// application and whole files. It prints the cases that are read whole, and
+/// most must not be: that is what keeps `hgl check` of the sheet fast.
 #[cfg_attr(
     not(all(feature = "nightly", target_os = "linux")),
     ignore = "nightly: slow analysis"
@@ -247,6 +340,15 @@ fn the_errors_of_the_cheat_sheets_cases_are_those_of_their_full_checks() {
         let program = parse_sources(&inputs, Limits::DEFAULT, None, true);
         let cases = compare(&program.expect("the sheet is parsed"), 2);
         assert!(cases.len() > 90, "{} cases", cases.len());
+        let whole = cases.iter().filter(|case| case.whole);
+        let whole: Vec<&str> = whole.map(|case| case.identity.as_str()).collect();
+        let told = format!(
+            "{} of {} cases are read whole: {whole:#?}",
+            whole.len(),
+            cases.len()
+        );
+        eprintln!("{told}");
+        assert!(whole.len() * 4 < cases.len(), "{told}");
     });
 }
 

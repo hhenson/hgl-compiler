@@ -21,7 +21,8 @@
 //! What a body means to another is not in names alone in two places. The uses
 //! of a store key have one type in a program (TIME-12): see
 //! [`Surviving::agrees`]. And a dispatch or a mesh is covered for each struct
-//! that the program writes (GEN-39d): see [`meets_dispatch`]. A case
+//! that the program writes (GEN-39d): see [`meets_dispatch`]. An import adds
+//! the structs of every module it leads to, named or not (GEN-39d.1). A case
 //! that this page does not answer for is read whole.
 
 use std::collections::{HashMap, HashSet};
@@ -33,6 +34,11 @@ use crate::body::{OwnerId, Slot};
 use crate::program::{Binding, Declaration, DeclarationKind, Module, Program};
 use crate::store_keys::KeyTypes;
 use crate::types::Detail;
+
+/// The types of each store key in each program of an analysis: one for each
+/// application, by its file, where they are read apart (UNIT-14), or else the
+/// one program of all the files.
+pub(crate) type ProgramKeys = Vec<(Option<FileId>, KeyTypes)>;
 
 /// What the analysis of the surviving source leaves for its cases.
 ///
@@ -47,12 +53,12 @@ pub(crate) struct Surviving {
     imports: HashSet<Location>,
     owners: HashSet<Location>,
     /// The types that each store key has (TIME-12).
-    keys: KeyTypes,
+    keys: ProgramKeys,
 }
 
 impl Surviving {
     /// The surviving source, as `program` has it once it is analysed.
-    pub(crate) fn of(program: &Program, keys: KeyTypes, without_errors: bool) -> Self {
+    pub(crate) fn of(program: &Program, keys: ProgramKeys, without_errors: bool) -> Self {
         let files = || program.modules.iter().flat_map(|module| &module.files);
         Self {
             without_errors,
@@ -69,7 +75,7 @@ impl Surviving {
     }
 
     /// The types of each store key, without the rest.
-    pub(crate) fn into_keys(self) -> KeyTypes {
+    pub(crate) fn into_keys(self) -> ProgramKeys {
         self.keys
     }
 
@@ -81,11 +87,16 @@ impl Surviving {
     }
 
     /// TIME-12: whether the key uses of a case that left bodies unread say
-    /// all that the whole case would: each key that the surviving source uses
-    /// too has the type it has there.
-    pub(crate) fn agrees(&self, case: &KeyTypes) -> bool {
-        case.iter()
-            .all(|(key, types)| self.keys.get(key).is_none_or(|known| known == types))
+    /// all that the whole case would: in each program, each key that the
+    /// surviving source uses too has the type it has there. Two applications
+    /// can give one key two types (UNIT-14), so none answers for another.
+    pub(crate) fn agrees(&self, case: &[(Option<FileId>, KeyTypes)]) -> bool {
+        self.keys.len() == case.len()
+            && (self.keys.iter().zip(case)).all(|((of, known), (at, types))| {
+                of == at
+                    && (types.iter())
+                        .all(|(key, types)| known.get(key).is_none_or(|known| known == types))
+            })
     }
 
     /// [`Self::left_out`], or `None` where the whole case is to be read.
@@ -173,6 +184,11 @@ impl Surviving {
         let imports = || module.files.iter().flat_map(|file| &file.imports);
         let (kept_imports, new_imports): (Vec<_>, Vec<_>) =
             imports().partition(|import| self.imports.contains(&import.at));
+        // GEN-39d.1: a surviving test of this module, or of one that imports
+        // it, now covers the structs of all the modules the import leads to.
+        if !new_imports.is_empty() && has_dispatch(program) {
+            return None;
+        }
         let mut names: HashSet<&str> = new_imports
             .iter()
             .map(|import| import.name.as_str())
@@ -348,13 +364,17 @@ fn changes_core(program: &Program, affected: &HashSet<OwnerId>) -> bool {
     })
 }
 
+/// Whether the program has a dispatch or a mesh (GEN-39, GEN-40).
+fn has_dispatch(program: &Program) -> bool {
+    let mut declarations = program.modules.iter().flat_map(|unit| &unit.declarations);
+    declarations.any(|declaration| declaration.kind.chooses_per_program())
+}
+
 /// GEN-39d, GEN-40: whether `met`, what the item reaches, has a dispatch
 /// or a mesh, or a struct that one can be asked for. Each is covered for
 /// every struct that any body of the program writes.
 fn meets_dispatch(program: &Program, met: &HashSet<OwnerId>) -> bool {
-    let chooses = |declaration: &Declaration| declaration.kind.chooses_per_program();
-    let mut declarations = program.modules.iter().flat_map(|unit| &unit.declarations);
-    if !declarations.any(chooses) {
+    if !has_dispatch(program) {
         return false;
     }
     program.modules.iter().any(|module| {
@@ -365,7 +385,7 @@ fn meets_dispatch(program: &Program, met: &HashSet<OwnerId>) -> bool {
             let parent = program.body_tree.owner(owner).declaration.abstract_struct;
             let child = matches!(module.details.get(position),
                 Some(Detail::Struct(read)) if !read.parents.is_empty());
-            chooses(declaration) || parent || child
+            declaration.kind.chooses_per_program() || parent || child
         })
     })
 }

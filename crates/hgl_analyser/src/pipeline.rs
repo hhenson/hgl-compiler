@@ -17,8 +17,7 @@ use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
 
 use crate::ParsedFile;
-use crate::rejection_cases::Surviving;
-use crate::store_keys::KeyTypes;
+use crate::rejection_cases::{ProgramKeys, Surviving};
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
     expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
@@ -161,31 +160,31 @@ impl RejectionChecks<'_> {
     /// order: a case is judged by its errors (TST-13). The surviving bodies
     /// that the item cannot change are left unread, so a case costs about
     /// what its item does. The warnings that come with the errors are not all
-    /// there.
-    pub fn check_errors(&self, owner: Location, diagnostics: &mut Diagnostics) {
+    /// there. Gives whether the case was read whole in the end.
+    pub fn check_errors(&self, owner: Location, diagnostics: &mut Diagnostics) -> bool {
         self.errors_in(diagnostics, |asked, found| {
             self.check_in(asked, owner, found)
-        });
+        })
     }
 
     /// The errors of [`analyse`] for a rejection case that is a whole file
     /// (TST-18), as [`RejectionChecks::check_errors`] gives an item's. `files`
     /// are the surviving source with that file put back.
-    pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) {
+    pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) -> bool {
         self.errors_in(diagnostics, |asked, found| {
             let (program, checks) = analyse_in(files, found, asked);
             (program, checks.surviving.into_keys())
-        });
+        })
     }
 
     /// Runs the check of a case with the bodies it cannot change left unread,
     /// and once more with all of them where a store key it uses may have
-    /// another type in one of those (TIME-12).
+    /// another type in one of those (TIME-12). Gives whether all were read.
     fn errors_in(
         &self,
         diagnostics: &mut Diagnostics,
-        check: impl Fn(Asked<'_>, &mut Diagnostics) -> (Program, KeyTypes),
-    ) {
+        check: impl Fn(Asked<'_>, &mut Diagnostics) -> (Program, ProgramKeys),
+    ) -> bool {
         let asked = Asked {
             surviving: Some(&self.surviving),
             ..View::TestErrors.into()
@@ -193,11 +192,13 @@ impl RejectionChecks<'_> {
         let mut found = diagnostics.clone();
         let (program, keys) = check(asked, &mut found);
         let mut views = std::iter::once(&program).chain(&program.application_views);
-        if views.all(|view| view.left_out.is_empty()) || self.surviving.agrees(&keys) {
+        let whole = views.all(|view| view.left_out.is_empty());
+        if whole || self.surviving.agrees(&keys) {
             *diagnostics = found;
-        } else {
-            check(View::TestErrors.into(), diagnostics);
+            return whole;
         }
+        check(View::TestErrors.into(), diagnostics);
+        true
     }
 
     fn check_in(
@@ -205,7 +206,7 @@ impl RejectionChecks<'_> {
         asked: Asked<'_>,
         owner: Location,
         diagnostics: &mut Diagnostics,
-    ) -> (Program, KeyTypes) {
+    ) -> (Program, ProgramKeys) {
         let index = self
             .store
             .file_index(owner.file)
@@ -358,6 +359,7 @@ fn resolve_store(
     diagnostics: &mut Diagnostics,
 ) -> (Program, usize) {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
+    program.comparisons.compare = Some(values::part_equalities::compare_constants);
     let installed = core.and_then(|core| core.position(&program).map(|index| (index, core)));
     let resolved = installed.map(|(index, _)| index);
     for (index, module) in program.modules.iter_mut().enumerate() {
@@ -515,7 +517,7 @@ fn analyse_store(
     core: Option<&ResolvedCore>,
     diagnostics: &mut Diagnostics,
     asked: Asked<'_>,
-) -> (Program, KeyTypes) {
+) -> (Program, ProgramKeys) {
     let unbound = store;
     let view = asked.view;
     let tests = view != View::Production;
@@ -558,7 +560,8 @@ fn analyse_store(
     trace_order::check(&program, diagnostics);
     // TIME-12: "a use of another type rejects where the two uses are in
     // one program", asked of every typed body of the program at once.
-    let mut keys = store_keys::key_types(&program, store_key_uses, diagnostics);
+    let types = store_keys::key_types(&program, store_key_uses, diagnostics);
+    let mut keys = vec![(None, types)];
     // FN-20: asked of the typed program, where each call has the
     // definition it selected and each `expect` line is read.
     expected_calls::check(&program, diagnostics);
@@ -579,6 +582,7 @@ fn analyse_store(
         // may already have been judged against the first application's value.
         // Replace those reports with the ones from independent readings.
         diagnostics.truncate(before_bodies);
+        keys.clear();
         for module in program.modules.iter().filter(|unit| unit.application) {
             let mut single = (**unbound).clone();
             // Keep file and owner positions stable, including omission lists.
@@ -602,9 +606,8 @@ fn analyse_store(
                     ..asked
                 },
             );
-            for (key, types) in its_keys {
-                keys.entry(key).or_default().extend(types);
-            }
+            let file = module.files[0].file;
+            keys.extend(its_keys.into_iter().map(|(_, types)| (Some(file), types)));
             for report in local.as_slice() {
                 if !diagnostics.as_slice().contains(report) {
                     diagnostics.emit(report.clone());
