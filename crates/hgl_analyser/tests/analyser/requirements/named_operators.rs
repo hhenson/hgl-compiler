@@ -510,6 +510,25 @@ fn observe(items: atomic<list<i64>>) -> i64 => watch(items)
     }
 }
 
+/// GEN-16b, GEN-8: taking the operator default requests the result V.
+/// In the graph body and at admission the endpoint decides V whole.
+#[test]
+fn a_graphs_stated_default_preserves_the_atomic_result() {
+    let checked = module(
+        "operator echo<V, const mode: i64 = 0>(x: V) -> V
+impl fn echo(x: atomic<list<i64>>) -> atomic<list<i64>> => x
+fn forward<T>(x: atomic<list<T>>) -> atomic<list<T>>
+    requires echo(atomic<list<T>>) => echo(x)
+fn wired(x: atomic<list<i64>>) -> atomic<list<i64>> => forward(x)
+",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    assert_eq!(
+        selected_in_instances(&checked, "forward"),
+        ["temporal echo<>(atomic<list<i64>>)"]
+    );
+}
+
 /// GEN-16b, condition 5: an anonymous value function of a graph takes a value
 /// candidate, whichever kind answers the graph's requirement. An `i64` has
 /// both, an `f64` a temporal one alone.

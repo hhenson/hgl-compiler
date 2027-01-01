@@ -210,7 +210,10 @@ impl Typer<'_> {
     ) -> Option<Tested> {
         // What the `read` pass said a type written here means, with a
         // quantifier's name in place.
-        self.requirement_read(call, &|node| {
+        // GEN-16b, GEN-8: infer a stated call's result in the declaring
+        // phase. A graph's atomic input can decide the whole result type.
+        let temporal = self.env.declaration_phase() == Some(Phase::Graph);
+        self.requirement_read(call, temporal, &|node| {
             let ty = self.env.written_of(node.owner, node.used)?;
             let map: Vec<(Location, &Argument)> = binding
                 .iter()
@@ -225,6 +228,7 @@ impl Typer<'_> {
     pub(super) fn requirement_read(
         &self,
         call: &SourceUse,
+        temporal: bool,
         type_at: &dyn Fn(&SourceUse) -> Option<Type>,
     ) -> Option<Tested> {
         let program = self.env.program;
@@ -244,10 +248,8 @@ impl Typer<'_> {
             module,
             declaration,
         };
-        // GEN-16b, condition 5: which kind of candidate the body's own
-        // requirement asks for says nothing of a use it states.
         let asking = self.asking(
-            (false, operator),
+            (temporal, operator),
             call,
             &type_at,
             Some((&operands, result.as_ref())),
