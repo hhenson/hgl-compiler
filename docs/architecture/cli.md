@@ -309,12 +309,15 @@ here is the copy of a function made for the functions it is given.
 | `--returning-passes-limit` | 128 | The passes of loops that return in one graph, each counted once for every path that writes it, and apart from them the extra copies of what follows its branches |
 
 `check`, `test`, `build`, `run`, `dump-lowered` and `dump-typed-bodies` take
-them, and no limit comes from a target. Raising the depth or the passes gives
-the command more stack.
-Until #5692 a target's driver still lowers under the defaults, so `build`, `run`
-and `test --target` refuse any other value with status 2
-(`Command::check_lowering_limits`, #5731). `emit` does not take the options:
-`TargetDriver::emit` is given no limits (#5704).
+them. Raising the depth or the passes gives the command more stack. Who gives
+lowering its limits depends on the command:
+
+- `check`, `test` with no target and the two dumps lower under the options.
+- `build`, `run` and `test --target` lower under constants of the target's
+  driver, which equal the defaults (#5692). They refuse any other value with
+  status 2 (`Command::check_lowering_limits`, #5731).
+- `emit` lowers under the same constants and does not take the options:
+  `TargetDriver::emit` is given no limits (#5704).
 
 ## Build jobs
 
@@ -587,8 +590,22 @@ that adds a file to core fails it until the list has the file.
 `hgl format [PATH...]` rewrites source files in one layout. A path is a file, or
 a directory searched as [above](#finding-source-files). With none, the
 `source` and `tests` directories of the nearest `hgl.toml` are formatted, and
-none of its libraries. Each file is read on its own: no program or core is
-needed.
+none of its libraries. Each file is read on its own: no program, lock or core
+is needed.
+
+With no path, the directory of a `path` library is not searched, also where it
+is inside `source` or a link leads to it, and no link in it is followed, also
+as a step of another link. That holds for what is found below a root. Each
+directory that `source` and `tests` name is resolved first, as for every command
+(LIB-6), so one that leads nowhere or out of the project is refused, also where
+a link in a library is the cause.
+
+To find the directories of the libraries, the manifests of the project's `path`
+libraries are read, and of those that they name, except for a library whose
+`rev` or `path` the project gives itself (LIB-9). A directory that is not there
+is passed over. A manifest that is there and cannot be read stops the command
+before any file is changed, also for a library outside `source`: it may name one
+inside. Giving a path reads no library's manifest for this.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts

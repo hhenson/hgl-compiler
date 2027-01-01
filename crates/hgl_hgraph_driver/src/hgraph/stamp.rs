@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io::{self, ErrorKind, Read as _};
+use std::io::{self, ErrorKind};
 use std::path::{Component, Path};
 
 use hgl_analyser::denied::Denied;
 use hgl_driver::cases::Action;
+pub(super) use hgl_driver::digest::file_digest;
 use hgl_driver::tree::SourcePath;
 use hgl_runner::{CaseKind, Selection};
 use serde::{Deserialize, Serialize};
@@ -910,19 +911,6 @@ fn compiler() -> Result<blake3::Hash, String> {
     let path = std::env::current_exe()
         .map_err(|error| format!("cannot find the compiler executable: {error}"))?;
     file_digest(&path).map_err(|error| format!("cannot read the compiler executable: {error}"))
-}
-
-pub(super) fn file_digest(path: &Path) -> io::Result<blake3::Hash> {
-    let mut file = fs::File::open(path)?;
-    let mut hash = blake3::Hasher::new();
-    let mut buffer = [0; 64 * 1024];
-    loop {
-        let length = file.read(&mut buffer)?;
-        if length == 0 {
-            return Ok(hash.finalize());
-        }
-        hash.update(&buffer[..length]);
-    }
 }
 
 #[cfg(test)]

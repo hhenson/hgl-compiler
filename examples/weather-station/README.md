@@ -26,6 +26,8 @@ with no device there.
   ([SVC-40][services], [CSVC-19][core-services]).
 - The status of the line, read by one end and set by the other
   ([SVC-17][services], [SVC-34][services], [SVC-49][services]).
+- A graph that is given the scale to show as a function, and a check under a
+  lower limit on the copies made for such functions ([FN-17][functions]).
 
 ## How it works
 
@@ -93,6 +95,17 @@ test the_newest_is_shown_to_who_comes_back {
 }
 ```
 
+`shown_in` is given a function, so the compiler makes a copy of it for
+`fahrenheit` ([FN-17][functions]). The copy calls the feed `temperature`:
+
+```hgl
+# The newest temperature in the scale that `scale` gives.
+fn shown_in(scale: fn(f64) -> f64) -> f64 => scale(temperature())
+
+fn fahrenheit(celsius: f64) -> f64 => celsius * 1.8 + 32.0
+export fn shown_in_fahrenheit() -> f64 => shown_in(fahrenheit)
+```
+
 ## Run it
 
 ```console
@@ -119,10 +132,34 @@ ran examples.weather_station.day on hgraph: 4 publications
 At six seconds the display shows 20.0, which came while nobody looked. The
 sixth reading is made in that cycle, and arrives one step later.
 
+`hgl check` runs nothing. It accepts the example under the default limits:
+
+```console
+$ hgl check .
+checked 2 files in 1 module and 1 application: no errors
+modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
+```
+
+`--instance-size-limit` bounds how much one copy for a given function may
+hold. Under a limit of 1 there is no copy of `shown_in`, so the services that
+the test in Fahrenheit needs are not known, and the check refuses that run
+with `admission.graph_unmade` ([SVC-11][services]):
+
+```console
+$ hgl check . --instance-size-limit 1
+? 1
+checked 2 files in 1 module and 1 application: 1 error
+modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
+```
+
+The [limits of lowering](../../docs/architecture/cli.md#limits-of-lowering)
+lists the other limits and the defaults.
+
 ### Left out
 
 - A real station. A native adaptor serves the same channel, in C++, as
   [Venue link](../venue-link/README.md) shows.
 
 [services]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
+[functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [core-services]: https://github.com/hhenson/hgl_core/blob/main/spec/services.md

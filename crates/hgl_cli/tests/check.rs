@@ -444,6 +444,37 @@ fn the_limits_of_lowering_apply() {
     assert!(stderr.contains("admission.graph_unmade"), "{stderr}");
 }
 
+/// FN-17, SVC-11: the weather station's README shows what the check prints
+/// under the default limits, and under one that leaves a graph no instance.
+#[test]
+fn the_weather_station_shows_a_limit_of_lowering() {
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
+    let example = root.join("examples/weather-station");
+    let readme = fs::read_to_string(example.join("README.md")).unwrap();
+    let example = argument(&example);
+    for (options, status, shown) in [
+        (&[][..], 0, "$ hgl check .\n"),
+        (
+            &["--instance-size-limit", "1"][..],
+            1,
+            "$ hgl check . --instance-size-limit 1\n? 1\n",
+        ),
+    ] {
+        let output = hgl(&[&["check", example.as_str()], options].concat());
+        let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+        assert_eq!(output.status.code(), Some(status), "{stdout}{stderr}");
+        assert!(
+            readme.contains(&format!("{shown}{stdout}```")),
+            "{stdout}{stderr}"
+        );
+        assert_eq!(
+            stderr.contains("admission.graph_unmade"),
+            status == 1,
+            "{stderr}"
+        );
+    }
+}
+
 /// The modules of core's conformance packs other than the language pack's
 /// rejected root, each with its directory under `tests/conformance/`, one
 /// of its parts and one of its tests.
