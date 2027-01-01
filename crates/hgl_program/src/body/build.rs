@@ -15,7 +15,6 @@
 mod angles;
 mod declarations;
 mod expressions;
-mod return_labels;
 mod statements;
 mod types;
 
