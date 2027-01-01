@@ -6,9 +6,10 @@
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::{LocalId, Stmt};
-use hgl_analyser::{Detail, Injectable, Type};
+use hgl_analyser::{Detail, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
+use hgl_lower::code::Propagation;
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 
@@ -18,6 +19,7 @@ use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::windows::Window;
 
+mod capabilities;
 mod cells;
 mod changes;
 mod entries;
@@ -25,15 +27,21 @@ mod format;
 mod functions;
 mod keyed;
 mod lists;
+mod moves;
 mod ordinary;
+mod outcomes;
 mod parts;
 mod repr;
 mod sources;
 mod texts;
 mod values;
 pub(crate) use format::{CYCLE, Cycle};
-pub(crate) use functions::{Code, boolean_equality, constant, expression, function, test_code};
+pub(crate) use functions::{
+    Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,
+};
+pub(crate) use outcomes::{part_method, test_method};
 pub(crate) use texts::{OUTPUT, stream};
+pub(crate) use values::called_at;
 
 /// The most settings that a key of a shared call holds, where one is a text.
 const KEYED_SETTINGS: usize = 12;
@@ -73,6 +81,8 @@ pub(crate) fn write(
         dictionaries: Default::default(),
         indexed: Default::default(),
         result: None,
+        propagates: Default::default(),
+        gives_result: false,
         arrives: false,
         inline_time: false,
         clears: false,
@@ -80,6 +90,8 @@ pub(crate) fn write(
         nested: None,
         updated: None,
         starting: false,
+        within: capabilities::Within::Handler,
+        wiring: false,
         cycle: Cycle::None,
         leaves: "Ok(())",
         locals: names::locals(node.locals.iter().map(|local| local.name.as_str())),
@@ -112,9 +124,6 @@ pub(crate) fn write(
         if input.reference {
             writer.decline(parameter.at, format_args!("the `ref` input `{name}`"));
         }
-        if input.switched {
-            writer.decline(parameter.at, format_args!("the switched input `{name}`"));
-        }
         if !input.reads.is_empty() {
             writer.decline(
                 parameter.at,
@@ -124,7 +133,7 @@ pub(crate) fn write(
         // The engine implements Inputs for tuples of up to twelve ports.
         if slot >= 12 {
             writer.decline(parameter.at, "a node with more than twelve inputs");
-        } else if !input.active && !input.switched {
+        } else if !input.active {
             passive |= 1 << slot;
         }
         let port = writer.input(input, parameter.at, &format!("input `{name}`"));
@@ -188,18 +197,21 @@ pub(crate) fn write(
     }
     writer.arrives = window.as_ref().is_some_and(|window| !window.timed());
     writer.refuse_interface();
-    writer.refuse_hooks();
+    writer.refuse_capabilities(node, instance);
     writer.clears = writer.clears_output();
     let body = writer.handlers();
     let edited = writer.edited();
     // FMT-9. Only a text that asks for it reads the time.
     let timed = writer.cycle == Cycle::Read;
-    let context = if edited.is_some() || timed {
+    let context = if edited.is_some() || timed || !node.injected.is_empty() {
         "temp2"
     } else {
         "_"
     };
     let mut cells = writer.cells();
+    writer.run_fields(node, &mut cells);
+    let marks = writer.run_marks(node);
+    let entry = writer.run_entry(node, edited.is_some());
     let mut wakes = "";
     let mut expire = String::new();
     if inline_time {
@@ -208,17 +220,7 @@ pub(crate) fn write(
         wakes = "        fn wakes(&mut self) -> Option<&mut ::hgl_engine::Wakes> { Some(&mut self.temp6) }\n";
         // TIME-3, END-9. An exit alone skips the handlers. A simultaneous loss
         // wakes them even though the withdrawn input no longer reports modified.
-        let active = node
-            .inputs
-            .iter()
-            .filter(|input| input.active)
-            .map(|input| {
-                let view = writer.view(input.local);
-                format!("{}::Seen::changed(&{view})", composites::PATH)
-            })
-            .collect::<Vec<_>>()
-            .join(" || ");
-        let active = if active.is_empty() { "false" } else { &active };
+        let active = writer.input_woke(node);
         let _ = writeln!(
             expire,
             "            if self.temp6.delivered() {{ temp0.update_window(None, &mut self.temp6); if !({active}) {{ return Ok(()); }} }}"
@@ -263,7 +265,10 @@ pub(crate) fn write(
         let clone = if ty == STR { ".clone()" } else { "" };
         let _ = writeln!(given, "            let {name} = {from}{clone};");
     }
-    let start = writer.start(&given);
+    let lifecycle = writer.lifecycle(node, &given, &input_names);
+    if writer.piece.reach.broken.is_some() {
+        return writer.piece;
+    }
     // TIME-6. A first value can read a setting.
     let (consts, set) = if cells.first.is_empty() {
         ("_", "")
@@ -276,7 +281,7 @@ pub(crate) fn write(
         "    impl Piece for {piece_type} {{
         const DESC: &'static NodeDesc = &NodeDesc {{ name: {name:?}, at: {desc} }};
         const PASSIVE: u64 = {passive:#b};
-{sink}        type In = {input_types};
+{sink}{marks}        type In = {input_types};
         type Out = {output};
         type Consts = {const_type};
 
@@ -284,7 +289,7 @@ pub(crate) fn write(
 {set}{first}            Ok(Self {{{names}}})
         }}
 
-{start}{wakes}        fn run(
+{wakes}{lifecycle}        fn run(
             &mut self,
             temp1: &Self::Consts,
             {input_names}: <Self::In as ::hgl_engine::Inputs>::Views<'_>,
@@ -294,6 +299,7 @@ pub(crate) fn write(
 "
     );
     text.push_str(&expire);
+    text.push_str(&entry);
     if timed {
         let _ = writeln!(text, "            let {CYCLE} = temp2.now();");
     }
@@ -384,6 +390,10 @@ struct Writer<'a> {
     node: Option<&'a Node>,
     bindings: &'a [hgl_lower::nodes::Local],
     result: Option<&'a Type>,
+    /// ERR-5. The reads whose failure is that of the function's own result.
+    propagates: Propagation,
+    /// Whether the value function around gives a `result`, also for a default in it.
+    gives_result: bool,
     /// The output is a window that a published value arrives in.
     arrives: bool,
     /// TIME-7. The written node manages its own timed output and exit wakes.
@@ -398,6 +408,10 @@ struct Writer<'a> {
     updated: Option<Updated>,
     /// A cell's first value is being written, where those before it are locals.
     starting: bool,
+    /// The hook that is being written.
+    within: capabilities::Within,
+    /// FN-9. The text stands in a graph, whose store is that of the wiring.
+    wiring: bool,
     /// FMT-9. Whether the code has the time of its cycle, as [`CYCLE`].
     cycle: Cycle,
     /// FN-7. What a hook or the body of a source gives as it leaves.
@@ -430,20 +444,6 @@ impl Writer<'_> {
     fn refuse_interface(&mut self) {
         let node = self.node.expect("node context");
         self.refuse_cells();
-        // FMT-6, CAP-3. The `format` of a graph gives its clock to the text alone.
-        let formats = self.formats();
-        let declined = |kind: Injectable| !(formats && kind == Injectable::Clock);
-        for supplied in node.injected.iter().filter(|of| declined(of.kind)) {
-            let form = if node.timer.is_some_and(|(_, local)| local == supplied.local) {
-                "timer"
-            } else {
-                "capability"
-            };
-            self.decline(
-                supplied.at,
-                format_args!("the {form} `{}`", self.bindings[supplied.local].name),
-            );
-        }
         for check in &node.checks {
             self.decline(check.line.at, "an `expect` check");
         }
@@ -457,7 +457,7 @@ impl Writer<'_> {
     }
 
     /// FMT-6, FMT-8, CORE-11. Whether this is a node by which core writes the `format` of
-    /// a graph. What it injects and its `start` hook are written for it alone so far.
+    /// a graph. Its texts can name the time of the cycle.
     fn formats(&self) -> bool {
         let Some(node) = self.node.filter(|_| self.names.core == Some(self.module)) else {
             return false;
@@ -465,21 +465,6 @@ impl Writer<'_> {
         let (module, declaration) = node.of.declaration;
         let name = &self.lowered.program.modules[module].declarations[declaration].name;
         name.starts_with("_format_on_")
-    }
-
-    /// TIME-5, FMT-8. The `start` hook of such a node, which checks a setting. Empty
-    /// where there is none.
-    fn start(&mut self, given: &str) -> String {
-        let node = self.node.expect("node context");
-        let Some(start) = node.start.as_ref().filter(|_| self.formats()) else {
-            return String::new();
-        };
-        let body = self.block(&start.code, 3);
-        format!(
-            "        const STARTS: bool = true;\n\n        \
-             fn start(&mut self, temp1: &Self::Consts, _: &mut Cx<'_>) -> Result<(), Fault> {{\n\
-             {given}{body}            Ok(())\n        }}\n\n"
-        )
     }
 
     /// FN-3. The fields of the key that two equal calls share, where a setting is a text.
@@ -496,19 +481,6 @@ impl Writer<'_> {
             }
             key
         })
-    }
-
-    /// The hooks that only a source has so far (`sources`).
-    fn refuse_hooks(&mut self) {
-        let node = self.node.expect("node context");
-        if let Some(start) = &node.start
-            && !self.formats()
-        {
-            self.decline(start.source.at, "a `start` hook");
-        }
-        if let Some(stop) = &node.stop {
-            self.decline(stop.source.at, "a `stop` hook");
-        }
     }
 
     fn scalar(&mut self, ty: &Type, at: Location, role: &str) -> &'static str {
@@ -600,10 +572,7 @@ impl Writer<'_> {
                 Guard::Valid(local) => self.valid(&[*local]),
                 Guard::Modified(inputs) => self.modified(inputs),
                 Guard::Holds(value) => self.value(value, 3),
-                Guard::Woken(_) => {
-                    self.decline(handler.body.source.at, "a timer wake");
-                    continue;
-                }
+                Guard::Woken(wake) => self.woken(*wake),
             };
             guards.push(guard);
         }

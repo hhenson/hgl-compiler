@@ -71,7 +71,6 @@ impl Writer<'_> {
         if let Some(passed) = self.passed_on((to, value), same, ["changes", "change"], at, depth) {
             return passed;
         }
-        let key = entries.key;
         let of = match &value.ty {
             Type::Delta(of) => &**of,
             ty => ty,
@@ -80,11 +79,7 @@ impl Writer<'_> {
             return self.unheld_entry(value);
         }
         let (ty, method) = if matches!(value.ty, Type::Delta(_)) {
-            let change = format!("{}::Change", entries.shape.entry_parts());
-            (
-                format!("{COLLECTIONS}::DictDelta<{key}, {change}>"),
-                "change",
-            )
+            (entries.delta(), "change")
         } else {
             (entries.value(), "replace_wholes")
         };
@@ -189,6 +184,10 @@ impl Writer<'_> {
             }
             return match &value.make {
                 Some(make) => self.make_change(make, shape, depth),
+                // The change of an entry that a local holds.
+                None if self.repr(&value.ty) == Some(Repr::Moved(shape.clone())) => {
+                    self.value(value, depth)
+                }
                 None => {
                     let what = format!("this value of the type `{}`", value.ty);
                     self.missing(value.at, what)
@@ -216,7 +215,7 @@ impl Writer<'_> {
 
     /// TYPE-16c, EXPR-2. The change of a struct or a tuple of the shape `shape`, its properties
     /// evaluated in the order written. One that is null, or left out, changes nothing.
-    fn make_change(&mut self, make: &Make, shape: &Shape, depth: usize) -> String {
+    pub(super) fn make_change(&mut self, make: &Make, shape: &Shape, depth: usize) -> String {
         let Shape::Members(members) = shape else {
             unreachable!("lowering plans the change of a struct or a tuple alone");
         };
@@ -241,7 +240,10 @@ impl Writer<'_> {
             let _ = write!(text, "let {name}: {ty}::Change = {from}; ");
             parts[*nth] = name;
         }
-        text + &together(parts.into_iter()) + " }"
+        // A property can be read of it at once, and then nothing else gives the type of a
+        // part that was left out.
+        let (ty, made) = (shape.entry_parts(), together(parts.into_iter()));
+        format!("{text}let temp2: {ty}::Change = {made}; temp2 }}")
     }
 
     /// EXPR-9, TYPE-16, END-3. A dictionary of such entries that is written out, a
@@ -329,7 +331,12 @@ impl Writer<'_> {
             parts[nth] = name;
         }
         let [updated, removed] = parts;
-        format!("{text}{COLLECTIONS}::DictDelta {{ updated: {updated}, removed: {removed} }} }}")
+        // As for the change of an entry: the type of an empty property comes from here.
+        format!(
+            "{text}let temp5: {} = {COLLECTIONS}::DictDelta {{ updated: {updated}, \
+             removed: {removed} }}; temp5 }}",
+            entries.delta()
+        )
     }
 
     fn unheld_entry(&mut self, value: &Value) -> String {

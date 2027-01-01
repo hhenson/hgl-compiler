@@ -21,7 +21,7 @@ use crate::mesh::SnapshotField;
 use crate::outer::Divided;
 use crate::stored::registered;
 use crate::types::Value;
-use crate::views::{In, News, Out, Time};
+use crate::views::{Edited, In, News, Out, Time};
 
 #[cfg(test)]
 mod tests;
@@ -36,7 +36,9 @@ macro_rules! each {
     };
 }
 
+mod members;
 mod parts;
+mod positions;
 mod writes;
 
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
@@ -71,6 +73,7 @@ registered! {
     }
     fn invalidate_children(out: &mut Out<'_, Self>) {
         out.edit().table.invalidate_all();
+        out.keyed = each!(out.stored(), table => table.so_far()).1;
     }
 }
 
@@ -205,6 +208,11 @@ impl<K: Key, V: Stored> Dict<K, V> {
         each!(self, table => table.held(at))
     }
 
+    /// The leaves that a later walk of this cycle edited in a slot.
+    fn edited(&self, at: u32) -> Edited<'_> {
+        each!(self, table => table.edited(at))
+    }
+
     fn key(&self, at: u32) -> K {
         each!(self, table => table.key(at)).clone()
     }
@@ -239,6 +247,10 @@ impl<K: Key, V: Stored> Divided for Stamped<Dict<K, V>> {
 
     fn entry(&self, at: u32) -> Option<&(dyn Any + Send + Sync)> {
         self.inside().place(at).map(|place| place as _)
+    }
+
+    fn edited(&self, at: u32) -> Edited<'_> {
+        self.inside().edited(at)
     }
 }
 
@@ -333,10 +345,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     }
 
     /// What the readers find of a dictionary with no value.
-    fn lost_or_keyed(&self) -> News {
+    fn lost_or_keyed(&mut self) -> News {
+        self.keyed = each!(self.stored(), table => table.so_far()).1;
         if self.changed() {
             News::Value
-        } else if each!(self.stored(), table => table.so_far()).1 {
+        } else if self.keyed {
             News::Keys
         } else {
             News::None
@@ -357,6 +370,8 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             News::Value
         } else {
             self.take_back();
+            // MAP-10. A host that splits it hears of these from the plan.
+            self.keyed = keyed;
             if keyed { News::Keys } else { News::None }
         }
     }

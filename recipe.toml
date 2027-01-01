@@ -55,6 +55,7 @@ inert = [
     "runtime/rust/tests/graph/keys.rs",
     "runtime/rust/tests/graph/main.rs",
     "runtime/rust/tests/graph/map_ends.rs",
+    "runtime/rust/tests/graph/map_forms.rs",
     "runtime/rust/tests/graph/maps.rs",
     "runtime/rust/tests/graph/mesh.rs",
     "runtime/rust/tests/graph/misuse.rs",
@@ -206,10 +207,12 @@ paths = [
     # Runtime sources carried by hgl_rust and fixtures read by the driver tests.
     "runtime/rust/src/**", "runtime/rust/test_host/src/**", "runtime/rust/alloc_count/src/**",
     "runtime/rust/tests/common/**",
-    "runtime/rust/tests/baseline/hgraph.txt", "runtime/rust/tests/baseline/windows.hgl",
+    "runtime/rust/tests/baseline/activity.hgl", "runtime/rust/tests/baseline/given.hgl",
+    "runtime/rust/tests/baseline/hgraph.txt", "runtime/rust/tests/baseline/waits.hgl",
+    "runtime/rust/tests/baseline/windows.hgl",
     "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
-    "examples/pricing/pricing.hgl",
+    "examples/pricing/opening_scale.hgl", "examples/pricing/pricing.hgl",
 ]
 # Without debug information Cargo strips each program. On macOS the rust-objcopy of Rust 1.100
 # does not find its libLLVM.dylib, and Cargo warns. The tests allow no warning.

@@ -79,6 +79,11 @@ impl Stamp {
     }
 }
 
+/// CTRL-13. The leaves of a dictionary's entry on a later walk of one cycle, in their
+/// order: `Some` for each that this walk edited. `None` in place of the list where the
+/// stamps say as much.
+pub(crate) type Edited<'c> = Option<&'c [Option<Stamp>]>;
+
 /// A value and its stamp, the time of its last change of state.
 ///
 /// Above 0, it is valid and was published then. Below 0, it lost its value
@@ -347,6 +352,9 @@ pub struct Out<'c, T> {
     /// `entry` tracks the request that wakes the resolver.
     pub(crate) last: Time,
     changed: bool,
+    /// Whether the evaluation changed only keys that have no value (MAP-10), where
+    /// `changed` says no.
+    pub(crate) keyed: bool,
     /// What ends the evaluation of a dictionary, once this one has begun to edit
     /// it.
     pub(crate) finish: Option<fn(&mut T)>,
@@ -401,6 +409,7 @@ impl<'c, T> Out<'c, T> {
             retain: None,
             last: entry.time(),
             changed: false,
+            keyed: false,
             finish: None,
             named: None,
         }

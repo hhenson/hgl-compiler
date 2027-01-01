@@ -1318,6 +1318,7 @@ fn joined(join: Join, a: bool, b: bool) -> bool {
     match join {
         Join::Inner => a && b,
         Join::Outer => a || b,
+        Join::Left => a,
     }
 }
 
@@ -1327,7 +1328,7 @@ fn joined(join: Join, a: bool, b: bool) -> bool {
 pub fn random(seed: u64, steps: Time) {
     const KEYS: u64 = 12;
     let mut random = Random::new(seed);
-    let join = [Join::Inner, Join::Outer][seed as usize % 2];
+    let join = [Join::Inner, Join::Outer, Join::Left][seed as usize % 3];
     let (mut a, mut b, mut base) = (Source::default(), Source::default(), Source::default());
     let mut members: BTreeMap<i64, Member> = BTreeMap::new();
     let mut result = Level::default();
@@ -1370,7 +1371,9 @@ pub fn random(seed: u64, steps: Time) {
             result.note(key, change, || text(member.out));
         }
         let entries = members.values().map(|member| member.out.is_some());
-        let settled = result.settle(a.begun || b.begun, entries);
+        // MAP-5: without the first there is no set of keys to take.
+        let begun = a.begun || (b.begun && join != Join::Left);
+        let settled = result.settle(begun, entries);
         let whole = || braces(members.iter().map(|(key, member)| (*key, text(member.out))));
         expected.extend(cell(now, settled, whole));
     }

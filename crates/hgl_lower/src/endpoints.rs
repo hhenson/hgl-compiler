@@ -8,7 +8,7 @@ use hgl_analyser::hir::{Expr, ExprKind, Local, LocalId, Raise, Value};
 use hgl_analyser::{NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 
-use crate::types::{has_members, nullable_children};
+use crate::types::has_members;
 
 /// Where a path starts, before checking a local's role (TIME-1, END-8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +141,32 @@ pub fn read_path(value: &Expr) -> Option<Path<'_>> {
     Some(path)
 }
 
+/// TIME-7: whether an endpoint declared `from` is passed on to a place declared
+/// `place`, as the delta it received ([`Type::passes_delta`]). The place has its
+/// type or the nullable of it.
+pub fn passes_to(from: &Type, place: &Type) -> bool {
+    from.passes_delta()
+        && (place == from || matches!(place, Type::Nullable(inner) if **inner == *from))
+}
+
+/// What `value` names, where it is the read of an endpoint: the read without
+/// its check (ERR-14), without the proof that it is not null (ERR-12), and
+/// without the nullable that its place makes of it (TYPE-14). An input passed on
+/// (TIME-7) reads no value, and needs none of these.
+pub fn named(mut value: &Expr) -> &Expr {
+    while let ExprKind::CheckedChild {
+        read: inner,
+        result: false,
+        ..
+    }
+    | ExprKind::PresentChild(inner)
+    | ExprKind::NullableValue(inner) = &value.kind
+    {
+        value = inner;
+    }
+    value
+}
+
 /// What the typed parent selects in a child read (TIME-1, TIME-9).
 #[derive(Debug)]
 pub enum Read<'a> {
@@ -251,12 +277,6 @@ pub fn declared(
     };
     for step in steps {
         ty = match (ty, step.selector) {
-            // TIME-9a: an abstract struct's nullable is held whole.
-            (Type::Nullable(held), Selector::Payload(_))
-                if has_members(&held) && !nullable_children(program, &held) =>
-            {
-                return Some(Declared::Payload);
-            }
             (Type::Nullable(held), Selector::Payload(_)) => *held,
             (Type::Atomic(_) | Type::RollingWindow { .. }, _) => return Some(Declared::Payload),
             (parent, Selector::Field(member)) => program.field_types(&parent)?.get(member)?.clone(),

@@ -1,0 +1,56 @@
+target hgraph
+test demo.capabilities::a_scalar_loses_its_value
+eval 88
+cell 0 true
+cell 1 false
+cell 2 true
+ended
+passed
+test demo.capabilities::a_write_after_an_invalidate_fails
+eval 90
+cell 0 1
+broke value.write_after_invalidate
+passed
+test demo.capabilities::a_helper_has_the_timer
+eval 92
+cell 0 1
+cell 2 100
+cell 3 0
+ended
+passed
+test demo.capabilities::a_tag_is_any_text
+eval 93
+cell 0 3
+cell 1 1
+cell 2 -1
+ended
+passed
+test demo.capabilities::a_branch_has_its_own_timer
+eval 95
+cell 1 11
+cell 3 10
+cell 6 11
+ended
+passed
+test demo.capabilities::a_graph_uses_the_store
+eval 98
+cell 0 18
+cell 1 36
+ended
+passed
+test demo.capabilities::a_graph_fails_at_its_read
+eval 100
+broke value.missing_key
+passed
+test demo.capabilities::values_are_stored_whole
+eval 102
+cell 0 570
+cell 1 674
+ended
+passed
+test demo.capabilities::a_helper_logs
+eval 103
+cell 0 false
+cell 1 true
+ended
+passed

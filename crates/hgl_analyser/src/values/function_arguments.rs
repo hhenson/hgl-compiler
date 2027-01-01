@@ -1478,7 +1478,7 @@ impl<'a> Typer<'a> {
     /// given function's result after its other inputs have supplied types.
     /// What the result's pattern already says is the body's context (GEN-2).
     /// The matched pack entry owns the committed body check. False where the
-    /// body was read and has an error.
+    /// body was read and has an error, one reported earlier included.
     fn infer_pack_function_result(
         &mut self,
         node: &SourceUse,
@@ -1521,10 +1521,21 @@ impl<'a> Typer<'a> {
         let mark = self.mark();
         let value = self.function_argument(node, &template);
         let read = self.take_back(mark, false);
-        if read {
-            infer(pattern, &value.ty, generics, found);
+        if !read {
+            return false;
         }
-        read
+        infer(pattern, &value.ty, generics, found);
+        if whole(&value.ty) || !template.value {
+            return true;
+        }
+        // ERR-9: a name that nothing binds was reported where it was looked
+        // up, and leaves the body no type here even where nothing is expected
+        // of it. A body that has one of its own does not fit this result.
+        template.result = Some(Type::Unknown);
+        template.result_admits_none = true;
+        let mark = self.mark();
+        let alone = self.function_argument(node, &template);
+        self.take_back(mark, false) && whole(&alone.ty)
     }
 
     /// FN-17 and FN-21: a parameter written by a function type is plain and

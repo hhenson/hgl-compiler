@@ -1078,6 +1078,7 @@ const fn use_leaf() -> i64 => relay(x: 1)
 /// supplies the anonymous function (FN-8, FN-17e).
 const STRUCTURED: &str = r#"enum Color { red, blue }
 const fn mapped_set<T, R>(f: const fn(T) -> set<R>, value: T) -> set<R> => f(value)
+const fn mapped_any<T, R>(f: const fn(T) -> R, value: T) -> R => f(value)
 const fn mapped_pair<T, R>(f: const fn(T) -> tuple<Color, R>, value: T) -> tuple<Color, R> => f(value)
 operator mapped_op<T, R>(f: const fn(T) -> R, value: T) -> R
 impl const fn mapped_op<T, R>(f: const fn(T) -> R, value: T) -> R => f(value)
@@ -1111,7 +1112,7 @@ fn structured_calls(calls: &[&str], expected: &[&str]) -> String {
 fn a_direct_call_reads_an_anonymous_function_with_a_structured_result() {
     let wrong = structured_calls(
         &[
-            "mapped_set(fn(x) => [x + 1], 2)",
+            "mapped_set(fn(x) => {x + 1,}, 2)",
             "mapped_pair(fn(x) => (.red, x + 1), 2)",
             "mapped_op<i64>(fn(x) => x + 1, 2)",
             "mapped_op(fn(x) => x + 1, 2)",
@@ -1120,7 +1121,7 @@ fn a_direct_call_reads_an_anonymous_function_with_a_structured_result() {
     );
     assert!(wrong.is_empty(), "{wrong}");
     let wrong = structured_calls(
-        &["mapped_set(fn(x) => [missing_name], 2)"],
+        &["mapped_set(fn(x) => {missing_name,}, 2)"],
         &["name/name.unknown"],
     );
     assert!(wrong.is_empty(), "{wrong}");
@@ -1132,7 +1133,7 @@ fn a_direct_call_reads_an_anonymous_function_with_a_structured_result() {
 fn a_dependent_pack_keeps_the_shape_of_a_callbacks_result() {
     let wrong = structured_calls(
         &[
-            "picked(mapped_set, fn(x) => [x + 1], 2)",
+            "picked(mapped_set, fn(x) => {x + 1,}, 2)",
             "picked(mapped_pair, fn(x) => (.red, x + 1), 2)",
         ],
         &[],
@@ -1159,8 +1160,9 @@ fn a_dependent_pack_gives_an_operator_its_anonymous_entry() {
 fn a_dependent_pack_reports_only_the_body_of_a_structured_callback() {
     let wrong = structured_calls(
         &[
-            "picked(mapped_set, fn(x) => [missing_name], 2)",
+            "picked(mapped_set, fn(x) => {missing_name,}, 2)",
             "picked(mapped_pair, fn(x) => (.red, missing_name), 2)",
+            "picked(mapped_any, fn(x) => missing_name, 2)",
         ],
         &["name/name.unknown"],
     );

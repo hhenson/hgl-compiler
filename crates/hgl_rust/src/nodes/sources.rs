@@ -162,6 +162,7 @@ pub(super) fn source(
     }
     let wired = writer.publishes(output, node.at);
     writer.refuse_interface();
+    writer.refuse_injected(node);
     if let Some(refusal) = source.refusal {
         let what = match refusal.why {
             Why::Within => "a `yield` in this statement",
@@ -714,7 +715,7 @@ impl Writer<'_> {
     }
 
     /// Whether [`keep`](Self::keep) made a field of `local`.
-    pub(super) fn is_field(&self, local: LocalId) -> bool {
+    fn is_field(&self, local: LocalId) -> bool {
         let name = &self.locals[local];
         name.starts_with("self.") || name.starts_with("(*self.")
     }

@@ -707,11 +707,12 @@ fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
     assert_eq!(registers(library, "Trade_hgl"), 0, "{library}");
     let application = unit_of(&emitted, "mod-app");
     assert_eq!(registers(application, "Trade_hgl"), 1, "{application}");
+    // TST-1: a struct of a test has a C++ name of its own, by its number.
     let tests: usize = emitted
         .output
         .files
         .iter()
-        .map(|file| registers(&file.text, "Local"))
+        .map(|file| registers(&file.text, "test_type_"))
         .sum();
     assert_eq!(tests, 1);
 }
@@ -755,12 +756,12 @@ fn plain_abstract_connections_cross_graph_boundaries() {
     }
 }
 
-/// TYPE-9, TIME-9a: a hook asks a nullable of an abstract struct as the one
-/// endpoint it is, and one of a concrete struct by its children.
+/// TYPE-9, TIME-9a: a hook asks a nullable of an abstract struct by the fields
+/// it declares, as it asks one of a concrete struct.
 #[test]
-fn all_valid_of_an_abstract_nullable_asks_its_one_endpoint() {
-    let named = |declared: &str| {
-        written(&format!(
+fn a_nullable_of_an_abstract_struct_is_held_by_its_fields() {
+    for declared in ["Shape", "Round"] {
+        let unit = written(&format!(
             "module m\n\
              abstract struct Shape {{ name: str }}\n\
              struct Round : Shape {{ radius: f64 }}\n\
@@ -770,16 +771,46 @@ fn all_valid_of_an_abstract_nullable_asks_its_one_endpoint() {
              \x20       return s.name\n\
              \x20   }}\n\
              }}\n"
-        ))
-    };
-    let whole = named("Shape");
-    assert!(whole.contains("::hglrt::fn_valid("), "{whole}");
-    assert!(whole.contains("::hglrt::nullable_payload("), "{whole}");
-    for absent in ["::hglrt::fn_all_valid(", "::hglrt::held_view("] {
-        assert!(!whole.contains(absent), "{absent}\n{whole}");
+        ));
+        for expected in [
+            "::hglrt::null_or<",
+            "::hglrt::fn_all_valid(",
+            "::hglrt::fn_is_null",
+        ] {
+            assert!(unit.contains(expected), "no `{expected}`\n{unit}");
+        }
+        assert!(!unit.contains("::hglrt::nullable_payload("), "{unit}");
     }
-    let parted = named("Round");
-    assert!(parted.contains("::hglrt::fn_all_valid("), "{parted}");
+}
+
+/// TIME-9a.1-2: a graph keeps the struct given for a `Shape?`. A lifted call, a
+/// lifted test and a comparison read its whole value, and a null is wired with no
+/// struct.
+#[test]
+fn a_graph_gives_the_whole_value_of_an_abstract_nullable() {
+    let unit = written(concat!(
+        "module m\n",
+        "abstract struct Shape { name: str }\n",
+        "struct Round : Shape { radius: f64 }\n",
+        "const fn title(s: Shape?) -> str => if s == null { \"\" } else { s.name }\n",
+        "fn titled(s: Shape?) -> str => title(s)\n",
+        "fn tested(s: Shape?) -> bool => s is Round\n",
+        "fn same(a: Shape?, b: Shape?) -> bool => a == b\n",
+        "fn named(s: Shape?) -> str => if s != null { s.name } else { \"\" }\n",
+        "fn told(s: Shape?) -> bool { when { return s == null } }\n",
+        "fn fixed(const s: Shape?) -> bool => told(s)\n",
+    ));
+    for expected in [
+        "::hglrt::composite_port(wiring_, whole_0",
+        "::hglrt::held_back_port(wiring_, ::hglrt::held_port(whole_0",
+        "(wiring_, ::hglrt::composite_port(wiring_, s_hgl, ",
+        "::hglrt::compare_given<::hgraph::TS<::std::optional<",
+        "::hglrt::GivenBranches<",
+        "::hglrt::held_port(s_hgl)",
+        "::hglrt::composite_constant<::hglrt::null_or<",
+    ] {
+        assert!(unit.contains(expected), "no `{expected}` in\n{unit}");
+    }
 }
 
 /// ERR-7, FN-16: a saved reference must designate the original endpoint.
@@ -1297,9 +1328,9 @@ test t { assert !hit<i64?>(7) }
 
 /// MAP-2, TYPE-14, FN-11, hgl-compiler#1564: a fixed-size `map` gives a whole
 /// tuple, struct or fixed list to a value function's `T?` as the connection it
-/// is, as a call written out does, so the helper waits for its parts. A node
-/// would see which parts are valid, which hgraph's one endpoint of a `T?` does
-/// not keep (TYPE-9, #1605), so one given there is reported.
+/// is, as a call written out does, so the helper waits for its parts. A node or a
+/// graph is given it beside a null mark, and sees which parts are valid (TYPE-9,
+/// #2501).
 #[test]
 fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
     let program = |callback: &str| {
@@ -1326,15 +1357,11 @@ fn a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened() {
          fn quote_or(a: i64, quote: Quote?) -> i64 { when { return a } }\n\
          const fn row_or(a: i64, row: list<i64, 2>?) -> i64 => a",
     );
-    let refused = emit(&[("m.hgl", &node)]);
-    for expected in [
-        "a connection of `tuple<i64, i64>` where `tuple<i64, i64>?` is expected",
-        "a connection of `Quote` where `Quote?` is expected",
-    ] {
-        assert!(
-            refused.reported.iter().any(|line| line.contains(expected)),
-            "no `{expected}` in {:?}",
-            refused.reported
-        );
+    let widened = emit(&[("m.hgl", &node)]);
+    assert!(widened.reported.is_empty(), "{:?}", widened.reported);
+    let unit = widened.module_cpp("m");
+    for form in ["UnNamedTSB", "NativeTSB"] {
+        let written = format!("::hglrt::as_nullable<::hgraph::{form}<");
+        assert!(unit.contains(&written), "{written} in\n{unit}");
     }
 }

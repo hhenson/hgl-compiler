@@ -24,8 +24,9 @@ use hgl_lower::types::unwidened;
 
 use super::Writer;
 use super::repr::Repr;
+use super::values::Uncalled;
 use crate::collections::PATH as COLLECTIONS;
-use crate::composites::{member, together};
+use crate::composites::{Shape, member, together};
 use crate::graphs::CMP;
 
 impl Writer<'_> {
@@ -54,6 +55,7 @@ impl Writer<'_> {
                 let assemble = |parts: Vec<String>| together(parts.into_iter());
                 self.assembled(make, &forms, assemble, depth)
             }
+            Some(Repr::Moved(shape)) => self.make_change(make, &shape, depth),
             _ => {
                 let what = format!("a value of the type `{}` outside a result", value.ty);
                 self.missing(value.at, what)
@@ -73,6 +75,9 @@ impl Writer<'_> {
                     self.held_value(&of.of, depth),
                     member(*place)
                 );
+            }
+            (Step::Member(place), Some(Repr::Moved(Shape::Members(_)))) => {
+                return self.moved_field(&of.of, *place, depth);
             }
             (Step::Key(key), Some(Repr::Entries(held, _))) => (key, held),
             _ => {
@@ -108,7 +113,7 @@ impl Writer<'_> {
 
     /// The Rust place of a value whose part is read: a local by its name, and a part of
     /// one by the way to it, so that nothing else is copied.
-    fn held_value(&mut self, value: &Value, depth: usize) -> String {
+    pub(super) fn held_value(&mut self, value: &Value, depth: usize) -> String {
         if let Some(of) = &value.member
             && let Step::Member(place) = of.step
             && matches!(self.repr(&of.of.ty), Some(Repr::Parts(parts)) if place < parts.len())
@@ -311,33 +316,29 @@ impl Writer<'_> {
     /// OPS-2, OPS-12. A call of the function that the program declares for the type of a
     /// part.
     fn declared(&mut self, of: &Declared, (left, right): (&str, &str), at: Location) -> String {
-        let id = of.declaration;
-        let lowered = self.lowered;
-        let instance = of.instance.and_then(|made| lowered.instances.at(made));
-        let suffix = instance.map(|made| made.suffix.as_str());
-        let name = &lowered.program.modules[id.0].declarations[id.1].name;
-        let Some(function) = lowered.functions.get(id, suffix) else {
-            return self.missing(at, format!("the `{name}` of a part"));
-        };
-        if !self.may_call(id.0, at) {
-            return String::new();
-        }
+        let (module, declaration) = of.declaration;
+        let name = &self.lowered.program.modules[module].declarations[declaration].name;
         // It takes the two parts as they are, and no option (OPS-2).
-        let part = self.repr(&of.ty);
-        let mut parameters = function.locals.iter().take(function.parameters);
-        if function.parameters != 2 || parameters.any(|given| self.repr(&given.ty) != part) {
-            return self.missing(
-                at,
-                format!("the `{name}` of a part of the type `{}`", of.ty),
-            );
-        }
-        self.piece.uses(
-            (id.0, id.1, function.of.instance.clone()),
-            at,
-            self.names.core,
-        );
-        let path = self.names.path(self.module, id, instance);
-        let called = format!("{path}({left}.clone(), {right}.clone())?");
+        let selected = self.selected(of.declaration, of.instance, at, |writer, function| {
+            let part = writer.repr(&of.ty);
+            let mut parameters = function.locals.iter().take(function.parameters);
+            function.parameters == 2 && parameters.all(|given| writer.repr(&given.ty) == part)
+        });
+        let (path, function) = match selected {
+            Ok(selected) => selected,
+            Err(Uncalled::Declined) => return String::new(),
+            Err(Uncalled::Unlowered) => {
+                return self.missing(at, format!("the `{name}` of a part"));
+            }
+            Err(Uncalled::Unfit) => {
+                return self.missing(
+                    at,
+                    format!("the `{name}` of a part of the type `{}`", of.ty),
+                );
+            }
+        };
+        let placed = self.placed_call(function, at);
+        let called = format!("{path}({left}.clone(), {right}.clone()){placed}?");
         if of.outcome {
             format!("({called} == {CMP}::Equivalent)")
         } else {

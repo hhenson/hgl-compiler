@@ -505,9 +505,9 @@ fn partial(open: bool, b: bool, x: i64) -> i64 {
 "#,
     )]);
     let at = At::new(&program, "live", 0);
-    assert!(crate::graphs::always_returns(&program, &at.body.statements));
+    assert!(crate::graphs::always_returns(&at.body.statements));
     let at = At::new(&program, "fixed", 0);
-    assert!(crate::graphs::always_returns(&program, &at.body.statements));
+    assert!(crate::graphs::always_returns(&at.body.statements));
     let lowered = at.lower(0);
     let [Step::Choice(choice)] = lowered.steps.as_slice() else {
         panic!("expected wiring-time switch")
@@ -521,17 +521,14 @@ fn partial(open: bool, b: bool, x: i64) -> i64 {
     );
     // CTRL-6: the written default has no selector value left.
     let at = At::new(&program, "covered", 0);
-    assert!(crate::graphs::always_returns(&program, &at.body.statements));
+    assert!(crate::graphs::always_returns(&at.body.statements));
     let lowered = at.lower(0);
     let [Step::Choice(choice)] = lowered.steps.as_slice() else {
         panic!("expected wiring-time switch")
     };
     assert_eq!(choice.arms.len(), 2);
     let at = At::new(&program, "partial", 0);
-    assert!(!crate::graphs::always_returns(
-        &program,
-        &at.body.statements[1..2]
-    ));
+    assert!(!crate::graphs::always_returns(&at.body.statements[1..2]));
 }
 
 /// CTRL-5, CTRL-14 (#4425): what follows a `return` is not reached, so a
@@ -550,8 +547,8 @@ fn a_branch_that_returns_before_a_dead_tail_does_not_go_on() {
         let program = program(&[("m.hgl", source.as_str())]);
         let at = At::new(&program, "guarded", 0);
         let arms = continuation_arms(&program, &at.body.statements[0]).expect("it returns");
-        assert!(crate::graphs::always_returns(&program, &arms[0]), "{arm}");
-        assert!(!crate::graphs::always_returns(&program, &arms[1]), "{arm}");
+        assert!(crate::graphs::always_returns(&arms[0]), "{arm}");
+        assert!(!crate::graphs::always_returns(&arms[1]), "{arm}");
         let (selection, ends) = selection(at.lower(0));
         assert!(ends, "{arm}");
         // The branch has its own statements alone, and the other has `return x`.
@@ -646,10 +643,7 @@ fn partial(open: bool, side: Side, value: i64) -> i64 {
             ..
         }))
     ));
-    assert!(crate::graphs::always_returns(
-        &program,
-        &at.body.statements[1..]
-    ));
+    assert!(crate::graphs::always_returns(&at.body.statements[1..]));
     // The early return: the `true` branch ends with the switch alone.
     let at = At::new(&program, "early", 0);
     let (early, _) = selection(at.lower(0));
@@ -665,16 +659,9 @@ fn partial(open: bool, side: Side, value: i64) -> i64 {
     ));
     // A label short of the enum can reach what follows.
     let at = At::new(&program, "partial", 0);
-    assert!(!crate::graphs::always_returns(
-        &program,
-        &at.body.statements[1..2]
-    ));
+    assert!(!crate::graphs::always_returns(&at.body.statements[1..2]));
     assert_eq!(
-        crate::graphs::continued(
-            &program,
-            &at.body.statements[1..2],
-            &at.body.statements[2..]
-        ),
+        crate::graphs::continued(&at.body.statements[1..2], &at.body.statements[2..]),
         at.body.statements[1..]
     );
 }

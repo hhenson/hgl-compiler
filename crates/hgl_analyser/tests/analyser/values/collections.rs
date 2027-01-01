@@ -176,24 +176,31 @@ fn a_sequence_takes_its_type_from_its_place_or_its_values() {
 }
 
 /// EXPR-9, TYPE-14, GEN-2b: a null inside a tuple needs a nullable
-/// place, including when a block or conditional supplies the null.
+/// place, including when a block or conditional supplies the null. GEN-3c:
+/// an equality in the callee's `requires` gives `T`, and so the place.
 #[test]
 fn a_null_tuple_position_in_a_list_needs_a_nullable_place() {
     for leaf in ["null", "{ null }", "if c { null }"] {
         let list = format!("[(1, {leaf}), (1, 1)]");
-        for result in ["i64", "i64?"] {
+        for (requires, code) in [
+            ("", Some("null.context_type")),
+            (" requires T == tuple<i64, i64>", Some("type.mismatch")),
+            (" requires T == tuple<i64, i64?>", None),
+        ] {
             let call = format!("const fn use_list(c: bool) -> bool => takes({list})\n");
             let checked = module(&format!(
-                "const fn takes<T>(a: list<T>) -> bool requires T == tuple<i64, {result}> => true\n{call}"
+                "const fn takes<T>(a: list<T>) -> bool{requires} => true\n{call}"
             ));
             let column = call.find("null").expect("the null literal") + 1;
-            assert!(
-                checked
-                    .summary()
-                    .contains(&format!("m.hgl:3:{column} type/null.context_type TYPE-14")),
-                "{}",
-                checked.report
-            );
+            let summary = checked.summary();
+            match code {
+                Some(code) => assert!(
+                    summary.contains(&format!("m.hgl:3:{column} type/{code} TYPE-14")),
+                    "{requires}\n{}",
+                    checked.report
+                ),
+                None => assert!(summary.is_empty(), "{requires}\n{}", checked.report),
+            }
         }
         let binding = format!("    let rows = {list}\n");
         let checked = module(&format!("const fn local(c: bool) {{\n{binding}}}\n"));

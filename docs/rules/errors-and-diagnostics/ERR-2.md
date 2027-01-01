@@ -23,3 +23,8 @@ hgraph: done
 - Emits tagged successes and errors with one evaluated payload. A temporal result is one
   publication of that tagged value.
 - Equality compares the tag and active payload, including for temporal results (ERR-15).
+
+hgl-rust: partial
+
+- `ok`, `err` and a published `result<T, error>` with a scalar T (`hgl_engine::Outcome`, #5191).
+- Left: the equality of two results, a T that is no scalar, and an E that is not `error`.

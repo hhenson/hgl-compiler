@@ -52,8 +52,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use hgl_engine::{
-    Bounds, Driver, FOREVER, Failure, Failures, Given, NEVER, Next, Place, Plan, Run, RunConfig,
-    Stored, Time, Wiring,
+    Bounds, ClockSource, Driver, FOREVER, Failure, Failures, Given, Level, LogRecord, NEVER, Next,
+    Place, Plan, Run, RunConfig, Said, Stored, Time, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
@@ -126,7 +126,8 @@ own_cell!(
 
 use hgl_engine::Key;
 use hgl_engine::collections::{
-    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, SetEdit, SetRecord,
+    DictEdit, DictRecord, EntriesCell, EntriesRecord, Held, ListEdit, ListRecord, SetEdit,
+    SetRecord,
 };
 use hgl_engine::composite::{Described, EntryParts, PartsRecord};
 use hgl_engine::types::{Member, Str};
@@ -264,6 +265,11 @@ recorded_collection!([K: Key] SetRecord<K>, SetEdit<K>, record_changes::<hgl_eng
 recorded_collection!(
     [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
     DictRecord<K, V>, DictEdit<K, V>, record_changes::<hgl_engine::Dict<K, V>>
+);
+
+recorded_collection!(
+    [V: hgl_engine::types::Value + Stored + PartialEq]
+    ListRecord<V>, ListEdit<V>, record_list::<V>
 );
 
 // Of a dictionary whose entries have parts, `D` has the names of these.
@@ -407,6 +413,29 @@ impl Running<'_> {
         &mut self,
         statement: usize,
         config: Option<(RunConfig, Place)>,
+        expected: Option<Expected<'_, T::Cell>>,
+        wire: impl FnOnce(&mut Wiring),
+    ) -> TestResult {
+        self.evaluate_in::<T>(Mode::Simulated, statement, config, expected, wire)
+    }
+
+    /// RUN-3, TST-17: the same in real time, for the `run` of an integration test. Its
+    /// cycles come by the clock of the computer (CRUN-5), and it ends by that.
+    pub fn run<T: Recorded + Clone + Default>(
+        &mut self,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        expected: Option<Expected<'_, T::Cell>>,
+        wire: impl FnOnce(&mut Wiring),
+    ) -> TestResult {
+        self.evaluate_in::<T>(Mode::Real, statement, config, expected, wire)
+    }
+
+    fn evaluate_in<T: Recorded + Clone + Default>(
+        &mut self,
+        mode: Mode,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
         mut expected: Option<Expected<'_, T::Cell>>,
         wire: impl FnOnce(&mut Wiring),
     ) -> TestResult {
@@ -429,7 +458,7 @@ impl Running<'_> {
                 Held::At(whole.map(|(time, _)| bounds.start + time).collect())
             };
             T::observe(&mut wiring, held);
-            simulate_with(&Arc::new(wiring.plan()), bounds, |time, run| {
+            run_with(mode, &Arc::new(wiring.plan()), bounds, |time, run| {
                 if let Some(value) = publication::<T>(run) {
                     if self.recording {
                         self.record("cell", &format!("{time} {}", escaped(&value.text())));
@@ -444,7 +473,7 @@ impl Running<'_> {
         };
         // Close the eval before the host reports the original panic for the test.
         let ended = catch_unwind(AssertUnwindSafe(|| {
-            simulation_bounds(config).and_then(simulate)
+            run_bounds(mode, config).and_then(simulate)
         }));
         let ended = ended.unwrap_or_else(|panic| {
             self.record("broke", "-");
@@ -454,7 +483,10 @@ impl Running<'_> {
             Ok(()) => self.record("ended", ""),
             // A panic has no execution code.
             Err(failures) if failures.first.code == Failure::PANIC => self.record("broke", "-"),
-            Err(failures) => self.record("broke", failures.first.code),
+            Err(failures) => {
+                let code = failures.first.reported_code();
+                self.record("broke", code.unwrap_or("-"));
+            }
         }
         ended.map_err(TestFailure::Run)?;
         match expected {
@@ -477,17 +509,21 @@ impl Running<'_> {
 /// After each cycle, even one that failed, `cycled` gets the time since
 /// the start and the run with its publications ([`published`]).
 pub fn simulate(plan: &Arc<Plan>, cycled: impl FnMut(Time, &Run)) -> Result<(), Failures> {
-    simulate_with(plan, DEFAULT_BOUNDS, cycled)
+    run_with(Mode::Simulated, plan, DEFAULT_BOUNDS, cycled)
 }
 
 /// ERR-17.5: a configuration fails at its eval, even when the record
 /// belongs to an enclosing assertion.
-fn simulation_bounds(config: Option<(RunConfig, Place)>) -> Result<Bounds, Failures> {
+fn run_bounds(mode: Mode, config: Option<(RunConfig, Place)>) -> Result<Bounds, Failures> {
     let Some((config, at)) = config else {
-        return Ok(DEFAULT_BOUNDS);
+        return match mode {
+            Mode::Simulated => Ok(DEFAULT_BOUNDS),
+            // CRUN-1: it starts at the present time.
+            Mode::Real => RunConfig::default().bounds(&mode.given()).map_err(single),
+        };
     };
     config
-        .bounds(&Given::simulation())
+        .bounds(&mode.given())
         .map_err(|failure| single(Failure { at, ..failure }))
 }
 
@@ -495,16 +531,73 @@ fn single(first: Failure) -> Failures {
     Failures { first, stop: None }
 }
 
-fn simulate_with(
+/// What makes the cycles of a run (RUN-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Time jumps to the next wake.
+    Simulated,
+    /// A wake waits for the clock of the computer.
+    Real,
+}
+
+impl Mode {
+    fn given(self) -> Given {
+        let given = match self {
+            Mode::Simulated => Given::simulation(),
+            Mode::Real => Given::real_time(),
+        };
+        given.log(Level::Info, |record| eprintln!("{}", log_line(record)))
+    }
+}
+
+/// A log record as the host writes it to the standard error stream, apart from the results:
+/// what a program logs is no part of a run's output (CAP-2). The time is in microseconds from
+/// 1970.
+fn log_line(record: &LogRecord<'_>) -> String {
+    let level = match record.level {
+        Level::Debug => "debug",
+        Level::Info => "info",
+        Level::Warning => "warning",
+        Level::Error => "error",
+    };
+    let said = match record.said {
+        Said::Text(text) => escaped(text),
+        // CAP-4, TIME-8.
+        Said::Dropped(time) => format!("dropped a wake asked for at {time}us"),
+        Said::MoreDropped(more) => format!("dropped {more} more wakes"),
+    };
+    format!("{}us {level} {}: {said}", record.time, record.node.name)
+}
+
+/// The longest sleep of a run in real time. Its clock can be set while it waits (CRUN-5).
+const NAP: std::time::Duration = std::time::Duration::from_millis(50);
+
+fn run_with(
+    mode: Mode,
     plan: &Arc<Plan>,
     bounds: Bounds,
     mut cycled: impl FnMut(Time, &Run),
 ) -> Result<(), Failures> {
-    let mut run = Run::start_with(plan, bounds, Given::simulation())?;
-    while let Next::Cycle(now) = run.next(Driver::Simulation) {
-        let done = run.cycle(now);
-        cycled(now - bounds.start, &run);
-        done?;
+    let mut run = Run::start_with(plan, bounds, mode.given())?;
+    loop {
+        let clock = run.wall_clock(ClockSource::System)?;
+        let driver = clock.map_or(Driver::Simulation, |clock| Driver::RealTime {
+            clock,
+            arrival: false,
+        });
+        match run.next(driver) {
+            Next::Cycle(now) => {
+                let done = run.cycle(now);
+                cycled(now - bounds.start, &run);
+                done?;
+            }
+            Next::Wait(until) => {
+                let left = until.saturating_sub(clock.unwrap_or(until));
+                let left = std::time::Duration::from_micros(u64::try_from(left).unwrap_or(0));
+                std::thread::sleep(left.min(NAP));
+            }
+            Next::End | Next::Refused(_) => break,
+        }
     }
     run.finish()
 }
