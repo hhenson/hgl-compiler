@@ -135,11 +135,12 @@ impl<'a> Typer<'a> {
             said: reading.wanted.said,
             callback: None,
         };
+        let places = packs::keyed_places(tried.signature, &type_packs, &tried.given, &tried.bound);
         answer.ruled_out |= self.fits_call(
             (tried.module, tried.candidate, tried.signature, &signature),
             (reading.operator, reading.public),
             &type_packs,
-            (&tried.given, &tried.bound, &wanted),
+            (&tried.given, &places, &wanted),
             (reading.widening, reading.converting(), false),
             reading.options.lacking,
         ) == Ok(false);

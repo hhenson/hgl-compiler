@@ -10,6 +10,7 @@ use hgl_analyser::hir::LocalId;
 use hgl_lower::code::{
     Append, Block, Change, Collection, Effect, Otherwise, Over, StatementKind, ValueKind,
 };
+use hgl_lower::nodes::Role;
 
 use crate::composites::Shape;
 use crate::program::place;
@@ -38,6 +39,18 @@ impl Writer<'_> {
         for statement in &block.statements {
             // A `var` and a loop of a hook are typed, with what they do beside them.
             match statement.plan.as_deref().unwrap_or(&statement.kind) {
+                // ERR-14, TYPE-11. The name of a part that is a window holds its view.
+                StatementKind::Let { local, value, .. } if self.held_window(*local).is_some() => {
+                    let of = value.part.as_deref();
+                    // A later write would change what a part of the result holds.
+                    let of = of.filter(|of| self.bindings[of.root].role == Role::Input);
+                    match of.and_then(|of| self.part_place(of, value.at, depth)) {
+                        Some(view) => {
+                            let _ = writeln!(text, "{tab}let {} = {view};", self.locals[*local]);
+                        }
+                        None => self.decline(statement.at, "a name for this window"),
+                    }
+                }
                 StatementKind::Let { local, value, .. } => {
                     // EXPR-3, FN-13. Bind an owned snapshot.
                     let ty = &self.bindings[*local].ty;
@@ -62,17 +75,18 @@ impl Writer<'_> {
                     }
                     text.push('\n');
                 }
-                // TIME-7, TYPE-11. Only an input passed on has the type of a window.
+                // TIME-7, TYPE-11. Only an input passed on, or a part of one, has the type of
+                // a window. One that is written to a part of the result is in `entries`.
                 StatementKind::Publish {
+                    to,
                     change: Change::Whole(value),
-                    ..
-                } if matches!(value.ty, Type::RollingWindow { .. }) => {
+                } if to.path.is_empty() && matches!(value.ty, Type::RollingWindow { .. }) => {
                     // A departure, or a wake by another input, brings no arrival.
-                    let Some(local) = self.window(value) else {
+                    let Some(view) = self.window_view(value, depth) else {
                         self.decline(statement.at, "a part that is a window, passed on");
                         continue;
                     };
-                    let (view, publish) = (self.view(local), self.whole_write());
+                    let publish = self.whole_write();
                     let _ = writeln!(
                         text,
                         "{tab}if let Some(temp2) = {view}.arrival().cloned() {{ temp0.{publish}; }}"
