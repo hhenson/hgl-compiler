@@ -14,7 +14,8 @@ use super::{
 };
 use crate::constant::ConstantSubstitution;
 use crate::hir::{
-    Argument, Body, Callee, Expectation, Expr, ExprKind, Local, LocalId, Stmt, Value, selected_case,
+    Answer, Argument, Body, Callee, Expectations, Expr, ExprKind, Local, LocalId, Stmt, Value,
+    selected_case,
 };
 use crate::instance_set::{Instance, whole_generics};
 use crate::program_tables::ConstInputFault;
@@ -112,14 +113,13 @@ pub(super) type Frame = Vec<(LocalId, Option<Rc<Expr>>)>;
 /// `Rc` lets each lambda written there share them.
 pub(super) type Functions = Rc<Vec<(LocalId, Supplied)>>;
 
-/// The code that statements stand in.
-#[derive(Clone, Copy)]
-pub(super) struct Around<'b> {
-    /// Where it is written.
-    pub(super) at: Location,
-    /// The locals of its body, for the place of a declaration. Empty for a
-    /// block read as an operand, which does not know its body.
-    pub(super) locals: &'b [Local],
+/// Where the locals of one body are declared, by their number. A read keeps
+/// these and not the locals, as an instance's body is not the program's.
+type Places = Rc<[Location]>;
+
+/// The places of `locals`.
+fn places(locals: &[Local]) -> Places {
+    locals.iter().map(|local| local.at).collect()
 }
 
 /// A function given for a parameter.
@@ -176,6 +176,9 @@ pub(crate) struct Reader<'a> {
     /// FN-20: the parameters and locals of the value code being run, each
     /// with its value. Present during typed evaluation, including nested calls.
     pub(super) frame: Option<Frame>,
+    /// Where the code being run declares its locals. Empty where no body is
+    /// known, as in a default or a constant.
+    pub(super) declared: Places,
     /// The function parameters that the code being run can name. Apart from
     /// the frame, as a lambda numbers its own inputs from the first slot.
     pub(super) functions: Functions,
@@ -202,6 +205,11 @@ pub(crate) trait ValueCalls {
     /// out (UNIT-8): a default its operator owns, and one read for this
     /// call's generic arguments, among them.
     fn omitted(&self, callee: &Callee, slot: usize, parameter: &Parameter) -> Option<Expr>;
+    /// What answers each requirement that `callee` states of every member of
+    /// its type packs (GEN-10, GEN-16), which its own answers leave out.
+    fn member_answers(&self, _callee: &Callee) -> Option<Vec<Answer>> {
+        None
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -221,6 +229,7 @@ impl<'a> Reader<'a> {
             text_left: limits.copied,
             reading: Vec::new(),
             running: Vec::new(),
+            declared: Places::default(),
             functions: Functions::default(),
             proven_helpers: HashSet::new(),
             helper_reads: 0,
@@ -231,6 +240,13 @@ impl<'a> Reader<'a> {
             value_calls: None,
             defaults: None,
         }
+    }
+
+    /// The same root for an expression that stands among `locals`, such as an
+    /// `expect` condition, so that a stop can name a declaration in it.
+    pub(crate) fn among(mut self, locals: &[Local]) -> Self {
+        self.declared = places(locals);
+        self
     }
 
     /// FN-20, FN-19a.3: project the evaluated condition onto a boolean.
@@ -349,6 +365,12 @@ impl<'a> Reader<'a> {
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Expr, Outcome> {
         let unread = || Outcome::Unsupported(expression.at);
+        // OPS-3: `a <=> b` is itself a value, which a body can return. This
+        // goes before the builtin operations, which give literals alone: the
+        // `<=>` of two scalars is one of them, and gives an enum member.
+        if let Some(member) = self.core_outcome(expression, depth, generics)? {
+            return outcome_member(self.program, expression, member).ok_or_else(unread);
+        }
         if builtin_operation(self.program, expression) {
             return self.operation(expression, depth, generics);
         }
@@ -387,7 +409,7 @@ impl<'a> Reader<'a> {
     ) -> Result<Expr, Outcome> {
         let caller = self.frame.replace(frame);
         let outer = std::mem::replace(&mut self.functions, functions);
-        let result = self.body_value(&[], (body, at), depth, generics);
+        let result = self.body_value(None, (body, at), depth, generics);
         self.functions = outer;
         self.frame = caller;
         result
@@ -491,14 +513,12 @@ impl<'a> Reader<'a> {
         if self.running.iter().any(another) {
             return Err(unread());
         }
-        let none: &[Expectation] = &[];
         let stated = unit.expectations.get(declaration);
-        let stated = stated.map_or(none, |stated| &stated.lines);
         let (body, lines, parameters) = match &instance {
             Some(instance) => {
                 let lines = match instance.expectations() {
-                    Some(lines) => &lines.lines[..],
-                    None if stated.is_empty() => none,
+                    Some(lines) => Some(lines),
+                    None if stated.is_none_or(|stated| stated.lines.is_empty()) => None,
                     None => return Err(unread()),
                 };
                 (instance.body(), lines, &instance.signature().parameters)
@@ -542,8 +562,8 @@ impl<'a> Reader<'a> {
         result
     }
 
-    /// OPS-14: evaluate Core's list and tuple outcomes using the
-    /// comparison answers selected for their positions.
+    /// OPS-12: the outcome of a selected `compare_`: core's own, or what the
+    /// body of one written in HGL gives.
     fn comparison_outcome(
         &mut self,
         comparison: &Expr,
@@ -551,12 +571,45 @@ impl<'a> Reader<'a> {
         generics: &[(Location, &GenericArgument)],
     ) -> Result<&'a str, Outcome> {
         let unread = || Outcome::Unsupported(comparison.at);
+        if let Some(member) = self.core_outcome(comparison, depth, generics)? {
+            return Ok(member);
+        }
         let depth = self.inside(depth, comparison.at)?;
+        let core = self.program.core().ok_or_else(unread)?;
+        let outcome = self.call_value(comparison, depth, generics)?;
+        cmp_result_member_name(self.program, core, &outcome).ok_or_else(unread)
+    }
+
+    /// OPS-14: evaluate Core's list and tuple outcomes using the
+    /// comparison answers selected for their positions, and that of two
+    /// scalars, which is native. `None` for any other call: it is no
+    /// `compare_` of Core, or one with a body to run.
+    fn core_outcome(
+        &mut self,
+        comparison: &Expr,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Option<&'a str>, Outcome> {
+        let unread = || Outcome::Unsupported(comparison.at);
         let program = self.program;
-        let core = program.core().ok_or_else(unread)?;
+        let Some(core) = program.core() else {
+            return Ok(None);
+        };
+        // Every call is asked this, `+` of two lists among them.
+        let ExprKind::Call {
+            callee: Callee::Candidate { operator, .. },
+            ..
+        } = &comparison.kind
+        else {
+            return Ok(None);
+        };
+        if operator.0 != core || program.modules[core].declarations[operator.1].name != "compare_" {
+            return Ok(None);
+        }
+        let depth = self.inside(depth, comparison.at)?;
         if let ExprKind::Call {
             callee:
-                Callee::Candidate {
+                callee @ Callee::Candidate {
                     module,
                     declaration,
                     requirements,
@@ -575,30 +628,49 @@ impl<'a> Reader<'a> {
                 (Type::List { .. }, Type::List { .. }) | (Type::Tuple(_), Type::Tuple(_))
             )
         {
-            let left = self.read(&left.value, depth, generics)?;
-            let right = self.read(&right.value, depth, generics)?;
-            let (left, right, repeated) = match (left.kind, right.kind) {
+            let swapped = given_in_reverse(left, right)?;
+            let first = self.read(&left.value, depth, generics)?;
+            let second = self.read(&right.value, depth, generics)?;
+            let (left, right) = in_slots(swapped, first, second);
+            // GEN-16: one that answers a requirement has the answers for its
+            // positions with it; a call of it, as `compare_(a, b)`, has none.
+            let members;
+            let requirements = if requirements.is_empty() && matches!(lhs.ty, Type::Tuple(_)) {
+                let answers = self
+                    .value_calls
+                    .and_then(|calls| calls.member_answers(callee));
+                members = answers.unwrap_or_default();
+                members.as_slice()
+            } else {
+                requirements.as_slice()
+            };
+            let (left, right, answers) = match (left.kind, right.kind) {
                 (ExprKind::Sequence(left), ExprKind::Sequence(right)) => {
                     match left.len().cmp(&right.len()) {
-                        std::cmp::Ordering::Less => return Ok("less"),
-                        std::cmp::Ordering::Greater => return Ok("greater"),
+                        std::cmp::Ordering::Less => return Ok(Some("less")),
+                        std::cmp::Ordering::Greater => return Ok(Some("greater")),
                         std::cmp::Ordering::Equal => {}
                     }
-                    let [part] = requirements.as_slice() else {
+                    let [part] = requirements else {
                         return Err(unread());
                     };
-                    (left, right, Some(part))
+                    let answers = vec![part; left.len()];
+                    (left, right, answers)
                 }
-                (ExprKind::Tuple(left), ExprKind::Tuple(right))
-                    if left.len() == right.len() && left.len() == requirements.len() =>
-                {
-                    (left, right, None)
+                (ExprKind::Tuple(left), ExprKind::Tuple(right)) if left.len() == right.len() => {
+                    let [pack] = callee.type_packs() else {
+                        return Err(unread());
+                    };
+                    let answers = position_answers(&pack.types, requirements).ok_or_else(unread)?;
+                    if answers.len() != left.len() {
+                        return Err(unread());
+                    }
+                    (left, right, answers)
                 }
                 _ => return Err(unread()),
             };
-            for (index, (left, right)) in left.into_iter().zip(right).enumerate() {
+            for ((left, right), answer) in left.into_iter().zip(right).zip(answers) {
                 self.step(comparison.at)?;
-                let answer = repeated.unwrap_or_else(|| &requirements[index]);
                 let part = comparison_call(
                     program,
                     answer,
@@ -608,10 +680,10 @@ impl<'a> Reader<'a> {
                 .ok_or_else(unread)?;
                 let outcome = self.comparison_outcome(&part, depth, generics)?;
                 if outcome != "equivalent" {
-                    return Ok(outcome);
+                    return Ok(Some(outcome));
                 }
             }
-            return Ok("equivalent");
+            return Ok(Some("equivalent"));
         }
         // OPS-2, NUM-6: a native scalar leaf has no HGL body. Use the
         // same exact scalar ordering as the Boolean comparison shortcut.
@@ -636,23 +708,24 @@ impl<'a> Reader<'a> {
             )
             && let [left, right] = arguments.as_slice()
         {
-            let left = self.scalar(&left.value, depth, generics)?;
-            let right = self.scalar(&right.value, depth, generics)?;
+            let swapped = given_in_reverse(left, right)?;
+            let first = self.scalar(&left.value, depth, generics)?;
+            let second = self.scalar(&right.value, depth, generics)?;
+            let (left, right) = in_slots(swapped, first, second);
             let number = |value: &ConstantValue| {
                 matches!(value, ConstantValue::Int(_) | ConstantValue::Float(_))
             };
             let nan = |value: &ConstantValue| matches!(value, ConstantValue::Float(value) if value.is_nan());
             if number(&left) && number(&right) && (nan(&left) || nan(&right)) {
-                return Ok("unordered");
+                return Ok(Some("unordered"));
             }
             return match crate::constant::ordered(&left, &right).ok_or_else(unread)? {
-                std::cmp::Ordering::Less => Ok("less"),
-                std::cmp::Ordering::Equal => Ok("equivalent"),
-                std::cmp::Ordering::Greater => Ok("greater"),
+                std::cmp::Ordering::Less => Ok(Some("less")),
+                std::cmp::Ordering::Equal => Ok(Some("equivalent")),
+                std::cmp::Ordering::Greater => Ok(Some("greater")),
             };
         }
-        let outcome = self.call_value(comparison, depth, generics)?;
-        cmp_result_member_name(program, core, &outcome).ok_or_else(unread)
+        Ok(None)
     }
 
     /// FN-17: named and anonymous functions read arguments in the caller.
@@ -690,16 +763,20 @@ impl<'a> Reader<'a> {
     }
 
     /// The result of a value function's `body`, its frame in place. Its own
-    /// `expect` `lines` are checked before it (FN-20): the call fails where
+    /// `expect` lines, `stated`, are checked before it (FN-20): the call fails where
     /// one is false. `at` is the call.
     fn body_value(
         &mut self,
-        lines: &[Expectation],
+        stated: Option<&Expectations>,
         (body, at): (&Body, Location),
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Expr, Outcome> {
-        for line in lines {
+        let caller = std::mem::take(&mut self.declared);
+        if let Some(stated) = stated.filter(|stated| !stated.lines.is_empty()) {
+            self.declared = places(&stated.locals);
+        }
+        for line in stated.into_iter().flat_map(|stated| &stated.lines) {
             // A condition numbers its own locals from the parameters on, as
             // the body does: they are taken back after it.
             let parameters = self.frame.clone();
@@ -711,12 +788,11 @@ impl<'a> Reader<'a> {
                 _ => return Err(Outcome::Unsupported(line.condition.at)),
             }
         }
-        let around = Around {
-            at,
-            locals: &body.locals,
-        };
-        self.run(&body.statements, around, depth, generics)?
-            .ok_or(Outcome::Unsupported(at))
+        self.declared = places(&body.locals);
+        let result = self.run(&body.statements, at, depth, generics);
+        // An error ends the whole read, so only a result goes on from here.
+        self.declared = caller;
+        result?.ok_or(Outcome::Unsupported(at))
     }
 
     /// Runs the statements of value code in the frame (UNIT-13): what a
@@ -726,14 +802,13 @@ impl<'a> Reader<'a> {
     pub(super) fn run(
         &mut self,
         statements: &[Stmt],
-        around: Around<'_>,
+        around: Location,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Option<Expr>, Outcome> {
-        let next = self.inside(depth, around.at)?;
+        let next = self.inside(depth, around)?;
         for statement in statements {
-            let at = statement.at(around.locals).unwrap_or(around.at);
-            let inner = Around { at, ..around };
+            let at = self.place_of(statement).unwrap_or(around);
             let unread = || Outcome::Unsupported(at);
             self.step(at)?;
             let returned = match statement {
@@ -755,13 +830,13 @@ impl<'a> Reader<'a> {
                 Stmt::Return {
                     value: Some(value), ..
                 } => Some(self.read(value, next, generics)?),
-                Stmt::Expr(value) => self.run_expression(value, inner, next, generics)?,
+                Stmt::Expr(value) => self.run_expression(value, next, generics)?,
                 Stmt::For {
                     names,
                     sequence,
                     body,
                     ..
-                } => self.run_for(names, (sequence, body.as_slice()), inner, next, generics)?,
+                } => self.run_for(names, (sequence, body.as_slice()), at, next, generics)?,
                 Stmt::While {
                     condition: Some(condition),
                     body,
@@ -772,7 +847,7 @@ impl<'a> Reader<'a> {
                         self.step(at)?;
                         match self.scalar(condition, next, generics)? {
                             ConstantValue::Bool(true) => {
-                                returned = self.run(body, inner, next, generics)?;
+                                returned = self.run(body, at, next, generics)?;
                             }
                             ConstantValue::Bool(false) => break,
                             _ => return Err(unread()),
@@ -790,7 +865,7 @@ impl<'a> Reader<'a> {
                     let selected = selected_case(&selector, cases).ok_or_else(unread)?;
                     let body = selected.map(|position| &cases[position].body);
                     match body.or(default.as_ref()) {
-                        Some(body) => self.run(body, inner, next, generics)?,
+                        Some(body) => self.run(body, at, next, generics)?,
                         // CTRL-6: `switch.unmatched`.
                         None => return Err(Outcome::Failed(at)),
                     }
@@ -802,6 +877,17 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(None)
+    }
+
+    /// Where `statement` of the code being run is written. A declaration
+    /// that is not among the known ones is placed at its first value.
+    fn place_of(&self, statement: &Stmt) -> Option<Location> {
+        statement
+            .at(|local| self.declared.get(local).copied())
+            .or(match statement {
+                Stmt::Declare { value, .. } => value.as_ref().map(|value| value.at),
+                _ => None,
+            })
     }
 
     /// What ends the read at `at`, where `counter` is spent.
@@ -844,7 +930,6 @@ impl<'a> Reader<'a> {
     fn run_expression(
         &mut self,
         expression: &Expr,
-        around: Around<'_>,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Option<Expr>, Outcome> {
@@ -858,25 +943,19 @@ impl<'a> Reader<'a> {
                 otherwise,
                 ..
             } => match (self.scalar(condition, next, generics)?, otherwise) {
-                (ConstantValue::Bool(true), _) => self.run_expression(then, around, next, generics),
+                (ConstantValue::Bool(true), _) => self.run_expression(then, next, generics),
                 (ConstantValue::Bool(false), Some(branch)) => {
-                    self.run_expression(branch, around, next, generics)
+                    self.run_expression(branch, next, generics)
                 }
                 (ConstantValue::Bool(false), None) => Ok(None),
                 _ => Err(unread()),
             },
             ExprKind::Block {
                 statements, value, ..
-            } => {
-                let block = Around {
-                    at: expression.at,
-                    ..around
-                };
-                match (self.run(statements, block, next, generics)?, value) {
-                    (None, Some(value)) => self.run_expression(value, around, next, generics),
-                    (returned, _) => Ok(returned),
-                }
-            }
+            } => match (self.run(statements, expression.at, next, generics)?, value) {
+                (None, Some(value)) => self.run_expression(value, next, generics),
+                (returned, _) => Ok(returned),
+            },
             _ => self.read(expression, next, generics).map(|_| None),
         }
     }
@@ -887,7 +966,7 @@ impl<'a> Reader<'a> {
         &mut self,
         names: &[LocalId],
         (sequence, body): (&Expr, &[Stmt]),
-        around: Around<'_>,
+        around: Location,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
     ) -> Result<Option<Expr>, Outcome> {
@@ -1044,4 +1123,70 @@ impl<'a> Reader<'a> {
         self.value_calls = Some(calls);
         self.read(argument, INPUT_DEPTH, &[])
     }
+}
+
+/// EXPR-2, FN-8: whether the two arguments of a `compare_` of Core, in the
+/// order written, give `rhs` before `lhs`, as `compare_(rhs: a, lhs: b)` does.
+fn given_in_reverse(first: &Argument, second: &Argument) -> Result<bool, Outcome> {
+    match (first.parameter, second.parameter) {
+        (Some(0), Some(1)) => Ok(false),
+        (Some(1), Some(0)) => Ok(true),
+        _ => Err(Outcome::Unsupported(second.value.at)),
+    }
+}
+
+/// The values of two arguments, read in the order written, as `lhs` and `rhs`.
+fn in_slots<T>(swapped: bool, first: T, second: T) -> (T, T) {
+    if swapped {
+        (second, first)
+    } else {
+        (first, second)
+    }
+}
+
+/// GEN-10: the answer for each position of a tuple of `types`, from `answers`,
+/// which has one for each different type among them, in the order first met.
+/// `None` where a type has no answer.
+fn position_answers<'e>(types: &[Type], answers: &'e [Answer]) -> Option<Vec<&'e Answer>> {
+    let mut different: Vec<&Type> = Vec::new();
+    for ty in types {
+        if !different.contains(&ty) {
+            different.push(ty);
+        }
+    }
+    if different.len() != answers.len() {
+        return None;
+    }
+    types
+        .iter()
+        .map(|ty| {
+            let index = different.iter().position(|other| *other == ty)?;
+            answers.get(index)
+        })
+        .collect()
+}
+
+/// The member `name` of core's `CmpResult`, as the value of `comparison`, a
+/// call that gives one (OPS-3).
+fn outcome_member(program: &Program, comparison: &Expr, name: &str) -> Option<Expr> {
+    let Type::Named {
+        module,
+        declaration,
+        ..
+    } = &comparison.ty
+    else {
+        return None;
+    };
+    let Detail::Enum(read) = program.modules[*module].details.get(*declaration)? else {
+        return None;
+    };
+    let member = read.members.iter().position(|member| member.name == name)?;
+    Some(Expr {
+        kind: ExprKind::EnumMember {
+            module: *module,
+            declaration: *declaration,
+            member,
+        },
+        ..comparison.clone()
+    })
 }

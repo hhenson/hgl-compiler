@@ -762,11 +762,11 @@ pub enum Stmt {
 
 impl Stmt {
     /// Where it is written: a declaration where the name it declares is,
-    /// `locals` being those of the body it stands in. `None` for a
-    /// declaration of a local that is not among them.
-    pub fn at(&self, locals: &[Local]) -> Option<Location> {
+    /// which `declared` gives from the locals of the body it stands in.
+    /// `None` for a declaration of a local that `declared` does not know.
+    pub fn at(&self, declared: impl Fn(LocalId) -> Option<Location>) -> Option<Location> {
         Some(match self {
-            Self::Declare { local, .. } => locals.get(*local)?.at,
+            Self::Declare { local, .. } => declared(*local)?,
             Self::Assign { at, .. }
             | Self::AssignPlace { at, .. }
             | Self::Inject { at, .. }

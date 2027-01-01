@@ -5,6 +5,7 @@
 use super::constants::bound_constant_type;
 use super::pack_lengths::{normalize_pack_members, pack_member_at};
 use super::read_state::BoundPack;
+use super::tables::BareReaders;
 use super::type_queries::holds_type_query;
 use super::unification::type_pack;
 use super::{DeclarationOperands, OperatorDefaultReads, Typer};
@@ -14,8 +15,10 @@ use crate::body::{
 };
 use crate::constant::{Fault, Scope};
 use crate::hir::{
-    Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument, ValueCategory,
+    Answer, Callee, Expr, ExprKind, Hook, LocalId, PackInput, PackKey, TypePackArgument,
+    ValueCategory,
 };
+use crate::instance_set::whole_generics;
 use crate::key_types::UnstableFloats;
 use crate::known_constants::{Reader, ValueCalls, null_value};
 use crate::layout_queries::LayoutChecks;
@@ -25,7 +28,7 @@ use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use crate::values::operands::ungrouped;
 use crate::{codes, error};
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location};
 use std::cell::RefCell;
 
 /// UNIT-8, FN-19a.3: guards run during typing, before the walk of
@@ -43,12 +46,7 @@ impl ValueCalls for GuardCalls<'_> {
         self.0.field_types(ty)
     }
 
-    fn omitted(
-        &self,
-        callee: &crate::hir::Callee,
-        slot: usize,
-        parameter: &crate::Parameter,
-    ) -> Option<Expr> {
+    fn omitted(&self, callee: &Callee, slot: usize, parameter: &crate::Parameter) -> Option<Expr> {
         let (module, declaration) = callee.declaration()?;
         let default = self.0.modules[module]
             .defaults
@@ -64,6 +62,36 @@ impl ValueCalls for GuardCalls<'_> {
             None => None,
         }
     }
+
+    fn member_answers(&self, callee: &Callee) -> Option<Vec<Answer>> {
+        member_answers(self.0, callee)
+    }
+}
+
+/// GEN-10, GEN-16: what answers each requirement that the callee of a call
+/// states of every member of its type packs, in the view the call was read
+/// in. `None` where an instance still gives a pack some of its types.
+pub(super) fn member_answers(program: &Program, callee: &Callee) -> Option<Vec<Answer>> {
+    let Some(id) = callee
+        .declaration()
+        .filter(|_| !callee.type_packs().is_empty())
+    else {
+        return Some(Vec::new());
+    };
+    if !whole_generics(program, callee) {
+        return None;
+    }
+    // No reading of the program asked for what this one records.
+    let _apart = program.read_apart();
+    let unit = &program.modules[id.0];
+    let readers = BareReaders::new(program, unit);
+    let mut silent = Diagnostics::new();
+    let mut typer = readers.scoped_reader(
+        &unit.declarations[id.1],
+        callee.test_candidates(),
+        &mut silent,
+    );
+    Some(typer.member_answers(id, callee.generics(), callee.type_packs()))
 }
 
 /// FN-1, FN-19a.3: a deferred comprehension has no typed guard yet.

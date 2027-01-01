@@ -526,12 +526,10 @@ impl Check<'_> {
                     _ => None,
                 });
             let values = values.collect();
-            match Reader::new(self.program).condition_value(
-                &calls,
-                &line.condition,
-                &generics,
-                values,
-            ) {
+            match Reader::new(self.program)
+                .among(&stated.locals)
+                .condition_value(&calls, &line.condition, &generics, values)
+            {
                 Ok(false) => Line::False,
                 Ok(true)
                 | Err(Outcome::RuntimeInput(_) | Outcome::Provider(_) | Outcome::Failed(_)) => {
@@ -1424,6 +1422,54 @@ mod tests {
         };
         assert_eq!((counter, bound, root), (Counter::Copied, 3, copied.at));
         assert_eq!(written(at), "\"abcd\"");
+    }
+
+    /// UNIT-13: a declaration in a block read as an operand is placed at the
+    /// name it declares, in a body that is called and in a root of its own.
+    #[test]
+    fn a_limit_names_a_declaration_in_an_operand() {
+        let (program, flag, _, _) = flag_initializer(concat!(
+            "module m\n",
+            "const fn pick(n: i64) -> bool => [true][n]\n",
+            "const fn held() -> bool {\n",
+            "    return pick({\n",
+            "        let first = 0\n",
+            "        first\n",
+            "    })\n",
+            "}\n",
+            "const FLAG: bool = held()\n",
+        ));
+        let unit = &program.modules[0];
+        let body = unit.bodies[unit.scope["held"][0]].as_ref().unwrap();
+        let first = body.locals.iter().find(|local| local.name == "first");
+        let first = first.expect("the block's own local").at;
+        let [
+            Stmt::Return {
+                value: Some(operand),
+                ..
+            },
+        ] = body.statements.as_slice()
+        else {
+            panic!("`held` returns one value");
+        };
+        for (root, locals) in [(&flag, &[][..]), (operand, body.locals.as_slice())] {
+            let mut stops = Vec::new();
+            for steps in 0.. {
+                let limits = Limits {
+                    steps,
+                    ..Limits::default()
+                };
+                let reader = Reader::with_limits(&program, limits).among(locals);
+                match reader.condition_value(&Calls(&program), root, &[], vec![]) {
+                    Err(Outcome::Limit { at, .. }) => stops.push(at),
+                    read => {
+                        assert_eq!(read, Ok(true));
+                        break;
+                    }
+                }
+            }
+            assert!(stops.contains(&first), "{stops:?}");
+        }
     }
 
     /// UNIT-8, UNIT-13, FN-20: compare the former direct read with the

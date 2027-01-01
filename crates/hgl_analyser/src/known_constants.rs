@@ -6,8 +6,6 @@
 
 mod evaluation;
 
-use evaluation::Around;
-
 pub(crate) use evaluation::{
     Counter, INPUT_BUDGET, INPUT_DEPTH, Limits, Outcome, Reader, ValueCalls,
 };
@@ -476,7 +474,9 @@ impl<'a> Reader<'a> {
         let frame = self.frame.take();
         self.frame = frame.as_ref().map(|_| Vec::new());
         let functions = std::mem::take(&mut self.functions);
+        let declared = std::mem::take(&mut self.declared);
         let read = self.read(value, depth, generics);
+        self.declared = declared;
         self.functions = functions;
         self.frame = frame;
         self.locals = locals;
@@ -547,13 +547,12 @@ impl<'a> Reader<'a> {
                     value: Some(value),
                     ..
                 } => {
-                    let operand = Around {
-                        at: expression.at,
-                        locals: &[],
-                    };
                     // A `return` here would leave the function from inside
                     // an operand, which this reader does not follow.
-                    if self.run(statements, operand, next, generics)?.is_some() {
+                    if self
+                        .run(statements, expression.at, next, generics)?
+                        .is_some()
+                    {
                         return Err(unread());
                     }
                     return self.read(value, next, generics);
@@ -1266,6 +1265,11 @@ impl<'a> Reader<'a> {
         let mut dependencies = Vec::new();
         let mut fault = None;
         let mut visit = |value: &Expr| {
+            // The first limit is where the walk stopped. It wins over a part
+            // that is not read, as how much of that is left is not known.
+            if matches!(fault, Some(Outcome::Limit { .. })) {
+                return;
+            }
             let unsupported = Outcome::Unsupported(value.at);
             if let Err(limit) = self.step(value.at) {
                 fault = Some(limit);
@@ -2258,7 +2262,23 @@ mod tests {
         else {
             panic!("a struct is no part of a helper");
         };
-        assert_eq!(sources.file(file).slice(at.span), "Held(text: s)");
+        let written = |at: Location| sources.file(file).slice(at.span).to_string();
+        assert_eq!(written(at), "Held(text: s)");
+
+        // The walk reads the field, the struct and then `s`. The first step
+        // that is not left is the place, and it wins over the struct.
+        for (steps, place) in [(1, "Held(text: s)"), (2, "s")] {
+            let limits = Limits {
+                steps,
+                ..Limits::default()
+            };
+            let Err(Outcome::Limit { counter, at, .. }) =
+                Reader::with_limits(&program, limits).helper_edges((0, pattern), call)
+            else {
+                panic!("{steps} steps are too few");
+            };
+            assert_eq!((counter, written(at).as_str()), (Counter::Steps, place));
+        }
     }
 
     /// Equal composite values have the same identity even when their named

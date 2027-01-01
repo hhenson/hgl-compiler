@@ -522,6 +522,6 @@ fn refused(at: Location, reason: &'static Reason) -> Step {
 /// declares is, `locals` being the body's.
 pub fn statement_at(statement: &Stmt, locals: &[Local]) -> Location {
     statement
-        .at(locals)
+        .at(|local| locals.get(local).map(|local| local.at))
         .expect("a body holds each local that it declares")
 }
