@@ -74,7 +74,7 @@ The group of facts of the program needs a record that analysis does not keep tod
 | --- | --- | --- |
 | `has_dependent_type_queries` | Whether a query of this module depends on an instance | True if any is |
 | `equalities` | Each type and scope that its declarations compare, also where another module asked first. No answer | Answers each once, as `==` is selected from the whole program's candidates (GEN-5) |
-| `private_operator_uses` | The operators that each owner calls | Keeps the owners that call one with a candidate in an application or a test |
+| `private_operator_uses` | For each owner, the operators it looks up, each with whether the lookup takes every candidate or value candidates only | Asks `operator_candidates` with the same operator and mode, and keeps the owners for which it gives a candidate of an application or a test |
 | `rejected_instances` | Those written in its files | Joins them |
 
 This sorting is from reading the code. The comparison below decides it: a table in the wrong group shows as a difference, and its row is corrected in that pull request.
@@ -148,8 +148,8 @@ Step 2 depends on neither answer. It writes the interface hash and decides no st
 
   In 2d memory's side is analysed with each `test` in `ParsedFile::omit`, as supplied core is. In 2e it is the whole program, as `hgl emit` reads it.
 - **Same diagnostics.** Analysis runs before the writer, so its diagnostics are the same on both sides and are not compared. The link may report only what analysis reported already, and that is dropped: anything else fails the test. What lowering and the target report after it is compared exactly, in order, with files by name.
-- **Tests stay out.** A module with a plain named test, one with a test context and a helper, and one with a documentation example: the production artifact has no declaration, owner, body or name of a test in any section but Source.
-- **A test's candidate reaches an ordinary helper.** A helper with no generic parameter calls an operator, and a test declares a candidate that the call then selects (TST-1). From artifacts, that test and production each select as they do from memory.
+- **Tests stay out.** A module with a plain named test, one with a test context and a helper, and one with a documentation example: each is in the analysed program and in the tests artifact, and the production artifact has no declaration, owner, body or name of it in any section but Source. This check analyses with `Analysis::Tests`. `hgl emit` takes documentation examples out before analysis, so its programs cannot show that the writer splits them.
+- **A test's candidate reaches an ordinary helper.** A helper with no generic parameter calls an operator, and a test declares a candidate that the call then selects (TST-1). From artifacts, that test and production each select as they do from memory. A value-only lookup of an operator whose one test candidate is temporal does not mark its owner in `private_operator_uses`.
 - **No position leaks.** One module is written from two programs. The second has a module that sorts before it, gives the files in another order, has a type query that depends on an instance, compares a type that the first module compares too and asks for it first, and instantiates a generic of it. The bytes are equal. The artifact is then linked into the second program, and into one without that other module.
 - **No path leaks.** The same sources under two root directories give the same bytes.
 - **New instances.** A module read back is asked for an instance of its generic that its own analysis never made, and one that rejects. Output and report equal a fresh analysis.
