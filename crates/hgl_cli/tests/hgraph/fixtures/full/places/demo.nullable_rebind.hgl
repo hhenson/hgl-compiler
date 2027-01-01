@@ -143,35 +143,63 @@ test a_tuple {
     assert eval first_position(pair: [null], price: [5]) == [5]
 }
 
-# GEN-21e: a nullable at each level, and an entry of one.
+# GEN-21e: a nullable below the root, a struct below a nullable, and an entry of a nullable.
 struct Held {
     quote: Quote?
     count: i64
 }
-fn rebid_within(price: i64, held: Held?) -> Held? {
+fn rebid_within(price: i64, held: Held) -> Held {
     var next = held
     next.quote.bid = price
     return next
 }
-fn raised_within(by: i64, held: Held?) -> i64 {
+fn raised_within(by: i64, held: Held) -> i64 {
     var next = held
     next.quote.bid += by
     return next.quote.bid
 }
-fn bid_within(price: i64, held: Held?) -> i64 => rebid_within(price, held).quote.bid
+struct Framed {
+    quote: Quote
+    count: i64
+}
+fn reframed(price: i64, framed: Framed?) -> Framed? {
+    var next = framed
+    next.quote.bid = price
+    return next
+}
+fn raised_in_frame(by: i64, framed: Framed?) -> i64 {
+    var next = framed
+    next.quote.bid += by
+    return next.quote.bid
+}
+fn bid_in_frame(price: i64, framed: Framed?) -> i64 => reframed(price, framed).quote.bid
 fn bid_of_entry(price: i64, key: str, book: dict<str, Quote>?) -> i64 {
     var next = book
     next[key].bid = price
     return next["a"].bid
 }
 
-test nested_places {
-    assert eval bid_within(price: [5], held: [null]) == [5]
-    assert eval bid_within(price: [5], held: [Held(quote: null, count: 1)]) == [5]
-    assert eval rebid_within(price: [_], held: [null]) == [null]
-    assert eval raised_within(by: [2], held: [Held(quote: Quote(bid: 1, ask: 3), count: 1)]) == [3]
-    assert eval raised_within(by: [2], held: [null]) == [_]
+test a_nullable_within_a_struct {
+    let empty = Held(quote: null, count: 1)
+    let full = Held(quote: Quote(bid: 1, ask: 3), count: 1)
+    assert eval rebid_within(price: [5], held: [full]) == [Held(quote: Quote(bid: 5, ask: 3), count: 1)]
+    assert eval rebid_within(price: [5], held: [empty]) == [delta<Held>(quote: delta<Quote>(bid: 5), count: 1)]
+    assert eval rebid_within(price: [_], held: [empty]) == [empty]
+    assert eval raised_within(by: [2], held: [full]) == [3]
+    assert eval raised_within(by: [2], held: [empty]) == [_]
+}
+
+test a_struct_within_a_nullable {
+    let full = Framed(quote: Quote(bid: 1, ask: 3), count: 1)
+    assert eval reframed(price: [5], framed: [full]) == [Framed(quote: Quote(bid: 5, ask: 3), count: 1)]
+    assert eval bid_in_frame(price: [5], framed: [null]) == [5]
+    assert eval reframed(price: [_], framed: [null]) == [null]
+    assert eval raised_in_frame(by: [2], framed: [full]) == [3]
+    assert eval raised_in_frame(by: [2], framed: [null]) == [_]
+}
+
+test an_entry_of_a_nullable {
     assert eval bid_of_entry(price: [5], key: ["a"], book: [null]) == [5]
 }
 
-# eval-run: compiler, 10 tests: GEN-21c.7, GEN-21g.5: graph writes through a nullable connection
+# eval-run: compiler, 12 tests: GEN-21c.7, GEN-21g.5: graph writes through a nullable connection
