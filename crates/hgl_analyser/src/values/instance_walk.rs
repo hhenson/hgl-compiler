@@ -1437,6 +1437,7 @@ impl InstanceWalk<'_> {
                     program,
                     chain,
                     selecting,
+                    &instance.body.statements,
                     (reports, message),
                     diagnostics,
                 );
