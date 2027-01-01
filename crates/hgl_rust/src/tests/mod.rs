@@ -671,11 +671,11 @@ test unbound { eval client(1) }
 }
 
 /// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
-/// parameter, argument or graph construct at the location it was written.
+/// parameter, argument or graph construct at the location it was written. A refusal of
+/// `graphs.rs` carries its name in the catalogue, and one in free text has none.
 #[test]
 fn graph_refusals_name_the_construct() {
-    let (_, said) = module(
-        "module m
+    let source = "module m
 fn apply(callback: fn(i64) -> i64, x: i64) -> i64 => callback(x)
 fn collect(x: i64, items: ...i64) -> i64 => x
 fn call(x: i64) -> i64 => absent(x)
@@ -690,36 +690,8 @@ fn wait(x: i64, const again: bool) -> i64 {
 }
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
-",
-    );
-    assert_eq!(
-        said,
-        [
-            "2: the callable parameter `callback` of `apply`",
-            "3: the pack parameter `items` of `collect`",
-            "5: a `null` value",
-            "5: the type `i64?`",
-            "7: a list comprehension over a collection in a graph",
-            "11: a `while` loop in a graph",
-            "14: an omitted nullable argument supplied as `null`",
-            "15: the type `i64?`",
-        ]
-    );
-}
-
-/// A refusal of `graphs.rs` carries its name in the catalogue, and the text is that of the
-/// name with its detail in place. One in free text has no name yet.
-#[test]
-fn graph_refusals_carry_the_name_of_their_reason() {
-    let source = "module m
-fn apply(callback: fn(i64) -> i64, x: i64) -> i64 => callback(x)
-fn wait(x: i64, const again: bool) -> i64 {
-    while again { }
-    return x
-}
-fn implicit(x: i64, const opt: i64?) -> i64 => x
 ";
-    let named = lowered(&[("m.hgl", source)], |lowered| {
+    let said = lowered(&[("m.hgl", source)], |lowered| {
         let mut diagnostics = Diagnostics::new();
         transpile(lowered, &mut diagnostics);
         let reports = diagnostics.as_slice().iter();
@@ -727,13 +699,24 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
             .map(|report| (report.unsupported_reason, said_at(lowered, report)))
             .collect::<Vec<_>>()
     });
-    let named: Vec<_> = named.iter().map(|(name, said)| (*name, &**said)).collect();
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
-        named,
+        said,
         [
             (None, "2: the callable parameter `callback` of `apply`"),
-            (Some("WHILE_LOOP"), "4: a `while` loop in a graph"),
-            (Some("VALUE_TYPE"), "7: the type `i64?`"),
+            (None, "3: the pack parameter `items` of `collect`"),
+            (Some("NULL_VALUE"), "5: a `null` value"),
+            (Some("VALUE_TYPE"), "5: the type `i64?`"),
+            (
+                Some("COMPREHENSION_COLLECTION"),
+                "7: a list comprehension over a collection in a graph"
+            ),
+            (Some("WHILE_LOOP"), "11: a `while` loop in a graph"),
+            (
+                Some("NULL_ARGUMENT"),
+                "14: an omitted nullable argument supplied as `null`"
+            ),
+            (Some("VALUE_TYPE"), "15: the type `i64?`"),
         ]
     );
 }

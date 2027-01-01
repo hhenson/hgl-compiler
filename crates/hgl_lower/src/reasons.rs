@@ -62,6 +62,31 @@ impl Reason {
     }
 }
 
+/// Declares the catalogue of an emitter: a [`Reason`](crate::reasons::Reason) constant for each entry, with the
+/// visibility given, and for the emitter's tests the list `$list` of them all. So a reason
+/// and its place in the list cannot come apart.
+///
+/// An entry is `NAME = "text", rule, issue;`. `#[macro_export]` puts the macro at the root
+/// of this crate, and `$crate` names this crate wherever the macro is used.
+#[macro_export]
+macro_rules! refusal_catalogue {
+    ($shown:vis $list:ident: $($name:ident = $text:literal, $rule:expr, $issue:expr;)*) => {
+        $(
+            #[doc = $text]
+            $shown const $name: $crate::reasons::Reason = $crate::reasons::Reason {
+                name: stringify!($name),
+                text: $text,
+                rule: $rule,
+                issue: $issue,
+                untracked: None,
+            };
+        )*
+
+        #[cfg(test)]
+        const $list: &[&$crate::reasons::Reason] = &[$(&$name),*];
+    };
+}
+
 /// UNIT-12: A binding of a case of a `switch` over a connection, read after it.
 pub const CASE_BINDING: Reason = Reason {
     name: "CASE_BINDING",

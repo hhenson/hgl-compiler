@@ -1125,16 +1125,16 @@ impl<'a> Writer<'a> {
             };
             // The entries of `admits` are in the order of the arguments written.
             let admits = input.written.and_then(|written| lifted.admits.get(written));
-            let input = format!("`{}` of the lifted call of `{name}`", parameter.name);
+            let input = || format!("`{}` of the lifted call of `{name}`", parameter.name);
             match admits {
                 Some(Some(admits)) => {
                     // FN-11: these nodes take required scalar inputs directly.
                     if admits.fallback.is_some() {
-                        self.decline_for(at, &reasons::INPUT_FALLBACK, Some(&input));
+                        self.decline_for(at, &reasons::INPUT_FALLBACK, Some(&input()));
                     } else if admits.holds_back {
-                        self.decline_for(at, &reasons::INPUT_HOLDS_BACK, Some(&input));
+                        self.decline_for(at, &reasons::INPUT_HOLDS_BACK, Some(&input()));
                     } else if scalar_type(&admits.input) != Some(ty) {
-                        let input = format!("{input} with connection type `{}`", admits.input);
+                        let input = format!("{} with connection type `{}`", input(), admits.input);
                         self.decline_for(at, &reasons::INPUT_TYPE, Some(&input));
                     }
                     connections.push((
@@ -1155,10 +1155,10 @@ impl<'a> Writer<'a> {
                     });
                 }
                 Some(None) => {
-                    self.decline_for(at, &reasons::SECOND_CONSTANT, Some(&input));
+                    self.decline_for(at, &reasons::SECOND_CONSTANT, Some(&input()));
                 }
                 None => {
-                    self.decline_for(at, &reasons::IMPLICIT_ARGUMENT, Some(&input));
+                    self.decline_for(at, &reasons::IMPLICIT_ARGUMENT, Some(&input()));
                 }
             }
         }
