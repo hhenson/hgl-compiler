@@ -3540,9 +3540,10 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
     );
 }
 
-/// CTRL-6, FN-14, TYPE-10: a covered default cannot make a width live.
+/// FN-7, CTRL-6, TYPE-10: a graph's direct call gives a connection, also where
+/// each return it can reach is a literal, so its result is no width.
 #[test]
-fn an_unreachable_connection_return_leaves_the_width_ordinary() {
+fn a_direct_call_with_ordinary_reachable_returns_is_no_width() {
     expect(
         "fn measured(input: i64, const fixed: i64) -> i64 {
     let width = (fn(k: i64) -> i64 {
@@ -3556,7 +3557,7 @@ fn an_unreachable_connection_return_leaves_the_width_ordinary() {
     return input
 }
 ",
-        &[],
+        &["10 list.size"],
     );
 }
 

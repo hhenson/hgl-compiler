@@ -895,15 +895,16 @@ test conflict { eval twice(key: "shared") }
 }
 
 /// TIME-12, CAP-6, GEN-7: a direct anonymous call uses the payload
-/// type of the enclosing instance, with the conflict at the later call.
+/// type of the enclosing instance, with the conflict at the later call. It
+/// writes the captured `v`: a parameter would be a connection (FN-7, FN-9).
 #[test]
 fn a_direct_anonymous_store_write_uses_the_instance_type() {
     let source = r#"module m
 fn saves<T>(const v: T) {
-    (fn(n: T) {
+    (fn() {
         inject global_state
-        put(global_state, "k", n)
-    })(v)
+        put(global_state, "k", v)
+    })()
 }
 fn both() {
     saves(1)

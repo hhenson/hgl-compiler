@@ -397,6 +397,13 @@ fn through_a_local() -> i64 {
     return configured(n) #! phase/connection.as_constant FN-3
 }
 fn captured(const n: i64) -> i64 => (fn(x: i64) -> i64 => x + configured(n))(7)
+fn stored(const n: i64) {
+    (fn(x: i64) {
+        inject global_state
+        put(global_state, "captured", n)
+        put(global_state, "given", x) #! phase/connection.as_constant FN-9
+    })(7)
+}
 "#,
     );
 }
