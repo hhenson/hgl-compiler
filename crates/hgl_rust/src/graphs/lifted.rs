@@ -389,6 +389,7 @@ impl Writer<'_> {
         type In = ({types});
         type Out = {result};
         fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
+        #[allow(unused_parens, unused_braces)]
         fn run(&mut self, settings: &Self::Consts, ({names}): ({views}), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
             if {valid} {{
                 {bindings}out.write({body});

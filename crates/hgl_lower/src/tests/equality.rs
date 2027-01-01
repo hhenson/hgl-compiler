@@ -1,8 +1,8 @@
 //! The plan of core's structural `==` (OPS-2).
 
-use crate::equality::{Equality, structural};
+use crate::equality::{Equality, ordered, structural};
 
-use super::{LIMITS, declaration, program, signature, typed};
+use super::{LIMITS, body, declaration, program, returned_instance, signature, typed};
 
 /// OPS-2, OPS-12, OPS-14, TYPE-14: each part is compared by the `==` that its type selects, and
 /// a `compare_` of the program's by its outcome.
@@ -71,4 +71,46 @@ const fn same(a: Book, b: Book) -> bool => a == b
     let plan = structural(&program, &instances, &compared.ty, (None, compared.at)).unwrap();
     let group = Equality::Parts(vec![Equality::Set]);
     assert_eq!(plan, Equality::Parts(vec![Equality::Dict(Box::new(group))]));
+}
+
+/// OPS-12, OPS-14, COLL-11. Core's default `==` of a collection is planned from what
+/// answers its `<=>`, without the body of that. A `compare_` of the program's is left to
+/// the call.
+#[test]
+fn collections_with_an_order_are_planned_by_their_answers() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Money { cents: i64 }
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.cents <=> rhs.cents
+const fn pair(a: tuple<i64, str>, b: tuple<i64, str>) -> bool => a == b
+const fn book(a: dict<str, i64>, b: dict<str, i64>) -> bool => a == b
+const fn noted(a: dict<str, i64?>, b: dict<str, i64?>) -> bool => a == b
+const fn groups(a: dict<str, set<str>>, b: dict<str, set<str>>) -> bool => a == b
+const fn rows(a: list<tuple<f64, set<i64>>>, b: list<tuple<f64, set<i64>>>) -> bool => a == b
+const fn paid(a: list<Money>, b: list<Money>) -> bool => a == b
+",
+    )]);
+    let instances = typed(&program, LIMITS);
+    let plan = |name: &str| {
+        let compared = &signature(&program, "m", name).parameters[0];
+        let instance = returned_instance(&program, &instances, body(&program, "m", name));
+        let [order] = instance.key().answers.as_slice() else {
+            panic!("{name} has one requirement");
+        };
+        let site = (None, compared.at);
+        ordered(&program, &instances, (&compared.ty, order), site)
+    };
+    let dict = |value| Some(Equality::Dict(Box::new(value)));
+    let pair = Equality::Parts(vec![Equality::Plain, Equality::Plain]);
+    assert_eq!(plan("pair"), Some(pair));
+    assert_eq!(plan("book"), dict(Equality::Plain));
+    assert_eq!(
+        plan("noted"),
+        dict(Equality::Nullable(Box::new(Equality::Plain)))
+    );
+    assert_eq!(plan("groups"), dict(Equality::Set));
+    let row = Equality::Parts(vec![Equality::Plain, Equality::Set]);
+    assert_eq!(plan("rows"), Some(Equality::List(Box::new(row))));
+    assert_eq!(plan("paid"), None);
 }

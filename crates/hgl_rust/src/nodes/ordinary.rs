@@ -15,9 +15,9 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::{TestCandidateScope, Type};
+use hgl_analyser::{Scalar, TestCandidateScope, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Call, Compare, Make, Member, Step, Value, ValueKind};
+use hgl_lower::code::{Call, Compare, Instance, Make, Member, Step, Value, ValueKind};
 use hgl_lower::equality::{self, Declared, Equality};
 use hgl_lower::nodes::Role;
 use hgl_lower::types::unwidened;
@@ -136,6 +136,50 @@ impl Writer<'_> {
 
     /// OPS-2. A call of core's structural `==` for two values of `ty`.
     pub(super) fn structural(&mut self, call: &Call, ty: &Type, depth: usize) -> String {
+        self.compared(call, ty, None, depth)
+    }
+
+    /// OPS-12, OPS-14, COLL-11. The plan of a call of core's default `==` for two
+    /// collections `ty`: what it reads of their `<=>` is found without that, whose body
+    /// looks keys up as results. `None` for any other call, and where a `compare_` of the
+    /// program's decides.
+    pub(super) fn collection_plan(&self, call: &Call, ty: &Type) -> Option<Equality> {
+        if !matches!(
+            ty,
+            Type::List { .. } | Type::Tuple(_) | Type::Set(_) | Type::Dict { .. }
+        ) {
+            return None;
+        }
+        // COLL-11. The engine compares members and keys by their hash, and an `f64` has
+        // none: the call of `<=>` is declined where it stands.
+        let unhashed = |ty: &Type| match ty {
+            Type::Set(key) | Type::Dict { key, .. } => **key == Type::Scalar(Scalar::F64),
+            _ => false,
+        };
+        if ty.any_part(&unhashed, &|_| false) {
+            return None;
+        }
+        let Instance::Made(position) = call.instance else {
+            return None;
+        };
+        let lowered = self.lowered;
+        let instance = lowered.instances.at(position)?;
+        let [order] = instance.key().answers.as_slice() else {
+            return None;
+        };
+        let scope = (call.tests, call.site);
+        equality::ordered(lowered.program, &lowered.instances, (ty, order), scope)
+    }
+
+    /// A call of an `==` of core's for two values of `ty`, by `plan` or else by what the
+    /// parts of the type select.
+    pub(super) fn compared(
+        &mut self,
+        call: &Call,
+        ty: &Type,
+        plan: Option<&Equality>,
+        depth: usize,
+    ) -> String {
         let at = call.site;
         let [first, second] = call.arguments.as_slice() else {
             return self.missing(at, "this call of `eq_`");
@@ -154,7 +198,10 @@ impl Writer<'_> {
                 repr.text()
             );
         }
-        let equal = self.equal_values(ty, (call.tests, at));
+        let equal = match plan {
+            Some(plan) => self.equal(plan, ("temp3", "temp4"), at),
+            None => self.equal_values(ty, (call.tests, at)),
+        };
         format!("{text}{equal} }}")
     }
 

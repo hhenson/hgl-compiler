@@ -70,6 +70,36 @@ const fn same(a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => a == b
     holds(&text, &[parts]);
 }
 
+/// OPS-12, OPS-14, COLL-11: two dictionaries and two tuples that have a `<=>` of core's are
+/// compared part by part, and the body of that `<=>` is not needed. A dictionary with an
+/// `f64` key has no form, since the engine has no hash of one.
+#[test]
+fn collections_that_core_orders_are_compared_by_their_parts() {
+    let (text, said) = module(
+        "module m
+const fn book(a: dict<str, i64>, b: dict<str, i64>) -> bool => a == b
+const fn groups(a: dict<str, set<str>>, b: dict<str, set<str>>) -> bool => a == b
+const fn pair(a: tuple<i64, str>, b: tuple<i64, str>) -> bool => a == b
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "::hgl_engine::collections::same_entries(&temp3, &temp4)",
+            "::hgl_engine::collections::by_key(&temp3, &temp4)",
+            "::hgl_engine::collections::same_members(&(*temp5), &(*temp6))",
+            "(temp3 == temp4)",
+        ],
+    );
+    let (text, _) = module(
+        "module m
+const fn levels(a: dict<f64, i64>, b: dict<f64, i64>) -> bool => a == b
+",
+    );
+    assert!(!text.contains("same_entries"), "{text}");
+}
+
 /// UNIT-13: a constant that is computed is a function that keeps its value.
 #[test]
 fn a_computed_constant_is_kept() {
