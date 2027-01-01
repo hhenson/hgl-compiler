@@ -3,6 +3,8 @@
 //! during typing (EXPR-2, EXPR-5, GEN-8).
 
 use super::*;
+use crate::near_names::among_call;
+use hgl_diagnostics::Section;
 
 impl<'a> Typer<'a> {
     /// The arguments of an operator's call as they are written, each
@@ -37,6 +39,7 @@ impl<'a> Typer<'a> {
         let mut names = HashSet::new();
         let mut filled = HashSet::new();
         let mut arguments = Vec::new();
+        let reported = self.results.diagnostics.len();
         let fixed = public.positional_parameters().count();
         let has_named_pack = public
             .parameters
@@ -199,17 +202,28 @@ impl<'a> Typer<'a> {
                         !(options.configuration.contains(text) && !brace)
                     };
                 if !known && !captured {
-                    self.results.diagnostics.emit(error(
-                        Category::Name,
-                        codes::ARGUMENT_UNKNOWN,
-                        at,
-                        format!("`{}` has no parameter `{text}`", callee.text.as_ref()),
-                        if brace || options.configuration.contains(text) {
-                            "FN-18"
-                        } else {
-                            "EXPR-2"
-                        },
-                    ));
+                    // After the function a name is one of the function's.
+                    let section = if brace {
+                        Section::Braces
+                    } else {
+                        Section::Arguments
+                    };
+                    let among = (brace || !function_given)
+                        .then(|| among_call(&callee.text, None, (list.owner, list.used), section));
+                    self.results.diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::ARGUMENT_UNKNOWN,
+                            at,
+                            format!("`{}` has no parameter `{text}`", callee.text.as_ref()),
+                            if brace || options.configuration.contains(text) {
+                                "FN-18"
+                            } else {
+                                "EXPR-2"
+                            },
+                        )
+                        .seeking(text, among),
+                    );
                 } else {
                     let callback_name = captured && dependent.is_some();
                     duplicate |= !names.insert((callback_name, text.to_string()));
@@ -249,6 +263,13 @@ impl<'a> Typer<'a> {
                 entry
             });
             arguments.push((key, value, forwarded));
+        }
+        if !before_spread && self.results.diagnostics.len() != reported {
+            let forwarded = arguments.iter().filter(|(_, _, value)| value.is_some());
+            let names: Vec<String> = forwarded
+                .filter_map(|(key, ..)| key.name().map(String::from))
+                .collect();
+            self.note_forwarded(reported, list, names);
         }
         // UNIT-8: a `null` that leaves its input out has taken its place,
         // as it does in a function's call (`assign`). Every key is a name or

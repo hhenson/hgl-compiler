@@ -69,9 +69,9 @@ fn both(a: i64, b: str) -> bool => several(a, b)
 test ticks { assert eval count(tick: [true, _, true]) == [true, _, true] }
 ",
     );
-    // GEN-2, FN-8. Only an instance of a pack has an input for each entry, and the
-    // declaration itself is reported as any function with a pack is.
-    assert_eq!(said, ["6: the node `several`"]);
+    // GEN-2, FN-8. Only an instance of a pack has an input for each entry, and only it is
+    // written.
+    assert_eq!(said, [""; 0]);
     holds(
         &text,
         &[
@@ -243,8 +243,8 @@ fn cores_cases_are_written() {
 }
 
 /// EXPR-2, CTRL-14: a `var` is read in its turn, before an operand after it rebinds it, by a
-/// comparison, a lifted call, a tuple and a list. Of a call lowering keeps it. Nothing is kept where the operand
-/// that rebinds it comes first, or where none does.
+/// comparison, a lifted call, a tuple, a struct and a list. Of a call lowering keeps it.
+/// Nothing is kept where the operand that rebinds it comes first, or where none does.
 #[test]
 fn an_operand_is_read_before_the_next_rebinds_it() {
     let (text, said) = written(
@@ -267,6 +267,13 @@ fn called(const gate: bool, x: i64, y: i64) -> i64 {
 fn paired(const gate: bool, x: i64, y: i64) -> tuple<i64, i64> {
     var now = x
     return (now, if gate { now = y
+        y } else { x })
+}
+struct Sides { bid: i64
+    ask: i64 }
+fn quoted(const gate: bool, x: i64, y: i64) -> Sides {
+    var now = x
+    return Sides(ask: now, bid: if gate { now = y
         y } else { x })
 }
 fn listed(const gate: bool, x: tuple<i64, i64>, y: tuple<i64, i64>) -> list<tuple<i64, i64>, 2> {
@@ -292,6 +299,7 @@ fn unchanged(const gate: bool, x: i64, y: i64) -> i64 {
         ("added", "let ahead_0 = now;"),
         ("called", "let temp0 = now;"),
         ("paired", "let ahead_0 = now;"),
+        ("quoted", "let ahead_0 = now;"),
         (
             "listed",
             "let ahead_0 = &*::hgl_engine::composite::stored(|| *now.as_ref());",

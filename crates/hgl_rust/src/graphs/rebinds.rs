@@ -14,13 +14,16 @@
 //! runs. Where no operand in between rebinds it, that is the right one and nothing is kept.
 //! For an argument of a call lowering adds a step that keeps it (`Wired::Alias`).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use hgl_analyser::hir::LocalId;
 use hgl_diagnostics::Location;
 use hgl_lower::selection::{Output, Step};
 use hgl_lower::statement::Statement;
-use hgl_lower::wire::{Call, MapOperand, MapSource, Operand, Parts, Selector, Wired};
+use hgl_lower::wire::Operand;
 
+use super::operands::{Taken, taken};
 use super::{Writer, indent};
 use crate::names;
 
@@ -32,26 +35,29 @@ impl Writer<'_> {
         // Where the producers of each step's operands begin: a run has them one after the
         // other, each before the step that takes it.
         let mut begins: Vec<usize> = Vec::with_capacity(steps.len());
+        // The last step so far that rebinds each local.
+        let mut latest = HashMap::new();
         for (index, step) in steps.iter().enumerate() {
-            let taken = operands(step);
-            let begin = |operand: &&Operand| match operand {
-                Operand::Temp { name, .. } => begins.get(name.0 as usize).copied(),
-                _ => None,
-            };
-            for (place, operand) in taken.iter().enumerate() {
-                let Operand::Local { local, .. } = operand else {
-                    continue;
-                };
-                let turn = taken[place + 1..].iter().filter_map(begin).min();
-                if let Some(turn) = turn
-                    && self.vars[*local]
-                    && steps[turn..index].iter().any(|step| rebinds(step, *local))
-                {
-                    found.push((turn, *operand));
+            let first_found = found.len();
+            // Where the producers of the operands after this one begin.
+            let mut turn: Option<usize> = None;
+            for Taken { from, .. } in taken(step).into_iter().rev() {
+                match from {
+                    Operand::Local { local, .. } if self.vars[*local] => {
+                        let rebound = |turn: &usize| latest.get(local) >= Some(turn);
+                        found.extend(turn.filter(rebound).map(|turn| (turn, from)));
+                    }
+                    Operand::Temp { name, .. } => {
+                        let begin = begins.get(name.0 as usize).copied();
+                        turn = turn.into_iter().chain(begin).min();
+                    }
+                    _ => {}
                 }
             }
-            let first = taken.iter().filter_map(begin).min();
-            begins.push(first.unwrap_or(index));
+            // In the order written again.
+            found[first_found..].reverse();
+            begins.push(turn.unwrap_or(index));
+            note_rebinds(step, index, &mut latest);
         }
         found.sort_by_key(|(turn, _)| *turn);
         found
@@ -87,114 +93,38 @@ impl Writer<'_> {
     }
 }
 
-/// What `step` takes of the run that it is in, in the order of evaluation. An operand that
-/// lowering refused is left out.
-fn operands(step: &Step) -> Vec<&Operand> {
-    let mut found = Vec::new();
-    match step {
-        Step::Wire(wire) => of_wire(&wire.what, &mut found),
-        Step::KeyedMap(map) => {
-            for operand in map.operands() {
-                let from = match operand {
-                    MapOperand::Keys(keys) => &keys.binding.from,
-                    MapOperand::Input(slot) => match &map.inputs[slot].source {
-                        MapSource::Split(from)
-                        | MapSource::Whole(from)
-                        | MapSource::Configured(from) => &from.binding.from,
-                        MapSource::Captured(from) => from,
-                        MapSource::Key => continue,
-                    },
-                };
-                found.extend(from);
+/// Notes in `latest` that the step at `index` of a run, or a statement in it, gives a local
+/// another connection, for each such local.
+fn note_rebinds(step: &Step, index: usize, latest: &mut HashMap<LocalId, usize>) {
+    let mut binds = |outputs: &[Output]| {
+        for output in outputs {
+            if let Output::Var(local) = output {
+                latest.insert(*local, index);
             }
         }
-        Step::Reduction(fold) => {
-            let mut written: Vec<_> = std::iter::once(&fold.list).chain(&fold.seed).collect();
-            written.sort_by_key(|parent| parent.position);
-            let written = written.into_iter().map(|parent| &parent.binding);
-            for binding in written.chain(&fold.captures) {
-                found.extend(&binding.from);
-            }
+    };
+    let within = |body: &[Statement], latest: &mut HashMap<LocalId, usize>| {
+        for step in body.iter().flat_map(|statement| &statement.steps) {
+            note_rebinds(step, index, latest);
         }
-        Step::Selection(selection) => found.push(&selection.key),
-        _ => {}
-    }
-    found
-}
-
-/// Adds the operands of `what` to `found`. A `Result` is an iterator of what it holds, so
-/// `extend` passes over a refusal.
-fn of_wire<'s>(what: &'s Wired, found: &mut Vec<&'s Operand>) {
-    match what {
-        Wired::Call { call, .. } => of_call(call, found),
-        Wired::Lifted { lifted, .. } => of_call(&lifted.call, found),
-        Wired::Read { of, other, .. } => {
-            found.extend(of);
-            found.extend(other.iter().flatten());
-        }
-        Wired::Child { of, by, .. } => {
-            found.extend(of);
-            if let Selector::Followed { key, .. } | Selector::Entry { key, .. } = &**by {
-                found.extend(key);
-            }
-        }
-        Wired::Made { parts, .. } => match &**parts {
-            Parts::Members(members) => {
-                found.extend(
-                    members
-                        .iter()
-                        .filter_map(|member| member.from.as_ref().ok()),
-                );
-            }
-            Parts::Entries(entries) => found.extend(entries.iter().flatten()),
-            Parts::Keyed(entries) => {
-                for (key, entry) in entries {
-                    found.push(key);
-                    found.extend(entry);
-                }
-            }
-            // EXPR-15. The value is taken first, and then what it is a part of.
-            Parts::Replaced { part, .. } | Parts::Compound { part, .. } => found.extend(part),
-        },
-        Wired::Capture { capture, .. } => {
-            found.extend(&capture.restart);
-            found.extend(
-                capture
-                    .inputs
-                    .iter()
-                    .filter_map(|input| input.from.as_ref().ok()),
-            );
-        }
-        Wired::Struct { of, .. }
-        | Wired::Alias { of, .. }
-        | Wired::View { of, .. }
-        | Wired::Unsized { of, .. } => found.extend(of),
-        Wired::Captured { capture, .. } => found.push(capture),
-        _ => {}
-    }
-}
-
-/// The same of a call.
-fn of_call<'s>(call: &'s Call, found: &mut Vec<&'s Operand>) {
-    let order = call.evaluation_order().into_iter();
-    found.extend(order.filter_map(|(_, input)| input.from.as_ref().ok()));
-}
-
-/// Whether `step`, or a statement in it, gives the local `local` another connection.
-fn rebinds(step: &Step, local: usize) -> bool {
-    let binds = |output: &Output| matches!(output, Output::Var(of) if *of == local);
-    let within = |body: &[Statement]| {
-        let mut steps = body.iter().flat_map(|statement| &statement.steps);
-        steps.any(|step| rebinds(step, local))
     };
     match step {
-        Step::Wire(wire) => wire.gives.iter().any(binds),
-        Step::KeyedMap(map) => map.gives.iter().any(binds),
-        Step::Reduction(fold) => binds(&fold.gives),
-        Step::Selection(selection) => selection.gives.iter().any(binds),
-        Step::Choice(choice) => choice.arms.iter().any(|arm| within(&arm.body)),
-        Step::Block(block) => within(&block.body),
-        Step::Each(each) => within(&each.pass),
-        _ => false,
+        Step::Wire(wire) => binds(wire.gives.as_slice()),
+        Step::KeyedMap(map) => binds(map.gives.as_slice()),
+        Step::Reduction(fold) => binds(std::slice::from_ref(&fold.gives)),
+        Step::Selection(selection) => binds(&selection.gives),
+        Step::Choice(choice) => {
+            for arm in &choice.arms {
+                within(&arm.body, latest);
+            }
+        }
+        Step::Block(block) => within(&block.body, latest),
+        Step::Each(each) => {
+            if let Some(entry) = &each.entry {
+                binds(std::slice::from_ref(&entry.gives));
+            }
+            within(&each.pass, latest);
+        }
+        _ => {}
     }
 }

@@ -1883,6 +1883,14 @@ const ROUND_LOT: LotSize = LotSize(size: 100)
 const ODD_LOT: LotSize = LotSize(size: 7)
 const fn same_lots(x: SameLots<(ROUND_LOT == ODD_LOT)>) -> SameLots<false> => x
 
+# GEN-8, UNIT-13: a struct constant and its fields written out name one type.
+struct SizedLots<const size: LotSize> { v: i64 }
+const fn round_lots(x: SizedLots<ROUND_LOT>) -> SizedLots<LotSize(size: 100)> => x
+
+# GEN-2, GEN-13a: the rate has the type that T is given.
+struct RatedLots<T, const rate: T> { lots: T }
+const fn rated_lots(x: RatedLots<f64, 1>) -> RatedLots<f64, 1.0> => x
+
 # GEN-8c, UNIT-13: once Lot is given, the comparison says which key to take.
 const LOT_STEPS: dict<str, i64> = {"round": 10, "odd": 1}
 const fn lot_step<const Lot: LotSize>() -> i64 =>
@@ -1894,6 +1902,8 @@ test constants_in_types {
     assert weighted_lots<true, 0.5>() == 2.0
     assert weighted_lots<false, 0.5>() == 1.0
     assert same_lots(SameLots<false>(v: 7)).v == 7
+    assert round_lots(SizedLots<ROUND_LOT>(v: 3)).v == 3
+    assert rated_lots(RatedLots<f64, 1>(lots: 2.5)).lots == 2.5
     assert lot_step<ROUND_LOT>() == 10
     assert lot_step<ODD_LOT>() == 1
 }

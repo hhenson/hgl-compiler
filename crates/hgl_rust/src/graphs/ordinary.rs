@@ -23,8 +23,9 @@ use hgl_lower::nodes::Local;
 use hgl_lower::selection::Step;
 use hgl_lower::simple::{Simple, enum_member, scalar_literal};
 use hgl_lower::statement::{Evaluate, Ordinary};
-use hgl_lower::wire::{Call, Input, MapOperand, MapSource, Operand, Wired};
+use hgl_lower::wire::{Input, Operand};
 
+use super::operands::{Taken, taken};
 use super::{Writer, indent};
 use crate::names;
 use crate::nodes;
@@ -171,8 +172,10 @@ impl Writer<'_> {
             .iter()
             .enumerate()
             .flat_map(|(index, step)| {
-                let arguments = arguments(step).into_iter();
-                arguments.filter_map(move |(from, ty)| Some((from.after()?, index, from, ty)))
+                let arguments = taken(step).into_iter().filter(|operand| operand.argument);
+                arguments.filter_map(move |Taken { from, ty, .. }| {
+                    Some((from.after()?, index, from, ty))
+                })
             })
             .filter(|(after, index, ..)| after < index)
             .collect();
@@ -311,54 +314,6 @@ impl Writer<'_> {
         let _ = write!(before, "let {name} = {value}; ");
         Some(name)
     }
-}
-
-/// EXPR-2. The ordinary arguments and the connections that `step` takes of the graph around it,
-/// in the order in which they are evaluated, each with the type of its parameter where that is
-/// known. None of a step that takes no ordinary argument, or has it alone.
-fn arguments(step: &Step) -> Vec<(&Operand, Option<&Type>)> {
-    match step {
-        Step::Wire(wire) => match &wire.what {
-            Wired::Call { call, .. } => of_call(call),
-            Wired::Lifted { lifted, .. } => of_call(&lifted.call),
-            Wired::Capture { capture, .. } => {
-                let option = capture.restart.iter().map(|option| (option, None));
-                let inputs = capture.inputs.iter();
-                let inputs =
-                    inputs.filter_map(|input| Some((input.from.as_ref().ok()?, Some(&input.ty))));
-                option.chain(inputs).collect()
-            }
-            _ => Vec::new(),
-        },
-        Step::KeyedMap(map) => map
-            .operands()
-            .into_iter()
-            .filter_map(|operand| {
-                let MapOperand::Input(slot) = operand else {
-                    return None;
-                };
-                let input = &map.inputs[slot];
-                let from = match &input.source {
-                    MapSource::Configured(from) => &from.binding.from,
-                    MapSource::Captured(from) => from,
-                    _ => return None,
-                };
-                Some((from.as_ref().ok()?, Some(&input.ty)))
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The same of a call.
-fn of_call(call: &Call) -> Vec<(&Operand, Option<&Type>)> {
-    let order = call.evaluation_order().into_iter();
-    order
-        .filter_map(|(_, input)| {
-            let ty = input.constant.as_ref().map(|(ty, _)| ty);
-            Some((input.from.as_ref().ok()?, ty))
-        })
-        .collect()
 }
 
 /// Where the ordinary value `from` is written.

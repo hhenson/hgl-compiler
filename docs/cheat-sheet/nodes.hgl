@@ -273,8 +273,31 @@ fn month_in_branch(day: date, on: bool, ask: bool) -> i64 {
     return months_noted(ask)
 }
 
+# FN-3, UNIT-8. An optional input left out of both calls is one input too.
+fn order_noted(price: i64, lots: i64?) {
+    inject global_state
+    start {
+        if !has(global_state, "orders") { put(global_state, "orders", 0) }
+    }
+    when modified(price) && valid([]) {
+        if !valid(lots) {
+            put(global_state, "orders", get<i64>(global_state, "orders") + 1)
+        }
+    }
+}
+fn orders_noted(ask: bool) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, "orders") }
+}
+fn order_twice(price: i64, ask: bool) -> i64 {
+    order_noted(price)
+    order_noted(price)
+    return orders_noted(ask)
+}
+
 test equal_sinks_run_once {
     assert eval month_twice(day: [@2024-02-28, _], ask: [_, true]) == [_, 1]
+    assert eval order_twice(price: [7, 8, _], ask: [_, _, true]) == [_, _, 2]
 }
 
 test a_branch_has_its_own_sink {
