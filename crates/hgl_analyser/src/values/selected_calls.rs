@@ -718,11 +718,27 @@ impl<'a> Typer<'a> {
     ) -> Expr {
         // FN-17: the trial read was taken back. The selected
         // static argument now takes the candidate's template.
-        let mut input = if let Some((_, value)) = candidate
+        let tried = candidate
             .dependent_callbacks
             .iter()
             .find(|(index, _)| *index == position)
+            .map(|(_, value)| value);
+        let anonymous = (given.node.as_ref()).is_some_and(|node| node.ungrouped().lambda());
+        let mut input = if anonymous
+            && given.by_function
+            && let Some(Type::Function(read)) = tried.map(|value| &value.ty)
+            && let Type::Function(template) = ty
+            && (given.retried || !keeps_function_read(self.env.program, &given.value, template))
         {
+            // GEN-34: its body's locals are the trial's, so it is read
+            // again, with the input types that the trial resolved.
+            let mut template = template.clone();
+            let fixed = template.parameters.len();
+            template
+                .parameters
+                .extend(read.parameters.iter().skip(fixed).cloned());
+            self.operator_function_argument(given.source(), &template, &CallbackInputs::default())
+        } else if let Some(value) = tried.filter(|_| !anonymous) {
             // GEN-5, OPS-2: the callback was read on trial, to
             // rank, with no part check; the selected one's is
             // checked here, where it is kept.

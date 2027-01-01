@@ -237,6 +237,42 @@ pub(super) fn may_compare(
     operands: [&Type; 2],
     candidates: Option<&Candidates>,
 ) -> bool {
+    may_compare_by(program, equality, operands, candidates, &|_, _| true)
+}
+
+/// TYPE-8, OPS-2, GEN-5l: whether `==` or `!=` of two required boxes, `any`,
+/// may select a candidate that a program declares, where `operands` are the
+/// types of the boxes or of what they hold. An `eq_` or a `ne_` of two `any?`
+/// widens both boxes, and core's takes them as they are, so it is not selected.
+/// A `compare_` of two `any?` counts: it may give `any` an order, which core's
+/// `==` then reads (OPS-12).
+pub(super) fn may_compare_required_boxes(
+    program: &Program,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+) -> bool {
+    let order = compare_operator(program);
+    // A part that is an `any?` itself is taken as it is.
+    let optional_part = |part: &Type| matches!(part, Type::Nullable(_)) && part.is_any_box();
+    let holds_optional = (operands.iter()).any(|ty| ty.any_part(&optional_part, &|_| false));
+    may_compare_by(
+        program,
+        true,
+        operands,
+        Some(candidates),
+        &|operator, body| holds_optional || Some(operator) == order || !takes_optional_boxes(body),
+    )
+}
+
+/// [`may_compare`] with the candidates that `counts` keeps, each given with the
+/// operator it implements.
+fn may_compare_by(
+    program: &Program,
+    equality: bool,
+    operands: [&Type; 2],
+    candidates: Option<&Candidates>,
+    counts: &dyn Fn(Id, &OwnerBody) -> bool,
+) -> bool {
     let name = match equality {
         // `ne_` and `eq_`, and `compare_` beside them.
         true => BinaryOperator::NotEqual,
@@ -245,7 +281,7 @@ pub(super) fn may_compare(
     comparison_operators(program, name, equality).any(|operator| {
         let listed = match candidates {
             Some(seen) => seen.of(program, operator),
-            None => declared_outside_core(program, operator)[..].into(),
+            None => outside_core(program, operator)[..].into(),
         };
         (listed.iter()).filter(|id| id.0 != operator.0).any(|id| {
             let Some(of) = program.modules[id.0].declarations[id.1].owner else {
@@ -255,6 +291,7 @@ pub(super) fn may_compare(
             let parameters = &body.declaration.parameters;
             let alone = takes_operands_alone(program, operator, (of, body));
             alone
+                && counts(operator, body)
                 && parameters.iter().zip(operands).all(|(parameter, ty)| {
                     let taken = parameter
                         .annotation
@@ -288,15 +325,32 @@ fn takes_operands_alone(
 /// GEN-6g.4, UNIT-8: whether `binder` is written `T?`, which has the `null` of
 /// its own where a call leaves it out.
 fn null_of_its_own(body: &OwnerBody, binder: &Binder) -> bool {
-    binder.annotation.is_some_and(|ty| {
-        matches!(
-            body.term(walk::own(body, ty).term),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
-                ..
-            }
-        )
-    })
+    nullable_payload(body, binder).is_some()
+}
+
+/// The `T` of a `binder` written `T?`.
+fn nullable_payload(body: &OwnerBody, binder: &Binder) -> Option<Use> {
+    match body.term(walk::own(body, binder.annotation?).term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+            inputs,
+        } => Some(inputs.first()?.value),
+        _ => None,
+    }
+}
+
+/// TYPE-8: whether both operands of `candidate` are written `any?`.
+fn takes_optional_boxes(candidate: &OwnerBody) -> bool {
+    let optional_box = |binder: &Binder| {
+        nullable_payload(candidate, binder).is_some_and(|payload| {
+            matches!(
+                candidate.term(walk::own(candidate, payload).term),
+                Term::Ref(NameKey::Builtin(word)) if Scalar::from_word(word) == Some(Scalar::Any)
+            )
+        })
+    };
+    matches!(candidate.declaration.parameters.as_slice(),
+        [left, right, ..] if optional_box(left) && optional_box(right))
 }
 
 /// Whether a parameter written with the shape `taken` may take a value of `ty`.
@@ -403,16 +457,23 @@ pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -
     };
     let order = compare_operator(program).filter(|_| !(equality && numbers));
     order.into_iter().chain(equalities).any(|operator| {
-        (declared_outside_core(program, operator).iter())
-            .any(|&id| takes_two(program, id, compared))
+        let declared = outside_core(program, operator);
+        (declared.iter()).any(|&id| takes_two(program, id, compared))
     })
 }
 
-/// The value candidates of core's `operator` that are declared outside core,
-/// those of every view.
-fn declared_outside_core(program: &Program, operator: Id) -> Arc<[Id]> {
-    let (module, declaration) = operator;
+/// OPS-12: whether the program declares a `compare_`, an `eq_` or a `ne_`
+/// outside core, in any view.
+pub(super) fn declares_equality(program: &Program) -> bool {
+    comparison_operators(program, BinaryOperator::NotEqual, true)
+        .any(|operator| !outside_core(program, operator).is_empty())
+}
+
+/// The candidates of core's comparison `operator` that are declared outside
+/// core, in every view.
+fn outside_core(program: &Program, operator: Id) -> Arc<[Id]> {
     program.comparisons.outside_core(operator, || {
+        let (module, declaration) = operator;
         let operator = OperatorRef {
             module,
             declaration,

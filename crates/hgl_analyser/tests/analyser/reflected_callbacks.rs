@@ -203,7 +203,9 @@ test t {{ assert judge({callback}, 0) == 70 }}",
 }
 
 /// The static argument after FN-17 matching, independently of what
-/// the enclosing call resolves from the argument's reflected slots.
+/// the enclosing call resolves from the argument's reflected slots. The
+/// `caller` returns the call, or first declares a local with it, which
+/// expects no result type of the call.
 fn callback<'a>(checked: &'a Checked, caller: &str) -> (&'a Callee, &'a FunctionType) {
     let module = checked.program.module("m").unwrap();
     let index = module
@@ -212,13 +214,22 @@ fn callback<'a>(checked: &'a Checked, caller: &str) -> (&'a Callee, &'a Function
         .position(|declaration| declaration.name == caller)
         .unwrap();
     let body = module.bodies[index].as_ref().unwrap();
-    let [
+    let ([
         Stmt::Return {
             value: Some(call), ..
         },
-    ] = body.statements.as_slice()
+    ]
+    | [
+        Stmt::Declare {
+            value: Some(call), ..
+        },
+        ..,
+    ]) = body.statements.as_slice()
     else {
-        panic!("expected the caller to return the call: {}", checked.report);
+        panic!(
+            "expected the caller to return or declare the call: {}",
+            checked.report
+        );
     };
     let ExprKind::Call { arguments, .. } = &call.kind else {
         panic!("expected a call: {}", checked.report);
@@ -743,11 +754,11 @@ fn a_reflected_anonymous_function_no_candidate_takes_is_reported() {
                 "operator/operator.no_candidate",
             ),
             (
-                "const fn b(n: i64) -> i64 => ap(fn(x) => x, n)",
+                "const fn b(n: i64) -> i64 => ap(fn(x, y) => x, n)",
                 "type/generic.unresolved",
             ),
             (
-                "fn b(n: i64) -> i64 => ap(fn(x) => x, n)",
+                "fn b(n: i64) -> i64 => ap(fn(x, y) => x, n)",
                 "type/generic.unresolved",
             ),
             (
@@ -772,6 +783,387 @@ fn a_reflected_anonymous_function_no_candidate_takes_is_reported() {
             );
         }
     }
+}
+
+/// The input types of the callback that `caller` gives.
+fn inputs(checked: &Checked, caller: &str) -> Vec<String> {
+    let (_, actual) = callback(checked, caller);
+    actual
+        .parameters
+        .iter()
+        .map(|input| input.ty().to_string())
+        .collect()
+}
+
+/// FN-17, GEN-34, MAP-2 (#1466): the arguments of a `map` give an anonymous
+/// function the input types it does not write, through the alternatives of
+/// each candidate's `requires`: an entry of what is split, and the whole of
+/// what is not. A written type keeps its choice, and a result is not needed.
+#[test]
+fn map_gives_an_anonymous_function_its_input_types() {
+    let cases: [(&str, &[&str]); 10] = [
+        (
+            "fn g(a: list<i64, 2>) -> list<i64, 2> => map(fn(x) => x + 1, a)",
+            &["i64"],
+        ),
+        (
+            "const fn g(a: list<i64, 2>) -> list<i64, 2> => map(fn(x) => x + 1, a)",
+            &["i64"],
+        ),
+        (
+            "fn g(a: list<i64>) -> list<i64> => map(fn(x) => x + 1, a)",
+            &["i64"],
+        ),
+        (
+            "fn g(a: dict<str, f64>) -> dict<str, f64> => map(fn(x) => x + 1.0, a)",
+            &["f64"],
+        ),
+        (
+            "fn g(a: list<i64, 2>) -> list<str, 2> => map(fn(x) => \"a\", a)",
+            &["i64"],
+        ),
+        (
+            "fn g(a: list<i64, 2>, b: list<f64, 2>) -> list<f64, 2> => map(fn(x, y) => y, a, b)",
+            &["i64", "f64"],
+        ),
+        (
+            "fn g(a: list<i64, 2>, n: i64) -> list<i64, 2> => map(fn(x, y) => x + y, a, n)",
+            &["i64", "i64"],
+        ),
+        (
+            "fn g(a: list<i64, 2>, n: f64) -> list<f64, 2> => map(fn(x, y) => y, y: n, x: a)",
+            &["i64", "f64"],
+        ),
+        (
+            "fn g(a: list<i64, 2>, b: list<i64, 2>) -> list<i64, 2> => map(fn(x, row: list<i64, 2>) => x + row[0], a, b)",
+            &["i64", "list<i64, 2>"],
+        ),
+        (
+            "fn g(a: list<i64, 2>, n: i64) -> list<i64, 2> => map(fn(x) => x + n, a)",
+            &["i64"],
+        ),
+    ];
+    for (call, expected) in cases {
+        let checked = module(&format!("{call}\n"));
+        assert!(checked.findings.is_empty(), "{call}: {}", checked.report);
+        assert_eq!(inputs(&checked, "g"), expected, "{call}");
+    }
+    let checked = module(
+        "fn record(x: i64) { when { debug_print(\"{}\", x) } }
+fn g(a: list<i64, 2>) { map(fn(x) => record(x), a) }
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// GEN-34.3-7, MAP-4: the written key has the key type of the map, so only the
+/// dictionary with that key type is split and the other goes whole. Neither
+/// the order of the arguments nor a result type is needed to tell.
+#[test]
+fn a_written_key_type_decides_which_dictionary_a_map_splits() {
+    for (call, expected) in [
+        (
+            "map(fn(key: str, x, y) => 1, a, b)",
+            ["str", "i64", "dict<i64, i64>"],
+        ),
+        (
+            "map(fn(key: str, x, y) => 1, b, a)",
+            ["str", "dict<i64, i64>", "i64"],
+        ),
+        (
+            "map(fn(key: i64, x, y) => 1, a, b)",
+            ["i64", "dict<str, i64>", "i64"],
+        ),
+    ] {
+        let checked = module(&format!(
+            "fn g(a: dict<str, i64>, b: dict<i64, i64>) -> i64 {{ let out = {call}\nreturn 1 }}\n"
+        ));
+        assert!(checked.findings.is_empty(), "{call}: {}", checked.report);
+        assert_eq!(inputs(&checked, "g"), expected, "{call}");
+    }
+}
+
+/// GEN-34.5: `dict<K, Ps[a]>` names two types, so it waits until something
+/// other than the callback's own body resolves K.
+#[test]
+fn an_alternative_with_two_open_types_waits_for_one_of_them() {
+    let each = "each a in arg_keys(As) { As[a] in {Ps[a], dict<K, Ps[a]>} }";
+    let receiver = |condition: &str| {
+        format!(
+            "const fn ap<K, ...Ps, ...As>(f: const fn(...{{Ps}}) -> K, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => 1\n"
+        )
+    };
+    let open = module(&format!(
+        "{}const fn g(x: dict<str, str>) -> i64 => ap(fn(v) => v, x)\n",
+        receiver(each)
+    ));
+    let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/generic.unresolved"], "{}", open.report);
+
+    // GEN-10b.2: an `any` with an alternative that does not name K binds no K.
+    let any = each.replacen("each", "any", 1);
+    let open = module(&format!(
+        "{}const fn g(x: dict<str, str>) -> i64 => ap(fn(v) => v, x)\n",
+        receiver(&format!("{each} && {any}"))
+    ));
+    let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/generic.unresolved"], "{}", open.report);
+
+    // GEN-10b.3: nor does one that leaves two generics of the receiver open.
+    let open = module(
+        r#"const fn ap<K, J, ...Ps, ...As>(f: const fn(...{Ps}) -> tuple<K, J>, args: ...{As for f}) -> i64
+    requires each a in arg_keys(As) { As[a] in {Ps[a], dict<K, dict<J, Ps[a]>>} }
+          && any a in arg_keys(As) { As[a] == dict<K, dict<J, Ps[a]>> } => 1
+const fn g(x: dict<str, dict<str, str>>) -> i64 => ap(fn(v) => (v, v), x)
+"#,
+    );
+    let codes: Vec<_> = open.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(codes, ["type/generic.unresolved"], "{}", open.report);
+
+    // GEN-34.3: a result that the function writes gives K without its body.
+    for (argument, expected) in [
+        ("dict<str, str>", "str"),
+        ("dict<str, dict<i64, str>>", "dict<i64, str>"),
+    ] {
+        let checked = module(&format!(
+            "{}const fn g(x: {argument}) -> i64 => ap(fn(v) -> str => \"a\", x)\n",
+            receiver(each)
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{argument}: {}",
+            checked.report
+        );
+        assert_eq!(inputs(&checked, "g"), [expected], "{argument}");
+    }
+    let checked = module(&format!(
+        "{}const fn g(x: dict<str, str>) -> i64 => ap(fn(v) -> str => v, x)\n",
+        receiver(each)
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["str"]);
+
+    for condition in [format!("{each} && K == str"), format!("K == str && {each}")] {
+        let checked = module(&format!(
+            "{}const fn g(x: dict<str, str>) -> i64 => ap(fn(v) => v, x)\n",
+            receiver(&condition)
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{condition}: {}",
+            checked.report
+        );
+        assert_eq!(inputs(&checked, "g"), ["str"], "{condition}");
+    }
+
+    // The input with its type written leaves K alone to resolve there.
+    let checked = module(&format!(
+        "{}const fn g(x: dict<str, i64>, y: dict<str, f64>) -> i64 => ap(fn(u: i64, v) => \"a\", x, y)\n",
+        receiver(each)
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["i64", "f64"]);
+
+    // Another conjunct reads K from the arguments alone.
+    let checked = module(&format!(
+        "{}const fn g(x: dict<str, f64>, y: set<str>) -> i64 => ap(fn(v, w: set<str>) => \"a\", x, y)\n",
+        receiver(&format!("{each} && any T in types(As) {{ T == set<K> }}"))
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["f64", "set<str>"]);
+
+    // GEN-3c.3: what such a conjunct resolves lets a written input or an
+    // `any` resolve the next generic, and the other way round.
+    let each = "each a in arg_keys(As) { As[a] in {Ps[a], dict<K, dict<J, Ps[a]>>} }";
+    let any = "any a in arg_keys(As) { As[a] == dict<K, dict<J, Ps[a]>> }";
+    let inner = "any T in types(As) { T == set<J> }";
+    let outer = "any T in types(As) { T == dict<K, set<J>> }";
+    for (condition, first, last, parameters, expected) in [
+        (
+            format!("{each} && {inner}"),
+            "dict<str, dict<str, i64>>",
+            "set<str>",
+            "u: i64, v, w: set<str>",
+            ["i64", "f64", "set<str>"],
+        ),
+        (
+            format!("{each} && {any} && {inner}"),
+            "dict<str, dict<str, f64>>",
+            "set<str>",
+            "u, v, w: set<str>",
+            ["f64", "f64", "set<str>"],
+        ),
+        // K comes from `x`, and then J from `z`.
+        (
+            format!(
+                "{} && {outer}",
+                each.replace("{Ps[a],", "{Ps[a], dict<K, list<Ps[a]>>,")
+            ),
+            "dict<str, list<i64>>",
+            "dict<str, set<str>>",
+            "u: i64, v, w: dict<str, set<str>>",
+            ["i64", "f64", "dict<str, set<str>>"],
+        ),
+    ] {
+        let checked = module(&format!(
+            "const fn ap<K, J, ...Ps, ...As>(f: const fn(...{{Ps}}) -> tuple<K, J>, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => 1\n\
+             const fn g(x: {first}, y: dict<str, dict<str, f64>>, z: {last}) -> i64 =>\n    \
+             ap(fn({parameters}) => (\"a\", \"b\"), x, y, z)\n"
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{condition}: {}",
+            checked.report
+        );
+        assert_eq!(inputs(&checked, "g"), expected, "{condition}");
+    }
+
+    // GEN-3c.3: in either order, `narrow` gives the K that `broad` leaves
+    // between two values, and `outer` then reads J.
+    let each = each.replace("{Ps[a],", "{Ps[a], dict<K, list<Ps[a]>>,");
+    let broad = "any a in arg_keys(As) { As[a] in {dict<K, list<Ps[a]>>, dict<K, Ps[a]>} }";
+    let narrow = "any a in arg_keys(As) { As[a] == dict<K, list<Ps[a]>> }";
+    for condition in [
+        format!("{each} && {broad} && {narrow} && {outer}"),
+        format!("{each} && {narrow} && {broad} && {outer}"),
+        format!("{outer} && {broad} && {narrow} && {each}"),
+    ] {
+        let checked = module(&format!(
+            "const fn ap<K, J, ...Ps, ...As>(f: const fn(...{{Ps}}) -> tuple<K, J>, args: ...{{As for f}}) -> i64\n    \
+             requires {condition} => 1\n\
+             const fn g(x: dict<str, list<i64>>, y: dict<str, dict<str, f64>>, z: dict<str, set<str>>, \
+             last: dict<i64, i64>) -> i64 =>\n    \
+             ap(fn(u, v, w: dict<str, set<str>>, t) => (\"a\", \"b\"), x, y, z, last)\n"
+        ));
+        assert!(
+            checked.findings.is_empty(),
+            "{condition}: {}",
+            checked.report
+        );
+        assert_eq!(
+            inputs(&checked, "g"),
+            ["i64", "f64", "dict<str, set<str>>", "dict<i64, i64>"],
+            "{condition}"
+        );
+    }
+}
+
+/// EXPR-5, GEN-34.3: a `map` of many arguments does not try each way to split
+/// them. The candidate for nullable inputs refuses all of them, and so does
+/// every keyed candidate where the written `key` is of another type: 2^24
+/// trials here, which would end in `reading.limit`.
+#[test]
+fn a_wide_map_does_not_try_every_split() {
+    let wide = |collection: &str, key: &str| {
+        let list =
+            |item: &dyn Fn(usize) -> String| (0..24).map(item).collect::<Vec<_>>().join(", ");
+        module(&format!(
+            "fn g({}) -> i64 {{ let out = map(fn({key}{}) => 1, {})\nreturn 1 }}\n",
+            list(&|i| format!("a{i}: {collection}")),
+            list(&|i| format!("x{i}")),
+            list(&|i| format!("a{i}")),
+        ))
+    };
+    let checked = wide("list<i64, 2>", "");
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["i64"; 24]);
+
+    let refused = wide("dict<str, i64>", "key: bool, ");
+    let codes: Vec<_> = refused.findings.iter().map(|found| &found.code).collect();
+    assert_eq!(
+        codes,
+        ["operator/operator.no_candidate"],
+        "{}",
+        refused.report
+    );
+}
+
+/// FN-17, GEN-34: what the arguments leave open, or no candidate takes, is
+/// reported once. A fault in the body is the body's, though several
+/// candidates read it (ERR-9).
+#[test]
+fn a_map_reports_an_anonymous_function_it_cannot_type() {
+    for (call, code, at) in [
+        // No argument reaches `y`, and nothing relates the key to one.
+        (
+            "fn g(a: list<i64, 2>) -> list<i64, 2> => map(fn(x, y) => x, a)",
+            "type/generic.unresolved",
+            "x",
+        ),
+        (
+            "fn g(a: list<i64, 2>) -> list<i64, 2> => map(fn(key, x) => x, a)",
+            "type/generic.unresolved",
+            "key",
+        ),
+        // GEN-34.7: the lists split together have one size, so either may be
+        // the one that is split.
+        (
+            "fn g(a: list<i64, 2>, b: list<i64, 3>) -> i64 { let out = map(fn(x, y) => 1, a, b)\nreturn 1 }",
+            "operator/operator.no_candidate",
+            "map",
+        ),
+        // MAP-3: nothing is split.
+        (
+            "fn g(n: i64) -> i64 { let out = map(fn(x) => x, n)\nreturn n }",
+            "operator/operator.no_candidate",
+            "map",
+        ),
+    ] {
+        let checked = module(&format!("{call}\n"));
+        let found: Vec<_> = checked
+            .findings
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(found, [(code, at)], "{call}: {}", checked.report);
+    }
+    let body = module("fn g(a: list<i64, 2>) -> list<i64, 2> => map(fn(x) => x + \"s\", a)\n");
+    assert_eq!(body.findings.len(), 1, "{}", body.report);
+    assert_eq!(body.findings[0].code, "operator/operator.no_candidate");
+    assert_ne!(body.findings[0].primary, "map", "{}", body.report);
+}
+
+/// GEN-34.8, GEN-7: a generic body gives the callback a type only where no
+/// instance could split what the body takes whole. An instance reads the
+/// call with its own types.
+#[test]
+fn a_generic_body_types_a_reflected_anonymous_function() {
+    let pick =
+        "const fn pick<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each a in arg_keys(As) { As[a] in {Ps[a], list<Ps[a], 2>} } => 1\n";
+    for (caller, expected) in [
+        ("const fn g<V>(x: V) -> i64 => pick(fn(v) => 1, x)", None),
+        (
+            "const fn g<V>(x: V) -> i64 requires V in {i64, f64} => pick(fn(v) => 1, x)",
+            Some("V"),
+        ),
+        (
+            "const fn g<V>(x: list<V, 2>) -> i64 => pick(fn(v) => 1, x)",
+            Some("V"),
+        ),
+    ] {
+        let checked = module(&format!("{pick}{caller}\n"));
+        if let Some(expected) = expected {
+            assert!(checked.findings.is_empty(), "{caller}: {}", checked.report);
+            assert_eq!(inputs(&checked, "g"), [expected], "{caller}");
+        } else {
+            let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
+            assert_eq!(codes, ["type/generic.unresolved"], "{}", checked.report);
+        }
+    }
+    let checked = module(
+        "fn same<V>(xs: list<V, 2>) -> list<V, 2> => map(fn(x) => x, xs)
+fn numbers(xs: list<i64, 2>) -> list<i64, 2> => same(xs)
+fn rows(xs: list<list<i64, 2>, 2>) -> list<list<i64, 2>, 2> => same(xs)
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    let made = common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+    assert!(made.declined().is_empty());
 }
 
 /// FN-17a, condition 1: the temporal candidate alone takes a function whose
