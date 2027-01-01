@@ -184,7 +184,8 @@ impl Writer<'_> {
         )
     }
 
-    /// OPS-4. A call of the function that gives the text of `value`.
+    /// OPS-4. A call of the function that gives the text of `value`. ERR-17.3: a false
+    /// `expect` of it fails at the call for the text, `at`.
     fn declared_text(&mut self, of: &Declared, value: &Spot, at: Location) -> String {
         // It takes the value as it is, and no option.
         let selected = self.selected(of.declaration, of.instance, at, |writer, function| {
