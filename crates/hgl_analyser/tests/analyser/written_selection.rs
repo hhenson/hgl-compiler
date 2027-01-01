@@ -2056,6 +2056,13 @@ fn a_generic_value_widens_only_with_the_input_that_types_it() {
             ][..],
             &rejected[..],
         ),
+        // A `1.0` is no literal that widens: the declaration alone rejects.
+        (
+            "const v: T, T>(x: T)",
+            "const v: f64>(x: i64)",
+            &["typed<1.0>(2)", "typed(2, v: 1.0)", "typed<1.0>(n)"][..],
+            &rejected[..1],
+        ),
         (
             "const v: T, T>(x: T)",
             "const v: f64>(x: f64)",
