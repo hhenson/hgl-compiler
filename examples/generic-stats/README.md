@@ -901,6 +901,7 @@ const fn no_quote<Q>() -> Q
 
 /** The quotes that two venues open with. */
 const NORTH_OPEN: Quote = Quote(venue: "north", price: Money(currency: "GBP", minor: 150))
+
 const SOUTH_OPEN: Quote = Quote(venue: "south", price: Money(currency: "GBP", minor: 150))
 
 /** Lots to trade between two venues: none where their prices agree. */
@@ -1028,7 +1029,8 @@ a quote by itself:
 ```hgl
 /** Whether two tagged lots match, whatever their tags say. */
 const fn same_tagged_lot<U, ...Tags>(a: tuple<U, ...Tags>, b: tuple<U, ...Tags>) -> bool
-    requires eq_(U, U) -> bool => a[0] == b[0]
+    requires eq_(U, U) -> bool
+    => a[0] == b[0]
 
 test tagged_lots_compare_without_their_tags {
     let price = Money(currency: "GBP", minor: 150)

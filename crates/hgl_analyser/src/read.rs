@@ -51,7 +51,7 @@ use crate::substitution::{named_arguments, plain_struct};
 use crate::type_facts::names_parameter;
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, DeltaInput, Detail, GenericParameter,
-    InstantiationCheck, KeyTypeInput, NamedKind, StructType, Type, WrittenType,
+    InstantiationCheck, KeyTypeInput, StructType, Type, WrittenType,
 };
 
 use self::applications::OpenList;
