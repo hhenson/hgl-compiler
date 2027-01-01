@@ -1685,6 +1685,9 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     if scope.constants.followed.is_none() {
         return Err(Fault::NotConstant);
     }
+    if let Some(read) = core_comparison(at, scope) {
+        return Ok(read);
+    }
     let (mut function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
     let ended = function.bind_values(at, inputs, scope)?;
     let result = function
@@ -1706,6 +1709,31 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
             .transpose()?;
         Ok((ty, read))
     })
+}
+
+/// OPS-3, OPS-12: `compare_(a, b)` of two known scalars, as `a <=> b` is.
+/// Core's candidates for them are native, and have no body to follow.
+fn core_comparison(at: At, scope: &Scope) -> Option<Typed> {
+    scope.constants.followed.as_ref()?;
+    let call = named_call(at, scope)?;
+    let declared = &scope.program.modules[call.id.0].declarations[call.id.1];
+    if Some(call.id.0) != scope.program.core()
+        || declared.kind != DeclarationKind::Operator
+        || declared.name != "compare_"
+    {
+        return None;
+    }
+    let [left, right] = call.inputs else {
+        return None;
+    };
+    if [left, right]
+        .iter()
+        .any(|input| input.role != Role::Positional)
+    {
+        return None;
+    }
+    let read = |input: &Input| value(at.to(input.value), None, scope).ok();
+    super::scalar_outcome(&read(left)?.value, &read(right)?.value, scope)
 }
 
 /// Bind the explicit and omitted parameters and charge the same budget

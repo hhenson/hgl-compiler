@@ -70,7 +70,8 @@ pub(crate) fn analyse_files_with_selections(
     files: &[hgl_source::FileId],
     diagnostics: &mut Diagnostics,
 ) -> (Program, Vec<crate::selections::Call>) {
-    crate::analyse_with_selections(&test_inputs(sources, files, diagnostics), diagnostics)
+    let files = test_inputs(sources, files, diagnostics);
+    crate::analyse_with_selections(&files, &crate::Kept::new(), diagnostics)
 }
 
 /// SVC-17, SVC-48: checking more members of the same channel does not
@@ -128,7 +129,9 @@ fn rejection_checks_restore_only_the_requested_item() {
     assert_eq!(file.omit.len(), 5);
     file.omit.remove(3); // TST-1: the first test survives, the second duplicates it.
     let mut surviving = Diagnostics::new();
-    let (_, checks) = crate::analyse_for_rejections(std::slice::from_ref(&file), &mut surviving);
+    let kept = crate::Kept::new();
+    let (_, checks) =
+        crate::analyse_for_rejections(std::slice::from_ref(&file), &kept, &mut surviving);
     assert!(!surviving.has_errors(), "{surviving:?}");
     for index in [2, 1, 3, 0, 2] {
         let mut fresh = file.clone();
@@ -1154,7 +1157,8 @@ fn a_comparison_without_a_candidate_is_selected_again() {
     };
     let declared = "struct Own { rank: i64 }\nconst fn held(x: Own) -> Own => x\n";
     let early = read_with_core(declared, || (), |program, _| program.clone());
-    assert!(matches!(compared(&early), Comparison::Deferred));
+    // OPS-14: as a part it is ordered by its fields.
+    assert!(matches!(compared(&early), Comparison::Ordered));
     // The type has the same place where the candidate is declared after it.
     let candidate = "impl const fn compare_(lhs: Own, rhs: Own) -> CmpResult => .less\n";
     let mut later = read_with_core(
