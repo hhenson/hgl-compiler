@@ -344,7 +344,7 @@ struct CaptureResult {
         } else if (value.valid() && value.modified()) {
             if (value.schema()->kind == hgraph::TSTypeKind::TS ||
                 value.schema()->kind == hgraph::TSTypeKind::REF) {
-                forward_change(held, value);
+                hglrt::detail::forward_change(held, value);
             } else if (state.following) {
                 keyed_detail::forward_map_entry(held, value);
             } else {
@@ -635,18 +635,17 @@ void CapturePart::start(hgraph::NodeView node, hgraph::DateTime now) {
     const auto boundary = node.graph().as_nested().parent_node();
     auto& attempt = Attempt::of(selector_of(boundary.graph(), now));
     attempt.part = node.graph_value();
-    // CTRL-2: the graph whose start samples what comes from outside it: an
-    // outer part, or the selected branch that holds a first attempt. What a
-    // node inside it publishes stays a publication of its own.
+    // CTRL-2: the graph whose start samples what comes from outside it: the
+    // selected branch that holds a first attempt, or an outer part. Both can
+    // start in one cycle, and the branch, which is the inner one, samples
+    // what the outer part makes outside it. What a node inside the graph
+    // publishes stays a publication of its own.
     const void* started = nullptr;
     if (attempt.initial) {
-        started = enclosing_sample(boundary.graph(), now);
+        const auto host = boundary.graph().as_nested().parent_node();
+        started = host_sampled(host, now) ? host.graph().data() : enclosing_sample(boundary.graph(), now);
         if (!started) {
-            const auto host = boundary.graph().as_nested().parent_node();
-            if (!host_sampled(host, now)) {
-                return;
-            }
-            started = host.graph().data();
+            return;
         }
     }
     attempt.sampled_at = now;

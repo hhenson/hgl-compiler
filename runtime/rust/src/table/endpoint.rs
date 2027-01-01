@@ -36,10 +36,13 @@ macro_rules! each {
     };
 }
 
+mod exits;
 mod members;
 mod parts;
 mod positions;
 mod writes;
+
+pub use exits::Exits;
 
 /// What may be the key of a dictionary (TYPE-1): a value that lies in a frame,
 /// with Rust's own equality and hash. That [`Value::KEY`] holds too is checked
@@ -173,6 +176,12 @@ impl<K: Key, V: Stored> Dict<K, V> {
     /// Its keys, for a reader that knows nothing of the entries.
     pub(crate) fn slots(&self) -> &dyn Slots<K> {
         each!(self, table => table)
+    }
+
+    /// MAP-10, SET-1. Whether its keys have a value, also where no entry has one. The keys
+    /// of a published empty dictionary have one too (TIME-9), unlike [`Dict::has_keys`].
+    pub(crate) fn keys_valid(&self, now: Time) -> bool {
+        each!(self, table => table.keys(now).valid())
     }
 
     /// What lies in a slot that holds a key. `None` where that has had no value

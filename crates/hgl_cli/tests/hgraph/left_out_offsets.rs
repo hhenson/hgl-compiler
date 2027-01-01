@@ -70,6 +70,7 @@ fn values_run_on_the_sdk() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let (out, err) = (text(&output.stdout), text(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{out}\n{err}");
     for test in [
         "the_table",
         "two_times_in_one_zone_are_two_keys",
@@ -205,6 +206,7 @@ fn sub_minute_offsets_keep_their_seconds_on_the_sdk() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let (out, err) = (text(&output.stdout), text(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{out}\n{err}");
     for (test, expected_text) in [
         (
             "early_new_york",

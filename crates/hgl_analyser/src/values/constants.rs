@@ -23,6 +23,7 @@ use std::ops::Range;
 use super::env::{Env, InstanceInputs};
 use super::fit::{not_null, open, whole};
 use super::forms::atomic_payload;
+use super::modes::Modes;
 use super::operands::{Read, SourceUse, ungrouped, written_generic_default};
 use super::pack_lengths::{exact_tuple_length, resolved_tuple_position, tuple_element};
 use super::{PackInputs, PackTypes, Typer};
@@ -31,7 +32,7 @@ use crate::constant::{
 };
 use crate::declared::{names_parameter, substitute_within};
 use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
-use crate::program::{Binding, Declaration, Program};
+use crate::program::{Binding, Declaration, DeclarationKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
     Parameter, Scalar, Signature, Type,
@@ -96,6 +97,43 @@ pub(super) fn equal_operands(
         constants,
     };
     crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
+}
+
+/// EXPR-7: a known index in the `requires` `condition` that is outside the
+/// tuple written before it, with `given` in place of the declaration's generic
+/// parameters.
+pub(super) fn requirement_tuple_index(
+    condition: &SourceUse,
+    generics: &[GenericParameter],
+    given: &[(Location, &Argument)],
+    (program, constants): (&Program, &Constants),
+) -> Option<crate::constant::OutsideTuple> {
+    let scope = Scope {
+        program,
+        file: condition.at().file,
+        parameter: &|at| given_value_type(generics, given, at),
+        arguments: given,
+        type_packs: &[],
+        present: &[],
+        constants,
+    };
+    crate::constant::outside_literal_tuple((condition.owner, condition.used), &scope)
+}
+
+/// EXPR-7: the rejection of an index at `at` that selects no element of a
+/// tuple of `length` elements, `None` where a pack's length can vary.
+pub(super) fn outside_tuple(at: Location, length: Option<u64>) -> hgl_diagnostics::Diagnostic {
+    let why = match length {
+        None => "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string(),
+        // EXPR-8: no index selects an element of the empty
+        // tuple; the range `0 to 0` would misdescribe it.
+        Some(0) => "the empty tuple has no elements; no index selects one".to_string(),
+        Some(len) => format!(
+            "a tuple's index is a constant, here one of -{len} to {}: it selects the element's type",
+            len - 1
+        ),
+    };
+    error(Category::Type, codes::TUPLE_INDEX, at, why, "EXPR-7")
 }
 
 /// The report of a required constant at `at`, which `what` names, whose
@@ -348,6 +386,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-8c: both explicit arguments and resolved generic slots given
     /// by name or configuration take the same lexical evaluation path.
+    /// FN-7, UNIT-13: a direct call in one is no composition.
     pub(super) fn read_generic_argument(&mut self, node: &SourceUse, expected: &Type) -> Expr {
         let skipped = if self.env.instance().is_empty() {
             None
@@ -358,8 +397,10 @@ impl<'a> Typer<'a> {
             });
             (!parts.is_empty()).then(|| parts.into())
         };
-        self.with_position(super::modes::Modes::SKIPPED, skipped, |typer| {
-            typer.read_source(node, Some(expected))
+        self.with_position(Modes::SKIPPED, skipped, |typer| {
+            typer.with_position(Modes::COMPILE_TIME, true, |typer| {
+                typer.read_source(node, Some(expected))
+            })
         })
     }
 
@@ -983,14 +1024,50 @@ impl<'a> Typer<'a> {
         };
         // GEN-2d: nothing that the caller is given is in the default's scope.
         let expected = expected.filter(|expected| whole(expected));
-        let value = self
-            .typed_in_scope(default, expected, &|_| None, &[])
-            .and_then(|read| crate::constant::fit(read, expected, self.env.program))
-            .unwrap_or(ConstantValue::Unknown);
+        let fit = |read| crate::constant::fit(read, expected, self.env.program);
+        let value = match self.typed_in_scope(default, expected, &|_| None, &[]) {
+            Err(Fault::NotConstant) if declaration.kind == DeclarationKind::Struct => self
+                .computed_struct_default(declaration, default, expected)
+                .and_then(fit)
+                .ok()
+                .filter(crate::constant::worked_out),
+            read => read.and_then(fit).ok(),
+        }
+        .unwrap_or(ConstantValue::Unknown);
         Some(Constant {
             text: default.text().trim().to_owned(),
             value,
         })
+    }
+
+    /// GEN-2d.8: what `default` of the struct `declaration` comes to where a
+    /// value function computes it. A type that leaves the argument out has the
+    /// candidates that the declaration sees, and a construction has the same
+    /// value: a test's own candidates do not change it (TST-1).
+    fn computed_struct_default(
+        &self,
+        declaration: &Declaration,
+        default: Written<'_>,
+        expected: Option<&Type>,
+    ) -> Result<Typed, Fault> {
+        let program = self.env.program;
+        let module = program.module_of(default.owner).ok_or(Fault::NotConstant)?;
+        let constants = Constants::default();
+        constants.see(crate::TestCandidateScope::of(
+            program,
+            module,
+            declaration.test_only,
+        ));
+        let scope = Scope {
+            program,
+            file: default.at().file,
+            parameter: &|_| None,
+            arguments: &[],
+            type_packs: &[],
+            present: &[],
+            constants: &constants,
+        };
+        crate::constant::computed((default.owner, default.used), expected, &scope)
     }
 
     /// Why the constant read as `read` at `node` is no compile-time constant this
@@ -1382,22 +1459,10 @@ impl<'a> Typer<'a> {
                 "FN-3",
             ));
         } else if report {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TUPLE_INDEX,
-                index.at,
-                match exact_tuple_length(self.env.program, elements) {
-                    None => "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string(),
-                    // EXPR-8: no index selects an element of the empty
-                    // tuple; the range `0 to 0` would misdescribe it.
-                    Some(0) => "the empty tuple has no elements; no index selects one".to_string(),
-                    Some(len) => format!(
-                        "a tuple's index is a constant, here one of -{len} to {}: it selects the element's type",
-                        len - 1
-                    ),
-                },
-                "EXPR-7",
-            ));
+            let length = exact_tuple_length(self.env.program, elements);
+            self.results
+                .diagnostics
+                .emit(outside_tuple(index.at, length));
         }
         Type::Unknown
     }

@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Output;
 
 use super::common::workspace;
+use super::formatting::printed_cases;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 fn record_on_sdk(source: &str, record: &Path) -> Output {
@@ -42,6 +43,7 @@ fn two_records_of_a_program_are_the_same_on_the_sdk() {
         include_str!("../fixtures/demo.recorded.hgl"),
     );
     let plain = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    assert_eq!(plain.status.code(), Some(0), "{}", text(&plain.stdout));
     for name in ["first.txt", "second.txt"] {
         let record = root.join(name);
         let output = record_on_sdk(&file, &record);
@@ -97,6 +99,7 @@ fn hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk() {
 #[test]
 fn the_record_option_is_hidden_and_needs_a_target() {
     let help = hgl_in(&["test", "--help"], &[], &[]);
+    assert_eq!(help.status.code(), Some(0), "{}", text(&help.stderr));
     assert!(!text(&help.stdout).contains("--record"));
     assert!(text(&help.stdout).contains("--results-json <FILE>"));
     let root = scratch("records_no_target");
@@ -137,6 +140,7 @@ fn a_test_not_run_is_recorded_as_not_run() {
         "target hgraph\ntest demo.a::t\nnot run\n"
     );
     let output = run(&argument(&root.join("absent").join("record.txt")));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "");
     assert!(text(&output.stderr).contains("cannot be written"));
 }
@@ -505,7 +509,25 @@ fn captures_on_the_sdk() {
 fn sources_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("sources", "", 0);
+        source_log_on_the_sdk();
     }
+}
+
+/// CAP-2, TIME-5. The messages of the generated Rust runner's
+/// `a_source_logs_from_each_hook`, in their order.
+fn source_log_on_the_sdk() {
+    let golden = workspace().join("crates/hgl_rust_driver/tests/goldens/source_log.hgl");
+    let source = fs::read_to_string(golden).unwrap();
+    let run = printed_cases("records_source_log", "demo.source_log", &source, 1);
+    // hgraph's log is on the standard output of a test program. Each line begins with a time.
+    let said = run("told");
+    let noted: Vec<_> = said
+        .lines()
+        .filter_map(|line| line.split_once("noted: "))
+        .map(|(_, message)| message.trim_end())
+        .collect();
+    let expected = ["starts", "before the value", "after the value", "stops"];
+    assert_eq!(noted, expected, "{said}");
 }
 
 /// ERR-17, SOURCE-2, SOURCE-3. The same lines and record as the generated Rust runner's
@@ -592,5 +614,17 @@ fn ordinary_values_on_the_sdk() {
 fn entry_parts_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("entries", "", 0);
+    }
+}
+
+/// TST-4, TYPE-2, LEX-11, LEX-12. Same record as the generated Rust runner's
+/// `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn temporal_records_on_the_sdk() {
+    if sdk_named() {
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/temporal_records");
+        let [source, record] = ["temporal_records.hgl", "hgraph.txt"].map(|file| root.join(file));
+        same_record_on_the_sdk("temporal_records", (&source, &record), "", 0);
     }
 }

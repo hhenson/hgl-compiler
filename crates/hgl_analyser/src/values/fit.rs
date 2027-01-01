@@ -34,7 +34,7 @@ use crate::hir::{
     Argument as Operand, BinaryOperator, Callee, ConfigurationRead, EndpointOperation, Expr,
     ExprKind, IfInference, LocalId, UnaryOperator, Value, ValueCategory,
 };
-use crate::program::{DeclarationKind, Program, Role};
+use crate::program::{Declaration, DeclarationKind, Program, Role};
 use crate::{codes, error};
 
 /// TYPE-10: give a list literal the length its place requests when it matches.
@@ -52,6 +52,21 @@ fn fit_list_length(value: &mut Expr, expected: &Type) {
     {
         value.ty = Type::list(element.as_ref().clone(), Some(size.clone()));
     }
+}
+
+/// TYPE-3: a construction at `at` of `declared`, an abstract struct.
+pub(super) fn abstract_construction(declared: &Declaration, at: Location) -> Diagnostic {
+    error(
+        Category::Type,
+        codes::STRUCT_ABSTRACT,
+        at,
+        format!(
+            "`{}` is an abstract struct and is not constructed",
+            declared.name
+        ),
+        "TYPE-3",
+    )
+    .with_related(declared.at, "declared here")
 }
 
 /// GEN-3e: an instance can still supply an abstract struct for an open type.
@@ -1277,7 +1292,7 @@ impl<'a> Typer<'a> {
     }
 
     /// GEN-7d: check only the struct facts retained for this subject.
-    fn has_stated_parent(&self, ty: &Type, accepts: impl Fn(&Type) -> bool) -> bool {
+    pub(super) fn has_stated_parent(&self, ty: &Type, accepts: impl Fn(&Type) -> bool) -> bool {
         let over = self.flow.fields().iter().find_map(|field| {
             matches!(ty, Type::Parameter { at, .. } if *at == field.at).then_some(&field.over)
         });

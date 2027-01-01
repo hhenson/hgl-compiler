@@ -48,7 +48,8 @@ hgl-rust: partial
 - A window lends its arrival even below the minimum. At a sample or an
   exit alone the checked delta read gives `value.unset_read` (#3798).
   Generated readers can keep this result and test its tag (#4524).
-  Propagating window deltas to parents remains open.
+  An arrival in a window that is a field or an entry is in the delta of its parent. An exit
+  alone ticks the parent with no change (`composite::rolled`, #5316).
 
 ## END-4
 
@@ -74,12 +75,12 @@ hgraph: partial
   A keyed map also discards its published copy when the child clears
   the window but keeps its input key (END-5, #2161).
 - `invalidate(out)` clears at once what the output holds, and marks the evaluation. In one that holds its
-  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables, atomic structs (TIME-7, #1812, #4837), structs, tuples and fixed lists (#5198), and `ref` results (#5263).
+  writes (TIME-7) it drops them, and clears the output when the handlers have ended. Staged writes of an unset output that it drops wake no subscriber, including for scalars, nullables, atomic structs (TIME-7, #1812, #4837), structs, tuples and lists (#5198, #5262), and `ref` results (#5263).
 - A connection that reads a held or relayed `result` as a `T?` is cleared when the result is
   (ERR-15, #2155).
 - A write that gives the result a value after an invalidation in one evaluation fails with
   `value.write_after_invalidate`, read with what the result then holds (TIME-7).
-- Left: a write and then an invalidation wake a reader of a result with a growing list in it that was not valid (#2026). Unsupported output shapes follow TYPE-9.
+- Left: unsupported output shapes follow TYPE-9.
 
 hgl-rust: partial
 
@@ -96,7 +97,8 @@ hgl-rust: partial
 - The dictionary rejects writes that restore an explicitly invalidated entry or whole in the same evaluation. Nested places remain open.
 - A generated node with a scalar result notes its `invalidate(out)` and fails at a later write of the evaluation (#5224).
 - Hand-wired windows start afresh after withdrawal, cancelling pending
-  exits, including one due that cycle. Invalidation of window children remains open.
+  exits, including one due that cycle. So does a window that is a field or an entry: a later
+  arrival finds none of what it held (#5316).
 
 ## END-5
 
@@ -140,7 +142,9 @@ hgraph: partial
   A clear wakes readers only for a value held on entry (TIME-7, END-4, ERR-8, #4837).
   Tests in `demo.cancelled_whole.hgl` and `structs_nullable_tests.cpp`.
 - A `ref` result commits its last designation once. Restoring the live one held before wakes no follower (#5263).
-- Left: one net change across all writes of an output that is or holds a growing list or a window (TIME-7, #2026). Unsupported temporal shapes follow TYPE-9.
+- A list that grows commits its length and each position once, and a window in a part its last arrival (TIME-7, #5262).
+  Tests: `demo.cancelled_lists`, `demo.cancelled_windows`.
+- Left: unsupported temporal shapes follow TYPE-9.
 
 hgl-rust: partial
 
@@ -150,7 +154,7 @@ hgl-rust: partial
 - Repeated writes to a window at one time retain the last arrival and displace
   at most one value by count. Both kinds notify active readers even below
   the minimum. A simultaneous arrival and exit give one tick (#3798).
-  Composite window notifications remain open.
+  A window that is a field or an entry does the same, and ticks its parent once (#5316).
 
 ## END-6
 
@@ -277,7 +281,10 @@ hgl-rust: partial
 - Generated readers take `delta_value` and `removed_value` as checked scalar
   results, including simultaneous changes (#4524).
 - A new dictionary member samples the shared window without either change
-  (`join_on_exit`, #4524). Selection through references and composite deltas remain open.
+  (`join_on_exit`, #4524). Selection through references remains open.
+- The windows of a duration in a struct or in the entries of a dictionary share one wake of the
+  node that writes them. Each exit looks at the entry that it concerns
+  (`table::endpoint::exits`, #5316).
 
 ## END-10
 
@@ -334,4 +341,5 @@ hgl-rust: partial
 - Invalidates a struct field or a tuple or fixed list position, including
   the leaves of a nested part. Siblings keep their stamps (#4547).
 - Invalidates a whole dictionary or an entry alone, and a whole scalar or nullable result (#5224).
-- Left: a part inside that entry, and a window.
+- Invalidates a window that is a field or an entry (#5316).
+- Left: a part inside that entry, and a window by itself.

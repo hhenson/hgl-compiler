@@ -4,14 +4,12 @@
 //! [`crate::values::instance_walk`]. Part of [`super`].
 
 use crate::INSTANCES;
-use crate::const_inputs::ConstInputReads;
 use crate::declared::{WEIGHT, argument_weight};
 use crate::substitution::Specialization;
 use std::borrow::Cow;
 
 use super::*;
 use crate::body::TermKey;
-use crate::values::part_equalities::{PartEqualities, compared_by_parts};
 use crate::values::{self, lifting};
 
 /// A call, in a typed body, of a function or a struct with generic
@@ -880,17 +878,18 @@ fn selected_call_for_connection(
 /// True where the bound on a requirement's test has been reported at a
 /// span that starts where `at` does (GEN-13, ERR-9).
 pub(super) fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
-    diagnostics.as_slice().iter().any(|earlier| {
-        earlier.code == Code::Catalogued(codes::INSTANCE_LIMIT)
-            && earlier.primary.file == at.file
-            && earlier.primary.span.start == at.span.start
-    })
+    reported_at(diagnostics, codes::INSTANCE_LIMIT, at)
 }
 
 /// True where a `requires.unmet` has been reported at `at` already.
 pub(in crate::values) fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+    reported_at(diagnostics, codes::REQUIRES_UNMET, at)
+}
+
+/// True where `code` has been reported at a span that starts where `at` does.
+fn reported_at(diagnostics: &Diagnostics, code: &'static str, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|earlier| {
-        earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
+        earlier.code == Code::Catalogued(code)
             && earlier.primary.file == at.file
             && earlier.primary.span.start == at.span.start
     })
@@ -920,7 +919,9 @@ pub(in crate::values) fn rejected_instance(
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     diagnostics: &Diagnostics,
 ) -> bool {
-    if !unmet_reported(diagnostics, at) {
+    // EXPR-7: a `requires` with an index outside its tuple rejects as
+    // `tuple.index`.
+    if !unmet_reported(diagnostics, at) && !reported_at(diagnostics, codes::TUPLE_INDEX, at) {
         return false;
     }
     let slots = requirement_slots(program, callee, generics, type_packs);
@@ -1818,17 +1819,14 @@ fn unique_location(mut locations: impl Iterator<Item = Location>) -> Option<Loca
     locations.all(|location| location == first).then_some(first)
 }
 
-/// The calls of generic declarations `expression` makes, at any depth.
-pub(in crate::values) fn made_by(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
-    expression.walk(&mut |expression| {
-        visit_anonymous_bodies(expression, &mut |part| made_at(program, part, made));
-    });
-}
-
 /// Whether an application of the struct `callee` to `arguments` makes an
 /// instance to judge. GEN-10c: a struct whose only parameter is a pack that
 /// admits none is applied to nothing where it is named bare, `Duo`.
-fn applies_arguments(program: &Program, callee: (usize, usize), arguments: &[Argument]) -> bool {
+pub(in crate::values) fn applies_arguments(
+    program: &Program,
+    callee: (usize, usize),
+    arguments: &[Argument],
+) -> bool {
     !arguments.is_empty()
         || matches!(
             program.modules[callee.0].details.get(callee.1),
@@ -1839,69 +1837,9 @@ fn applies_arguments(program: &Program, callee: (usize, usize), arguments: &[Arg
         )
 }
 
-/// The instance a call, function reference, or struct construction makes.
-pub(in crate::values) fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
-    for (at, callee, constants) in program.all_made_const_inputs(expression) {
-        // EXPR-5, CTRL-12: two readings of one site can supply
-        // different argument types. Ask before grouping by instance.
-        make_call(
-            callee,
-            at,
-            constants,
-            rejected_call(program, expression),
-            made,
-        );
-    }
-    // OPS-2, GEN-7: core's structural `==` calls the equality a program
-    // declares for a part's type. A part that names a generic parameter is
-    // compared by the instance, which reads the comparison again.
-    if let Some((compared, scope)) = compared_by_parts(program, expression)
-        && !crate::type_facts::mentions_any(&compared)
-    {
-        for call in program.part_calls(&compared, scope, expression.at) {
-            made_at(program, &call, made);
-        }
-    }
-    match &expression.kind {
-        ExprKind::Construct {
-            module,
-            declaration,
-            defaulted,
-            infer_types,
-            ..
-        } if let Type::Named {
-            arguments, widths, ..
-        } = &expression.ty
-            && applies_arguments(program, (*module, *declaration), arguments) =>
-        {
-            made.push(Made {
-                rejected: false,
-                callee: (*module, *declaration),
-                generics: arguments.clone(),
-                type_packs: crate::key_types::construction_packs(
-                    program,
-                    (*module, *declaration),
-                    arguments,
-                    widths.as_deref(),
-                    *infer_types,
-                ),
-                defaulted: defaulted.clone(),
-                constants: ConstArguments::default(),
-                answers: Vec::new(),
-                laws: Vec::new(),
-                test_candidates: None,
-                required: None,
-                at: expression.at,
-                via: None,
-            });
-        }
-        _ => {}
-    }
-}
-
 /// Record the instance reached by a concrete call or static reference (GEN-7).
 /// A call exposed by forwarding carries the supplying call's location.
-fn make_call(
+pub(in crate::values) fn make_call(
     callee: &Callee,
     at: Location,
     constants: ConstArguments,

@@ -3,6 +3,7 @@
 //! of them with Cargo.
 
 mod branches;
+mod candidates;
 mod captures;
 mod collections;
 mod composites;
@@ -574,7 +575,7 @@ fn each_test_calls_its_own_helper() {
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
         fn ticks(const n: i64) -> i64 {\n    \
-            inject clock\n    \
+            state seen: any = 1\n    \
             { yield 1us: n } }\n\
         fn inner(const n: i64) -> i64 => ticks(n)\n\
         fn outer(const n: i64) -> i64 => inner(n)\n\
@@ -597,10 +598,10 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [Some("3: the capability `clock`"), None, None, None, None,]
+        [Some("3: the `state` cell `seen`"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["3: the capability `clock`"]);
+    assert_eq!(said, ["3: the `state` cell `seen`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
@@ -1562,15 +1563,12 @@ fn a_reached_core_refusal_is_reported() {
     let (out, said) = written(&[(
         "m.hgl",
         "module m
-export fn keep(xs: set<i64>) { null_sink(xs) }
-fn again(xs: set<i64>) { keep(xs) }
-test t { eval again([{1,}]) }
+export fn keep(xs: list<i64>) { null_sink(xs) }
+fn again(xs: list<i64>) { keep(xs) }
+test t { eval again([[1]]) }
 ",
     )]);
-    assert_eq!(
-        said,
-        ["2: the type `set<i64>` in an instance of `null_sink`"]
-    );
+    assert_eq!(said, ["2: the type `list<i64>` of the input `value`"]);
     assert!(out.tests[0].blocked.is_some());
 }
 
@@ -1593,6 +1591,28 @@ fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, x
             "{reports:?}"
         );
     });
+}
+
+/// UNIT-13, UNIT-14, TST-1: a module's test that reads a constant is
+/// written once, with the value it has without the application (#5296).
+#[test]
+fn a_modules_test_reads_its_constant_without_an_application() {
+    let lib = "module z\nexport operator o<T>(x: T) -> T\nimpl const fn o<T>(x: T) -> T => x\nconst base: i64 = o(3)\ntest alone { assert base == 3 }\n";
+    let p = "application p\nuse z::{o}\nimpl const fn o(x: i64) -> i64 => x * 2\ntest own { assert o(3) == 6 }\nfn g() -> i64 => 1\neval g()\n";
+    let (output, _) = written(&[("z.hgl", lib), ("p.hgl", p)]);
+    let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
+    assert_eq!(tests, ["p::own", "z::alone"]);
+    // The first program is the modules alone, and the second the application's.
+    let files = output.files.iter();
+    let with_tests: Vec<_> = files
+        .filter(|file| file.text.contains("pub mod tests"))
+        .map(|file| file.path.as_str())
+        .collect();
+    let [alone, own] = with_tests.as_slice() else {
+        panic!("{with_tests:?}");
+    };
+    assert!(alone.contains("view0_z"), "{alone}");
+    assert!(own.contains("view1_p"), "{own}");
 }
 
 /// Two applications `p` and `q` in which a constant of the module `z` differs, so that

@@ -286,7 +286,9 @@ value the result holds after its cycle. The result's type says which:
 A failed trace comparison prints the same, but for an `atomic<V>`, whose value
 it may print twice. In every text:
 
-- A value is written as the language writes it. An `f64` has the shortest
+- A value is written as the language writes it, at any depth: a `date`, a `time`
+  and a `datetime` are literals, `@2026-11-22T09:30Z`, also in a set, and not the
+  text of `convert<str>` (FMT-5). An `f64` has the shortest
   digits that read back as it; `-0.0` and `0.0` differ; every NaN is `nan`.
   From 1e16 and below 1e-4 it has an exponent: `1e16`, `5e-324`.
 - The members of a set and the entries of a dictionary are in the order of the
@@ -295,7 +297,9 @@ it may print twice. In every text:
   comes before `:`. The positions a list's
   or a tuple's delta names are in the order of their numbers, and the fields of
   a struct in the order of its declaration.
-- A backslash, a line feed and a carriage return are `\\`, `\n` and `\r`.
+- A backslash, a line feed and a carriage return are `\\`, `\n` and `\r`. That is
+  done to the whole text, after a `str` is written as its literal: the `str` of the
+  three characters `"a"` is `"\\"a\\""`.
 - A `requestor_id` and a `request_id` are decimal numbers: the clients of a
   run are 1, 2 and so on, and so are its requests, in the order they are made.
   The rules give an id's text no form (CSVC-23): this one is the record's.

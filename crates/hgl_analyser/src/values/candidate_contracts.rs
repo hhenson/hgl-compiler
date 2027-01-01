@@ -95,12 +95,14 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
             if parents.is_some() {
                 key_structs.record(program, operator, candidate.at);
             }
-            if let Some(problem) = missing_modifier(public, signature)
+            if let Some(problem) = modifier_problem(public, signature)
                 .or_else(|| core_read(program, (index, candidate, signature), operator, declared))
             {
                 diagnostics.emit(problem);
                 continue;
             }
+            let payloads = output_payloads(public, signature);
+            let signature = payloads.as_ref().unwrap_or(signature);
             let stated = stated_signature(choice, program, readers(index), (candidate, signature));
             let signature = stated.as_ref().unwrap_or(signature);
             let bound = bound_parameters(
@@ -178,16 +180,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 &parameters,
                 &constants,
             ) {
-                diagnostics.emit(
-                    error(
-                        Category::Operator,
-                        codes::IMPL_REQUIRES,
-                        candidate.at,
-                        "this candidate cannot satisfy the operator's `requires`".to_string(),
-                        "GEN-6",
-                    )
-                    .with_related(declared.at, "the operator's declaration"),
-                );
+                diagnostics.emit(unmet_requirement(candidate, declared));
             }
         }
     }
@@ -361,6 +354,18 @@ fn shadowed(
                         && diagnostic.code.as_str() == codes::NAME_DUPLICATE
                 })
         })
+}
+
+/// GEN-6: `candidate` cannot satisfy the `requires` of the operator `declared`.
+fn unmet_requirement(candidate: &Declaration, declared: &Declaration) -> Diagnostic {
+    error(
+        Category::Operator,
+        codes::IMPL_REQUIRES,
+        candidate.at,
+        "this candidate cannot satisfy the operator's `requires`".to_string(),
+        "GEN-6",
+    )
+    .with_related(declared.at, "the operator's declaration")
 }
 
 /// GEN-6b.5: a candidate must satisfy the public requirement wherever
@@ -634,22 +639,29 @@ fn language_members(ty: &Type) -> bool {
     }
 }
 
-/// GEN-6 and FN-15: a candidate preserves const. Only the candidate
-/// can mark a parameter var, so a public var has its own declaration error.
-fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
+/// GEN-6c: a candidate keeps each modifier its operator states, a `const`
+/// and a `var` (FN-15), and may state one that its operator does not. With an
+/// endpoint it may not state `var` so: a `var` `endpoint<L>` stands only for a
+/// parameter that the operator marks (condition 5), and for another it would
+/// bind a generic parameter of the operator to the endpoint.
+fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnostic> {
     public
         .parameters
         .iter()
         .zip(public.candidate_parameters(candidate))
         .find_map(|(parameter, slot)| {
             let given = &candidate.parameters[slot?];
-            let mode = if parameter.constant && !given.constant {
-                "`const` modifier"
+            let problem = if parameter.constant && !given.constant {
+                "must keep the operator's `const` modifier"
+            } else if parameter.var && !given.var {
+                "must keep the operator's `var` modifier"
+            } else if !parameter.var && given.var && matches!(given.ty, Type::Endpoint(_)) {
+                "takes an output, and the operator does not mark it `var`"
             } else if matches!(
                 (&parameter.ty, &given.ty),
                 (Type::Function(expected), Type::Function(given)) if expected.value && !given.value
             ) {
-                "`const fn` parameter mode"
+                "must keep the operator's `const fn` parameter mode"
             } else {
                 return None;
             };
@@ -659,12 +671,42 @@ fn missing_modifier(public: &Signature, candidate: &Signature) -> Option<Diagnos
                     Category::Operator,
                     codes::IMPL_PARAMETER,
                     given.at,
-                    format!("parameter `{}` must keep the operator's {mode}", given.name),
+                    format!("parameter `{}` {problem}", given.name),
                     "GEN-6",
                 )
                 .with_related(parameter.at, "the operator's parameter"),
             )
         })
+}
+
+/// GEN-6c.5: "A native candidate may take a parameter its operator declares
+/// `var` of a type L as a `var` `endpoint<L>` ... L is then the payload's
+/// type, and no generic parameter is bound to an endpoint." The signature of
+/// such a candidate with each L in place of its endpoint. `None` where it
+/// takes none so. That it is native, `endpoint.position` says (TYPE-12).
+fn output_payloads(public: &Signature, candidate: &Signature) -> Option<Signature> {
+    let outputs: Vec<(usize, Type)> = public
+        .parameters
+        .iter()
+        .zip(public.candidate_parameters(candidate))
+        .filter_map(|(parameter, slot)| {
+            let given = &candidate.parameters[slot?];
+            match &given.ty {
+                Type::Endpoint(payload) if parameter.var && given.var => {
+                    Some((slot?, payload.as_ref().clone()))
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    if outputs.is_empty() {
+        return None;
+    }
+    let mut payloads = candidate.clone();
+    for (slot, payload) in outputs {
+        payloads.parameters[slot].ty = payload;
+    }
+    Some(payloads)
 }
 
 /// What the inputs of a candidate bind of its operator's generic parameters.

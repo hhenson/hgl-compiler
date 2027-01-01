@@ -1,0 +1,23 @@
+module review.named_omission
+
+# eval-run: compiler, 1 test: lowering a generic `V?` input whose V is a struct that is no ordinary value (#4168)
+# TYPE-12, TYPE-14: a struct is an ordinary value type by its fields, so the
+# `?` of a `V?` input only marks omission where V holds a window. The lowering
+# tests have the struct with an atomic, which hgraph does not write yet.
+
+struct Recent { prices: rolling_window<i64, 3, 1> }
+
+fn keep(x: i64) -> rolling_window<i64, 3, 1> { when { return x } }
+fn recent(x: i64) -> Recent => Recent(prices: keep(x))
+
+# ERR-12, ERR-14: the input publishes no null, so a valid one is present.
+fn present<V>(v: V?) -> bool { when valid([]) { return valid(v) && v != null } }
+fn absent<V>(v: V?) -> bool { when valid(v) { return v == null } }
+
+fn recent_present(x: i64) -> bool => present<Recent>(recent(x))
+fn recent_absent(x: i64) -> bool => absent<Recent>(recent(x))
+
+test a_struct_with_a_window_is_present {
+    assert eval recent_present([1, 2]) == [true, true]
+    assert eval recent_absent([1, 2]) == [false, false]
+}
