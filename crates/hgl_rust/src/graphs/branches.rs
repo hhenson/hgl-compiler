@@ -148,7 +148,7 @@ impl Writer<'_> {
             None => self.silent(ty, at),
         };
         match results {
-            [] => "wiring.replay::<()>(vec![])".to_owned(),
+            [] => "wiring.silent::<()>()".to_owned(),
             [ty] => silent(ty),
             several => {
                 let parts: Vec<_> = several.iter().map(silent).collect();

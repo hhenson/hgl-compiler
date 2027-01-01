@@ -460,6 +460,12 @@ fn ticks(tick: signal) -> i64 {
     }
 }
 fn ticks_of(price: i64) -> i64 => ticks(price)
+# TYPE-12, END-4: whether it has a value, and a tick as a part is lost.
+fn tick_live(poke: i64, tick: signal) -> bool {
+    when modified(poke) && valid([]) { return valid(tick) }
+}
+fn live_of(poke: i64, price: i64) -> bool => tick_live(poke, price)
+fn ticks_of_pair(sides: tuple<i64, i64>) -> i64 => ticks(sides)
 
 fn present<T>(ref input: T) -> bool {
     when valid(input) { return true }
@@ -472,6 +478,8 @@ fn marked_window(prices: rolling_window<f64, 3>) -> bool => present(prices)
 test references_and_signals {
     assert eval chosen(low: [1, 2, _], high: [8, _, 9], first: [true, _, false]) == [1, 2, 9]
     assert eval ticks_of(price: [5, _, 5, 5]) == [1, _, 2, 3]
+    assert eval live_of(poke: [1, 2], price: [_, 5]) == [false, true]
+    assert eval ticks_of_pair(sides: [(1, 2), delta<tuple<i64, i64>>(removed: {1,})]) == [1, 2]
 }
 
 fn names(book: dict<str, i64>) -> set<str> => keys(book)

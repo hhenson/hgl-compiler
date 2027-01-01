@@ -562,6 +562,7 @@ fn optional_spread(q: Quote?) -> i64 {
 # OPS-2, FN-11, TIME-9: a quote with one side waits, and a null is compared as null.
 fn quotes_match(a: Quote?, b: Quote?) -> bool => a == b
 fn quotes_differ(a: Quote?, b: Quote?) -> bool => a != b
+fn prices_match(a: i64?, b: i64?) -> bool => a == b
 
 test two_optional_quotes {
     let whole = Quote(bid: 1, ask: 3)
@@ -569,6 +570,7 @@ test two_optional_quotes {
         [_, true, false, true]
     assert eval quotes_differ(a: [delta<Quote>(bid: 1), delta<Quote>(ask: 3), null, _], b: [whole, _, _, null]) ==
         [_, false, true, false]
+    assert eval prices_match(a: [_, 1, null], b: [1, _, _]) == [false, true, false]
 }
 
 test a_struct_and_an_atomic {

@@ -57,6 +57,8 @@ hgl-rust: partial
   (ERR-9) and wire connections in parameter order. See `natives::tests`.
 - Graph calls keep a mutable local's connection when a later argument
   rebinds it (#5028). Tested by the generated Rust composite argument regression.
+  So do a comparison, a lifted call and a tuple, a list or a struct that is put together
+  (CTRL-14, `graphs::rebinds`, #5868). Tested in `an_operand_is_read_before_the_next_rebinds_it`.
 - A graph call works out each ordinary argument in the order written, and reads a `var` in
   its turn where another argument is worked out. One that is written before a connection is
   worked out before what wires that: lowering says how many producers come before it

@@ -36,7 +36,7 @@ fn opened(open: bool, x: i64) -> i64 => if open { x }
         let x = wiring.outer(x);
         let temp0 = crate::doubled(wiring, x);
         if wiring.failure().is_some() {{
-            return wiring.replay::<i64>(vec![]);
+            return wiring.silent::<i64>();
         }}
         temp0
     }}, |wiring| {{
@@ -44,7 +44,7 @@ fn opened(open: bool, x: i64) -> i64 => if open { x }
         x
     }});
     if wiring.failure().is_some() {{
-        return wiring.replay::<i64>(vec![]);
+        return wiring.silent::<i64>();
     }}
     temp0
 "
@@ -244,7 +244,7 @@ fn a_dropped_list_says_its_length() {
 ",
     );
     assert_eq!(said, [""; 0]);
-    let silent = "::std::array::from_fn::<_, 2, _>(|_| wiring.replay::<i64>(vec![]))";
+    let silent = "::std::array::from_fn::<_, 2, _>(|_| wiring.silent::<i64>())";
     holds(&text, &["let _ = (|| {", silent]);
     assert!(!text.contains("from_fn(|_|"), "{text}");
 }
@@ -456,7 +456,7 @@ fn leaves(x: i64) -> i64? => left(x)
     assert_eq!(said, [""; 0]);
     let option = "::std::option::Option<i64>";
     let null = "wiring.replay(vec![(0, ::std::option::Option::<i64>::None)])";
-    let silent = format!("wiring.replay::<{option}>(vec![])");
+    let silent = format!("wiring.silent::<{option}>()");
     holds(&text, &[null, &silent, "wiring.nullable(y)"]);
     assert_eq!(text.matches(null).count(), 1, "{text}");
 }

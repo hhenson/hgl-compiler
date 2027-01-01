@@ -16,6 +16,12 @@ fn beside(x: i64, tick: signal?) -> bool {{ when modified(x, tick) && valid([]) 
     ))
 }
 
+/// The text of the function `name`, after its name.
+fn function<'t>(text: &'t str, name: &str) -> &'t str {
+    let (_, body) = text.split_once(&format!("fn {name}(")).unwrap();
+    body.split_once("\n}\n").unwrap().0
+}
+
 /// Each of `parts` is in `text`.
 fn holds(text: &str, parts: &[&str]) {
     for part in parts {
@@ -47,7 +53,7 @@ fn alone(x: i64) -> bool => beside(x)
             "wiring.signal(&*beat)",
             "wiring.signal(&quote.clone())",
             "fn passed_on(wiring: &mut Wiring, tick: Wire<::hgl_engine::Signal>)",
-            "wiring.replay::<::hgl_engine::Signal>(vec![])",
+            "wiring.silent::<::hgl_engine::Signal>()",
         ],
     );
 }
@@ -234,4 +240,73 @@ fn cores_cases_are_written() {
         })
         .collect();
     assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
+/// EXPR-2, CTRL-14: a `var` is read in its turn, before an operand after it rebinds it, by a
+/// comparison, a lifted call, a tuple and a list. Of a call lowering keeps it. Nothing is kept where the operand
+/// that rebinds it comes first, or where none does.
+#[test]
+fn an_operand_is_read_before_the_next_rebinds_it() {
+    let (text, said) = written(
+        "fn less(a: i64, b: i64) -> i64 { when { return a - b } }
+fn compared(const gate: bool, x: i64?, y: i64?) -> bool {
+    var now = x
+    return now == (if gate { now = y
+        y } else { x })
+}
+fn added(const gate: bool, x: i64, y: i64) -> i64 {
+    var now = x
+    return now + (if gate { now = y
+        y } else { x })
+}
+fn called(const gate: bool, x: i64, y: i64) -> i64 {
+    var now = x
+    return less(now, less(if gate { now = y
+        y } else { x }, x))
+}
+fn paired(const gate: bool, x: i64, y: i64) -> tuple<i64, i64> {
+    var now = x
+    return (now, if gate { now = y
+        y } else { x })
+}
+fn listed(const gate: bool, x: tuple<i64, i64>, y: tuple<i64, i64>) -> list<tuple<i64, i64>, 2> {
+    var now = x
+    return [now, if gate { now = y
+        y } else { x }]
+}
+fn later(const gate: bool, x: i64, y: i64) -> i64 {
+    var now = x
+    return less(if gate { now = y
+        y } else { x }, now)
+}
+fn unchanged(const gate: bool, x: i64, y: i64) -> i64 {
+    var now = x
+    now = y
+    return less(now, if gate { y } else { x })
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for (name, kept) in [
+        ("compared", "let ahead_0 = now;"),
+        ("added", "let ahead_0 = now;"),
+        ("called", "let temp0 = now;"),
+        ("paired", "let ahead_0 = now;"),
+        (
+            "listed",
+            "let ahead_0 = &*::hgl_engine::composite::stored(|| *now.as_ref());",
+        ),
+    ] {
+        let text = function(&text, name);
+        let turn = text.find(kept).unwrap_or_else(|| panic!("{name}\n{text}"));
+        let rebinds = text.rfind(" now = ").expect("the operand that rebinds it");
+        assert!(turn < rebinds, "{name}\n{text}");
+        let (_, kept) = kept.split_once(' ').expect("a `let`");
+        let (kept, _) = kept.split_once(' ').expect("its name");
+        assert!(text[rebinds..].contains(kept), "{name}\n{text}");
+    }
+    for name in ["later", "unchanged"] {
+        let text = function(&text, name);
+        assert!(!text.contains("ahead_"), "{name}\n{text}");
+    }
 }

@@ -16,8 +16,8 @@ hgl-rust: partial
 hgraph: partial
 
 - Writes Core's graph and start candidates as it does any node: a line in each cycle an
-  argument ticks, and with no arguments and an option given, one line at each start of
-  the graph or child. With neither, the value candidate writes while the graph is wired.
+  argument ticks, and with no arguments, no trigger and an option given, one line at each start of
+  the graph or child. With none of these, the value candidate writes while the graph is wired.
 - Left: an argument that is no `i64`, `f64`, `bool` or `str` selects the value candidate,
   lifted, which is not written (#1570).
 
@@ -25,8 +25,8 @@ hgl-rust: partial
 
 - Writes a line in each cycle an argument ticks, over scalars, and over an enum, a set, a
   dictionary of scalars or of tuples, a tuple or a fixed list.
-- With no arguments and no option it writes one line as the graph is built. With an option each
-  start is one occasion to print, which `sample` counts: 1 writes the line, a greater rate
+- With no arguments, no trigger and no option it writes one line as the graph is built. With an
+  option and no trigger each start is one occasion to print, which `sample` counts: 1 writes the line, a greater rate
   skips it, and one below 1 fails at the start with `numeric.out_of_range` (DBG-4, FN-3,
   #5310). Tests: `hgl_rust`'s `graph_code`.
 - Left: an argument whose text needs a `convert` of the program's, such as a struct or a

@@ -98,6 +98,8 @@ hgl-rust: partial
 - Equal written scalar calls share by concrete declaration or instance, endpoints and scalar
   settings. Tested with equal calls and with differences in endpoint order
   and individual settings.
+- The connections of a type that are left out in one graph are one, so equal calls that leave
+  out an input are one (UNIT-8, `Wiring::silent`, #5868).
 - A resultless node stays in the plan, including through a direct graph call
   whose result is unread. Its inputs stay live. An unused result-bearing node
   has no plan record (hgl_spec#643).

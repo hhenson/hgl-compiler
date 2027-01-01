@@ -180,8 +180,13 @@ impl Writer<'_> {
         // The sort keeps the order of the arguments of one call.
         ahead.sort_by_key(|(after, index, ..)| (*after, std::cmp::Reverse(*index)));
         let mut ahead = ahead.into_iter().peekable();
+        let rebound = self.rebound(steps);
+        let mut kept = rebound.iter().peekable();
         let mut text = String::new();
         for (index, step) in steps.iter().enumerate() {
+            while let Some((_, from)) = kept.next_if(|(turn, _)| *turn == index) {
+                text.push_str(&self.keep(from, at, depth));
+            }
             while let Some((_, _, from, ty)) = ahead.next_if(|(after, ..)| *after == index) {
                 if let Some(value) = self.early(from, ty) {
                     let name = names::ahead(self.ahead_count);
@@ -192,6 +197,9 @@ impl Writer<'_> {
             }
             let ends = ends && index + 1 == steps.len();
             text.push_str(&self.step(step, at, depth, ends));
+        }
+        for (_, from) in rebound {
+            self.let_go(from);
         }
         text
     }
