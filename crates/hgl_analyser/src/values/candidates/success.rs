@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::declared::{names_one_of, result_types_differ, same_type, substitute_with_packs};
-use crate::substitution::{PackPlace, infer_type_occurrences, pack_place};
+use crate::substitution::{PackPlace, expanded_pack, infer_type_occurrences, pack_place};
 use crate::types::Parameter;
 use crate::values::dependent_packs::{
     covers_widths, reflect, reflected_argument, reflected_bounds,
@@ -31,13 +31,7 @@ fn result_in_candidate(
             .and_then(|pack| reflected_member(public, candidate, pack, key));
         parameters.member((public, candidate), at, key, symbolic)
     };
-    let sequence = |at| {
-        if let Some(pack) = parameters.tuple_pack.as_ref().filter(|pack| pack.at == at) {
-            return Some(vec![pack.element.clone(); pack.count]);
-        }
-        captured_types(public, &parameters.captured, at)
-            .or_else(|| parameters.reflected_sequence(public, at))
-    };
+    let sequence = |at| parameters.sequence(public, at);
     // Bound the expansion before allocating it. A pack the result does
     // not refer to cannot affect the weight of the result.
     let pack_weight = parameters
@@ -790,6 +784,48 @@ impl ParameterTypes<'_> {
             .iter()
             .map(|g| g.at)
             .zip(&self.arguments)
+            .collect()
+    }
+
+    /// The types that the inputs give the operator's pack `at`, where its
+    /// result expands it (GEN-10, GEN-10d, GEN-17).
+    fn sequence(&self, public: &Signature, at: Location) -> Option<Vec<Type>> {
+        if let Some(pack) = self.tuple_pack.as_ref().filter(|pack| pack.at == at) {
+            return Some(vec![pack.element.clone(); pack.count]);
+        }
+        captured_types(public, &self.captured, at).or_else(|| self.reflected_sequence(public, at))
+    }
+
+    /// GEN-6d, GEN-31.2: what a match of the candidate's `result` starts from.
+    /// Each pack that the inputs resolve counts as the types it holds, so a
+    /// pack beside it takes the rest. Every other parameter is open.
+    pub(in crate::values) fn resolved_packs(
+        &self,
+        public: &Signature,
+        candidate: &Signature,
+        result: &Type,
+    ) -> Vec<Option<Argument>> {
+        // A pack with more types than the whole result has no place in it,
+        // and its width can be too large to write out.
+        let most = weight(result);
+        let too_wide =
+            |at| (self.tuple_pack.as_ref()).is_some_and(|pack| pack.at == at && pack.count > most);
+        // A value pack of the candidate, `...Zs`, is one expansion there.
+        let forwarded = |argument: &Argument| match argument {
+            Argument::Type(ty) if expanded_pack(ty, &candidate.generics).is_some() => {
+                Some(vec![ty.clone()])
+            }
+            _ => None,
+        };
+        (public.generics.iter().zip(&self.arguments))
+            .map(|(generic, argument)| {
+                if !matches!(generic.kind, GenericKind::Pack { .. }) || too_wide(generic.at) {
+                    return None;
+                }
+                self.sequence(public, generic.at)
+                    .or_else(|| forwarded(argument))
+                    .map(|types| Argument::Type(Type::Tuple(types)))
+            })
             .collect()
     }
 
