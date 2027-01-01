@@ -525,7 +525,7 @@ fn prepare_cases(
         }
     }
     // The surviving source has no error for a case to be judged by here.
-    let found = discovery.check_cases(sources, files, &chosen, &checks, &surviving);
+    let found = discovery.check_cases(sources, files, &chosen, &checks, &surviving, &[]);
     let mut rejection_warnings = Diagnostics::new();
     for warning in found.warnings {
         rejection_warnings.emit(warning);

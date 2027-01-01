@@ -466,10 +466,13 @@ impl Discovery {
     /// `checks` is the whole surviving source analysed in the tests'
     /// view, which every case is checked beside: a case meets what the
     /// whole program has (TST-13). `baseline` is what that analysis
-    /// reported. It has no error unless the caller checks cases where
-    /// the tests' view rejects the surviving source (a production build,
-    /// TST-1): each such error is then the surviving source's, not a
-    /// case's, and no case is judged by it.
+    /// reported. It has no error unless a documentation example causes one
+    /// and the command reads no example (SDOC-6): each such error is then
+    /// the surviving source's, not a case's, and no case is judged by it.
+    ///
+    /// `passed_over` are the examples in which an error is no case's
+    /// (TST-24): [`surviving_examples`] for a command that reads none, and
+    /// nothing for any other.
     pub fn check_cases(
         &self,
         sources: &SourceMap,
@@ -477,6 +480,7 @@ impl Discovery {
         chosen: &[usize],
         checks: &RejectionChecks<'_>,
         baseline: &Diagnostics,
+        passed_over: &[Location],
     ) -> CheckedCases {
         #[cfg(test)]
         OWNERS_SENT.set(chosen.len());
@@ -486,6 +490,14 @@ impl Discovery {
         let known: HashSet<Location> = (brackets(baseline)).map(|found| found.primary).collect();
         let judge = |owner, case: &Restored<'_>, mut reported| {
             case.errors(&mut reported);
+            // TST-24: what an owner causes in an example is reported only by
+            // a command that reads the examples.
+            if !passed_over.is_empty() {
+                let mut kept = Diagnostics::new();
+                let all = reported.as_slice().iter();
+                kept.extend(all.filter(|found| !inside(passed_over, found)).cloned());
+                reported = kept;
+            }
             let (outcome, expected) = self.judge(sources, owner, &reported, baseline);
             let new: Vec<Diagnostic> = (brackets(&reported))
                 .filter(|found| !known.contains(&found.primary))
@@ -615,6 +627,33 @@ impl Discovery {
         };
         (outcome, expected)
     }
+}
+
+/// Where the documentation examples of `surviving` are written, the source
+/// that [`Discovery::without`] gives. The example of an owner left out goes
+/// with its owner (SDOC-9), and is none of them: an error in it is its case's.
+pub(crate) fn surviving_examples(surviving: &[ParsedFile]) -> Vec<Location> {
+    use hgl_parser::HasSpan;
+    let mut places = Vec::new();
+    for file in surviving {
+        for example in &file.examples {
+            let owner = example.owner.span();
+            let left_out = (file.omit.iter())
+                .any(|omitted| omitted.start <= owner.start && owner.end <= omitted.end);
+            if !left_out {
+                places.push(Location::new(file.file, example.test.span()));
+            }
+        }
+    }
+    places
+}
+
+/// Whether what `found` reports is written in one of `places`.
+fn inside(places: &[Location], found: &Diagnostic) -> bool {
+    let at = found.primary;
+    places.iter().any(|place| {
+        place.file == at.file && place.span.start <= at.span.start && at.span.end <= place.span.end
+    })
 }
 
 /// The warnings `reported` that brackets are read as a set or a dictionary

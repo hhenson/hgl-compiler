@@ -82,19 +82,20 @@ counts it (`rejection cases: N passed, M failed; K errors expected`) and
 `check --json` lists it with `expected: true`. An annotation no error
 met (`annotation.unmet`), an error in an owner no annotation expects,
 and invalid metadata (`annotation.invalid`) are errors. A production
-`build` or `run` analyses the surviving source in the production view: it
-checks test bodies, and leaves out what only tests see, their candidates
-(GEN-6, TST-1), before it drops their artifacts. `emit` analyses it with
-its tests and without its documentation examples. Either checks its cases
-in the tests' view, examples among them (SDOC-9). The driver keeps what the
-parser reports of the examples apart for them: an error in a rejection
-owner's example is its case's, and any other neither rejects the command
-nor stops a case (SDOC-6). Where that view rejects
-the surviving source and the command's own view does not, the command is
-not rejected by it: each case is still checked, and judged by its own
-errors, not by the surviving source's. The instrumentation commands
-`dump-typed-bodies`, `dump-body-tree` and `dump-lowered` read annotations as
-comments.
+`build` or `run` analyses the surviving source in the production view:
+it reports each error of the named tests and of their candidates
+(TST-24), and leaves them out of its program (TST-1). That takes no
+second analysis. `emit` analyses it with its tests and without its
+documentation examples. Either checks its cases in the tests' view,
+examples among them (SDOC-9). The driver keeps what the parser reports
+of the examples apart for them: an error in a rejection owner's example
+is its case's, and any other neither rejects the command nor stops a
+case (SDOC-6). Where the examples reject the surviving source in that
+view, the command is not rejected by it: each case is still checked, and
+judged by its own errors, not by the surviving source's. An error that
+an owner causes in an example of the surviving source is then no case's
+(TST-24). The instrumentation commands `dump-typed-bodies`,
+`dump-body-tree` and `dump-lowered` read annotations as comments.
 
 The runner knows no target. `hgl_runner::run` hands the selected tests,
 each named `module.path::name`, and the surviving source's analysed
