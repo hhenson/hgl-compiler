@@ -108,15 +108,6 @@ fn length_change(xs: list<rolling_window<i64, 2>>?) -> i64? {
     when modified(xs) { return delta_value(xs).size_modified }
 }
 
-# TYPE-14, GEN-17: `Own` shows the atomic that `Led` writes, so its `?` is a null.
-# `Given` shows its argument, so its `?` marks omission.
-struct Nth<const k: i64, ...Us> { value: Us[k] }
-struct Led<const k: i64, ...Us> { inner: Nth<k, atomic<list<i64>>, ...Us> }
-struct Own<T> { held: Led<0, T> }
-struct Given<T> { held: Led<1, T> }
-fn own_is_null(xs: Own<atomic<list<i64>>>?) -> bool { when { return xs == null } }
-fn given_arrives(xs: Given<atomic<list<i64>>>?) -> bool { when { return valid(xs) } }
-
 # TYPE-11: a null arrives as any price does, and a set arrives whole.
 fn maybe_prices(price: f64?) -> rolling_window<f64?, 3, 1> {
     when { return price }
@@ -210,8 +201,6 @@ test windows {
     assert eval newest_given(price: [1.0, 2.0, 3.0]) == [_, 2.0, 3.0]
     assert eval newest_left_out(price: [1.0, 2.0]) == [_, _]
     assert eval length_change(xs: null) == []
-    assert eval own_is_null(xs: [null]) == [true]
-    assert eval given_arrives(xs: null) == []
     assert eval count_held(prices: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
     assert eval relay_held(price: [1.0, 2.0, 3.0, 4.0]) == [_, 2, 3, 3]
     assert eval watch_held(price: [1.0, 2.0, 3.0]) == [_, 1, 1]

@@ -203,12 +203,13 @@ pub(crate) fn constant(lowered: &Lowered, names: &ProgramNames, constant: &Funct
     } else {
         (given.clone(), "clone()")
     };
+    // FN-3, CTRL-5. What it calls is none of what the graph that reads it first makes once.
     // `Names` keeps `HELD` from every local: a `let` cannot have the name of a static.
     writer.piece.text = format!(
         "#[allow(unused_parens, unused_braces)]\npub fn {name}() -> {result} {{\n    \
          static HELD: ::std::sync::OnceLock<{given}> = ::std::sync::OnceLock::new();\n    \
          let given = || -> {given} {{\n{body}    }};\n    \
-         HELD.get_or_init(given).{read}\n}}\n"
+         HELD.get_or_init(|| ::hgl_value_rules::once::apart(given)).{read}\n}}\n"
     );
     writer.finish()
 }
