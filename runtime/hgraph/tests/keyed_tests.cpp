@@ -129,29 +129,11 @@ TEST_CASE("two deltas of a set in one evaluation are one change (TIME-2, END-5)"
 
 // ---- The work of a read (#5348) --------------------------------------------
 
-using Wide = hgraph::TSD<i64, hgraph::TS<i64>>;
-
-constexpr i64 wide = 2000;
-
-/// Step 0 publishes `wide` entries. Each later step updates the one of its
-/// number, and a step below zero removes one.
-struct WriteWide {
-    static constexpr auto name = "test::write_wide";
-
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Wide> out) {
-        using Delta = hglrt::dict_delta<i64, i64>;
-        if (step.value() == 0) {
-            hglrt::dict<i64, i64> all;
-            for (i64 key = 0; key < wide; ++key) {
-                all.insert_or_assign(key, key);
-            }
-            hglrt::publish(out, all);
-        } else if (step.value() > 0) {
-            hglrt::publish(out, Delta{{{step.value(), 7}}, {}});
-        } else {
-            hglrt::publish(out, Delta{{}, {-step.value()}});
-        }
-    }
+struct WideNumber {
+    using schema = hgraph::TS<i64>;
+    static constexpr auto name = "test::write_wide_numbers";
+    static i64 whole(i64 key) { return key; }
+    static i64 change() { return 7; }
 };
 
 std::size_t wide_reads = 0;
@@ -159,22 +141,20 @@ std::size_t wide_reads = 0;
 struct ReadWide {
     static constexpr auto name = "test::read_wide";
 
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::In<"book", Wide> book) {
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::In<"book", Wide<WideNumber>> book) {
         ++wide_reads;
-        const bool removes = step.value() < 0;
-        const std::size_t removed = removes ? 1 : 0;
-        const std::size_t changed = step.value() == 0 ? static_cast<std::size_t>(wide) : 1 - removed;
-        const i64 held = removes ? wide - 1 : wide;
+        const WideStep did{step.value()};
+        const i64 held = wide - static_cast<i64>(did.removed);
 
         const auto delta = work_of([&] {
             const auto change = hglrt::fn_delta_value(book);
-            CHECK(change.updated.size() == changed);
-            CHECK(change.removed.size() == removed);
+            CHECK(change.updated.size() == did.changed);
+            CHECK(change.removed.size() == did.removed);
         });
         // One walk takes the changes and one the removals. The slot of a removed
         // key can still be marked as changed.
-        CHECK(delta.slots >= changed + removed);
-        CHECK(delta.slots <= changed + 2 * removed);
+        CHECK(delta.slots >= did.changed + did.removed);
+        CHECK(delta.slots <= did.changed + 2 * did.removed);
         CHECK(delta.probes == 0);
         CHECK(delta.copies == 0);
 
@@ -204,10 +184,7 @@ struct ReadWide {
 TEST_CASE("a read of a dictionary's change looks at the changed slots, and a question copies no entry "
           "(END-3, COLL-1, COLL-2)") {
     wide_reads = 0;
-    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
-        const auto steps = replayed(wiring, Dense<i64>{0, 1, wide - 1, -3});
-        hgraph::wire<ReadWide>(wiring, steps, hgraph::wire<WriteWide>(wiring, steps));
-    });
+    run_wide<ReadWide, WideNumber>();
     CHECK(wide_reads == 4);
 }
 

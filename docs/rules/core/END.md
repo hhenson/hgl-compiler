@@ -30,7 +30,9 @@ hgraph: partial
 - Reads current scalar, nullable, collection and window deltas, with checked result
   and nullable forms where selected.
 - A dictionary's delta looks at the entries that changed in the cycle, and at
-  each entry only where the reader was given another dictionary (#5348).
+  each entry only where the reader was given another dictionary (#5348). Where an
+  entry can have the size of a list and no value, the check that the dictionary is
+  valid (END-7) goes on to the other entries if none that changed holds a value.
 - A mapped window sampled on entry ticks without an arrival. Its key is
   absent from `delta_value(d).updated` even on a coincident arrival (#2035).
 - A struct's and a tuple's delta names in `removed` each child, of any form, that held a value before the cycle and
@@ -316,7 +318,7 @@ analyser: partial
 hgraph: partial
 
 - A field or a position loses its value, and is in `removed` of the delta (END-3). A reader that is given the struct, tuple or list in that cycle, as at branch entry, never held it and has no removal (`hglrt::detail::before_cycle`, CTRL-2, #2049). CTRL-13 has the removals of one that moves from another source (#3021).
-- A later write in the evaluation that gives the place a value fails with `value.write_after_invalidate`; any other is published.
+- A later write in the evaluation that gives the place a value fails with `value.write_after_invalidate`; any other is published. One to a part of `out` is checked before it is made, at a position that only the run gives too, so a write that fails publishes no other part. Tests: `review.write_after_invalidate` (#3160).
 - A list position may be known only when the program runs. One past a growing list's end is not valid: nothing happens.
 - For a `Pair?` result `invalidate(out.b)` withdraws `b` alone, and `a` keeps its value. Tests: `review.lost_children` (#3908).
 - Left: a dictionary's entry.

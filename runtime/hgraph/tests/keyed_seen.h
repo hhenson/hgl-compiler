@@ -64,4 +64,57 @@ ReadVisits work_of(F&& read) {
     return hglrt::detail::read_visits();
 }
 
+inline constexpr hglrt::i64 wide = 2000;
+
+/// A dictionary of `wide` entries of the form that `Entry` gives: its `schema`, the
+/// `name` of its writer, the value `whole(key)` of an entry and its later `change()`.
+template <class Entry>
+using Wide = hgraph::TSD<hglrt::i64, typename Entry::schema>;
+
+/// Step 0 publishes every entry. Each later step changes the one of its number, and
+/// a step below zero removes one.
+template <class Entry>
+struct WriteWide {
+    static constexpr auto name = Entry::name;
+
+    static void eval(hgraph::In<"step", hgraph::TS<hglrt::i64>> step, hgraph::Out<Wide<Entry>> out) {
+        if (step.value() == 0) {
+            hglrt::schema_value_t<Wide<Entry>> all;
+            for (hglrt::i64 key = 0; key < wide; ++key) {
+                all.insert_or_assign(key, Entry::whole(key));
+            }
+            hglrt::publish(out, all);
+            return;
+        }
+        typename hglrt::endpoint_read<Wide<Entry>>::delta_type change;
+        if (step.value() > 0) {
+            change.updated.insert_or_assign(step.value(), Entry::change());
+        } else {
+            change.removed.insert(-step.value());
+        }
+        hglrt::publish(out, change);
+    }
+};
+
+/// What a step of `WriteWide` changed and removed.
+struct WideStep {
+    std::size_t changed;
+    std::size_t removed;
+
+    explicit WideStep(hglrt::i64 step)
+        : changed(step == 0 ? static_cast<std::size_t>(wide) : (step > 0 ? 1U : 0U)),
+          removed(step < 0 ? 1U : 0U) {}
+};
+
+/// Runs `Reader` on the steps of such a dictionary: all of it, two changes and a
+/// removal.
+template <class Reader, class Entry>
+void run_wide() {
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const hglrt::testing::Dense<hglrt::i64> trace{0, 1, wide - 1, -3};
+        const auto steps = hglrt_test::replayed(wiring, trace);
+        hgraph::wire<Reader>(wiring, steps, hgraph::wire<WriteWide<Entry>>(wiring, steps));
+    });
+}
+
 } // namespace hglrt_keyed_test

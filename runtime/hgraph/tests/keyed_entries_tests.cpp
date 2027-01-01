@@ -208,32 +208,11 @@ TEST_CASE("a delta outside a list entry fails the write that publishes it (TYPE-
 
 // ---- The work of a read of entries with parts (#5348) -----------------------
 
-constexpr i64 wide = 2000;
-
-using WideRowsSchema = hgraph::TSD<i64, hgraph::TSL<hgraph::TS<i64>>>;
-
-/// Step 0 publishes `wide` rows of one position. Each later step changes the row of
-/// its number, and a step below zero removes one.
-struct WriteWideRows {
+struct WideRow {
+    using schema = hgraph::TSL<hgraph::TS<i64>>;
     static constexpr auto name = "test::write_wide_rows";
-
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<WideRowsSchema> out) {
-        if (step.value() == 0) {
-            hglrt::dict<i64, Row> all;
-            for (i64 key = 0; key < wide; ++key) {
-                all.insert_or_assign(key, Row{key});
-            }
-            hglrt::publish(out, all);
-            return;
-        }
-        hglrt::endpoint_read<WideRowsSchema>::delta_type change;
-        if (step.value() > 0) {
-            change.updated.insert_or_assign(step.value(), RowDelta{.updated = {{0, 7}}});
-        } else {
-            change.removed.insert(-step.value());
-        }
-        hglrt::publish(out, change);
-    }
+    static Row whole(i64 key) { return Row{key}; }
+    static RowDelta change() { return RowDelta{.updated = {{0, 7}}}; }
 };
 
 std::size_t wide_row_reads = 0;
@@ -241,17 +220,16 @@ std::size_t wide_row_reads = 0;
 struct ReadWideRows {
     static constexpr auto name = "test::read_wide_rows";
 
-    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::In<"rows", WideRowsSchema> rows) {
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::In<"rows", Wide<WideRow>> rows) {
         ++wide_row_reads;
-        const bool first = step.value() == 0;
-        const bool removes = step.value() < 0;
+        const WideStep did{step.value()};
         const auto delta = work_of([&] {
             const auto change = hglrt::fn_delta_value(rows);
-            CHECK(change.updated.size() == (first ? static_cast<std::size_t>(wide) : removes ? 0U : 1U));
-            CHECK(change.removed.size() == (removes ? 1U : 0U));
+            CHECK(change.updated.size() == did.changed);
+            CHECK(change.removed.size() == did.removed);
         });
-        CHECK(delta.slots >= 1);
-        if (!first) {
+        CHECK(delta.slots >= did.changed + did.removed);
+        if (step.value() != 0) {
             // An entry with a list takes several walks: whether the dictionary holds
             // a value and changed, its updates, and the keys that lost a value. Each
             // goes to what changed, or stops at the first entry that answers it.
@@ -263,10 +241,7 @@ struct ReadWideRows {
 
 TEST_CASE("a delta of entries with lists walks what changed, its removals included (END-3, TIME-7)") {
     wide_row_reads = 0;
-    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
-        const auto step = replayed(wiring, Dense<i64>{0, 1, wide - 1, -3});
-        hgraph::wire<ReadWideRows>(wiring, step, hgraph::wire<WriteWideRows>(wiring, step));
-    });
+    run_wide<ReadWideRows, WideRow>();
     CHECK(wide_row_reads == 4);
 }
 
@@ -296,7 +271,7 @@ struct WriteLongPair {
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>>, hgraph::Out<RowPairsSchema> out) {
         hglrt::schema_value_t<RowPairsSchema> pairs;
-        pairs.insert_or_assign("a", std::tuple<Row, i64>{Row(long_row, 1), 2});
+        pairs.insert_or_assign(str{"a"}, std::tuple<Row, i64>{Row(long_row, 1), 2});
         hglrt::publish(out, pairs);
     }
 };

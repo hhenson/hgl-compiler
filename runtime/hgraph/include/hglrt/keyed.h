@@ -1941,10 +1941,19 @@ auto held_entry(const E& book, const key_of_t<E>& key) {
 template <class E>
 auto entry_view(const E& book, const key_of_t<E>& key) -> std::optional<decltype(held_entry(book, key))> {
     detail::count_probe();
-    if (!book.contains(key)) {
-        return std::nullopt;
+    if constexpr (is_output_view<E>) {
+        if (!book.contains(key)) {
+            return std::nullopt;
+        }
+        detail::count_probe();
+        return held_entry(book, key);
+    } else {
+        const std::size_t slot = book.find_slot(key);
+        if (slot == hgraph::TS_DATA_NO_CHILD_ID) {
+            return std::nullopt;
+        }
+        return book.at_slot(slot);
     }
-    return held_entry(book, key);
 }
 } // namespace keyed_detail
 
