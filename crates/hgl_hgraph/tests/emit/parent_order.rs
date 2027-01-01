@@ -408,7 +408,11 @@ fn a_tuple_requests_the_parent_order_without_a_direct_comparison() {
             orders.iter().any(|table| table.contains("Money_hgl>([](")),
             "{orders:#?}"
         );
-        output.writes(&["(::std::get<0>(lhs), ::std::get<0>(rhs))"]);
+        // OPS-12, OPS-14: core's tuple compare_ reads each position (EXPR-7).
+        output.writes(&[
+            "::hglrt::tuple_position<0>(lhs_hgl)",
+            "::hglrt::tuple_position<0>(rhs_hgl)",
+        ]);
         if has_list {
             // GEN-2: the list also needs the field's generic equality.
             assert!(

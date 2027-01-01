@@ -68,9 +68,7 @@ impl Emitter<'_> {
                 }
             }
             StatementKind::Do { value, effect } => {
-                scope.statement_call = true;
                 let written = self.code_value(scope, value);
-                scope.statement_call = false;
                 if matches!(effect, Effect::Void) {
                     text.push_str(&format!("{indent}{written};\n"));
                 } else {

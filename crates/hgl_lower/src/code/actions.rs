@@ -237,7 +237,7 @@ impl Lower<'_> {
                     _ => (
                         Over::Values {
                             value: Box::new(values.value(sequence)),
-                            temporary: !self.refers(sequence),
+                            temporary: !self.refers(self.program, &self.body.locals, sequence),
                         },
                         if names.iter().any(|&id| self.copies.copied(id)) {
                             Bind::Copy
