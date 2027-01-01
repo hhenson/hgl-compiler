@@ -430,7 +430,8 @@ const A: i64 = chosen((1, 2, 3))
 
 /// CTRL-12, EXPR-17, UNIT-8, GEN-10c: what a loop in a field's default is over
 /// is read before any pass, and its body in each ordinary pass, so a pack
-/// spread in either is counted. A loop with no pass composes no body (#3113).
+/// spread in either is counted, with a local in a range's bound too. A loop
+/// known to have no pass composes no body (#3113).
 #[test]
 fn a_pack_spread_in_a_loop_of_a_fields_default_is_counted() {
     assert_eq!(
@@ -457,20 +458,37 @@ struct Body<...Ts> { xs: tuple<...Ts>
     } }
 struct Never<...Ts> { xs: tuple<...Ts>
     n: list<i64> = [for i in 0..<0: i + unit<Pair<...Ts>>()] }
-const fn good() -> i64 => Over(xs: (1, 2)).n[0] + Entry(xs: (1, 2)).n[0] + Stepped(xs: (1, 2)).n + Body(xs: (1, 2)).n
+const NONE: i64 = 0
+struct Skipped<...Ts> { xs: tuple<...Ts>
+    n: i64 = {
+        var total = 0
+        for i in 0..<NONE { total += unit<Pair<...Ts>>() }
+        total
+    } }
+struct Bounded<...Ts> { xs: tuple<...Ts>
+    n: i64 = {
+        let end = 2
+        var total = 0
+        for i in 0..<end { total += unit<Pair<...Ts>>() }
+        total
+    } }
+const fn good() -> i64 => Over(xs: (1, 2)).n[0] + Entry(xs: (1, 2)).n[0] + Stepped(xs: (1, 2)).n + Body(xs: (1, 2)).n + Bounded(xs: (1, 2)).n
 const fn given() -> i64 => Over(xs: (1,), n: [2]).n[0] + Body(xs: (1,), n: 2).n
 const fn no_pass() -> list<i64> => Never(xs: (1,)).n
+const fn no_step() -> i64 => Skipped(xs: (1,)).n
 const fn a() -> list<i64> => Over(xs: (1,)).n
 const fn b() -> list<i64> => Entry(xs: (1,)).n
 const fn c() -> i64 => Stepped(xs: (1,)).n
 const fn d() -> i64 => Body(xs: (1,)).n
+const fn e() -> i64 => Bounded(xs: (1,)).n
 "
         ),
         [
-            "25:30 type/generic.argument_count",
-            "26:30 type/generic.argument_count",
-            "27:24 type/generic.argument_count",
-            "28:24 type/generic.argument_count",
+            "40:30 type/generic.argument_count",
+            "41:30 type/generic.argument_count",
+            "42:24 type/generic.argument_count",
+            "43:24 type/generic.argument_count",
+            "44:24 type/generic.argument_count",
         ]
     );
 }
