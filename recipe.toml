@@ -161,7 +161,10 @@ parser = "cargo"
 # --- The hgl-rust target's tests that build with Cargo ---
 # The tester has no Cargo, so `test` leaves these ignored and the builder runs them (#3093).
 # Each parallel test gets one Cargo job. They share two builds of the runtime crates, one for
-# the driver's explicit host target and one for standalone Cargo (#4768). Tests of a fresh
+# the driver's explicit host target and one for standalone Cargo (#4768). HGL_KEPT_ENGINE keeps
+# both in the group's Cargo directory, and a later build takes them while their sources are the
+# same and Cargo finds them fresh (#5596). The log says "The engine crates were taken" or
+# "built", and a build without that directory makes its own. Tests of a fresh
 # workspace build their own. The emitted workspace test and the pack test run alone. The packs
 # divide the step's jobs among themselves for both Cargo and native tests (#4834).
 # `paths` has what the step compiles or reads (#4899): the driver
@@ -235,6 +238,10 @@ run = '''
 set -eu
 jobs=${CARGO_BUILD_JOBS:-1}
 cargo fetch --locked
+# A test runs in the folder of its crate, so the path is absolute.
+target=${CARGO_TARGET_DIR:-target}
+case $target in /*) ;; *) target=$PWD/$target ;; esac
+export HGL_KEPT_ENGINE="$target/kept-engine"
 set -- --locked --offline -p hgl_rust_driver --lib --message-format=json
 cargo test "$@" --no-run
 CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored
