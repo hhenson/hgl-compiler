@@ -238,7 +238,7 @@ fn ends_uncaught(
     assert_eq!(record, expected);
 }
 
-/// Builds the seven record fixtures in one workspace, with one crate per
+/// Builds the record fixtures in one workspace, with one crate per
 /// module. Each module's complete record is checked against its own golden.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
@@ -319,6 +319,15 @@ fn record_fixtures_match_hgraph() {
             "demo.places_and_changes",
             include_str!("../../tests/goldens/places.hgl"),
             include_str!("../../tests/goldens/places.txt"),
+        ),
+        // TST-4, TYPE-2, LEX-11, LEX-12: a date, a time and a datetime is its literal in a
+        // set, a dictionary, a list, a tuple, a struct and an `atomic`. The test
+        // `temporal_records_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "temporal_records.hgl",
+            "demo.temporal_records",
+            include_str!("../../tests/goldens/temporal_records/temporal_records.hgl"),
+            include_str!("../../tests/goldens/temporal_records/hgraph.txt"),
         ),
         // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
         // duration, what a node gives and another reads, and each read that fails.
