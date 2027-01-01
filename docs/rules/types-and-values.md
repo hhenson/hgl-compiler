@@ -67,6 +67,10 @@ hgraph: partial
 - A date or clock property is `hglrt::year_of` and its like (`temporal.h`, #2499). Tests: `date_parts`, `demo.date_parts`.
 - A `zoned_datetime`'s text keeps non-zero offset seconds (`-04:56:02`) and writes
   whole-minute offsets as `±HH:MM` (#2563).
+- The runtime natives `zoned_at` and `zoned_from_local` fail with `numeric.out_of_range` where
+  the result's UTC instant or wall clock is outside the years 1 to 9999. The pinned core does
+  not declare them yet (hgl_core#1046). Tests: both ends of the range, in
+  `runtime/hgraph/tests/temporal_tests.cpp`.
 - Left: Unsupported
   literal forms and types are reported.
 
