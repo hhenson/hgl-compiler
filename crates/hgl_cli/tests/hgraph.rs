@@ -1877,7 +1877,7 @@ fn a_loop_form_in_an_entry_argument_reads_a_snapshot_on_the_sdk() {
 }
 
 /// MAP-1, RED-1, RED-4 and RED-5: C++ reports the remaining native forms.
-/// C++ writes joined keyed maps and growing ordered folds with
+/// C++ writes scalar set trees, joined maps and growing ordered folds with
 /// and without callback captures.
 #[cfg(feature = "nightly")]
 #[test]
@@ -1938,9 +1938,11 @@ export fn dictionary_tree(values: dict<str, i64>) -> i64 => reduce(add_, values,
         !stderr.contains("map(sum_for_map, left, right)"),
         "{stderr}"
     );
+    // RED-4, RED-7: only the exact growing-list and dictionary trees remain.
+    assert!(!stderr.contains("fn set_tree"), "{stderr}");
     assert_eq!(
         stderr.matches("error[build/target.unsupported]").count(),
-        3,
+        2,
         "{stderr}"
     );
 }

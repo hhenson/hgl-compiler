@@ -312,6 +312,7 @@ analyser: partial
 analyser: partial
 
 - GEN-7a, EXPR-9. A dictionary entry can supply a fixed tuple position while another position waits for a graph instance (`pack_replay`).
+- GEN-7q, EXPR-19. Checking hook admission preserves a presence test on a `V?` input when the instance uses `?` for omission (TYPE-14). Tested in `hgl_lower` by `a_generic_null_test_distinguishes_omission_from_a_nullable_value`.
 - GEN-7q. Instances check whole reads of nullable composite children (TIME-1, TIME-9) and delta reads of duration-window children (TYPE-11, ERR-14). Tests in `children` and `window_reads` (#4744).
 - GEN-7d, FN-17. Specialized operator references and structural checks use every admitted callback type (`value_code`).
 - GEN-7a supplies a stated shape to equality inference. With `V == list<W>`, an argument of type `V` supplies `W` to the callee’s `S == list<U>`. A nested pattern can read that same equality inside `list<V>` when direct matching fails. Finite choices can exclude a more specific alternative (proposed GEN-34.8). Tests in `requirements::memberships`.
@@ -1046,7 +1047,7 @@ analyser: partial
 
 analyser: partial
 
-- A repeated ordering candidate that passed its guard reaches the order test again so a nested comparison guard can trigger replay (GEN-16f, `requirements`).
+- A plain ordering requirement that repeats through a comparison guard records the guard for replay before ordinary candidate exclusion (GEN-16f, `requirements::a_nested_guard_repeat_can_remove_the_outer_order`).
 - Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. A positive repeat through plain Core ordering requirements is counted before ordinary requirement-cycle candidate exclusion. The pinned `examples.no_order` covers recursion through a tree.
 
 ## GEN-48

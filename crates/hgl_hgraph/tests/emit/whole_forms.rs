@@ -673,31 +673,34 @@ fn a_constant_from_an_omitted_generic_default_is_registered() {
 /// name. The application, or the test, that declares the struct registers it.
 #[test]
 fn a_constant_of_a_callers_own_struct_is_registered_by_the_caller() {
-    let emitted = emit(&[
-        (
-            "lib.hgl",
-            concat!(
-                "module lib\n",
-                "export abstract struct Shape { name: str }\n",
-                "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
-                "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
-                "test own {\n",
-                "    struct Local : Shape { size: i64 }\n",
-                "    assert eval wired(shape: Local(name: \"l\", size: 1)) == [\"l\"]\n",
-                "}\n",
+    let emitted = super::emit_with(
+        &[
+            (
+                "lib.hgl",
+                concat!(
+                    "module lib\n",
+                    "export abstract struct Shape { name: str }\n",
+                    "fn name_of(shape: Shape) -> str { when valid(shape.name) { return shape.name } }\n",
+                    "export fn wired(const shape: Shape) -> str => name_of(shape)\n",
+                    "test own {\n",
+                    "    struct Local : Shape { size: i64 }\n",
+                    "    assert eval wired(shape: Local(name: \"l\", size: 1)) == [\"l\"]\n",
+                    "}\n",
+                ),
             ),
-        ),
-        (
-            "app.hgl",
-            concat!(
-                "application app\n",
-                "use lib::{Shape, wired}\n",
-                "struct Trade : Shape { size: i64 }\n",
-                "fn sent() -> str => wired(Trade(name: \"t\", size: 2))\n",
-                "eval sent()\n",
+            (
+                "app.hgl",
+                concat!(
+                    "application app\n",
+                    "use lib::{Shape, wired}\n",
+                    "struct Trade : Shape { size: i64 }\n",
+                    "fn sent() -> str => wired(Trade(name: \"t\", size: 2))\n",
+                    "eval sent()\n",
+                ),
             ),
-        ),
-    ]);
+        ],
+        &hgl_hgraph::runtime::provides,
+    );
     assert_eq!(emitted.reported, [] as [&str; 0]);
     let library = unit_of(&emitted, "mod-lib");
     assert!(library.contains("::hglrt::given_constant<"), "{library}");
