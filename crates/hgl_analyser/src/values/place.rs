@@ -4,14 +4,15 @@
 //! lists the combinations they may have, each a place of its own. In a debug
 //! build the setters of `Modes` refuse any other. Readers still ask for a flag.
 
-use super::modes::Initializer;
+use super::modes::{Flags, Initializer};
 use crate::hir::Hook;
 
 /// A place. `graph`: it composes there (FN-3), as an `eval`'s call does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Place {
     /// A value function, a default or a constant. The flags are the same at
-    /// the top of a node, and of a source between its passes.
+    /// the top of a node, and of a source between its passes, where the
+    /// initializer of a source's `cache` is read too.
     Value,
     /// A graph's body (FN-3).
     Composition,
@@ -24,24 +25,13 @@ pub(super) enum Place {
     /// The condition of a `when` (TIME-3). `hook` is false in what leaves
     /// the hook there: a `type(...)` (TYPE-18) or a temporal callback.
     Header { hook: bool, graph: bool },
-    /// The initializer of a `state` or a `cache` (TIME-1, TIME-5).
+    /// The initializer of a node's `state` or `cache`, or of a source's
+    /// `state` (TIME-1, TIME-5).
     Initializer { of: Initializer, graph: bool },
     /// A statement of a source that can yield (SOURCE-1).
     Pass { graph: bool },
     /// The condition of an `expect` line (FN-20).
     Expect { graph: bool },
-}
-
-/// The flags of `Modes` that say where the code stands.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Flags {
-    pub(super) graph: bool,
-    pub(super) value_code: bool,
-    pub(super) hook: Option<Hook>,
-    pub(super) header: bool,
-    pub(super) initializer: Option<Initializer>,
-    pub(super) generating: bool,
-    pub(super) expecting: bool,
 }
 
 impl Place {

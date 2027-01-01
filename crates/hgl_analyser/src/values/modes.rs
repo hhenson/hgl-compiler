@@ -4,7 +4,7 @@ use crate::body::Site;
 use hgl_diagnostics::Location;
 use std::rc::Rc;
 
-use super::place::{Flags, Place};
+use super::place::Place;
 use crate::hir::Hook;
 use crate::types::Type;
 
@@ -450,6 +450,29 @@ impl Modes {
     pub(super) fn field_loops(&self) -> Option<&Rc<[Location]>> {
         self.field_loops.as_ref()
     }
+}
+
+/// The flags of [`Modes`] that say where the code stands, as [`Place::of`]
+/// takes them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Flags {
+    /// The code composes (FN-3), in whichever place the others say.
+    pub(super) graph: bool,
+    /// Value code that selects among all candidates: a test, a `bind`, a run
+    /// statement, or with `hook` an application's store (GEN-5, TST-3, UNIT-14).
+    pub(super) value_code: bool,
+    /// The hook in force: a node's or a source's, or the `start` that an
+    /// application's store is read as (TIME-3, UNIT-14).
+    pub(super) hook: Option<Hook>,
+    /// The condition of a `when` (TIME-3).
+    pub(super) header: bool,
+    /// The initializer of a node's `state` or `cache`, or of a source's
+    /// `state`; `None` in that of a source's `cache` (TIME-1, TIME-5).
+    pub(super) initializer: Option<Initializer>,
+    /// A statement of a source that can yield (SOURCE-1).
+    pub(super) generating: bool,
+    /// The condition of an `expect` line (FN-20).
+    pub(super) expecting: bool,
 }
 
 /// Where the code stands, by the flags that say it.
