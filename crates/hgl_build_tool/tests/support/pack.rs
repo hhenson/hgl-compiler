@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use hgl_test_paths::path;
 
-use super::executable::publish_executable;
+// Each test program that includes this file also declares `mod executable`.
+use crate::executable::publish_executable;
 
 /// Write a full pack to `root/tree`, whose programs are all this test program.
 pub(crate) fn unpack(root: &Path, crate_dir: &str, names: &[&str]) {
@@ -31,12 +32,18 @@ pub(crate) fn unpack(root: &Path, crate_dir: &str, names: &[&str]) {
     .unwrap();
 }
 
-/// Put the launcher of a pack into `directory`. Another process writes it: a
-/// child that another test forks could else hold it open, and it would not start.
+/// Put the launcher of a pack into `directory`: a hard link to the build tool,
+/// or a copy that a child writes where no link can be made, as between two file
+/// systems. This process must not have the launcher open for writing: a program
+/// that another test starts meanwhile would inherit the open file, and the
+/// launcher could not run ("Text file busy", #5714).
 pub(crate) fn launcher(directory: &Path) -> PathBuf {
     let launcher = directory.join("hgl-tests");
-    let tool = fs::File::open(path!("CARGO_BIN_EXE_hgl_build_tool")).unwrap();
-    let permissions = tool.metadata().unwrap().permissions();
-    publish_executable(&launcher, tool, permissions);
+    let tool = path!("CARGO_BIN_EXE_hgl_build_tool");
+    if fs::hard_link(tool, &launcher).is_err() {
+        let source = fs::File::open(tool).unwrap();
+        let permissions = source.metadata().unwrap().permissions();
+        publish_executable(&launcher, source, permissions);
+    }
     launcher
 }
