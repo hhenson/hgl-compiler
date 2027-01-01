@@ -5,8 +5,10 @@
 //! Also whether a function fits the template of a callback (FN-17).
 //! Part of the typing pass ([`super`]).
 
+use crate::constant::ConstantSubstitution;
 use crate::declared::{MemberTypes, parents_above};
 use crate::substitution::{Specialization, TypePart, for_each_part};
+use crate::type_facts::contains_part;
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FunctionParameter, FunctionType, GenericKind,
     GenericParameter, NamedKind, Parameter, Scalar, Signature, Type,
@@ -2876,11 +2878,42 @@ pub(super) fn rejected(mut ty: Type) -> Type {
         if *ty == Type::Hole {
             *ty = Type::Unknown;
         }
-        for_each_part(ty, &mut |part| {
-            if let TypePart::Type(part) | TypePart::Key(part) = part {
-                close(part);
+        for_each_part(ty, &mut |part| match part {
+            TypePart::Type(part) | TypePart::Key(part) => close(part),
+            TypePart::Constant(constant) => {
+                if let Some(value) = closed(&constant.value) {
+                    constant.value = value;
+                }
             }
         });
+    }
+    /// `value` with each hole in it closed, or `None` where it has none: in a
+    /// type passed as a constant, a box, a struct or what a query binds.
+    fn closed(value: &ConstantValue) -> Option<ConstantValue> {
+        let hole = |part: &Type| *part == Type::Hole;
+        if !contains_part(value, &hole, &|_| false) {
+            return None;
+        }
+        let descriptor = |part: &ConstantValue| match part {
+            ConstantValue::Type(ty) => ConstantValue::Type(Box::new(rejected((**ty).clone()))),
+            ConstantValue::InstanceTypeQuery { at, bindings } => {
+                let mut bindings = bindings.clone();
+                for (_, argument) in &mut bindings {
+                    match argument {
+                        Argument::Type(ty) => close(ty),
+                        Argument::Constant(constant) => {
+                            if let Some(value) = closed(&constant.value) {
+                                constant.value = value;
+                            }
+                        }
+                        Argument::NoResult => {}
+                    }
+                }
+                ConstantValue::InstanceTypeQuery { at: *at, bindings }
+            }
+            _ => part.clone(),
+        };
+        Some(value.placed(&|_| None, &descriptor, true))
     }
     close(&mut ty);
     ty
@@ -3174,5 +3207,49 @@ impl<'a> Typer<'a> {
             "FN-17",
         );
         self.report_conversion_failure(report, expected.types().chain(actual.types()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hgl_source::{SourceMap, Span};
+
+    /// A size that is `value`, whatever a size may be.
+    fn sized(value: ConstantValue) -> Type {
+        Type::List {
+            element: Box::new(Type::Scalar(Scalar::I64)),
+            size: Some(Constant {
+                text: String::new(),
+                value,
+            }),
+        }
+    }
+
+    /// ERR-9: a hole is closed also in a type that is a constant, and in what
+    /// a type query binds, at any depth.
+    #[test]
+    fn a_rejected_type_has_no_hole_in_a_constant() {
+        let file = SourceMap::new().add("m.hgl", "").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let with = |part: Type| {
+            let passed = ConstantValue::Type(Box::new(Type::Set(Box::new(part))));
+            let Type::List { size, .. } = sized(passed.clone()) else {
+                unreachable!("`sized` gives a list");
+            };
+            let bindings = vec![
+                (at, Argument::Type(sized(passed.clone()))),
+                (at, Argument::Constant(size.unwrap())),
+            ];
+            let query = ConstantValue::InstanceTypeQuery { at, bindings };
+            sized(ConstantValue::Tuple(vec![passed, query]))
+        };
+        // A constant that is not worked out equals nothing: compare the text.
+        let text = |ty: &Type| format!("{ty:?}");
+        assert!(text(&with(Type::Hole)).contains("Hole"));
+        assert_eq!(
+            text(&rejected(with(Type::Hole))),
+            text(&with(Type::Unknown))
+        );
     }
 }

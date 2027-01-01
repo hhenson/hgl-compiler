@@ -404,7 +404,7 @@ impl<'a> Typer<'a> {
             } else {
                 Type::Unknown
             };
-            return (self.unselected(given, Form::Named), ty);
+            return self.unselected_waiting(given, ty);
         }
         let failed_option = self.constants_given(&given, public);
         if !failed_option && self.results.diagnostics.len() == request.reported {
@@ -451,7 +451,7 @@ impl<'a> Typer<'a> {
         }
         if faulty || unknown {
             let ty = if waits { Type::Hole } else { Type::Unknown };
-            return (self.unselected(given, Form::Named), ty);
+            return self.unselected_waiting(given, ty);
         }
         if list.spreads().next().is_some()
             && self.reject_expanded_slice_step(operator, public, &given)

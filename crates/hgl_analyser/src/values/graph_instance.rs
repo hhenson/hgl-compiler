@@ -17,14 +17,14 @@ use super::calls::unresolved_construction;
 use super::constants::enum_argument_error;
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
-    comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
-    selector_type_error,
+    comprehension_extent_error, duplicate_switch_label, range_connection, selector_type_error,
 };
 use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{
     atomic_payload, index_collection, indexed_payload, iterates, read_source, tagged_side,
 };
+use super::label_values::{Knows, switch_coverage};
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
     iteration_types, join_categories, record, record_with, resolve_contextual_tail,
@@ -38,6 +38,7 @@ use super::shared_packs::{
 };
 use super::slots::Takes;
 use super::statements::{missing_return, place_assignment_category, required};
+use super::switch_judge::{Coverage, Judgement, Named, Observed};
 use super::unification::type_pack;
 use super::{BOOL, Selected, Tables, Typer};
 use crate::declared::mentions;
@@ -529,7 +530,8 @@ impl GraphDestinations {
                 ..
             }) => {
                 self.fit_switch(typer, selector, cases);
-                *covered = covers_every_value(typer.env.program, selector, cases, false);
+                *covered = switch_coverage(typer.env.program, selector, cases, Knows::Instance)
+                    == Coverage::Covered;
                 return;
             }
             NodeMut::Expression(Expr {
@@ -990,7 +992,9 @@ impl GraphDestinations {
         if open(&ty) {
             return;
         }
-        let mut members = HashMap::<usize, (Location, bool)>::new();
+        let mut members = Judgement::<hir::LabelValue>::new();
+        // The first label of each member that a label read in source names.
+        let mut at_source = HashSet::new();
         for case in cases {
             let mut replayed = false;
             if selector_settled
@@ -1017,20 +1021,23 @@ impl GraphDestinations {
                 }
             }
             if case.label.ty == ty
-                && let Some(hir::LabelValue::Member(member)) = case.value
+                && let Some(value @ hir::LabelValue::Member(_)) = &case.value
             {
                 // TYPE-7 gives each member of this enum a unique value.
                 // Source already checked a repeat between its own labels.
-                if let Some((first, seen_at_source)) = members.get_mut(&member) {
-                    if replayed || !*seen_at_source {
-                        typer
-                            .results
-                            .diagnostics
-                            .emit(duplicate_switch_label(case.label.at, *first));
-                    }
-                    *seen_at_source |= !replayed;
-                } else {
-                    members.insert(member, (case.label.at, !replayed));
+                let first = members.observe(Observed {
+                    at: case.label.at,
+                    value: Some(value.clone()),
+                    named: Some(Named::Member),
+                    waits: false,
+                });
+                if let Some(first) = first
+                    && (replayed || !at_source.contains(&first))
+                {
+                    (typer.results.diagnostics).emit(duplicate_switch_label(case.label.at, first));
+                }
+                if !replayed {
+                    at_source.insert(first.unwrap_or(case.label.at));
                 }
             }
         }
@@ -1433,7 +1440,8 @@ impl GraphReturnCheck {
                 ..
             }) = node
                 && pending.contains(at)
-                && covers_every_value(typer.env.program, selector, cases, false)
+                && switch_coverage(typer.env.program, selector, cases, Knows::Instance)
+                    == Coverage::Covered
             {
                 pending.remove(at);
             }
