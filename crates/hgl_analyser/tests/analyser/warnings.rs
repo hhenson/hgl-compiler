@@ -1349,12 +1349,10 @@ fn a_return_in_a_documentation_example_is_warned_of() {
         )
     };
     let warned = |text: &str| {
-        let mut files = vec![common::clean_file("m.hgl", text).expect("the file parses")];
-        for (name, core) in hgl_analyser::CORE_FILES {
-            let mut file = common::clean_file(name, core).expect("core parses");
-            file.compiler_supplied = true;
-            files.push(file);
-        }
+        // Core as every program has it: its files have IDs of their own.
+        let core = hgl_driver::source::CoreBase::shared().expect("core parses");
+        let mut files = core.attach(&mut hgl_source::SourceMap::new());
+        files.push(common::clean_file("m.hgl", text).expect("the file parses"));
         let mut diagnostics = hgl_diagnostics::Diagnostics::new();
         hgl_analyser::analyse(&files, &mut diagnostics);
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");

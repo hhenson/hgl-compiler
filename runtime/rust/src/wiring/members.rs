@@ -17,9 +17,9 @@ use std::marker::PhantomData;
 use super::parts::Nth;
 use super::{PartWires, Wire, Wiring};
 use crate::branch::Single;
-use crate::composite::{EntryParts, Group, InPlace};
+use crate::composite::{EntryParts, InPlace};
 use crate::memory::{In, Out, Stamped, Stored};
-use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, WithKeys};
+use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, Published, WithKeys};
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
@@ -174,7 +174,8 @@ impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
     }
 }
 
-/// The parts of a member's result as one output ([`Wiring::owned_parts`]).
+/// The parts of a member's result as one output ([`Wiring::owned_parts`]). It publishes
+/// those alone that were published or lost on this walk (TIME-3).
 struct Gathered<P>(PhantomData<fn(P) -> P>);
 
 registered! {
@@ -184,7 +185,7 @@ registered! {
 impl<P: EntryParts> Piece for Gathered<P> {
     const DESC: &'static NodeDesc = &desc("result");
     type Consts = ();
-    type In = (Group<P>,);
+    type In = (Published<P>,);
     type Out = InPlace<P>;
 
     fn init((): &()) -> Result<Self, Fault> {
@@ -194,11 +195,11 @@ impl<P: EntryParts> Piece for Gathered<P> {
     fn run(
         &mut self,
         (): &(),
-        (parts,): (P::Views<'_>,),
+        (change,): (P::Change,),
         out: &mut Out<'_, InPlace<P>>,
-        _: &mut Cx<'_>,
+        cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        out.change_parts(P::moved(&parts));
+        out.change_parts(change, cx);
         Ok(())
     }
 }

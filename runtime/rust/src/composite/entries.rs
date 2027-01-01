@@ -17,7 +17,8 @@ use std::any::Any;
 
 use super::{Both, InPlace, Row};
 use crate::collections::{changed, dict_literal, set_literal};
-use crate::memory::{Stamped, Stored};
+use crate::memory::{Link, Stamped, Stored};
+use crate::piece::Reader;
 use crate::table::endpoint::{Dict, Key};
 use crate::types::Value;
 use crate::views::{In, NEVER, Stamp, Time};
@@ -103,8 +104,9 @@ pub trait Described: 'static {
 #[derive(Default)]
 pub struct Edits<'a> {
     // Fixed outputs borrow the evaluation's stack slots. Dictionary entries
-    // keep their own slots across visits instead.
-    pub(super) fixed: Option<(&'a mut [Option<Stamp>], &'a mut super::Touched)>,
+    // keep their own slots across visits instead. An output that is changed once
+    // in an evaluation has no slots: each leaf still has its stamp from before.
+    pub(super) fixed: Option<(Option<&'a mut [Option<Stamp>]>, &'a mut super::Touched)>,
     pub(crate) valid: bool,
     pub(crate) written: bool,
     pub(crate) walk_written: bool,
@@ -190,6 +192,14 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
     /// What a reader of the parts finds in this cycle: which were published, and
     /// which lost the value that they had before it.
     fn moved(views: &Self::Views<'_>) -> Self::Change;
+    /// TIME-3, END-4. The same for this walk alone: what each part of an input published or
+    /// lost in it, or in the cycle where that has had no other walk.
+    #[doc(hidden)]
+    fn published(
+        links: &Self::Links,
+        views: &Self::Views<'_>,
+        reader: Reader<'_, '_>,
+    ) -> Self::Change;
     /// TIME-7. A forwarded input has no delta on a silent cycle or
     /// when it loses its last valid part.
     fn forwarded(views: &Self::Views<'_>) -> Self::Change {
@@ -296,6 +306,14 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
         }
     }
 
+    fn published(link: &Link<T>, view: &In<'_, T>, reader: Reader<'_, '_>) -> Moved<T> {
+        if reader.woke(*link, *view) {
+            view.value().cloned().map_or(Moved::Lost, Moved::Given)
+        } else {
+            Moved::Kept
+        }
+    }
+
     fn passed(&self, taken: &mut Taken<'_>) -> Moved<T> {
         if !taken.leaf(self.stamp()) {
             Moved::Kept
@@ -344,7 +362,10 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
             let index = edits.index;
             edits.index += 1;
             if let Some(time) = time {
-                let start = *before[index].get_or_insert(previous);
+                let start = match before {
+                    Some(before) => *before[index].get_or_insert(previous),
+                    None => previous,
+                };
                 let net = time > NEVER || start.time() > NEVER;
                 *self.history_mut() = if net { previous.changed(time) } else { start };
                 touched.set(index, net);
@@ -439,6 +460,8 @@ impl EntryParts for () {
 
     fn moved((): &()) -> Self::Change {}
 
+    fn published((): &(), (): &(), _: Reader<'_, '_>) -> Self::Change {}
+
     fn passed(&self, _: &mut Taken<'_>) -> Self::Change {}
 
     fn validity((): &(), _: &mut Vec<bool>) {}
@@ -507,6 +530,17 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         Both {
             first: A::moved(&views.first),
             rest: B::moved(&views.rest),
+        }
+    }
+
+    fn published(
+        links: &Self::Links,
+        views: &Self::Views<'_>,
+        reader: Reader<'_, '_>,
+    ) -> Self::Change {
+        Both {
+            first: A::published(&links.first, &views.first, reader),
+            rest: B::published(&links.rest, &views.rest, reader),
         }
     }
 
@@ -675,6 +709,16 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
 
     fn moved(views: &Self::Views<'_>) -> Self::Change {
         Row(std::array::from_fn(|nth| P::moved(&views[nth])))
+    }
+
+    fn published(
+        links: &Self::Links,
+        views: &Self::Views<'_>,
+        reader: Reader<'_, '_>,
+    ) -> Self::Change {
+        Row(std::array::from_fn(|nth| {
+            P::published(&links[nth], &views[nth], reader)
+        }))
     }
 
     fn passed(&self, taken: &mut Taken<'_>) -> Self::Change {
