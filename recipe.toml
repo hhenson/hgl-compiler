@@ -334,6 +334,7 @@ paths = [
     "runtime/rust/tests/baseline/windows.hgl",
     "runtime/rust/ci/passing_cases.toml", "runtime/hgraph/tests/*_cases.inc",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_endpoints.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl",

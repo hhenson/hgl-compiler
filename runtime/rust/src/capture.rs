@@ -27,6 +27,8 @@ pub(crate) struct Host<V: BranchResult> {
     pub(crate) plan: Plan,
     pub(crate) result: Option<V::Links>,
     pub(crate) ports: Box<[(Source, Tell, Option<Tell>)]>,
+    /// Where those ports lead that give no reference on: see [`Reach`].
+    pub(crate) plain: Box<[Source]>,
     /// How many readers the error has.
     pub(crate) errors: usize,
     /// Whether the readers of each part of the value have a list of their own, before
@@ -204,7 +206,7 @@ impl<V: BranchResult> Host<V> {
 
     /// What the result of `part` observes outside it, if anything.
     fn reach(&self, part: &mut Part) -> Option<Held> {
-        let mut from = Reach::new(&self.plan, part.frame.write());
+        let mut from = Reach::new(&self.plan, part.frame.write(), &self.plain);
         let held: Held = Box::new(V::reach(self.result.as_ref()?, &mut from));
         from.found.then_some(held)
     }
@@ -378,7 +380,7 @@ impl<V: BranchResult> Called for Host<V> {
                 let at = self.at.link();
                 if let Some(part) = live.as_mut().filter(|part| !part.replacing) {
                     if let Some(result) = &self.result {
-                        let mut from = Reach::new(&self.plan, part.frame.write());
+                        let mut from = Reach::new(&self.plan, part.frame.write(), &self.plain);
                         V::seek(result, &mut from, at, output, into);
                     }
                 } else if let Some(held) = held

@@ -19,6 +19,20 @@ fn captures_have_one_record_on_both_targets() {
     );
 }
 
+/// ERR-8.5, FN-16, TIME-10, MAP-10: which endpoint outside its part `.value` goes on with
+/// after the failure. The fixture holds the traces, and `fixtures::captures` of `hgl_cli`
+/// runs the same file on hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_ended_capture_goes_on_with_references_alone() {
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_endpoints.hgl"
+    );
+    let directory = scratch();
+    let record = record(directory.path(), &[("endpoints.hgl", source)]);
+    assert_eq!(record.matches("\npassed\n").count(), 7, "{record}");
+}
+
 /// ERR-7, RED-3, RED-5, MAP-1: a `.value` in a list written out and given to `reduce` or
 /// `map`. The fixture holds the traces, and `fixtures::captures` of `hgl_cli` runs the same
 /// file on hgraph.

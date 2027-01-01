@@ -15,12 +15,17 @@
 //! Any other node has an output of its own, which is gone with the part. An answer may
 //! name another output of the same graph, as where a branch gives what was selected
 //! before it. Then [`Reach`] asks the node of that one.
+//!
+//! An ordinary argument that the part gives straight back is observed through no
+//! reference, so `.value` keeps what it held of that (ERR-8.5). The wiring knows which
+//! arguments these are. One that a branch or a `ref` result leads to is another matter.
 
 use std::any::Any;
 
 use crate::composite::{EntryParts, InPlace};
 use crate::flow::Job;
 use crate::memory::{FrameMut, Link, Lower, Stamped, Stored};
+use crate::outer::Source;
 use crate::piece::Cx;
 use crate::plan::Plan;
 use crate::publications::Report;
@@ -181,15 +186,18 @@ impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
 pub struct Reach<'a> {
     plan: &'a Plan,
     frame: FrameMut<'a>,
+    /// The arguments that are no reference. None for a branch: it selects what it gives.
+    plain: &'a [Source],
     /// Whether any leaf so far observes an endpoint outside.
     pub(crate) found: bool,
 }
 
 impl<'a> Reach<'a> {
-    pub(crate) fn new(plan: &'a Plan, frame: FrameMut<'a>) -> Self {
+    pub(crate) fn new(plan: &'a Plan, frame: FrameMut<'a>, plain: &'a [Source]) -> Self {
         Reach {
             plan,
             frame,
+            plain,
             found: false,
         }
     }
@@ -199,6 +207,9 @@ impl<'a> Reach<'a> {
     pub(crate) fn of<T: Stored>(&mut self, link: Link<T>) -> Beyond<T> {
         #[cfg(test)]
         crate::trial::count(|counts| counts.reached += 1);
+        if self.plain.contains(&Source::of(link)) {
+            return None;
+        }
         let mut next = link.again();
         loop {
             let endpoint = next?;

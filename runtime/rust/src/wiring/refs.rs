@@ -355,6 +355,7 @@ impl Wiring {
             }
         });
         self.graph.refs.leads.insert(wire.node.index, candidates);
+        self.graph.mark_reference(wire.node.index);
         wire
     }
 }

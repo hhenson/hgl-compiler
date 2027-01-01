@@ -1,0 +1,80 @@
+module review.capture_endpoints
+
+# ERR-8.5 (#5899, #5501): which endpoint outside its part `.value` of a `capture` goes on
+# with after the failure. Both targets run this file.
+
+fn check(x: i64) { when valid(x) { let quotient = 12 // x } }
+
+# An ordinary argument that the part gives straight back is observed through no reference.
+fn same(x: i64, price: i64) -> i64 {
+    check(x)
+    return price
+}
+fn watched(x: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(same, x, price)
+    return seen.value
+}
+fn twice(x: i64, price: i64) -> i64 {
+    check(x)
+    let seen = capture{restart: false}(same, 1, price)
+    return seen.value
+}
+fn watched_twice(x: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(twice, x, price)
+    return seen.value
+}
+test an_ordinary_argument_keeps_its_last_value {
+    assert eval watched([1, 0, _], [7, _, 9]) == [7]
+}
+test so_it_does_through_an_inner_part {
+    assert eval watched_twice([1, 0, _], [7, _, 9]) == [7]
+}
+
+# FN-16: the same call, given a reference.
+fn watched_entry(x: i64, prices: dict<str, i64>, key: str) -> i64 {
+    let seen = capture{restart: false}(same, x, prices[key])
+    return seen.value
+}
+fn watched_branch(x: i64, on: bool, bid: i64, ask: i64) -> i64 {
+    let price = if on { bid } else { ask }
+    let seen = capture{restart: false}(same, x, price)
+    return seen.value
+}
+test a_selected_argument_is_followed {
+    assert eval watched_entry([1, 0, _], [{"a": 7}, _, {"a": 9}], ["a"]) == [7, _, 9]
+}
+test the_result_of_a_branch_is_followed {
+    assert eval watched_branch([1, 0, _], [true], [7, _, 9], [5]) == [7, _, 9]
+}
+
+# CTRL-13: a branch in the part makes the argument a reference.
+fn chosen(x: i64, on: bool, bid: i64, ask: i64) -> i64 {
+    check(x)
+    return if on { bid } else { ask }
+}
+fn watched_choice(x: i64, on: bool, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(chosen, x, on, bid, ask)
+    return seen.value
+}
+test an_argument_behind_a_branch_is_followed {
+    assert eval watched_choice([1, 0, _], [true], [7, _, 9], [5]) == [7, _, 9]
+}
+
+# EXPR-9: each part of a tuple by itself.
+fn paired(x: i64, price: i64, prices: dict<str, i64>, key: str) -> tuple<i64, i64> {
+    check(x)
+    return (price, prices[key])
+}
+fn told(pair: tuple<i64, i64>) -> i64 { when all_valid(pair) { return pair[0] * 100 + pair[1] } }
+fn watched_pair(x: i64, price: i64, prices: dict<str, i64>, key: str) -> i64 {
+    let seen = capture{restart: false}(paired, x, price, prices, key)
+    return told(seen.value)
+}
+test a_tuple_follows_its_selected_part {
+    assert eval watched_pair([1, 0, _], [7], [{"a": 1}, _, {"a": 3}], ["a"]) == [701, _, 703]
+}
+test a_tuple_keeps_its_ordinary_part {
+    assert eval watched_pair([1, 0, _], [7, _, 9], [{"a": 1}], ["a"]) == [701]
+}
+
+# eval-run: compiler, 7 tests: which endpoint outside its part an ended capture goes on with, on both targets #5905

@@ -212,7 +212,7 @@ impl<K: Selector, V: BranchResult> Host<K, V> {
         let (_, index) = own.active.as_ref()?;
         let Branch { plan, result, .. } = &self.branches[*index];
         let region = own.storage.frame.as_mut().expect("the branch is live");
-        let mut from = Reach::new(plan, region.write());
+        let mut from = Reach::new(plan, region.write(), &[]);
         let left: Left = Box::new(V::reach(result, &mut from));
         from.found.then_some(left)
     }
@@ -412,7 +412,7 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
                 if let Some((_, index)) = &own.active {
                     let Branch { plan, result, .. } = &self.branches[*index];
                     let region = own.storage.frame.as_mut().expect("the branch is live");
-                    let mut from = Reach::new(plan, region.write());
+                    let mut from = Reach::new(plan, region.write(), &[]);
                     V::seek(result, &mut from, self.at.link(), output, into);
                 } else if let Some(left) = &own.left
                     && let Some(left) = left.downcast_ref::<V::Held>()

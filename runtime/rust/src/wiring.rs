@@ -193,6 +193,10 @@ pub(crate) struct Graph {
     pub(crate) nodes: Vec<Wired>,
     /// Captures which can stop hearing their inputs permanently.
     terminal: Vec<u32>,
+    /// ERR-8.5, FN-16. The nodes whose readers observe what a reference leads to: a
+    /// selection, what follows a `ref` result, a branch, and a port or a capture that
+    /// gives one on. Any other node gives an ordinary connection. Rising.
+    by_reference: Vec<u32>,
     edges: Vec<Edge>,
     refs: References,
     /// The nodes that are parts of outputs. They have readers and nothing else.
@@ -208,6 +212,18 @@ impl Graph {
         } else {
             0
         }
+    }
+
+    /// Notes that the readers of `node` observe what a reference leads to.
+    fn mark_reference(&mut self, node: u32) {
+        if let Err(at) = self.by_reference.binary_search(&node) {
+            self.by_reference.insert(at, node);
+        }
+    }
+
+    /// Whether the readers of `node` observe what a reference leads to.
+    fn is_reference(&self, node: u32) -> bool {
+        self.by_reference.binary_search(&node).is_ok()
     }
 
     /// The node whose output holds what `node` gives: another one where that is a

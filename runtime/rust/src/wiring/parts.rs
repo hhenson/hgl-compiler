@@ -98,7 +98,8 @@ impl Wiring {
         on: (Wire<Dict<K, InPlace<P>>>, Wire<K>),
         nth: u32,
     ) {
-        self.node::<EntryLeaf<K, P, T>>(Nth(nth), on);
+        let leaf = self.node::<EntryLeaf<K, P, T>>(Nth(nth), on);
+        self.graph.mark_reference(leaf.node.index);
     }
 
     /// TIME-3. The branch host records changed leaf offsets on later walks but
@@ -112,6 +113,7 @@ impl Wiring {
         // later inside the rank.
         let rank = self.graph.nodes[part.node.index as usize].rank;
         self.graph.nodes[leaf.node.index as usize].rank = rank;
+        self.graph.mark_reference(leaf.node.index);
         leaf
     }
 

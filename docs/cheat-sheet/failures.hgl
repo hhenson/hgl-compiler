@@ -123,6 +123,15 @@ fn last_entry(value: i64, prices: dict<str, i64>, key: str) -> i64 {
     let seen = capture{restart: false}(entry_price, value, prices, key)
     return seen.value
 }
+# An ordinary argument given straight back is no reference, and its last value stays.
+fn same_price(value: i64, price: i64) -> i64 {
+    divides(value)
+    return price
+}
+fn last_same(value: i64, price: i64) -> i64 {
+    let seen = capture{restart: false}(same_price, value, price)
+    return seen.value
+}
 fn entry_code(value: i64, prices: dict<str, i64>, key: str) -> str {
     let seen = capture{restart: false}(entry_price, value, prices, key)
     return code_seen(seen.error)
@@ -156,6 +165,7 @@ fn beside(value: i64) -> i64 {
 test what_a_failure_leaves_on_hgraph {
     assert eval last_price(value: [1, -1, _], price: [7, _, 9]) == [7, _, 9]
     assert eval last_entry(value: [2, 0, _], prices: [{"a": 1}, _, {"a": 3}], key: ["a"]) == [1, _, 3]
+    assert eval last_same(value: [2, 0, _], price: [7, _, 9]) == [7]
     assert eval entry_code(value: [2, 0, _], prices: [{"a": 1}, _, {"a": 3}], key: ["a"]) == [_, "numeric.division_by_zero", _]
     assert eval ended(value: [8, -1, _, 9]) == [1]
     assert eval twice_values(value: [8, -1, _, 9]) == [10, _, _, 10]

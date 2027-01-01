@@ -1,0 +1,47 @@
+module review.capture_copied_entries
+
+# ERR-8.5 (#5501): `.value` of an ended `capture` whose result is an entry of a dictionary
+# that the part itself gives, where that entry observes one outside the part.
+
+fn check(x: i64) { when valid(x) { let quotient = 12 // x } }
+
+# TIME-10: an entry of a dictionary that a branch in the part gives.
+fn from_branch(x: i64, on: bool, bids: dict<str, i64>, asks: dict<str, i64>, key: str) -> i64 {
+    check(x)
+    let prices = if on { bids } else { asks }
+    return prices[key]
+}
+fn watched_from_branch(x: i64, on: bool, bids: dict<str, i64>, asks: dict<str, i64>, key: str) -> i64 {
+    let seen = capture{restart: false}(from_branch, x, on, bids, asks, key)
+    return seen.value
+}
+test an_entry_of_a_chosen_dictionary {
+    assert eval watched_from_branch([1, 0, _], [true], [{"a": 7}, _, {"a": 9}], [{"a": 5}], ["a"]) == [7, _, 9]
+}
+
+# MAP-10: the entry of a member that gives a reference observes what that designates.
+fn members(x: i64, prices: dict<str, i64>, wanted: set<str>) -> dict<str, i64> {
+    check(x)
+    return map(fn(k: str) => prices[k], wanted)
+}
+fn watched_members(x: i64, prices: dict<str, i64>, wanted: set<str>) -> dict<str, i64> {
+    let seen = capture{restart: false}(members, x, prices, wanted)
+    return seen.value
+}
+test the_entries_of_a_map {
+    assert eval watched_members([1, 0, _], [{"a": 7}, _, {"a": 9}], [{"a",}]) == [{"a": 7}, _, {"a": 9}]
+}
+fn member(x: i64, prices: dict<str, i64>, wanted: set<str>, key: str) -> i64 {
+    check(x)
+    let all = map(fn(k: str) => prices[k], wanted)
+    return all[key]
+}
+fn watched_member(x: i64, prices: dict<str, i64>, wanted: set<str>, key: str) -> i64 {
+    let seen = capture{restart: false}(member, x, prices, wanted, key)
+    return seen.value
+}
+test one_entry_of_a_map {
+    assert eval watched_member([1, 0, _], [{"a": 7}, _, {"a": 9}], [{"a",}], ["a"]) == [7, _, 9]
+}
+
+# eval-run: compiler, 3 tests: an ended capture goes on with an entry behind a branch or a map of its part #5501
