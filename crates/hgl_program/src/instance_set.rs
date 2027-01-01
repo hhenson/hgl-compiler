@@ -32,6 +32,7 @@ use crate::hir::{
     Answer, Body, Callee, Expectations, Expr, ExprKind, PackInput, PackKey, TypePackArgument,
     Value, needs_pack_inputs, walk_statements,
 };
+use crate::limits::{Limit, Limits};
 use crate::program_tables::StoreInputContext;
 use crate::selections::{Outcome, Requested};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
@@ -39,14 +40,14 @@ use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signa
 /// How long, written out, an instance's generic arguments may grow: `S +
 /// S` in `doubled<const S: str>` doubles a string at each instance. One
 /// past it is not made, and is reported as [`crate::INSTANCES`] is.
-pub const ARGUMENTS: usize = 1 << 16;
+pub const ARGUMENTS: usize = Limits::DEFAULT.of(Limit::ArgumentText);
 
 /// How deep a type an instance's generic arguments may hold: `list<T>`
 /// in `nest<T>` nests a list in a list at each instance. One past it is
 /// not made, and is reported as [`crate::INSTANCES`] is: the instances of a
 /// type that grows so never end (GEN-13), and a type that deep is not
 /// read further.
-pub const NESTING: usize = 256;
+pub const NESTING: usize = Limits::DEFAULT.of(Limit::TypeNesting);
 
 /// How deep `ty` nests one type in another: one for a type that holds
 /// none. It is counted with a list of what is still to look at, and not
