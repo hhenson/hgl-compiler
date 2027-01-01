@@ -137,7 +137,6 @@ test demo.captures::an_entry_outside_the_part
 eval 264
 cell 0 1
 cell 2 3
-cell 4 5
 ended
 eval 265
 cell 0 1

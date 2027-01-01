@@ -2,7 +2,8 @@
 
 use super::*;
 
-const SOURCE: &str = include_str!("../../../tests/goldens/shapes/shapes.hgl");
+const SOURCE: &str =
+    hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/shapes/shapes.hgl");
 
 /// TIME-9a.1–2, EXPR-34.8–9: a leaf passes through graph calls with its
 /// fields. A cast and a test ask it as the graph is built, and an eval's trace

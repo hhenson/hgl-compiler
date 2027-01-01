@@ -84,15 +84,15 @@ fn an_instance_calls_a_crate_that_its_module_does_not_import() {
     let files = [
         (
             "lower.hgl",
-            include_str!("../../../tests/goldens/callbacks/lower.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/lower.hgl"),
         ),
         (
             "grades.hgl",
-            include_str!("../../../tests/goldens/callbacks/grades.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/grades.hgl"),
         ),
         (
             "client.hgl",
-            include_str!("../../../tests/goldens/callbacks/client.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/client.hgl"),
         ),
     ];
     assert_eq!(
@@ -186,12 +186,68 @@ test nested_sets {
     assert_eq!(made, "target hgl-rust\ntest m::nested_sets\npassed\n");
 }
 
-/// IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9: core's natives for slices, dictionary reads, the
-/// numbers of an enum and tenors, with their failures. A node keeps a tenor.
+/// IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9, TST-4: core's natives for slices, dictionary reads,
+/// the numbers of an enum and tenors, with their failures. A node keeps a tenor, and the
+/// record has each date as its literal.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn natives_of_core_compile_and_run() {
-    let source = r#"module m
+    let expected = r#"target hgl-rust
+test m::enums
+passed
+test m::dictionaries
+passed
+test m::tenors
+passed
+test m::slices
+passed
+test m::cells
+eval 62
+cell 0 @2026-03-01
+cell 2 @2026-03-02
+ended
+passed
+test m::numbers
+eval 63
+cell 0 -4
+cell 1 7
+ended
+passed
+test m::names
+eval 64
+cell 0 "sell"
+ended
+passed
+test m::members
+eval 65
+cell 0 Side.last
+ended
+passed
+test m::heads
+eval 66
+cell 0 "n"
+cell 1 "x"
+cell 2 ""
+ended
+passed
+"#;
+    let directory = scratch();
+    assert_eq!(record(directory.path(), &[("m.hgl", NATIVES)]), expected);
+}
+
+/// TST-14, UNIT-8, IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9. The program of the test before
+/// this one checks, and the target writes it. `step` of `cut` follows parameters that may be
+/// omitted, so it has a default.
+#[test]
+fn natives_of_core_are_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, NATIVES).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// What `natives_of_core_compile_and_run` runs.
+const NATIVES: &str = r#"module m
 enum Side { buy = -4, sell, last = 7 }
 const fn read(n: i64) -> result<Side, error> => convert<Side>(n)
 const fn code_of(n: i64) -> str? {
@@ -207,7 +263,7 @@ const fn rows(book: dict<str, list<i64>>, id: str) -> list<i64> => get(book, id)
 const fn held(book: dict<str, i64?>, id: str) -> bool => is_ok(get(book, id))
 const fn above(a: set<i64>, b: set<i64>) -> bool => a > b
 const fn sum(a: tenor, b: tenor) -> tenor => a + b
-const fn cut(text: str, begin: i64?, end: i64?, step: i64) -> str => text[begin:end:step]
+const fn cut(text: str, begin: i64?, end: i64?, step: i64 = 1) -> str => text[begin:end:step]
 fn kept(x: date) -> date {
     state by: tenor = 1M
     when {
@@ -258,45 +314,3 @@ test names { assert eval name([Side.sell]) == ["sell"] }
 test members { assert eval forced([7]) == [Side.last] }
 test heads { assert eval head(["née", "x", ""]) == ["n", "x", ""] }
 "#;
-    let expected = r#"target hgl-rust
-test m::enums
-passed
-test m::dictionaries
-passed
-test m::tenors
-passed
-test m::slices
-passed
-test m::cells
-eval 62
-cell 0 2026-03-01
-cell 2 2026-03-02
-ended
-passed
-test m::numbers
-eval 63
-cell 0 -4
-cell 1 7
-ended
-passed
-test m::names
-eval 64
-cell 0 "sell"
-ended
-passed
-test m::members
-eval 65
-cell 0 Side.last
-ended
-passed
-test m::heads
-eval 66
-cell 0 "n"
-cell 1 "x"
-cell 2 ""
-ended
-passed
-"#;
-    let directory = scratch();
-    assert_eq!(record(directory.path(), &[("m.hgl", source)]), expected);
-}

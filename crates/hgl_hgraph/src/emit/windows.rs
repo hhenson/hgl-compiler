@@ -543,12 +543,10 @@ impl Emitter<'_> {
             },
             _ => false,
         };
-        call.arguments.iter().any(given).then(|| {
-            self.missing(
-                at,
-                "a native call that borrows a node's own window result in its `when`",
-            )
-        })
+        call.arguments
+            .iter()
+            .any(given)
+            .then(|| self.missing_reason(at, &reasons::OWN_WINDOW_ARGUMENT))
     }
 
     /// The argument of a read that is not of the value, as `valid` (END-1).
@@ -643,9 +641,9 @@ impl Family for Windows {
         if let Some(out) = out {
             for handler in selected {
                 if selects(handler, out) {
-                    emitter.unsupported(
+                    emitter.refuse(
                         handler.header.body.source.at,
-                        "a handler that selects on a node's own window result",
+                        &reasons::OWN_WINDOW_SELECTION,
                     );
                 }
             }
@@ -779,10 +777,16 @@ impl Family for Windows {
                 };
                 let ty = window_type(emitter, locals, *local)?;
                 if !reads_endpoints(emitter.kind()) {
-                    return Some(emitter.missing(value.at, "`all_valid` here"));
+                    return Some(emitter.missing_reason(
+                        value.at,
+                        reasons::with(&reasons::ENDPOINT_OPERATION, &[&"all_valid"]),
+                    ));
                 }
                 if window(emitter, &ty).is_none() {
-                    return Some(emitter.missing(value.at, &format!("a temporal value of `{ty}`")));
+                    return Some(emitter.missing_reason(
+                        value.at,
+                        reasons::with(&reasons::TEMPORAL_SCHEMA, &[&ty]),
+                    ));
                 }
                 let view = emitter.observation_view(locals, *local)?;
                 Some(format!("{}({view})", library("fn_all_valid")))
@@ -810,17 +814,13 @@ impl Family for Windows {
                 // FN-14: a helper holds the endpoint its caller gave it.
                 let bound = matches!(read.place_root().kind, ExprKind::BoundChild(_));
                 if !bound && !reads_endpoints(emitter.kind()) {
-                    return Some(
-                        emitter.missing(value.at, "this read of a window into a `result`"),
-                    );
+                    return Some(emitter.missing_reason(value.at, &reasons::CHECKED_WINDOW_READ));
                 }
                 if let Some(local) = read.local_read()
                     && window_type(emitter, locals, local)
                         .is_none_or(|ty| window(emitter, &ty).is_none())
                 {
-                    return Some(
-                        emitter.missing(value.at, "this read of a window into a `result`"),
-                    );
+                    return Some(emitter.missing_reason(value.at, &reasons::CHECKED_WINDOW_READ));
                 }
                 let view = match read.local_read() {
                     Some(local) => emitter.observation_view(locals, local)?,
@@ -853,23 +853,23 @@ impl Family for Windows {
                     return None;
                 }
                 let [argument] = arguments.as_slice() else {
-                    return Some(emitter.missing(value.at, "this `removed_value`"));
+                    return Some(emitter.missing_reason(value.at, &reasons::REMOVED_VALUE));
                 };
                 if !reads_endpoints(emitter.kind()) {
-                    return Some(emitter.missing(value.at, "this `removed_value`"));
+                    return Some(emitter.missing_reason(value.at, &reasons::REMOVED_VALUE));
                 }
                 let view = match &argument.value.kind {
                     ExprKind::EndpointOf(local) => {
                         let ty = window_type(emitter, locals, *local)?;
                         if window(emitter, &ty).is_none() {
-                            return Some(emitter.missing(value.at, "this `removed_value`"));
+                            return Some(emitter.missing_reason(value.at, &reasons::REMOVED_VALUE));
                         }
                         emitter.observation_view(locals, *local)?
                     }
                     ExprKind::ChildEndpointOf(child) => {
                         emitter.asked_endpoint_view(scope, child)?
                     }
-                    _ => return Some(emitter.missing(value.at, "this `removed_value`")),
+                    _ => return Some(emitter.missing_reason(value.at, &reasons::REMOVED_VALUE)),
                 };
                 scope.acted = true;
                 Some(format!("{}({view})", library("fn_removed_value_checked")))
