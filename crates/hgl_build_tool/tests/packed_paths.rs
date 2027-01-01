@@ -7,6 +7,8 @@ use std::process::Command;
 
 use hgl_test_paths::path;
 
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 #[path = "support/pack.rs"]
 mod pack;
 
