@@ -301,7 +301,25 @@ fn a_reported_repeat_hides_no_other_fault() {
     let (code, why) = Unvalued::Repeats(repeated).for_a_call();
     let call = crate::error(Category::Type, code, span(0, 60), why, "GEN-8");
     assert!(!repeated.reported_in(std::slice::from_ref(&call), argument));
-    assert!(repeated.reported_in(&[repeated.placed_in(call)], argument));
+    assert!(repeated.reported_in(&[repeated.placed_in(call.clone())], argument));
+    // Of sets in a set, the report of the outer pair is not that of an inner
+    // one, whose members both stand in one outer entry, nor the reverse.
+    for entries in [(span(9, 14), span(20, 25)), (span(2, 7), span(9, 14))] {
+        let outer = Repeated {
+            kind: Keyed::Member,
+            places: entries,
+        };
+        for report in [
+            outer.placed_in(call.clone()),
+            Keyed::Member.report(entries.0, entries.1),
+        ] {
+            assert!(outer.reported_in(std::slice::from_ref(&report), argument));
+            assert!(!repeated.reported_in(&[report], argument));
+        }
+        for report in [repeated.placed_in(call.clone()), one.clone()] {
+            assert!(!outer.reported_in(&[report], argument));
+        }
+    }
 }
 
 /// TYPE-17, TEN-1, TEN-2: each count folds independently, including

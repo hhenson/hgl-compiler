@@ -136,18 +136,19 @@ impl Repeated {
     /// at `at`. It names the second as its primary place ([`Keyed::report`])
     /// or, where it is placed at the call, both as related ones
     /// ([`Self::placed_in`]). A place can be written with its grouping or
-    /// without (EXPR-1), and two entries never overlap.
+    /// without (EXPR-1). One that holds both is that of an outer entry, whose
+    /// report says nothing of this pair.
     pub(crate) fn reported_in(&self, reports: &[Diagnostic], at: Location) -> bool {
         let (code, _) = self.given_to("call");
         let (first, again) = self.places;
+        let names_first = |place| nested(place, first) && !nested(place, again);
+        let names_again = |place| nested(place, again) && !nested(place, first);
         reports.iter().any(|report| {
-            let related =
-                |place: Location| report.related.iter().any(|one| nested(one.location, place));
-            let at_again = nested(report.primary, again) && !nested(report.primary, first);
+            let mut related = report.related.iter().map(|related| related.location);
             report.code.as_str() == code
                 && nested(report.primary, at)
-                && related(first)
-                && (at_again || related(again))
+                && related.clone().any(names_first)
+                && (names_again(report.primary) || related.any(names_again))
         })
     }
 
