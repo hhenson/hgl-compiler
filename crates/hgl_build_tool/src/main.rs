@@ -168,7 +168,8 @@ enum Mode {
         #[arg(long, value_name = "FILE")]
         accepted: Option<PathBuf>,
     },
-    /// Run every check of a hand-kept count or list (#2694).
+    /// Run each check of a hand-kept count or list that is not in
+    /// `cargo test -p hgl_source_checks`, which has those that only read source (#2694).
     CheckLists {
         /// Only the checks of the lists that follow the spec pins.
         #[arg(long, conflicts_with = "no_pins")]

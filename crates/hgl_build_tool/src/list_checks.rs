@@ -1,9 +1,9 @@
-//! `check-lists`: every check of a hand-kept count or list, in one run
-//! (hgl-compiler#2694).
+//! `check-lists`: the checks of hand-kept counts and lists that are not in
+//! `hgl_source_checks`, in one run (hgl-compiler#2694).
 //!
-//! A check that only reads source files is a test of `hgl_source_checks`, which no
-//! list names (#5594). Name each other test of a hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs
-//! these early, including ignored tests. The tester runs the same tests from
+//! Those that only read source files move there, where no list names them:
+//! `cargo test -p hgl_source_checks` runs them (#5594). Name each other test of a
+//! hand-kept list in [`STATIC`] or [`PINS`]. Cargo runs these early, including ignored tests. The tester runs the same tests from
 //! packed programs in a step that each long step needs (#3954). Automatic
 //! checks compare the analyser's layer table and release notes with the merge
 //! base (#1957, #3963). `check-source-lists` runs only static checks without Git (#4015).
@@ -785,27 +785,32 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
         }
     }
 
-    // #5317: on each host a pull request builds the C++ test files that it changes.
+    // #5317, #5426: on each host a pull request builds and runs the C++ test files that it changes.
     for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
-        let name = format!("{prefix}runtime-changed");
-        let mut steps = build["step"].as_array().unwrap().iter();
-        let step = steps.find(|s| s["name"].as_str() == Some(&name));
-        let step = step.unwrap_or_else(|| panic!("the step {name}"));
-        for (key, wanted) in [
-            ("platforms", &[host][..]),
-            ("on", &["pull-request"]),
-            (
-                "paths",
-                &[
-                    "runtime/hgraph/tests/*_tests.cpp",
-                    "scripts/pack/build-changed-runtime",
-                    "scripts/pack/changed-runtime-tests",
-                ],
-            ),
-        ] {
-            let found = step[key].as_array().unwrap().iter();
-            let found: Vec<_> = found.filter_map(toml::Value::as_str).collect();
-            assert_eq!(found, wanted, "{name}: {key}");
+        for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
+            let name = format!("{prefix}runtime-changed{suffix}");
+            let mut steps = plan["step"].as_array().unwrap().iter();
+            let step = steps.find(|s| s["name"].as_str() == Some(&name));
+            let step = step.unwrap_or_else(|| panic!("the step {name}"));
+            for (key, wanted) in [
+                ("platforms", &[host][..]),
+                ("on", &["pull-request"]),
+                (
+                    "paths",
+                    &[
+                        "runtime/hgraph/tests/*_tests.cpp",
+                        "scripts/pack/build-changed-runtime",
+                        "scripts/pack/changed-runtime-tests",
+                    ],
+                ),
+            ] {
+                let found = step[key].as_array().unwrap().iter();
+                let found: Vec<_> = found.filter_map(toml::Value::as_str).collect();
+                assert_eq!(found, wanted, "{name}: {key}");
+            }
         }
     }
+    // A landing group runs none of them, and is known as in the other pull-request steps.
+    let script = include_str!("../../../scripts/pack/build-changed-runtime");
+    assert!(script.contains(&format!("if {}; then", crate::pr_steps::GROUP)));
 }

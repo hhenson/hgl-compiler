@@ -27,7 +27,8 @@ block. The other layers follow, one cut at a time (#3727).
 
 `cargo test -p hgl_source_checks analyser_layers` fails where a file no `mod` reaches
 has no unit, a unit has no layer, a dependency against the order has no row, or
-a row or a count is not exactly what the source gives. A fall must be written
+a row or a count is not exactly what the source gives. It also fails where an
+upward use is no door's call (below). A fall must be written
 down, as in a row of `WRITTEN_FORMS` in `boundary/mod.rs`. Test code is not read.
 
 `hgl_build_tool check-analyser-layers --base BASE_TABLE` compares the table

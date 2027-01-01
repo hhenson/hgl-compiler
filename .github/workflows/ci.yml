@@ -234,6 +234,8 @@ jobs:
         # core's module from the pinned hgl_core submodule.
         with:
           submodules: recursive
+      # First what only reads source files, before the SDK and the compiler.
+      - run: cargo test --locked -p hgl_source_checks
       - run: echo "HGRAPH_TAG=$(cat HGRAPH_TAG)" >> "$GITHUB_ENV"
       # What the two are made from: how the SDK is configured (without
       # Arrow), the tag, the script, which names every package of the
