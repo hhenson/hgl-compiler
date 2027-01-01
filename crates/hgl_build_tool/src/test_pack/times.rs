@@ -108,7 +108,12 @@ impl Times {
         }
         let mut tests: Vec<_> = programs
             .iter()
-            .flat_map(|p| p.tests.timed.iter().map(|(test, wall)| (*wall, test, p)))
+            .flat_map(|p| {
+                p.tests
+                    .timed
+                    .iter()
+                    .map(move |(test, wall)| (*wall, test, p))
+            })
             .collect();
         tests.sort_by(|a, b| b.0.total_cmp(&a.0));
         tests.truncate(SLOWEST);
