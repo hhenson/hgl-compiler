@@ -84,6 +84,7 @@ lowering: partial
 - A value `let` of a hook (#3296) or a value function (#3782) records `Own` or `Refer` in `hgl_lower::code`.
 - A value function records `Var` with its type in the local table and `Set` for whole-local assignments (#4426).
 - The copy rule says where a binding takes a copy, so that a later write does not change what it holds (`hgl_lower::copies`).
+- A hook's assignment to a part of a `var`, a `state` or a `cache` has a `SetPart` beside the typed statement (#5200).
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -108,9 +109,9 @@ hgl-rust: partial
 - A `var` of a node's hook and what assigns it (#4543).
 - An assignment, plain or compound, to an element of a list or an entry of a
   dictionary, in a local of a value function or a test (#4682).
-- The same of a field, a tuple position and a nested place (#5199).
-- Left: a place of a node's local, one that goes through a nullable, and other value
-  types.
+- The same of a field, a tuple position and a nested place (#5199), and in a hook and in a
+  source, of a `var`, a `state` or a `cache` (#5200).
+- Left: a place that goes through a nullable, and other value types.
 
 ## EXPR-4
 

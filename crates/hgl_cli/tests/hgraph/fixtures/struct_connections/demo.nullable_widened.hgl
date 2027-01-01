@@ -73,19 +73,90 @@ fn plus_sold(x: i64, fill: Fill?) -> i64 {
     when valid(fill.sold) { return x + fill.sold }
 }
 fn mapped_fill(xs: list<i64, 2>, fill: Fill) -> list<i64, 2> => map(plus_sold, xs, fill)
-fn plus_second(x: i64, pair: tuple<i64, i64>?) -> i64 {
-    when all_valid(pair) { if pair != null { return x + pair[1] } }
-}
-fn mapped_pairs(xs: list<i64, 2>, pairs: list<tuple<i64, i64>, 2>) -> list<i64, 2> => map(plus_second, xs, pairs)
-fn plus_last(x: i64, row: list<i64, 2>?) -> i64 {
-    when all_valid(row) { if row != null { return x + row[1] } }
-}
-fn mapped_row(xs: list<i64, 2>, row: list<i64, 2>) -> list<i64, 2> => map(plus_last, xs, row)
 
-test a_map_gives_a_node_the_widened_value {
+test a_map_gives_a_node_a_widened_struct {
     assert eval mapped_fill(xs: [[10, 20]], fill: [delta<Fill>(bought: 5), delta<Fill>(sold: 7)]) == [_, [17, 27]]
-    assert eval mapped_pairs(xs: [[10, 20]], pairs: [[(1, 2), (3, 4)]]) == [[12, 24]]
-    assert eval mapped_row(xs: [[10, 20]], row: [[1, 2]]) == [[12, 22]]
+}
+
+# TYPE-9: the sum tells which positions ticked, 1 and 2, and adds 4 where both are valid.
+fn pair_ticks(x: i64, pair: tuple<i64, i64>?) -> i64 {
+    when modified(pair) {
+        var told = x
+        if modified(pair[0]) { told += 1 }
+        if modified(pair[1]) { told += 2 }
+        if all_valid(pair) { told += 4 }
+        return told
+    }
+}
+fn row_ticks(x: i64, row: list<i64, 2>?) -> i64 {
+    when modified(row) {
+        var told = x
+        if modified(row[0]) { told += 1 }
+        if modified(row[1]) { told += 2 }
+        if all_valid(row) { told += 4 }
+        return told
+    }
+}
+# The same through a graph, which takes the nullable too.
+fn pair_graph(x: i64, pair: tuple<i64, i64>?) -> i64 => pair_ticks(x, pair)
+fn row_graph(x: i64, row: list<i64, 2>?) -> i64 => row_ticks(x, row)
+
+fn whole_pair(xs: list<i64, 2>, pair: tuple<i64, i64>) -> list<i64, 2> => map(pair_graph, xs, pair)
+fn split_pairs(xs: list<i64, 2>, pairs: list<tuple<i64, i64>, 2>) -> list<i64, 2> => map(pair_ticks, xs, pairs)
+fn split_pairs_graph(xs: list<i64, 2>, pairs: list<tuple<i64, i64>, 2>) -> list<i64, 2> => map(pair_graph, xs, pairs)
+fn whole_row(xs: list<i64, 2>, row: list<i64, 2>) -> list<i64, 2> => map(row_graph, xs, row)
+fn split_rows(xs: list<i64, 2>, rows: list<list<i64, 2>, 2>) -> list<i64, 2> => map(row_ticks, xs, rows)
+fn split_rows_graph(xs: list<i64, 2>, rows: list<list<i64, 2>, 2>) -> list<i64, 2> => map(row_graph, xs, rows)
+
+test a_map_keeps_the_ticks_of_each_position_of_a_tuple {
+    let first: delta<tuple<i64, i64>> = (1, null)
+    let second: delta<tuple<i64, i64>> = (null, 2)
+    assert eval whole_pair(xs: [[10, 20]], pair: [first, second, first]) == [[11, 21], [16, 26], [15, 25]]
+    # Each child ticks for its own entry alone.
+    let one = delta<list<tuple<i64, i64>, 2>>(updated: {0: first})
+    let both = delta<list<tuple<i64, i64>, 2>>(updated: {0: second, 1: first})
+    let told = delta<list<i64, 2>>(updated: {0: 11})
+    let told_both = delta<list<i64, 2>>(updated: {0: 16, 1: 21})
+    let told_again = delta<list<i64, 2>>(updated: {0: 15})
+    assert eval split_pairs(xs: [[10, 20]], pairs: [one, both, one]) == [told, told_both, told_again]
+    assert eval split_pairs_graph(xs: [[10, 20]], pairs: [one, both, one]) == [told, told_both, told_again]
+}
+
+test a_map_keeps_the_ticks_of_each_position_of_a_fixed_list {
+    let first = delta<list<i64, 2>>(updated: {0: 1})
+    let second = delta<list<i64, 2>>(updated: {1: 2})
+    assert eval whole_row(xs: [[10, 20]], row: [first, second, first]) == [[11, 21], [16, 26], [15, 25]]
+    let one = delta<list<list<i64, 2>, 2>>(updated: {0: first})
+    let both = delta<list<list<i64, 2>, 2>>(updated: {0: second, 1: first})
+    let told = delta<list<i64, 2>>(updated: {0: 11})
+    let told_both = delta<list<i64, 2>>(updated: {0: 16, 1: 21})
+    let told_again = delta<list<i64, 2>>(updated: {0: 15})
+    assert eval split_rows(xs: [[10, 20]], rows: [one, both, one]) == [told, told_both, told_again]
+    assert eval split_rows_graph(xs: [[10, 20]], rows: [one, both, one]) == [told, told_both, told_again]
+}
+
+# GEN-6, GEN-39b: a candidate gives a `Fill` where the dispatch gives a `Fill?`.
+abstract struct Order { lots: i64 }
+struct Buy : Order {}
+struct Trade : Order { buys: bool }
+dispatch filled(order: atomic<Order>) -> Fill?
+impl fn filled(order: atomic<Trade>) -> Fill {
+    when {
+        if order.buys { return delta<Fill>(bought: order.lots) }
+        return delta<Fill>(sold: order.lots)
+    }
+}
+impl fn filled(order: atomic<Buy>) -> Fill? {
+    when { return null }
+}
+fn fill_of(order: atomic<Order>) -> Fill? => filled(order)
+fn sides_filled(order: atomic<Order>) -> i64 => sides(filled(order))
+
+test a_dispatch_widens_the_struct_of_a_candidate {
+    let bought = Trade(lots: 5, buys: true)
+    let sold = Trade(lots: 7, buys: false)
+    assert eval fill_of(order: [bought, sold, Buy(lots: 1)]) == [delta<Fill>(bought: 5), delta<Fill>(sold: 7), null]
+    assert eval sides_filled(order: [bought, sold, Buy(lots: 1)]) == [1, 2, -1]
 }
 
 # TIME-9a: the nullable of an abstract struct is held whole, so it waits for
@@ -101,8 +172,9 @@ fn relay(shape: Shape) -> str => named(shape)
 fn named_shape(round: Round) -> str => relay(round)
 
 test a_struct_is_taken_as_its_parents_nullable {
-    assert eval named_round(round: [Round(name: "a", radius: 1.0)]) == ["a"]
-    assert eval named_shape(round: [delta<Round>(radius: 1.0), delta<Round>(name: "a")]) == [_, "a"]
+    # The name alone is every field of a `Shape`, and not of the `Round` given.
+    assert eval named_round(round: [delta<Round>(name: "a"), delta<Round>(radius: 1.0)]) == [_, "a"]
+    assert eval named_shape(round: [delta<Round>(name: "a"), delta<Round>(radius: 1.0)]) == [_, "a"]
 }
 
-# eval-run: compiler, 8 tests: the null mark that the emitter puts beside a struct's or a tuple's own connection, through a branch and a map too #2501
+# eval-run: compiler, 11 tests: the null mark that the emitter puts beside a struct's or a tuple's own connection, through a branch, a map and a dispatch too #2501
