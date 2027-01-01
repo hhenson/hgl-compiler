@@ -7,7 +7,7 @@ use crate::values::Fact;
 use crate::values::inference::{
     counted, infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
 };
-use crate::values::lifting::{fill_type, settle_type};
+use crate::values::lifting::{fill_type, settle_type, waiting_entry};
 use crate::values::operands::{generic_default, has_ordered_block};
 use crate::values::shared_packs::{
     bind_packs, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part, without_packs,
@@ -682,7 +682,7 @@ impl<'a> Typer<'a> {
                 (entry_key, key, "a dictionary's key"),
                 (entry_value, value, "a dictionary's value"),
             ] {
-                if !whole(&entry.ty) || entry.ty == *place {
+                if entry.ty == *place || !whole(&entry.ty) && !waiting_entry(entry) {
                     continue;
                 }
                 let Some(facts) = kept.get(&(owner, entry.at)) else {
@@ -737,6 +737,14 @@ impl<'a> Typer<'a> {
             let Some(node) = self.contextual_source(source.at) else {
                 return false;
             };
+            // GEN-8, CTRL-13: the provisional read supplied no result.
+            // Reading it alone again would offer a branch recovery type.
+            if matches!(argument.value.kind, ExprKind::Unread)
+                && crate::values::inference::contextual_result(self.env.program, &node)
+            {
+                source.offers = Some(Type::Unknown);
+                continue;
+            }
             // The settled place judges its branches, and nothing before it.
             argument.value.walk_mut(&mut |part| {
                 if let ExprKind::If { inference, .. } = &mut part.kind {

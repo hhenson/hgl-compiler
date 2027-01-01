@@ -2725,7 +2725,14 @@ impl<'a> Typer<'a> {
         // With an ordered block among the arguments, every one is read
         // where it is written (CTRL-10).
         let ordered = given.first_block != given.assigned.len();
+        // GEN-2, GEN-12: an earlier graph input can still provide the
+        // result type. Keep no diagnostics or calls from this probe.
+        let late_result = self.modes.graph()
+            && !self.env.signature.generics.is_empty()
+            && learned.late.iter().any(|at| mentions(pattern, &[*at]))
+            && contextual_result(self.env.program, node);
         if ordered
+            || late_result
             || widenable
                 .is_some_and(|at| read_only_to_widen(pattern, places.generics, &learned.found[at]))
         {
@@ -3250,18 +3257,48 @@ impl<'a> Typer<'a> {
         replayed && self.may_widen(decided)
     }
 
-    /// GEN-2, EXPR-5: reads the call `node` where `slot` is known in part. The
-    /// part that has yet to settle can be what its own argument needs, so one
-    /// that does not fit is read alone, and judged in the settled place.
-    fn read_in_part(&mut self, node: &SourceUse, slot: &Slot, takes: Takes) -> Expr {
-        let reported = self.results.diagnostics.len();
-        let mark = self.mark();
-        let value = self.argument(None, node, Some((slot, false)), takes).value;
-        if self.results.diagnostics.len() == reported || !self.may_reread() {
-            return value;
+    /// GEN-2, GEN-8, CTRL-13: a generic call can need the result type
+    /// even after all its inputs settle. Two such branches can disagree
+    /// without that type. Leave their source for replay instead of keeping
+    /// an incomplete call or the recovery type of the first branch.
+    pub(super) fn read_waiting_result(
+        &mut self,
+        node: &SourceUse,
+        read: impl FnOnce(&mut Self) -> Expr,
+    ) -> Expr {
+        if node.stateful_block() {
+            return read(self);
         }
-        self.take_back(mark, false);
-        self.read_source(node, Some(&Type::Unknown))
+        let mark = self.mark();
+        let before = self.results.diagnostics.len();
+        let value = read(self);
+        let waits = match &self.results.diagnostics.as_slice()[before..] {
+            [] => self.call_needs_result(&value),
+            [report] => matches!(&value.kind, ExprKind::If { otherwise: Some(other), .. }
+                if report.primary == other.at
+                    && report.code.as_str() == codes::TYPE_MISMATCH
+                    && report.rule == Some(self.conditional_rule())),
+            _ => false,
+        };
+        if waits && self.may_reread() {
+            self.take_back(mark, false);
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+        }
+        value
+    }
+
+    /// GEN-2, EXPR-5: try the partial slot before reading the call alone.
+    fn read_in_part(&mut self, node: &SourceUse, slot: &Slot, takes: Takes) -> Expr {
+        self.read_waiting_result(node, |typer| {
+            let reported = typer.results.diagnostics.len();
+            let mark = typer.mark();
+            let value = typer.argument(None, node, Some((slot, false)), takes).value;
+            if typer.results.diagnostics.len() == reported || !typer.may_reread() {
+                return value;
+            }
+            typer.take_back(mark, false);
+            typer.read_source(node, Some(&Type::Unknown))
+        })
     }
 
     /// GEN-1c, GEN-7: reads the field or argument `node`, whose `slot` names a
@@ -3664,6 +3701,23 @@ fn supplies_pack(slots: &[Slot], assigned: &[Assigned], index: usize) -> bool {
             .is_some_and(|slot| slots[slot].type_pack == Some(index))
             && !needs_argument_place(&entry.value)
     })
+}
+
+/// GEN-8, CTRL-10: a call or conditional whose result can take
+/// its type from a sibling. Stateful blocks keep their ordered reading.
+pub(super) fn contextual_result(program: &Program, node: &SourceUse) -> bool {
+    let value = node.ungrouped();
+    let generic_call =
+        |part: &SourceUse| part.ungrouped().callee().is_some() && reads_by_place(program, part);
+    generic_call(&value)
+        || value.conditional()
+            && !value.stateful_block()
+            && [true, false].into_iter().any(|yes| {
+                value.branch(yes).is_some_and(|arm| {
+                    let tail = arm.tail().filter(|_| arm.block()).unwrap_or(arm);
+                    generic_call(&tail)
+                })
+            })
 }
 
 /// GEN-2, EXPR-5, EXPR-9: whether the type `node` has turns on its place,

@@ -520,7 +520,7 @@ fn saved_level(q: Level) -> Level {
         return saved
     }
 }
-fn forwarded_level(q: Level) -> Level { when { return q } }
+fn forwarded_level(q: Level) -> Level { when { return delta_value(q) } }
 fn snapshot(price: f64) -> Level => saved_level(bid_first(price))
 fn changes_only(price: f64) -> Level => forwarded_level(bid_first(price))
 
