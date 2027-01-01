@@ -484,7 +484,7 @@ fn a_nullable_composite_child_is_read_whole_under_its_own_all_valid() {
                     .flatten()
                 {
                     text += &format!(
-                        "fn f{count}(x: {input}) -> bool {{\nwhen all_valid({guard}) {{\n"
+                        "fn read_{count}(x: {input}) -> bool {{\nwhen all_valid({guard}) {{\n"
                     );
                     count += 1;
                     if composite && guard == parent {
@@ -502,7 +502,7 @@ fn a_nullable_composite_child_is_read_whole_under_its_own_all_valid() {
                 }
             }
             text += &format!(
-                "fn f{count}(x: {input}) -> P? {{\nwhen all_valid({parent}) {{ return {child} }}\n}}\n"
+                "fn read_{count}(x: {input}) -> P? {{\nwhen all_valid({parent}) {{ return {child} }}\n}}\n"
             );
             count += 1;
         }

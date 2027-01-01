@@ -207,6 +207,13 @@ fn watched(a: i64, beat: bool) -> i64 {
     return a
 }
 
+# With no connection: the first prints as the graph is built, the second as it starts.
+fn announced(a: i64) -> i64 {
+    debug_print("plain")
+    debug_print{sample: 1}("plain")
+    return a
+}
+
 test formats {
     assert listed([1, 2]) == "[1, 2]"
     assert eval held(sizes: [{"a": 1}]) == ["held {\"a\": 1}"]
@@ -218,6 +225,7 @@ test formats {
     assert eval on_beat(a: [1, 2], beat: [_, true]) == [_, "2"]
     assert eval beats(beat: [_, true, false]) == [_, "beat", "beat"]
     assert eval watched(a: [1], beat: [true]) == [1]
+    assert eval announced(a: [1]) == [1]
 }
 
 # Core's `and_` takes no option, so the module declares a candidate with one.
