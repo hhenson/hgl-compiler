@@ -603,6 +603,25 @@ fn computed_times_are_checked_as_the_test_runs() {
     assert!(ordered_times(&[(-2, at(1)), (-1, at(2))]).is_ok());
 }
 
+/// A cell is the literal of a `str` with its backslashes doubled, as the host of hgraph
+/// writes it (`record_tests.cpp`).
+#[test]
+fn a_recorded_text_is_an_escaped_literal() {
+    let tests = [Test {
+        name: "text",
+        body: |test| {
+            test.eval::<Str>(1, |wiring| {
+                let text = Str::from("two\nlines \\ \"quoted\"");
+                let input = wiring.replay(vec![(0, text)]);
+                wiring.result(input);
+            })
+        },
+    }];
+    let text = results_of("text", Some("--record"), &["text"], &tests);
+    let cell = r#"cell 0 0 "two\\nlines \\\\ \\"quoted\\"""#;
+    assert!(text.lines().any(|line| line == cell), "{text}");
+}
+
 /// CEVAL-4, CEVAL-5: a kept run writes the record of any other, and a failure in it escapes.
 #[test]
 fn a_kept_run_has_its_record() {
