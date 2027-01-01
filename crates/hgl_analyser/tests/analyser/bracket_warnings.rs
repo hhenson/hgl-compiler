@@ -457,3 +457,17 @@ fn a_literal_that_breaks_off_does_not_warn() {
         check_broken(&[("m.hgl", &format!("module m\nconst A: set<i64> = {literal}"))]);
     }
 }
+
+/// EXPR-9, GEN-13a: a request's value is read in the type that the signature
+/// gives its place, which can be the first to make it a set (#5885).
+#[test]
+fn a_requests_brackets_warn_in_the_type_of_their_place() {
+    each_warns_once(
+        "struct Held<T, const n: T> { v: T }\n\
+         const fn tags<N>() -> Held<set<str>, N>? => null\n\
+         instantiate tags<‹[\"a\"]|{\"a\",}›>\n\
+         const fn rows<N>() -> Held<list<str>, N>? => null\n\
+         instantiate rows<[\"a\"]>\n",
+        &[],
+    );
+}

@@ -1098,3 +1098,85 @@ const fn second() -> bool => nullable_first<1>() == null
 "#,
     );
 }
+
+/// GEN-8, GEN-13a, EXPR-5: one argument of a request has one type in every
+/// place of the signature, as one of a call has (#5885).
+#[test]
+fn an_instantiated_value_has_one_type_in_every_place() {
+    placed(
+        r#"const fn both<N, X>(x: X) -> tuple<Held<i64, N>, Held<f64, N>>? => null
+instantiate both<1, _> #! type/type.mismatch EXPR-5
+instantiate both<1, str> #! type/type.mismatch EXPR-5
+const fn swapped<N>() -> tuple<Held<f64, N>, Held<i64, N>>? => null
+instantiate swapped<1> #! type/type.mismatch EXPR-5
+const fn lists<N>() -> tuple<Held<list<i64>, N>, Held<list<f64>, N>>? => null
+instantiate lists<[1]> #! type/type.mismatch EXPR-5
+instantiate lists<[]> #! type/type.mismatch EXPR-5
+const fn mixed<N>() -> tuple<list<i64, N>, Held<f64, N>>? => null
+instantiate mixed<2> #! type/type.mismatch EXPR-5
+"#,
+    );
+}
+
+/// GEN-13a, TYPE-3, TYPE-10, TYPE-14: places of two types admit one value that
+/// is of both, whichever the signature has first (#5885).
+#[test]
+fn an_instantiated_value_can_fit_places_of_two_types() {
+    placed(
+        r#"const fn nonnull_first<N>() -> tuple<Held<i64, N>, Held<i64?, N>>? => null
+const fn nullable_first<N>() -> tuple<Held<i64?, N>, Held<i64, N>>? => null
+instantiate nonnull_first<1>, nullable_first<1>
+const fn sized_first<N>() -> tuple<Held<list<i64, 2>, N>, Held<list<i64>, N>>? => null
+const fn sized_last<N>() -> tuple<Held<list<i64>, N>, Held<list<i64, 2>, N>>? => null
+instantiate sized_first<[1, 2]>, sized_last<[1, 2]>
+instantiate sized_last<[1]> #! type/type.mismatch EXPR-5
+const fn whole<N>() -> tuple<list<i64, N>, Held<i64, N>>? => null
+instantiate whole<2>
+"#,
+    );
+}
+
+/// GEN-8, GEN-13a, EXPR-5: an open `_` leaves the rest of the place's type to
+/// hold the value to (#5885).
+#[test]
+fn an_open_part_of_a_place_hides_no_wrong_fixed_part() {
+    placed(
+        r#"const fn tagged<T, N>() -> Held<tuple<T, str>, N>? => null
+instantiate tagged<_, (1, 7)> #! type/type.mismatch EXPR-5
+instantiate tagged<i64, (1, 7)> #! type/type.mismatch EXPR-5
+instantiate tagged<_, (1, "a")>, tagged<i64, (1, "a")>
+const fn rated<T, N>() -> Held<tuple<T, f64>, N>? => null
+instantiate rated<_, (1, 7)>, rated<_, ("a", 7.5)>
+const fn plain<T, N>() -> Held<T, N>? => null
+instantiate plain<_, 1>, plain<_, "a">
+const fn beside<T, N>() -> tuple<Held<T, N>, Held<list<f64>, N>>? => null
+instantiate beside<_, [1]>
+instantiate beside<_, ["a"]> #! type/type.mismatch EXPR-5
+"#,
+    );
+}
+
+/// GEN-7, GEN-13a, EXPR-5, TYPE-10: a plain parameter that is the size of a
+/// list is an `i64` also where it is passed on to a marked one (#5885).
+#[test]
+fn a_plain_list_size_passed_on_is_an_integer() {
+    placed(
+        r#"struct Label<const s: str> { v: i64 }
+struct Count<const n: i64> { v: i64 }
+const fn plain<N>(xs: list<i64, N>) -> bool {
+    let count: Count<N>? = null
+    let label: Label<N>? = null #! type/type.mismatch EXPR-5
+    return true
+}
+const fn marked<const N: i64>(xs: list<i64, N>) -> bool {
+    let count: Count<N>? = null
+    let label: Label<N>? = null #! type/type.mismatch EXPR-5
+    return true
+}
+const fn open<T, N>(xs: list<T, N>) -> bool {
+    let held: Held<T, N>? = null
+    return true
+}
+"#,
+    );
+}

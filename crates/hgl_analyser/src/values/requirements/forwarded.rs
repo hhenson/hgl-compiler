@@ -222,8 +222,11 @@ impl Typer<'_> {
             mentions(ty, &packs)
                 || ty.any_part(&|part| matches!(part, Type::Expansion { .. }), &|_| false)
         };
+        // TYPE-10: as at the slot, one that is the size of a list is an `i64`.
+        let size = Type::Scalar(Scalar::I64);
         let declared = match &source.kind {
             GenericKind::Value(ty) if !crate::constant::unknown(ty) => Some(ty),
+            GenericKind::Value(_) if source.inferred_list_size => Some(&size),
             _ => None,
         };
         // GEN-13a: membership can list values directly, as well as

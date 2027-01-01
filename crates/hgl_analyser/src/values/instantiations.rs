@@ -14,7 +14,7 @@
 //! retain their generic parameters and only materialize candidates
 //! whose own generic parameters are completely fixed.
 
-use crate::constant::NoDefault;
+use crate::constant::{Fault, NoDefault};
 use crate::values::operands::SourceOperands;
 
 use std::cell::RefCell;
@@ -30,7 +30,7 @@ use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, GenericParameter, InstantiationRequest,
     Scalar, Signature, Type,
 };
-use crate::written_use::OperandUses;
+use crate::written_use::{OperandUses, Written};
 use crate::{codes, error};
 
 use super::Env;
@@ -64,7 +64,11 @@ pub(crate) fn materialize(
         collected.push(requests);
     }
     for fault in faults {
-        diagnostics.emit(fault);
+        if fault.severity == Severity::Warning {
+            diagnostics.defer_warning(fault);
+        } else {
+            diagnostics.emit(fault);
+        }
     }
     for (module, requests) in program.modules.iter_mut().zip(collected) {
         for request in &requests {
@@ -151,6 +155,12 @@ fn materialize_module(
         });
         let failed = reported.has_errors();
         faults.extend(reported.as_slice().iter().cloned());
+        // EXPR-9: this reading of a value is the last one.
+        let brackets = codes::local::SEQUENCE_BRACES_EXPECTED;
+        faults.extend(
+            (reported.take_warnings().into_iter())
+                .filter(|warning| warning.code.as_str().ends_with(brackets)),
+        );
         let Some(selected) = selected else {
             continue;
         };
@@ -401,7 +411,7 @@ fn place_values(
         else {
             continue;
         };
-        let mut types: Vec<_> = callable_value_patterns(program, signature, slot)
+        let types: Vec<_> = callable_value_patterns(program, signature, slot)
             .iter()
             .map(|ty| substitute_within(ty, &map))
             .collect();
@@ -415,27 +425,115 @@ fn place_values(
         if *marked != Type::Unknown {
             continue;
         }
-        types.retain(|ty| whole(ty) && !names_parameter(ty));
-        if types.is_empty() && crate::constant::worked_out(&constant.value) {
-            continue;
-        }
         let at = crate::read::entry_location(body, entries, index, check.at);
         let node = program.operand_use(check.owner, entry);
         let place = format!("`{}` of `{}`", generic.name, callee.name);
-        constant.value =
-            typer.resolve_deferred_constant(at, Some(node), types.first(), Some(&place));
-        if matches!(constant.value, ConstantValue::Unknown) {
-            continue;
+        let types = known_places(signature, slot, types);
+        hold_to_places(typer, (at, node), &place, &types, constant);
+    }
+    waiting
+}
+
+/// GEN-13a, TYPE-10: the types that its places give the plain parameter at
+/// `slot`: `types`, one for each struct that takes it, and `i64` where it is
+/// the size of a list. Those known in full come first. One with an open part
+/// still says the rest of it.
+fn known_places(signature: &Signature, slot: usize, types: Vec<Type>) -> Vec<Type> {
+    let packs: Vec<_> = (signature.generics.iter())
+        .filter(|generic| matches!(generic.kind, GenericKind::Pack { .. }))
+        .map(|generic| generic.at)
+        .collect();
+    let size = signature.generics[slot]
+        .inferred_list_size
+        .then_some(Type::Scalar(Scalar::I64));
+    let mut known = Vec::new();
+    for ty in size.into_iter().chain(types) {
+        if !crate::constant::unknown(&ty) && !mentions(&ty, &packs) && !known.contains(&ty) {
+            known.push(ty);
         }
-        for ty in types.iter().skip(1) {
-            if let Err(fault) = typer.read_value(node, Some(ty))
-                && let Some(report) = fault.report(at, &place, ty)
-            {
-                typer.results.diagnostics.emit(report);
+    }
+    let (mut settled, open): (Vec<_>, Vec<_>) = known.into_iter().partition(closed);
+    settled.extend(open);
+    settled
+}
+
+/// Whether no part of `ty` is open or a generic parameter.
+fn closed(ty: &Type) -> bool {
+    whole(ty) && !names_parameter(ty)
+}
+
+/// GEN-13a, EXPR-5: reads the value that a request writes at `node` in the
+/// first of `types`, its places ([`known_places`]), puts it in `constant`, and
+/// holds it to every other one. One argument has one type, so the places have
+/// to agree on it too: no `1` is both an `i64` and an `f64`. What does not fit
+/// is reported once. A value with no known place has its own type.
+fn hold_to_places(
+    typer: &mut Typer<'_>,
+    (at, node): (Location, Written<'_>),
+    place: &str,
+    types: &[Type],
+    constant: &mut Constant,
+) {
+    let first = types.first();
+    let settled = first.filter(|ty| closed(ty));
+    let mut told = crate::constant::worked_out(&constant.value);
+    if first.is_none() && told {
+        return;
+    }
+    if settled.is_none()
+        && let Some(ty) = first
+    {
+        match typer.read_in_open_type(node, ty) {
+            Ok(value) if typer.settled_constant(&value) => {
+                constant.value = value;
+                told = true;
+            }
+            Ok(_) => {}
+            Err(fault) => {
+                if let Some(report) = fault.report(at, place, ty) {
+                    typer.results.diagnostics.emit(report);
+                    constant.value = ConstantValue::Unknown;
+                    return;
+                }
             }
         }
     }
-    waiting
+    if settled.is_some() || !told {
+        constant.value = typer.resolve_deferred_constant(at, Some(node), settled, Some(place));
+    }
+    if matches!(constant.value, ConstantValue::Unknown) {
+        return;
+    }
+    for (index, ty) in types.iter().enumerate().skip(1) {
+        let fault = match typer.read_in_open_type(node, ty) {
+            Err(fault) => Some(fault),
+            Ok(_) => (types[..index].iter())
+                .find(|other| !one_type(other, ty))
+                .map(|other| {
+                    let other = crate::constant::non_null(other).clone();
+                    Fault::Mismatch(Some(Box::new(other)))
+                }),
+        };
+        if let Some(report) = fault.and_then(|fault| fault.report(at, place, ty)) {
+            typer.results.diagnostics.emit(report);
+            constant.value = ConstantValue::Unknown;
+            return;
+        }
+    }
+    // EXPR-9: the signature alone can make the brackets a set or a dictionary.
+    typer.warn_constant_brackets(node, first);
+}
+
+/// TYPE-3, TYPE-10, TYPE-14: whether a value that fits a place of each of two
+/// types can have one type that both admit, as far as they are known. Two
+/// structs can have a common child: the reading at each place has told whether
+/// the value is one.
+fn one_type(left: &Type, right: &Type) -> bool {
+    use crate::constant::struct_place;
+    use crate::declared::forwards;
+    (struct_place(left) && struct_place(right))
+        || forwards(left, right, &[])
+        || forwards(right, left, &[])
 }
 
 /// GEN-3c, GEN-13a, EXPR-5: reads each of `waiting`, values that a request of
@@ -485,8 +583,9 @@ fn fit_operator_values(
 }
 
 /// ERR-9, GEN-8: reads each of `written` that has no value in `found` yet, in
-/// the type of its place as far as that is known and in its own otherwise. One
-/// that is no constant, or whose evaluation fails, is reported.
+/// the type of its place as far as that is known and in its own otherwise, and
+/// holds one with a value to a place that is known in part (GEN-13a, EXPR-5).
+/// One that is no constant, or whose evaluation fails, is reported.
 fn read_unfitted(
     typer: &mut Typer<'_>,
     (callee, signature): (&str, &Signature),
@@ -502,22 +601,20 @@ fn read_unfitted(
         let Some(Argument::Constant(constant)) = &found[*slot] else {
             continue;
         };
-        if crate::constant::worked_out(&constant.value) {
-            continue;
-        }
-        let expected = callable_value_patterns(typer.env.program, signature, *slot)
+        let types: Vec<_> = callable_value_patterns(typer.env.program, signature, *slot)
             .iter()
             .map(|ty| generic_value_place(ty, &own, found))
-            .find(whole);
+            .collect();
+        // One whose places are all known has been fitted to them.
+        if crate::constant::worked_out(&constant.value) && types.iter().all(whole) {
+            continue;
+        }
         let place = format!("`{}` of `{callee}`", signature.generics[*slot].name);
-        let text = constant.text.clone();
-        let value = typer.resolve_deferred_constant(
-            source.at(),
-            Some(source.view()),
-            expected.as_ref(),
-            Some(&place),
-        );
-        found[*slot] = Some(Argument::Constant(Constant { text, value }));
+        let mut constant = constant.clone();
+        let types = known_places(signature, *slot, types);
+        let written = (source.at(), source.view());
+        hold_to_places(typer, written, &place, &types, &mut constant);
+        found[*slot] = Some(Argument::Constant(constant));
     }
 }
 

@@ -131,7 +131,10 @@ operator rated<N>(lots: f64) -> Rated<N>
 impl const fn rated<N>(lots: f64) -> Rated<N> => Rated<N>(lots: lots)
 test a_placed_value {
     assert rated<1>(2.5) == Rated<1.0>(lots: 2.5)
+    assert rated{N: 1}(2.5) == Rated<1.0>(lots: 2.5)
 }
+# expect-error(type, "type.mismatch")
+const fn rated_high() -> f64 => rated{N: "high"}(2.5).lots
 const fn unrated<N>() -> Rated<N>? => null
 instantiate unrated<9223372036854775807 + 1>
 # expect-error(type, "type.mismatch")

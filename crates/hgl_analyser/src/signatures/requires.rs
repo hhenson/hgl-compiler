@@ -10,7 +10,7 @@ use crate::TestCandidateScope;
 use crate::body::terms::{Aggregate, CoreName, Head, NameKey, Predicate, Primitive};
 use crate::body::walk::{own, reached, ungrouped};
 use crate::body::{OwnerBody, OwnerId, Site, Slot, Term, Use};
-use crate::constant::{self, Constants, Scope};
+use crate::constant::{self, Constants, Scope, Typed};
 use crate::constant_terms::missing;
 use crate::declared::names_parameter;
 use crate::program::{Binding, DeclarationKind, LocalKind, Program};
@@ -251,14 +251,14 @@ impl Reader<'_> {
                 // EXPR-9, GEN-13: a constant beside a parameter is read as a
                 // value of the parameter's type, as the check of the clause
                 // reads it. Two parameters have their own types.
-                let (of_left, of_right) = match (self.parameter(left), self.parameter(right)) {
+                let (read_left, read_right) = match (self.parameter(left), self.parameter(right)) {
                     (Some(ty), None) => (None, self.expected(right, ty, relation)?),
                     (None, Some(ty)) => (self.expected(left, ty, relation)?, None),
                     _ => (None, None),
                 };
                 let (left, right) = constant::compared_operands(
-                    ((self.owner, left), of_left),
-                    ((self.owner, right), of_right),
+                    ((self.owner, left), read_left),
+                    ((self.owner, right), read_right),
                     &self.scope,
                 )?;
                 (Operand::Value(left), Operand::Value(right))
@@ -295,28 +295,23 @@ impl Reader<'_> {
         }
     }
 
-    /// The type to read the constant `used` with, which `relation` compares
-    /// with a parameter of the type `ty`: `Some(None)` where only a call tells
-    /// it. `None` where the constant is in error beside that parameter, or
+    /// The constant `used` read as a value of `ty`, the type of a parameter that
+    /// `relation` compares it with: `Some(None)` where only a call tells the
+    /// type. `None` where the constant is in error beside that parameter, or
     /// where the call tells what it is.
-    fn expected<'t>(
-        &self,
-        used: Use,
-        ty: &'t Type,
-        relation: Relation,
-    ) -> Option<Option<&'t Type>> {
+    fn expected(&self, used: Use, ty: &Type, relation: Relation) -> Option<Option<Typed>> {
         if *ty == Type::Unknown || names_parameter(ty) {
             // EXPR-9: brackets are a list, a set or a dictionary by the type
             // that the call gives the parameter.
             let brackets = constant::contains_aggregate(self.body, used, Aggregate::Sequence);
             return (!brackets).then_some(None);
         }
-        let read = constant::typed((self.owner, used), Some(ty), &self.scope).ok()?;
+        let (operand, read) = constant::typed_operand((self.owner, used), ty, &self.scope).ok()?;
         let taken = relation == Relation::Equality && super::equal_without_fit(ty, read.ty());
         if !taken {
             constant::fit(read, Some(ty), self.scope.program).ok()?;
         }
-        Some(Some(ty))
+        Some(Some(operand))
     }
 
     /// The operand `used`, which is `side`, read with nothing beside it.

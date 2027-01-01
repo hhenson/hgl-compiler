@@ -4461,19 +4461,36 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     }
 }
 
-/// An operand of `==`, and the type that its place expects where it has one.
-pub(crate) type Expecting<'a> = ((OwnerId, Use), Option<&'a Type>);
+/// An operand of `==`, and what it reads as where it has been read already.
+pub(crate) type Compared = ((OwnerId, Use), Option<Typed>);
+
+/// The operand `used` of a comparison read once as a value of `expected`: as
+/// the comparison takes it ([`compared_operands`]), and as [`fit`] does.
+pub(crate) fn typed_operand(
+    used: (OwnerId, Use),
+    expected: &Type,
+    scope: &Scope,
+) -> Result<(Typed, Typed), Fault> {
+    let expected = Some(expected);
+    let operand = value(at(scope.program, used)?, expected, scope)?;
+    let placed = selected_in(operand.clone().read_at(expected), scope);
+    Ok((operand, placed))
+}
 
 /// [`equated`] of two operands of `==` read where they are written. `None`
 /// where one is no compile-time constant.
 fn equated_as_written(
-    left: Expecting,
-    right: Expecting,
+    left: Compared,
+    right: Compared,
     scope: &Scope,
 ) -> Option<Result<(Typed, Typed), Box<Typed>>> {
-    let read = |(used, expected): Expecting| {
+    let read = |(used, read): Compared| {
         let node = at(scope.program, used).ok()?;
-        Some((node, value(node, expected, scope).ok()?))
+        let read = match read {
+            Some(read) => read,
+            None => value(node, None, scope).ok()?,
+        };
+        Some((node, read))
     };
     Some(equated(
         BinaryOperator::Equal,
@@ -4488,8 +4505,8 @@ fn equated_as_written(
 /// two (OPS-2). Beside a parameter whose type only a call tells, `.slow` is a
 /// member with no enum yet (TYPE-7).
 pub(crate) fn compared_operands(
-    left: Expecting,
-    right: Expecting,
+    left: Compared,
+    right: Compared,
     scope: &Scope,
 ) -> Option<(ConstantValue, ConstantValue)> {
     let (left, right) = equated_as_written(left, right, scope)?.ok()?;
