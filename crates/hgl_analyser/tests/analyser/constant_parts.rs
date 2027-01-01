@@ -2137,7 +2137,7 @@ const PART: P = H.many[0]
         }
     }
     let whole = case(&format!(
-        "{shared}const fn named(x: Z<PART.v>) -> Z<4> => x\n"
+        "{shared}const fn taken(x: Z<PART.v>) -> Z<4> => x\n"
     ));
     assert!(whole.summary().is_empty(), "{}", whole.report);
 }
