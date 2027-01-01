@@ -387,7 +387,8 @@ fn f(x: i64, y: i64) -> i64 => sub_(rhs: y, lhs: x)
             admission.as_mut().unwrap().holds_back = true;
         }
         let names = crate::names::ProgramNames::of(lowered);
-        let piece = crate::graphs::Writer::new(lowered, &names, module).graph(0, None, &graph);
+        let piece =
+            crate::graphs::Writer::new(lowered, &names, module).graph((module, 0), None, &graph);
         let message = piece.reach.broken.unwrap().message;
         assert!(
             message.contains("the input `rhs` of the lifted call of `sub_`"),
