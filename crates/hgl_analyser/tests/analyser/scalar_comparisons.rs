@@ -402,7 +402,7 @@ fn a_comparison_with_no_outcome_is_none_through_a_parameter_or_a_default() {
 const fn told<const B: bool>() -> bool => B
 const fn defaulted<const N: Tone, const B: bool = N < Tone.light>() -> bool => B
 ";
-    for text in [
+    let rejected = [
         "const fn indirect<const N: Tone>() -> bool => told<(N < Tone.light)>()
 const fn calls() -> bool => indirect<Tone.dark>()
 ",
@@ -410,24 +410,26 @@ const fn calls() -> bool => indirect<Tone.dark>()
         "const fn outer<const N: Tone>() -> bool => defaulted<N>()
 const fn calls() -> bool => outer<Tone.dark>()
 ",
-        "struct Marked<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
-const fn calls() -> i64 => Marked(value: 1).value
+        "struct Toned<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
+const fn calls() -> i64 => Toned(value: 1).value
 ",
         "struct Bare<const N: Tone = Tone.dark, const B: bool = N < Tone.light> { value: i64 }
 const fn calls(x: Bare) -> i64 => 1
 ",
-        "operator marked<const N: Tone>(x: i64) -> bool
-impl const fn marked<const N: Tone, const B: bool = N < Tone.light>(x: i64) -> bool => B
-const fn calls() -> bool => marked<Tone.dark>(1)
+        "operator toned<const N: Tone>(x: i64) -> bool
+impl const fn toned<const N: Tone, const B: bool = N < Tone.light>(x: i64) -> bool => B
+const fn calls() -> bool => toned(1, N: Tone.dark)
 ",
         // GEN-2d.8: one that no call decides is reported where it is declared.
         "const fn fixed<const B: bool = Tone.dark < Tone.light>() -> bool => B
 const fn calls() -> bool => fixed()
 ",
-    ] {
-        let text = format!("{native}{text}");
-        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
-    }
+    ];
+    let other: Vec<_> = (rejected.iter())
+        .map(|text| (text, codes(&format!("{native}{text}"))))
+        .filter(|(_, codes)| *codes != ["type/generic.argument_constant"])
+        .collect();
+    assert!(other.is_empty(), "{other:#?}");
     // EXPR-6: `true ||` does not evaluate the comparison.
     let skipped = format!(
         "{native}const fn either<const S: bool, const N: Tone, const B: bool = S || N < Tone.light>() -> bool => B
@@ -478,28 +480,44 @@ const fn held(x: Bare{applied}) -> i64 {{
     }
 }
 
-/// GEN-7l, ERR-9, OPS-12: the declared candidate decides the guard of a size,
-/// and the value it selects fails.
+/// GEN-7l, ERR-9, OPS-12: the declared candidate decides which entry a size
+/// reads, and the size fails with the one it takes. A size admits no `if`
+/// (UNIT-13), so a dictionary selects here.
 #[test]
 fn a_size_that_a_scoped_comparison_selects_reports_its_failure() {
-    let size = "(if N > Tone.light { 1 // 0 } else { 1 })";
-    let list = format!(
-        "native const fn sized<const N: Tone>() -> list<i64, {size}>
-const fn calls() -> list<i64, 1> => sized<Tone.dark>()
+    let size = "(1 // WIDTHS[N > Tone.light])";
+    let other: Vec<_> = [
+        format!(
+            "native const fn sized<const N: Tone>() -> list<i64, {size}>
+const fn calls() -> i64 {{
+    let x = sized<Tone.dark>()
+    return 1
+}}
 "
-    );
-    let window = format!(
-        "native fn sized<const N: Tone>(x: i64) -> rolling_window<i64, {size}>
-fn calls(x: i64) -> rolling_window<i64, 1> => sized<Tone.dark>(x)
+        ),
+        format!(
+            "struct Row<const N: Tone> {{ items: list<i64, {size}> }}
+fn calls(x: Row<Tone.dark>) {{}}
 "
-    );
-    for text in [list, window] {
-        let by = |outcome: &str| {
-            codes(&format!(
-                "impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .{outcome}\n{text}"
-            ))
-        };
-        assert_eq!(by("less"), NONE, "{text}");
-        assert_eq!(by("greater"), ["type/constant.failure"], "{text}");
-    }
+        ),
+        format!(
+            "struct Recent<const N: Tone> {{ ticks: rolling_window<i64, {size}> }}
+fn calls(x: Recent<Tone.dark>) {{}}
+"
+        ),
+    ]
+    .iter()
+    .flat_map(|text| {
+        [("less", ""), ("greater", "type/constant.failure")].map(|(outcome, expected)| {
+            let found = codes(&format!(
+                "const WIDTHS: dict<bool, i64> = {{true: 0, false: 1}}
+impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .{outcome}
+{text}"
+            ));
+            (outcome, text.clone(), expected, found.join(" "))
+        })
+    })
+    .filter(|(_, _, expected, found)| found != expected)
+    .collect();
+    assert!(other.is_empty(), "{other:#?}");
 }
