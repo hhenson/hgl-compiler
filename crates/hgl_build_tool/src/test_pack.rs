@@ -1,6 +1,7 @@
 //! Run Cargo's harnesses in place or pack them for a tester without Cargo.
 //! Both use the same queue of programs and leave test scheduling to libtest.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -93,6 +94,8 @@ impl Program {
 #[serde(rename_all = "kebab-case")]
 enum Kind {
     Full,
+    /// It lacks programs or documentation tests, so only a pull request's
+    /// checks take it.
     PullRequest,
 }
 
@@ -235,13 +238,23 @@ fn harness(message: &Value, source: &Path) -> Result<Program> {
     })
 }
 
+/// Pack the documentation tests of `packages`, or of the whole workspace.
 fn docs(
     stage: &tempfile::TempDir,
     source: &Path,
     tree: &Path,
     pack: &mut Pack,
     args: &[OsString],
+    packages: Option<&[String]>,
 ) -> Result<()> {
+    let scope: Vec<&str> = match packages {
+        Some([]) => return Ok(()),
+        Some(names) => names
+            .iter()
+            .flat_map(|name| ["-p", name.as_str()])
+            .collect(),
+        None => vec!["--workspace"],
+    };
     let doc = stage.path().join("doc");
     fs::create_dir(&doc)?;
     let runner = source.join("scripts/pack/keep-doc-test");
@@ -250,8 +263,7 @@ fn docs(
         "target.'cfg(all())'.runner={}",
         serde_json::to_string(&[runner])?
     );
-    checked(cargo(stage, source, args).args([
-        "--workspace",
+    checked(cargo(stage, source, args).args(scope).args([
         "--doc",
         "--no-fail-fast",
         "--config",
@@ -311,43 +323,42 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
         programs: Vec::new(),
     };
     let command = || cargo(&stage, &source, cargo_options);
-    let selection = if pull_request && let Some(base) = base.as_deref() {
-        match selection::plan(&source, base) {
-            Ok(plan) => Some(plan),
-            Err(error) => {
-                eprintln!("Using full test pack: {error}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    if let Some(plan) = selection {
-        for args in plan.commands {
-            artifacts(command().args(args), &source, &tree, &mut pack)?;
-        }
-        let actual = pack
-            .programs
-            .iter()
-            .map(Program::id)
-            .collect::<std::collections::BTreeSet<_>>();
-        if plan.expected == actual
-            && tree.join("target/debug/hgl").is_file()
-            && tree.join("target/debug/hgl_build_tool").is_file()
-        {
+    // Why a pull request gets the programs of the whole workspace.
+    let mut reason = None;
+    let mut documented = None;
+    if pull_request {
+        if let Some(base) = base.as_deref() {
+            let choice = selection::choose(&source, base)?;
             pack.kind = Kind::PullRequest;
+            documented = Some(choice.docs);
+            match choice.programs {
+                Ok(plan) => {
+                    for args in plan.commands {
+                        artifacts(command().args(args), &source, &tree, &mut pack)?;
+                    }
+                    reason = difference(&plan.expected, &pack, &tree);
+                }
+                Err(error) => reason = Some(error.to_string()),
+            }
         } else {
-            eprintln!("Using full test pack: Cargo artifacts differ from the selection");
-            pack.programs.clear();
+            reason = Some("no comparison base".to_owned());
         }
     }
-    if pack.kind == Kind::Full {
+    if !pull_request || reason.is_some() {
+        pack.programs.clear();
         artifacts(command().arg("--workspace"), &source, &tree, &mut pack)?;
         if pack.programs.is_empty() {
             return Err("Cargo built no test programs".into());
         }
-        docs(&stage, &source, &tree, &mut pack, cargo_options)?;
     }
+    docs(
+        &stage,
+        &source,
+        &tree,
+        &mut pack,
+        cargo_options,
+        documented.as_deref(),
+    )?;
     pack.programs.sort_by(|a, b| {
         let key = |p: &Program| (p.kind == "doc", p.kind == "test");
         (key(a).0, &a.crate_dir, key(a).1, &a.label, &a.path).cmp(&(
@@ -369,7 +380,28 @@ pub(crate) fn create(archive: &Path, cargo_options: &[OsString], pull_request: b
             .current_dir(stage.path()),
     )?;
     fs::rename(staged_archive, archive)?;
+    // The step's last line, by which the full packs are counted (#5379).
+    if let Some(reason) = reason {
+        eprintln!("Full test pack: {reason}");
+    }
     Ok(())
+}
+
+/// How what Cargo built differs from the programs selected, if it does.
+fn difference(expected: &BTreeSet<String>, pack: &Pack, tree: &Path) -> Option<String> {
+    let actual: BTreeSet<_> = pack.programs.iter().map(Program::id).collect();
+    let mut wrong: Vec<_> = expected.symmetric_difference(&actual).cloned().collect();
+    for program in ["target/debug/hgl", "target/debug/hgl_build_tool"] {
+        if !tree.join(program).is_file() {
+            wrong.push(program.to_owned());
+        }
+    }
+    (!wrong.is_empty()).then(|| {
+        format!(
+            "Cargo's programs differ from the selection: {}",
+            wrong.join(", ")
+        )
+    })
 }
 
 /// A later step may unpack another tree beside this one (#3954).

@@ -316,8 +316,13 @@ The test pack uses Cargo's test artifacts, Git's tracked sources and `tar`
 with gzip compression. By default it includes the workspace and doctests.
 For a pull request, `pack-tests --pull-request` can select list
 checks and changed harnesses from Cargo metadata and Rust module paths.
-Missing bases and uncertain selections keep the full pack. The manifest
-records the kind. Only pull-request checks accept a small pack. The builder
+A changed file of `runtime/` selects the programs that embed, carry or open it,
+by the list in `list_checks/runtime_readers.rs`, which a list check compares
+with the sources. Missing bases and uncertain selections keep the programs of
+the whole workspace. The last line of the step then starts with
+`Full test pack:` and names the file or other cause. With a base, doctests are
+packed only for a package that has some and whose `src`, manifest or build
+script changed (#5379). The manifest records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 After the temporary pause, restore `train` on the full producer, list checks
 and kept runtime. Run `cargo run -p hgl_build_tool -- generate-pr-steps`

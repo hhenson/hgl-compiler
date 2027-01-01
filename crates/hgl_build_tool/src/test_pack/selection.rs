@@ -41,8 +41,17 @@ pub(super) struct Plan {
     pub(super) expected: BTreeSet<String>,
 }
 
-/// An error here requests a workspace build, before any links start.
-pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
+/// What a pull request's pack holds.
+pub(super) struct Choice {
+    /// The programs to build, or why it has to be the whole workspace's: the
+    /// error names the file that caused it.
+    pub(super) programs: Result<Plan>,
+    /// The changed packages that have documentation tests.
+    pub(super) docs: Vec<String>,
+}
+
+/// Choose from what differs between `base` and the checkout, before any links start.
+pub(super) fn choose(source: &Path, base: &str) -> Result<Choice> {
     // Include removals, mode changes and both ends of a rename, unlike
     // the changed-case plan which only needs surviving edited lines.
     let diff = crate::output(Command::new("git").args([
@@ -54,7 +63,7 @@ pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
         "HEAD",
         "--",
     ]))?;
-    let files = changed_sources(source, std::str::from_utf8(&diff.stdout)?)?;
+    let diff = std::str::from_utf8(&diff.stdout)?;
     let metadata = crate::output(Command::new("cargo").args([
         "metadata",
         "--locked",
@@ -62,17 +71,24 @@ pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
         "--format-version=1",
     ]))?;
     let workspace: Metadata = serde_json::from_slice(&metadata.stdout)?;
-    let mut required = list_checks::pack_programs(source, base)?;
-    // STATIC already uses the SDK harness. Keep the fixture consumer
-    // independent of that overlap if the list checks move.
-    if diff
-        .stdout
-        .split(|b| *b == 0)
-        .any(|path| path.starts_with(b"crates/hgl_cli/tests/hgraph/fixtures/"))
-    {
-        required.insert("hgl_cli-test-hgraph".into());
+    Ok(Choice {
+        programs: workspace.plan(source, base, diff),
+        docs: workspace.documented(source, diff)?,
+    })
+}
+
+/// The programs that the changed files need whatever Rust modules they are.
+fn readers(diff: &str) -> BTreeSet<String> {
+    let mut programs = BTreeSet::new();
+    for name in diff.split_terminator('\0') {
+        // STATIC already uses the SDK harness. Keep the fixture consumer
+        // independent of that overlap if the list checks move.
+        if name.starts_with("crates/hgl_cli/tests/hgraph/fixtures/") {
+            programs.insert("hgl_cli-test-hgraph".into());
+        }
+        programs.extend(list_checks::runtime_programs(name));
     }
-    workspace.select(source, &files, required)
+    programs
 }
 
 fn changed_sources(source: &Path, diff: &str) -> Result<BTreeSet<PathBuf>> {
@@ -88,20 +104,24 @@ fn changed_sources(source: &Path, diff: &str) -> Result<BTreeSet<PathBuf>> {
         }
         let parts: Vec<_> = name.split('/').collect();
         match parts.as_slice() {
-            ["crates", _, "src" | "tests", ..] if name.ends_with(".rs") => {
+            ["crates", _, "src" | "tests", ..] | ["runtime", "rust", ..]
+                if name.ends_with(".rs") =>
+            {
                 let file = source.join(path);
                 if file.is_symlink() || !file.is_file() {
                     return Err(format!("cannot place {name}").into());
                 }
                 files.insert(file.canonicalize()?);
             }
-            ["docs", "releases", ..] => return Err("release cut".into()),
+            ["docs", "releases", ..] => return Err(format!("release cut: {name}").into()),
             ["README.md"] | ["docs" | "examples", ..] => {}
             _ if pins.iter().any(|input| match input.strip_suffix("/**") {
                 Some(dir) => path.starts_with(dir),
                 None => input == name,
             }) => {}
             ["crates", _, "tests", ..] if !name.ends_with(".rs") => {}
+            // `readers` gives the programs that take it in (#5379).
+            ["runtime", ..] if !list_checks::runtime_programs(name).is_empty() => {}
             _ => return Err(format!("unknown input: {name}").into()),
         }
     }
@@ -132,12 +152,48 @@ impl<'ast> Visit<'ast> for PossibleTests {
 
 fn may_hold_tests(source: &Path, file: &Path) -> Result<bool> {
     let relative = file.strip_prefix(source)?;
-    if relative.iter().nth(2).is_none_or(|dir| dir != "src") {
+    // A crate of the runtime lies deeper than one of `crates/`.
+    let mut folders = relative.iter();
+    if folders.find(|dir| *dir == "src" || *dir == "tests") != Some("src".as_ref()) {
         return Ok(true);
     }
     let mut tests = PossibleTests::default();
-    tests.visit_file(&syn::parse_file(&fs::read_to_string(file)?)?);
+    let syntax = syn::parse_file(&fs::read_to_string(file)?)
+        .map_err(|error| format!("{}: {error}", relative.display()))?;
+    tests.visit_file(&syntax);
     Ok(tests.0)
+}
+
+/// The first words of a fence whose code rustdoc compiles.
+const COMPILED: [&str; 7] = [
+    "",
+    "compile_fail",
+    "ignore",
+    "no_run",
+    "rust",
+    "should_panic",
+    "standalone_crate",
+];
+
+/// Whether a documentation comment of `text` has a fence with Rust code.
+fn holds_doc_test(text: &str) -> bool {
+    let mut open = false;
+    for line in text.lines().map(str::trim_start) {
+        let doc = line.strip_prefix("///");
+        let Some(doc) = doc.or_else(|| line.strip_prefix("//!")) else {
+            open = false;
+            continue;
+        };
+        let Some(info) = doc.trim_start().strip_prefix("```") else {
+            continue;
+        };
+        let word = info.split([',', ' ']).next().unwrap_or_default();
+        if !open && COMPILED.contains(&word) {
+            return true;
+        }
+        open = !open;
+    }
+    false
 }
 
 // Cargo applies the union of target switches to all named packages.
@@ -160,6 +216,47 @@ impl Batch {
 }
 
 impl Metadata {
+    /// An error here requests a workspace build.
+    fn plan(&self, source: &Path, base: &str, diff: &str) -> Result<Plan> {
+        let files = changed_sources(source, diff)?;
+        let mut required = list_checks::pack_programs(source, base)?;
+        required.extend(readers(diff));
+        self.select(source, &files, required)
+    }
+
+    /// The packages with documentation tests whose library is changed (#5379).
+    fn documented(&self, source: &Path, diff: &str) -> Result<Vec<String>> {
+        let changed: Vec<_> = diff
+            .split_terminator('\0')
+            .map(|name| source.join(name))
+            .collect();
+        let mut packages = Vec::new();
+        for package in &self.packages {
+            let dir = package
+                .manifest_path
+                .parent()
+                .ok_or("missing crate directory")?;
+            let (src, script) = (dir.join("src"), dir.join("build.rs"));
+            let library = package.targets.iter().any(|target| target.kind == ["lib"]);
+            let touched = changed.iter().any(|file| {
+                file.starts_with(&src) || *file == script || *file == package.manifest_path
+            });
+            if !library || !touched {
+                continue;
+            }
+            for entry in walkdir::WalkDir::new(&src) {
+                let entry = entry?;
+                if entry.path().extension().is_some_and(|end| end == "rs")
+                    && holds_doc_test(&fs::read_to_string(entry.path())?)
+                {
+                    packages.push(package.name.clone());
+                    break;
+                }
+            }
+        }
+        Ok(packages)
+    }
+
     fn select(
         &self,
         source: &Path,
@@ -185,17 +282,23 @@ impl Metadata {
                 };
                 let id = format!("{prefix}-{kind}-{}", target.name);
                 let mut selected = needed.remove(&id);
-                if target.test && !files.is_empty() {
+                // Cargo's tests leave these out, and clippy compiles them: a
+                // change of one is known and needs no program.
+                let untested = !target.test && matches!(kind.as_str(), "bench" | "example");
+                if (target.test || untested) && !files.is_empty() {
                     let mut modules = BTreeSet::new();
                     collect(source, &target.src_path, true, &mut modules)?;
                     for path in files.intersection(&modules) {
                         missing.remove(path);
-                        selected = selected || kind == "test" || may_hold_tests(source, path)?;
+                        selected = selected
+                            || target.test && (kind == "test" || may_hold_tests(source, path)?);
                     }
                 }
                 let switch = match kind.as_str() {
                     "lib" => vec!["--lib".into()],
-                    "bin" | "test" | "example" => vec![format!("--{kind}"), target.name.clone()],
+                    "bin" | "test" | "example" | "bench" => {
+                        vec![format!("--{kind}"), target.name.clone()]
+                    }
                     _ if !selected => continue,
                     _ => return Err(format!("unknown target kind {kind}").into()),
                 };
@@ -221,6 +324,10 @@ impl Metadata {
                 groups.push(batch);
             }
         }
+        let missing: Vec<_> = missing
+            .iter()
+            .map(|file| file.strip_prefix(source).unwrap_or(file))
+            .collect();
         if !missing.is_empty() || !needed.is_empty() {
             return Err(
                 format!("unplaced sources {missing:?} or missing harnesses {needed:?}").into(),
@@ -258,8 +365,13 @@ fn collect(
     } else {
         file.with_extension("")
     };
-    let syntax = syn::parse_file(&text)?;
-    children(source, &syntax.items, &dir, parent, modules)
+    // The error of a child names each file from the root to it.
+    let named = |error: &dyn std::fmt::Display| {
+        let shown = file.strip_prefix(source).unwrap_or(&file);
+        format!("{}: {error}", shown.display())
+    };
+    let syntax = syn::parse_file(&text).map_err(|error| named(&error))?;
+    children(source, &syntax.items, &dir, parent, modules).map_err(|error| named(&error).into())
 }
 
 // A macro can declare a module shared with a different root. Even if
@@ -427,6 +539,107 @@ mod tests {
         Ok(())
     }
 
+    /// #5379: a runtime file builds what takes it in, and no other program.
+    #[test]
+    fn a_runtime_file_selects_the_programs_that_take_it_in() -> Result<()> {
+        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
+            .canonicalize()?;
+        let header = "runtime/hgraph/include/hglrt/endpoints.h\0";
+        assert!(changed_sources(&source, header)?.is_empty());
+        let programs = readers(header);
+        assert!(programs.contains("hgl_hgraph-lib-hgl_hgraph"));
+        for other in ["hgl_analyser", "hgl_lower", "hgl_rust-", "hgl_value_rules"] {
+            assert!(!programs.iter().any(|name| name.starts_with(other)));
+        }
+        let cases = readers("runtime/hgraph/tests/text_cases.inc\0");
+        assert!(cases.contains("hgl_value_rules-lib-hgl_value_rules"));
+        assert!(cases.contains("hgl_rust-lib-hgl_rust"));
+
+        // A Rust file is also followed to the targets that have it as a module.
+        let engine = source.join("runtime/rust");
+        let target = |kind: &str, name: &str, test, path: &str| Target {
+            name: name.into(),
+            kind: vec![kind.into()],
+            test,
+            src_path: engine.join(path),
+        };
+        let workspace = Metadata {
+            packages: vec![Package {
+                name: "hgl_engine".into(),
+                manifest_path: engine.join("Cargo.toml"),
+                targets: vec![
+                    target("test", "window", true, "tests/window.rs"),
+                    target("bench", "table", true, "benches/table.rs"),
+                    target("bench", "decisions", false, "benches/decisions.rs"),
+                ],
+            }],
+        };
+        for (path, expected) in [
+            ("tests/window.rs", Some("rust-test-window")),
+            ("benches/table/updates.rs", Some("rust-bench-table")),
+            ("benches/decisions/typed.rs", None),
+        ] {
+            let files = changed_sources(&source, &format!("runtime/rust/{path}\0"))?;
+            let plan = workspace.select(&source, &files, BTreeSet::new())?;
+            let expected: BTreeSet<_> = expected.into_iter().map(str::to_owned).collect();
+            assert_eq!(plan.expected, expected, "{path}");
+        }
+        Ok(())
+    }
+
+    /// #5379: no other change builds documentation tests.
+    #[test]
+    fn documentation_tests_are_those_of_a_changed_library() -> Result<()> {
+        let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
+            .canonicalize()?;
+        let package = |name: &str, folder: &str| {
+            let dir = source.join(folder);
+            Package {
+                name: name.into(),
+                manifest_path: dir.join("Cargo.toml"),
+                targets: vec![Target {
+                    name: name.into(),
+                    kind: vec!["lib".into()],
+                    test: true,
+                    src_path: dir.join("src/lib.rs"),
+                }],
+            }
+        };
+        let workspace = Metadata {
+            packages: vec![
+                package("hgl_engine", "runtime/rust"),
+                package("hgl_lexer", "crates/hgl_lexer"),
+                package("hgl_lower", "crates/hgl_lower"),
+            ],
+        };
+        for (diff, expected) in [
+            ("crates/hgl_lexer/src/lexer.rs\0", &["hgl_lexer"][..]),
+            ("runtime/rust/Cargo.toml\0", &["hgl_engine"]),
+            ("crates/hgl_lower/src/lib.rs\0", &[]),
+            (
+                "crates/hgl_lexer/tests/corpus.rs\0runtime/rust/net/src/lib.rs\0",
+                &[],
+            ),
+        ] {
+            assert_eq!(workspace.documented(&source, diff)?, expected, "{diff}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_fence_of_another_language_is_no_documentation_test() {
+        for (text, expected) in [
+            ("/// ```\n/// f();\n/// ```", true),
+            ("    //! ```compile_fail,E0277\n", true),
+            ("/// ```text\n/// a --> b\n/// ```\nfn f() {}", false),
+            ("// ```\n", false),
+        ] {
+            assert_eq!(holds_doc_test(text), expected, "{text}");
+        }
+    }
+
     #[test]
     fn a_direct_owner_does_not_hide_a_macro_owner() -> Result<()> {
         let root = tempfile::tempdir()?;
@@ -558,8 +771,12 @@ mod tests {
             "crates/x/tests/missing.rs",
             "unknown",
             "docs/releases/note.md",
+            "runtime/new/file.txt",
+            "runtime/rust/Cargo.toml",
         ] {
-            assert!(changed_sources(Path::new("."), path).is_err(), "{path}");
+            // The pack's last line gives this error, so it names the file.
+            let error = changed_sources(Path::new("."), path).unwrap_err();
+            assert!(error.to_string().contains(path), "{path}: {error}");
         }
         let workspace = Metadata { packages: vec![] };
         let files = BTreeSet::from([PathBuf::from("unclaimed.rs")]);
