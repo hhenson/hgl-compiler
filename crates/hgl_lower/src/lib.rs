@@ -101,6 +101,7 @@ pub mod simple;
 mod sinks;
 pub mod statement;
 pub mod store;
+pub mod text;
 pub mod types;
 pub mod wire;
 mod wired_calls;
