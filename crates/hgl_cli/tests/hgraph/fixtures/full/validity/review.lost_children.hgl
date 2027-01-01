@@ -1,6 +1,6 @@
 module review.lost_children
 
-# eval-run: compiler, 13 tests: emitting deltas for withdrawn children
+# eval-run: compiler, 23 tests: emitting deltas for withdrawn children
 # TYPE-16i, END-3
 
 struct Pair {
@@ -295,4 +295,168 @@ test elements {
     assert raises("value.index_out_of_range") {
         let got = eval unset_element(at: [9, -4])
     }
+}
+
+# TIME-7, END-3, END-5 (#5274): a part that lost its value is named in `removed`
+# also where a sibling has no value, or gets its first one in the cycle.
+fn swapped(step: i64) -> Pair {
+    inject out
+    when {
+        if step == 1 { out = Pair(a: 1, b: 1) }
+        if step == 2 { invalidate(out.a) }
+        if step == 3 {
+            out.a = 2
+            invalidate(out.b)
+        }
+    }
+}
+
+fn swapped_on(step: i64) -> bool => b_valid(passed(swapped(step)))
+
+test a_field_lost_beside_a_first_value {
+    assert eval swapped(step: [1, 2, 3]) == [Pair(a: 1, b: 1), delta<Pair>(removed: {"a",}), delta<Pair>(a: 2, removed: {"b",})]
+    # What a relay holds downstream loses the field too.
+    assert eval swapped_on(step: [1, 2, 3]) == [true, true, false]
+}
+
+struct Three {
+    a: i64
+    b: i64
+    c: str
+}
+
+fn one_write(step: i64) -> Three {
+    when {
+        if step == 1 { return delta<Three>(a: 1, b: 2) }
+        return delta<Three>(c: "x", removed: {"a",})
+    }
+}
+
+fn beside_unset(step: i64) -> Three {
+    when {
+        if step == 1 { return delta<Three>(a: 1, b: 2) }
+        return delta<Three>(removed: {"a",})
+    }
+}
+
+fn names_a(x: Three) -> bool {
+    when modified(x) { return "a" in delta_value(x).removed }
+}
+
+fn a_named(step: i64) -> bool => names_a(beside_unset(step))
+
+test a_field_lost_in_one_write {
+    assert eval one_write(step: [1, 2]) == [delta<Three>(a: 1, b: 2), delta<Three>(c: "x", removed: {"a",})]
+}
+
+test a_field_lost_beside_an_unset_one {
+    assert eval beside_unset(step: [1, 2]) == [delta<Three>(a: 1, b: 2), delta<Three>(removed: {"a",})]
+    assert eval a_named(step: [1, 2]) == [false, true]
+}
+
+fn swapped_positions(step: i64) -> tuple<f64, i64> {
+    when {
+        if step == 1 { return delta<tuple<f64, i64>>(updated: (1.0, null)) }
+        return delta<tuple<f64, i64>>(updated: (null, 2), removed: {0,})
+    }
+}
+
+test a_position_lost_beside_a_first_value {
+    assert eval swapped_positions(step: [1, 2]) == [delta<tuple<f64, i64>>(updated: (1.0, null)), delta<tuple<f64, i64>>(updated: (null, 2), removed: {0,})]
+}
+
+fn swapped_entry(step: i64) -> dict<str, Pair> {
+    when {
+        if step == 1 { return delta<dict<str, Pair>>(updated: {"k": delta<Pair>(a: 1)}) }
+        return delta<dict<str, Pair>>(updated: {"k": delta<Pair>(b: 2, removed: {"a",})})
+    }
+}
+
+test a_field_of_an_entry_lost_beside_a_first_value {
+    assert eval swapped_entry(step: [1, 2]) == [delta<dict<str, Pair>>(updated: {"k": delta<Pair>(a: 1)}), delta<dict<str, Pair>>(updated: {"k": delta<Pair>(b: 2, removed: {"a",})})]
+}
+
+struct Nest {
+    x: i64
+    pair: Pair
+}
+
+fn lost_below(step: i64) -> Nest {
+    inject out
+    when {
+        if step == 1 { out.pair = Pair(a: 1, b: 2) }
+        if step == 2 {
+            out.x = 2
+            invalidate(out.pair.a)
+        }
+    }
+}
+
+fn lost_whole(step: i64) -> Nest {
+    inject out
+    when {
+        if step == 1 { out.pair = Pair(a: 1, b: 2) }
+        if step == 2 {
+            out.x = 2
+            invalidate(out.pair)
+        }
+    }
+}
+
+test a_nested_field_lost_beside_a_first_value {
+    assert eval lost_below(step: [1, 2]) == [delta<Nest>(pair: delta<Pair>(a: 1, b: 2)), delta<Nest>(x: 2, pair: delta<Pair>(removed: {"a",}))]
+}
+
+test a_nested_struct_lost_beside_a_first_value {
+    assert eval lost_whole(step: [1, 2]) == [delta<Nest>(pair: delta<Pair>(a: 1, b: 2)), delta<Nest>(x: 2, removed: {"pair",})]
+}
+
+# No first value is needed: the struct that is lost has a field that never had one.
+fn lost_partial(step: i64) -> Nest {
+    inject out
+    when {
+        if step == 1 {
+            out.x = 1
+            out.pair.b = 1
+        }
+        if step == 2 { invalidate(out.pair) }
+    }
+}
+
+test a_partly_set_struct_is_lost {
+    assert eval lost_partial(step: [1, 2]) == [delta<Nest>(x: 1, pair: delta<Pair>(b: 1)), delta<Nest>(removed: {"pair",})]
+}
+
+# The null mark of a nullable is such a part with no value.
+fn swapped_nullable(step: i64) -> Pair? {
+    when {
+        if step == 1 { return Pair(a: 1, b: 2) }
+        return delta<Pair?>(value: delta<Pair>(a: 3, removed: {"b",}))
+    }
+}
+
+test a_field_of_a_nullable_lost_beside_a_write {
+    assert eval swapped_nullable(step: [1, 2]) == [Pair(a: 1, b: 2), delta<Pair?>(value: delta<Pair>(a: 3, removed: {"b",}))]
+}
+
+# Two fixed lists in one struct: position 0 of each is a place of its own.
+struct Grid {
+    left: list<Pair, 2>
+    right: list<Pair, 2>
+}
+
+fn swapped_rows(step: i64) -> Grid {
+    when {
+        let row = delta<Pair>(a: 3, b: 4)
+        if step == 1 { return delta<Grid>(right: delta<list<Pair, 2>>(updated: {0: row, 1: row})) }
+        return delta<Grid>(left: delta<list<Pair, 2>>(updated: {0: row}), right: delta<list<Pair, 2>>(removed: {0,}))
+    }
+}
+
+test a_row_lost_beside_the_first_of_another_list {
+    let row = delta<Pair>(a: 3, b: 4)
+    assert eval swapped_rows(step: [1, 2]) == [
+        delta<Grid>(right: delta<list<Pair, 2>>(updated: {0: row, 1: row})),
+        delta<Grid>(left: delta<list<Pair, 2>>(updated: {0: row}), right: delta<list<Pair, 2>>(removed: {0,})),
+    ]
 }
