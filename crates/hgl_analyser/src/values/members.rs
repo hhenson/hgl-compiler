@@ -448,7 +448,13 @@ impl Typer<'_> {
             return value;
         }
         let names_fields = self.names_fields(node, &value.ty);
-        self.read_child_leaf(node, value, names_fields, Self::requires_whole_admission)
+        // TIME-1, TIME-7: a forwarded child has the admission of delta_value.
+        let admission: fn(&Self, &Type) -> bool = if self.modes.relays(node.at(), &value.ty) {
+            |_: &Self, _: &Type| false
+        } else {
+            Self::requires_whole_admission
+        };
+        self.read_child_leaf(node, value, names_fields, admission)
     }
 
     /// FN-1: only a reread with substituted inputs can need the original

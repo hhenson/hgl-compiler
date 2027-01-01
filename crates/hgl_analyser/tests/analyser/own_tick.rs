@@ -11,7 +11,7 @@ fn in_handler(result: &str, body: &str) -> Vec<String> {
     module(&format!(
         "\nfn node(step: i64, at: i64, ref low: Quote) -> {result} {{ inject out\n \
          when modified(step) {{\n{body}\n}} }}\n\
-         struct Quote {{\n bid: i64\n sizes: list<i64>\n prices: rolling_window<i64, 2>\n}}\n"
+         struct PlainQuote {{ bid: i64 }}\nstruct Quote {{\n bid: i64\n sizes: list<i64>\n prices: rolling_window<i64, 2>\n}}\n"
     ))
     .summary()
 }
@@ -29,7 +29,8 @@ fn the_tick_of_a_nodes_own_result_is_not_read() {
         ("dict<i64, i64>", "modified(out[at])", 18),
         ("dict<i64, i64>", "delta_value(out[1])", 21),
         ("Quote", "modified(out.bid)", 18),
-        ("Quote?", "modified(out.bid)", 18),
+        // TYPE-14: only an ordinary struct can be a nullable result.
+        ("PlainQuote?", "modified(out.bid)", 18),
         ("Quote", "modified(getattr_(out, \"bid\"))", 18),
         ("Quote", "delta_value(out.bid)", 21),
         ("Quote", "modified(out.sizes[at])", 18),
