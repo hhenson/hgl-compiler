@@ -2012,7 +2012,7 @@ impl Typer<'_> {
             Err(_) => {
                 self.results
                     .diagnostics
-                    .emit(crate::key_types::storage_limit(program, candidate.at));
+                    .emit(crate::key_types::storage_limit(candidate.at));
                 return false;
             }
         }

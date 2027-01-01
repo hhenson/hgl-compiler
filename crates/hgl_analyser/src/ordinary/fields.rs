@@ -435,7 +435,7 @@ impl<'p> Fields<'p> {
             known: HashMap::new(),
             entries: Vec::new(),
             waiting: Vec::new(),
-            left: program.most_instances(),
+            left: crate::INSTANCES,
         }
     }
 

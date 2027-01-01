@@ -175,10 +175,9 @@ impl<'a> Typer<'a> {
         let pending_default = match unfit {
             Some(Unfit::Unresolved { .. }) if trial_call.is_some() => trial_call,
             Some(unfit) => {
-                let at = Location::new(self.env.file, name.span);
                 self.results
                     .diagnostics
-                    .emit(unfit.diagnostic(self.env.program, public, at));
+                    .emit(unfit.diagnostic(public, Location::new(self.env.file, name.span)));
                 return None;
             }
             None => None,

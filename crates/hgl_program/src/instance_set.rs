@@ -37,6 +37,11 @@ use crate::program_tables::StoreInputContext;
 use crate::selections::{Outcome, Requested};
 use crate::types::{Argument, Constant, ConstantValue, Detail, GenericKind, Signature, Type};
 
+/// The default of [`Limit::TypeNesting`]. The analyser takes the number to
+/// bound work that is no instance's argument: nested comparison orders and
+/// rounds of equal types. [`bounded_instance_key`] reads the program's limit.
+pub const NESTING: usize = Limits::DEFAULT.of(Limit::TypeNesting);
+
 /// How deep `ty` nests one type in another: one for a type that holds
 /// none. It is counted with a list of what is still to look at, and not
 /// by a function calling itself, so a type of any depth is counted.

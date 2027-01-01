@@ -9,7 +9,6 @@ use hgl_source::{FileId, Span};
 
 use crate::body::terms::{Head, Input, Operand, Primitive, Term, TypeConstructor};
 use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Slot, TermId, TermKey, Use, walk};
-use crate::limits::Limit;
 use crate::program::{
     Binding, Decision, Declaration, DeclarationKind, HiddenDeclaration, Module, NameUse,
     PairedDefaultName, PatternKey, PendingPattern, Phase, PreludeName, Program, Test,
@@ -575,7 +574,7 @@ impl Program {
         while let Some(application) = pending.pop() {
             // GEN-13: no type has as many arguments, and what would is
             // reported where it is made. Its keys are not dropped here.
-            if application.count > self.limits.of(Limit::TypeWeight) {
+            if application.count > crate::WEIGHT {
                 return true;
             }
             if !seen.insert(application.clone()) {
@@ -789,7 +788,7 @@ impl Program {
             0..width(input)
         };
         let places = before.saturating_add(within.start)..before.saturating_add(within.end);
-        if count > self.limits.of(Limit::TypeWeight) {
+        if count > crate::WEIGHT {
             // Past the bound the arguments are not told apart.
             let past = |declared| Application {
                 count,

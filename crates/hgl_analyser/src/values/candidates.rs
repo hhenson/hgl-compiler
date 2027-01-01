@@ -2045,13 +2045,11 @@ enum Admits {
 impl Admits {
     /// GEN-13: a candidate that otherwise fits remains unjudged when a
     /// field walk exhausts its budget.
-    fn storage_limited(program: &Program, candidate: (usize, usize), at: Location) -> Self {
+    fn storage_limited(candidate: (usize, usize), at: Location) -> Self {
         Self::Unknown(Some(Unjudged {
             candidate,
             unvalued: None,
-            member_report: Some(std::rc::Rc::new(crate::key_types::storage_limit(
-                program, at,
-            ))),
+            member_report: Some(std::rc::Rc::new(crate::key_types::storage_limit(at))),
         }))
     }
 }

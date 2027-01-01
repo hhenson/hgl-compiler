@@ -81,7 +81,7 @@ impl<'a> Typer<'a> {
                     Err(_) => {
                         self.results
                             .diagnostics
-                            .emit(crate::key_types::storage_limit(program, at));
+                            .emit(crate::key_types::storage_limit(at));
                         return;
                     }
                 },

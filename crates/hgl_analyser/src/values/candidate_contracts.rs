@@ -12,7 +12,6 @@ use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 
 use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location, Severity};
-use hgl_program::limits::Limit;
 
 use super::requirements::{RequirementSource, conjoined_terms};
 use crate::body::Slot;
@@ -1000,12 +999,11 @@ struct EqualForms {
 }
 
 impl EqualForms {
-    /// `rounds` is how deep a type may nest ([`Limit::TypeNesting`]).
-    fn of(equal: &EqualTypes, rounds: usize) -> Self {
-        let bindings = compose_result_constraints(equal.result_bindings(), rounds);
+    fn of(equal: &EqualTypes) -> Self {
+        let bindings = compose_result_constraints(equal.result_bindings());
         let map: Vec<_> = bindings.iter().map(|(at, arg)| (*at, arg)).collect();
         let mut forms = equal.result_forms(&map);
-        settle_result_forms(&mut forms, rounds);
+        settle_result_forms(&mut forms);
         Self {
             result_bindings: bindings,
             forms,
@@ -1183,24 +1181,23 @@ fn result_constraints(
             fixed.push(generic.at);
         }
     }
-    let equal = EqualTypes::of(pairs, &slots).unwrap_or_default();
     Constraints {
         fixed,
         open: own,
-        equal: EqualForms::of(&equal, program.limits.of(Limit::TypeNesting)),
+        equal: EqualForms::of(&EqualTypes::of(pairs, &slots).unwrap_or_default()),
     }
 }
 
 /// TYPE-14, GEN-6d.1: a class member is a lookup key. Normalize its
 /// children too, so list<B?>? and list<C?>? use the same key when
 /// B? == C?. Leave the member itself available for the lookup.
-fn settle_result_forms(forms: &mut Vec<Vec<Type>>, rounds: usize) {
+fn settle_result_forms(forms: &mut Vec<Vec<Type>>) {
     if forms.len() < 2 {
         return;
     }
     // One round propagates at least one level of nesting. A merge
     // can expose another equality. GEN-13d bounds the number of rounds.
-    for _ in 0..rounds {
+    for _ in 0..crate::instance_set::NESTING {
         let previous = forms.clone();
         for form in forms.iter_mut().flatten() {
             normalize_result_parts(form, &previous);
@@ -1282,16 +1279,13 @@ fn open_result_cycles(pending: &mut [(Location, Argument)]) {
 /// give the same projection for A and list<B>. Each round removes at
 /// least one binding or opens the remaining cycles. GEN-13d bounds
 /// each expansion in substitute_within and the total expansion weight.
-fn compose_result_constraints(
-    mut pending: Vec<(Location, Argument)>,
-    rounds: usize,
-) -> Vec<(Location, Argument)> {
+fn compose_result_constraints(mut pending: Vec<(Location, Argument)>) -> Vec<(Location, Argument)> {
     if pending.len() < 2 {
         return pending;
     }
     let mut resolved = Vec::new();
     let mut remaining = crate::substitution::WEIGHT;
-    for _ in 0..rounds {
+    for _ in 0..crate::instance_set::NESTING {
         let open: Vec<_> = pending.iter().map(|(at, _)| *at).collect();
         let (mut ready, waiting): (Vec<_>, Vec<_>) = pending
             .into_iter()

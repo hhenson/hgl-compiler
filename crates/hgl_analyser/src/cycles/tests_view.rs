@@ -196,7 +196,7 @@ impl<'a> Reached<'a> {
         }
         while let Some((from, calls)) = reached.pending.pop() {
             // GEN-13: what is past the limit is not told here.
-            if reached.graph.node_count() > walk.program.most_instances() {
+            if reached.graph.node_count() > crate::INSTANCES {
                 break;
             }
             for call in &calls {

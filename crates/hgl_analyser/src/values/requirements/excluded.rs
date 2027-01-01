@@ -164,7 +164,7 @@ fn conjuncts_reached(
         seen.push(made.clone());
         // GEN-13: no more are followed for one declaration than the instances
         // it may have, and a search past that gives no warning.
-        if seen.len() > program.most_instances() {
+        if seen.len() > crate::INSTANCES {
             break;
         }
         let parameters: Vec<Location> = match program.modules[made.callee.0]

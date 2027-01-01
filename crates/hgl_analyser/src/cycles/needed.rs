@@ -377,7 +377,7 @@ impl<'a> Walk<'a> {
         self.waiting.push(Part::Body(declared));
         self.answers(callee.requirements());
         // GEN-13: what is past the limit is reported where it is called.
-        if self.made.len() < self.program.most_instances()
+        if self.made.len() < crate::INSTANCES
             && let Some((key, instance)) = instance_of(self.program, value)
             && self.made.insert(key)
         {

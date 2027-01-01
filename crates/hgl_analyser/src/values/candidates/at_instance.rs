@@ -179,7 +179,7 @@ impl<'a> Typer<'a> {
             &selecting.result_sets,
             &in_place,
         ) else {
-            return AtInstance::Rejected(crate::key_types::storage_limit(program, selecting.name));
+            return AtInstance::Rejected(crate::key_types::storage_limit(selecting.name));
         };
         let wanted = Wanted {
             named_spread: None,

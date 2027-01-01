@@ -20,7 +20,7 @@ use hgl_analyser::Detail;
 use hgl_analyser::hir::{
     Answer, BinaryOperator, Body, Callee, Expr, ExprKind, Stmt, ValueCategory,
 };
-use hgl_program::limits::{Limit, Limits};
+use hgl_analyser::limits::{Limit, Limits};
 
 /// No lines.
 const NONE: [&str; 0] = [];

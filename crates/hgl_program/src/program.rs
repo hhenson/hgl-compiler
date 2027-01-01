@@ -103,14 +103,23 @@ impl ReportedParts {
 #[cfg(any(test, feature = "test_hooks"))]
 thread_local! {
     /// Lower [`Limit::WitnessPaths`] for a single test thread.
-    pub static TEST_WITNESS_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    pub static TEST_WITNESS_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+/// GEN-10b: what is left of the witness paths that one call may try.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WitnessPaths {
+    /// This many more may start. At zero the allowance is used exactly.
+    Left(u64),
+    /// A path beyond the allowance was refused.
+    PastLimit,
 }
 
 /// Nested calls have their own allowance. Restore the enclosing search
 /// even when a tentative read exits early.
 pub struct WitnessAllowance<'a> {
     program: &'a Program,
-    outer: Option<usize>,
+    outer: Option<WitnessPaths>,
 }
 
 impl<'a> WitnessAllowance<'a> {
@@ -118,12 +127,12 @@ impl<'a> WitnessAllowance<'a> {
     /// Its limit does not depend on the number of declarations instantiated
     /// (GEN-13), and all GEN-10b witness groups share it.
     pub fn enter(program: &'a Program) -> Self {
-        let limit = program.limits.of(Limit::WitnessPaths);
+        let limit = program.limits.value(Limit::WitnessPaths);
         #[cfg(any(test, feature = "test_hooks"))]
         let limit = limit.min(TEST_WITNESS_LIMIT.get());
-        // None means outside a call. Reserve zero to distinguish an
-        // attempted extra path from exactly using the allowance.
-        let outer = program.witness_paths.replace(Some(limit.saturating_add(1)));
+        // None means outside a call.
+        let allowed = WitnessPaths::Left(limit);
+        let outer = program.witness_paths.replace(Some(allowed));
         Self { program, outer }
     }
 }
@@ -150,10 +159,14 @@ impl Program {
 
     /// Reserve one GEN-10b path before constructing its trial.
     pub fn start_witness_path(&self) -> bool {
-        let left = self.witness_paths.get().expect("a scoped witness search");
-        let left = left.saturating_sub(1);
-        self.witness_paths.set(Some(left));
-        left != 0
+        let now = self.witness_paths.get().expect("a scoped witness search");
+        let next = match now {
+            WitnessPaths::Left(left) => left.checked_sub(1).map(WitnessPaths::Left),
+            WitnessPaths::PastLimit => None,
+        };
+        self.witness_paths
+            .set(Some(next.unwrap_or(WitnessPaths::PastLimit)));
+        next.is_some()
     }
 }
 
@@ -314,7 +327,7 @@ pub struct Program {
     /// GEN-10b: counter of the current call's witness searches, read as
     /// [`Program::witness_paths`] says.
     /// Type-only callback probes also read the program by shared reference.
-    pub witness_paths: std::cell::Cell<Option<usize>>,
+    pub witness_paths: std::cell::Cell<Option<WitnessPaths>>,
     /// A declaration contains an overload-dependent static type query (TYPE-18).
     pub has_dependent_type_queries: bool,
     /// Generic bodies whose fit accepted an unresolved TYPE-18 identity.
@@ -1334,10 +1347,9 @@ impl Program {
         &self.dispatch_tables
     }
 
-    /// GEN-10b: the counter of the current call's witness allowance, `None` outside a
-    /// call. It is one more than the paths that may still start: `Some(1)` says that the
-    /// allowance is used exactly, and `Some(0)` that a path beyond it was refused.
-    pub fn witness_paths(&self) -> Option<usize> {
+    /// GEN-10b: what is left of the current call's witness allowance, `None`
+    /// outside a call.
+    pub fn witness_paths(&self) -> Option<WitnessPaths> {
         self.witness_paths.get()
     }
 
@@ -2447,20 +2459,20 @@ mod tests {
         assert_eq!(program.witness_paths(), None);
     }
 
-    /// GEN-10b: the counter is one more than the paths left, and zero once a path
-    /// beyond the allowance was refused.
+    /// GEN-10b: an allowance used exactly differs from one that a path beyond
+    /// it was asked of.
     #[test]
     fn the_witness_counter_tells_a_used_allowance_from_an_overrun() {
         let program = Program::default();
         let limit = TEST_WITNESS_LIMIT.replace(2);
         {
             let _allowance = WitnessAllowance::enter(&program);
-            assert_eq!(program.witness_paths(), Some(3));
+            assert_eq!(program.witness_paths(), Some(WitnessPaths::Left(2)));
             assert!(program.start_witness_path());
             assert!(program.start_witness_path());
-            assert_eq!(program.witness_paths(), Some(1));
+            assert_eq!(program.witness_paths(), Some(WitnessPaths::Left(0)));
             assert!(!program.start_witness_path());
-            assert_eq!(program.witness_paths(), Some(0));
+            assert_eq!(program.witness_paths(), Some(WitnessPaths::PastLimit));
         }
         assert_eq!(program.witness_paths(), None);
         TEST_WITNESS_LIMIT.set(limit);

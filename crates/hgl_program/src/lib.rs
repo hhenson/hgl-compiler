@@ -81,16 +81,17 @@ pub use types::{
 /// either, and reports a call of one it does not write. So neither stage
 /// runs without end.
 ///
-/// This is the default. A check that counts instances reads what the program
-/// has, [`Program::most_instances`]. The bounds of `hgl_analyser` on trials,
-/// passes and entries take this number for their own until each has its row.
+/// This is the default. A check that counts the instances of one declaration
+/// reads what the program has, [`Program::most_instances`]. The bounds of
+/// `hgl_analyser` on other work, such as trials, passes, entries and walks over
+/// several declarations, take this number until each has its row.
 pub const INSTANCES: usize = Limits::DEFAULT.of(Limit::Instances);
 
 /// The most a type may weigh once arguments stand for its parameters
 /// (GEN-13). A type weighs one for itself and for each type inside it.
 ///
-/// This is the default. The checks of this crate read the program's own
-/// [`Limit::TypeWeight`]; those of `hgl_analyser` still read this.
+/// This is the default, and every check still reads it. What is passed over
+/// here has to be what the analyser refuses, so they move together.
 pub const WEIGHT: usize = Limits::DEFAULT.of(Limit::TypeWeight);
 
 /// The time limit of an integration test that writes none: one minute.
@@ -638,8 +639,8 @@ pub mod codes {
     pub const RETURN_MISSING: &str = "return.missing";
     /// A `switch` label has the value of an earlier label (CTRL-6).
     pub const SWITCH_DUPLICATE_LABEL: &str = "switch.duplicate_label";
-    /// A `return` takes the name `case` before a label on its line, where
-    /// the program would be accepted with no value there too (CTRL-6).
+    /// A `return` takes a name as its value, with a label behind it on the
+    /// same line (CTRL-6).
     pub const SWITCH_RETURN_VALUE: &str = "switch.return_value";
     /// A `switch` label that is no compile-time constant (CTRL-12,
     /// UNIT-13). The catalogue row is proposed.

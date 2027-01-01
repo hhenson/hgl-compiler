@@ -43,7 +43,7 @@ pub(crate) fn holds_or_report(
                         == hgl_diagnostics::Code::Catalogued(crate::codes::INSTANCE_LIMIT)
             }) {
                 diagnostics.emit(crate::error(Category::Type, crate::codes::INSTANCE_LIMIT, at,
-                    format!("checking stored generic types exceeds the compiler's {}-instance or type-size bound", program.most_instances()), "GEN-13"));
+                    "checking stored generic types exceeds the compiler's instance or type-size bound".to_string(), "GEN-13"));
             }
             false
         }
@@ -461,12 +461,12 @@ impl<U: Eq + std::hash::Hash> StorageVisits<U> {
         }
         if recursive {
             self.open_instances += 1;
-            if self.open_instances > program.most_instances() {
+            if self.open_instances > crate::INSTANCES {
                 return Ok(None);
             }
         } else {
             self.instances += 1;
-            if self.instances > program.most_instances() {
+            if self.instances > crate::INSTANCES {
                 return Err(TypeStorageLimit);
             }
         }

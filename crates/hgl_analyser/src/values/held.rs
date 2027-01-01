@@ -172,7 +172,7 @@ pub(crate) fn check_omission_limits(
                     && parameter.pack.is_none()
                     && checked_omission_removed(program, &parameter.ty).is_err()
                 {
-                    diagnostics.emit(crate::key_types::storage_limit(program, parameter.at));
+                    diagnostics.emit(crate::key_types::storage_limit(parameter.at));
                 }
             }
         }
@@ -708,7 +708,7 @@ impl super::Typer<'_> {
             Err(_) => {
                 self.results
                     .diagnostics
-                    .emit(crate::key_types::storage_limit(self.env.program, at));
+                    .emit(crate::key_types::storage_limit(at));
                 return true;
             }
         };

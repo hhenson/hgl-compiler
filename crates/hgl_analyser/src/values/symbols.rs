@@ -2591,11 +2591,9 @@ impl<'a> Typer<'a> {
             from_place(public, symbol.place.as_ref(), &supplied, &mut found);
             let requested = self.argument_output_requested(operator, public, found, &given, said);
             if let Some(unfit) = &requested.unfit {
-                self.results.diagnostics.emit(unfit.diagnostic(
-                    self.env.program,
-                    public,
-                    symbol.at,
-                ));
+                self.results
+                    .diagnostics
+                    .emit(unfit.diagnostic(public, symbol.at));
                 return (self.unselected(given, symbol.form), symbol.unjudged);
             }
             if said {
@@ -2618,7 +2616,7 @@ impl<'a> Typer<'a> {
         let Ok(result_sets) = result_sets else {
             self.results
                 .diagnostics
-                .emit(crate::key_types::storage_limit(self.env.program, symbol.at));
+                .emit(crate::key_types::storage_limit(symbol.at));
             return (self.unselected(given, symbol.form), symbol.unjudged);
         };
         // GEN-5c condition 6: as a named call's place is.

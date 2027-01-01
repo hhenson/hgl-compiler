@@ -44,8 +44,9 @@
 //! one of them (GEN-39c.7, GEN-39e).
 //!
 //! It ends: an instance is made once for its key; no more instances of
-//! one declaration are made from one call than [`crate::INSTANCES`]; and
-//! the target's limits ([`CallableLimits`]) bound the copies per request and
+//! one declaration are made from one call than the program's limit,
+//! [`Program::most_instances`], nor one whose generic arguments are past its
+//! limits; and the target's limits ([`CallableLimits`]) bound the copies per request and
 //! across the pass, the depth and the growth of function arguments
 //! (FN-17), so a request past them is declined with its reason
 //! ([`Monomorphised::callable_limit`]). Whether the program checks does
@@ -80,7 +81,7 @@ use crate::hir::{
 };
 use crate::hir::{walk_statement_nodes_at, walk_statements};
 use crate::instance_set::{
-    ConstKey, FunctionKey, GenericArg, InstanceId, InstanceKey, InstanceState,
+    ConstKey, FunctionKey, GenericArg, InstanceId, InstanceKey, InstanceState, bounded_instance_key,
 };
 use crate::pack_slots::{Captures, Slot};
 use crate::signals::is_signal;
@@ -329,8 +330,21 @@ pub fn monomorphise_with(
             if next.materialized {
                 set.made[existing].materialized = true;
             }
-            reached[existing].insert(root);
+            // GEN-13: one that another root made counts for this root too.
+            if reached[existing].insert(root) {
+                *made
+                    .entry((root, next.module, next.declaration))
+                    .or_insert(0) += 1;
+            }
             set.edge(from, next.at, existing);
+            continue;
+        }
+        // GEN-13: the table may hold it from an earlier reading, so the
+        // arguments are held to the program's limits here too.
+        let (generics, packs) = (&next.generics, &next.type_packs);
+        let answers = &next.requirements;
+        if bounded_instance_key(&program.limits, declaration, generics, packs, answers).is_none() {
+            set.unfollowed.insert(key);
             continue;
         }
         // FN-17: only a new instance spends the shared budget. Check it

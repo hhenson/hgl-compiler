@@ -1199,7 +1199,7 @@ pub(in crate::values) fn past_the_limit(
     } else {
         "generic arguments"
     };
-    let limit = |limit| program.limits.of(limit);
+    let limit = |limit| program.limits.value(limit);
     let (instances, text) = (limit(Limit::Instances), limit(Limit::ArgumentText));
     let nesting = limit(Limit::TypeNesting);
     instance_limit(

@@ -183,6 +183,11 @@ impl Limits {
         at_most(self.0[limit as usize], usize::MAX as u64) as usize
     }
 
+    /// The value of `limit` as it was set, for a report.
+    pub const fn value(&self, limit: Limit) -> u64 {
+        self.0[limit as usize]
+    }
+
     /// These limits with `limit` at `value`.
     pub fn with(mut self, limit: Limit, value: u64) -> Limits {
         self.0[limit as usize] = value;
@@ -250,8 +255,7 @@ impl Met {
     /// Reports the limit at `at`, once for a limit and a place.
     pub fn report(self, at: Location, limits: &Limits, to: &mut Diagnostics) {
         let row = self.0.row();
-        // As it was set, also where the host counts no so far.
-        let value = limits.0[self.0 as usize];
+        let value = limits.value(self.0);
         let message = format!("{}: the limit `{}` is {value}", row.says, row.name);
         let (code, category) = (row.code.clone(), Category::Type);
         let report = match row.when_met {
@@ -322,6 +326,7 @@ mod tests {
     use hgl_source::{SourceMap, Span};
 
     use super::*;
+    use crate::program::WitnessPaths;
 
     /// The documented table is [`TABLE`], row by row.
     #[test]
@@ -384,6 +389,19 @@ mod tests {
         assert!(program.limits.budget(Limit::WitnessPaths).spend(1).is_ok());
         let _call = crate::program::WitnessAllowance::enter(&program);
         assert!(program.start_witness_path());
+        let left = Some(WitnessPaths::Left((1 << 32) - 1));
+        assert_eq!(program.witness_paths(), left);
+    }
+
+    /// GEN-10b: no path of the greatest allowance is kept back.
+    #[test]
+    fn the_greatest_witness_allowance_is_whole() {
+        let program = crate::Program {
+            limits: Limits::DEFAULT.with(Limit::WitnessPaths, u64::MAX),
+            ..Default::default()
+        };
+        let _call = crate::program::WitnessAllowance::enter(&program);
+        assert_eq!(program.witness_paths(), Some(WitnessPaths::Left(u64::MAX)));
     }
 
     /// GEN-10b: a search takes its limit from the program.

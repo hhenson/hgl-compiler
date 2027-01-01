@@ -824,7 +824,7 @@ impl<'a> Shape<'a> {
                 at
             };
             let what = format!("the parameter of `{}`", self.declaration.name);
-            self.diagnostics.emit(fault.report(self.program, at, &what));
+            self.diagnostics.emit(fault.report(at, &what));
         }
     }
 }
@@ -858,9 +858,9 @@ pub(crate) struct ParameterFault {
 
 impl ParameterFault {
     /// The fault reported at `at`; `what` is what has the type.
-    pub(crate) fn report(&self, program: &Program, at: Location, what: &str) -> Diagnostic {
+    pub(crate) fn report(&self, at: Location, what: &str) -> Diagnostic {
         let Some(why) = self.why else {
-            return key_types::storage_limit(program, at);
+            return key_types::storage_limit(at);
         };
         let message = format!("{what} is `{}`: {why}", self.ty);
         match self.code {
@@ -1056,8 +1056,7 @@ pub(crate) fn projected_fault(
     }
     let fault = parameter_fault(program, kind, &project(&parameter.ty)?)?;
     let name = &program.modules[id.0].declarations[id.1].name;
-    let what = format!("the parameter of this `{name}`");
-    Some(fault.report(program, at, &what))
+    Some(fault.report(at, &format!("the parameter of this `{name}`")))
 }
 
 /// True for an interface whose instances are tested (SVC-41, SVC-42

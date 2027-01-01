@@ -4,47 +4,84 @@
 use crate::common;
 
 use common::{Checked, body, module};
-use hgl_analyser::hir::{Answer, Body, Callee, Expr, ExprKind, Raise, Value, walk_statements};
-use hgl_analyser::{
-    Argument, Constant, ConstantValue, Detail, Scalar, ServiceInstances, Signature, Type,
+use hgl_analyser::hir::{
+    Answer, Body, Callee, Expr, ExprKind, Raise, TypePackArgument, Value, walk_statements,
 };
-use hgl_program::limits::{Limit, Limits};
+use hgl_analyser::limits::{Limit, Limits};
+use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Scalar, Signature, Type};
 
 /// No lines.
 const NONE: [&str; 0] = [];
 
-/// GEN-13: how many instances of a declaration are made from one call, and
-/// how deep their arguments nest, are limits that the program has.
-#[test]
-fn a_program_sets_the_limits_of_its_instances() {
-    let mut checked = module(
-        "const fn same<T>(x: T) -> T => x\n\
-         const fn second<T>(x: T, y: i64) -> i64 => y\n\
-         const fn both<T>(x: T) -> i64 => second(same(x), same(1))\n\
-         const fn go() -> i64 => both(\"s\")\n",
-    );
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+/// The declaration `name` of the module `m`.
+fn position_of(checked: &Checked, name: &str) -> (usize, usize) {
     let modules = &checked.program.modules;
     let own = modules.iter().position(|one| one.path == "m").unwrap();
-    let declarations = &modules[own].declarations;
-    let same = declarations.iter().position(|one| one.name == "same");
-    let same = (own, same.unwrap());
-    let made = |program: &hgl_analyser::Program| {
-        let made = common::monomorphise_with_diagnostics(program, &mut Default::default());
-        let of_same = made.instances().iter();
-        of_same.filter(|one| one.key.declaration == same).count()
-    };
-    assert_eq!(made(&checked.program), 2);
-    checked.program.limits = Limits::DEFAULT.with(Limit::Instances, 1);
-    assert_eq!(made(&checked.program), 1);
+    let mut declarations = modules[own].declarations.iter();
+    (own, declarations.position(|one| one.name == name).unwrap())
+}
 
-    let list = [Argument::Type(Type::List {
-        element: Box::new(Type::Scalar(Scalar::I64)),
-        size: None,
-    })];
-    assert!(checked.program.follows_arguments(same, &list));
-    checked.program.limits = Limits::DEFAULT.with(Limit::TypeNesting, 1);
-    assert!(!checked.program.follows_arguments(same, &list));
+/// How many instances of `declaration` the pass makes for a target.
+fn made(checked: &Checked, declaration: (usize, usize)) -> usize {
+    let mut diagnostics = Default::default();
+    let made = common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
+    let all = made.instances().iter();
+    all.filter(|one| one.key.declaration == declaration).count()
+}
+
+/// GEN-13: how many instances of a declaration are made from one call is a
+/// limit that the program has. `more` makes none of `same` beside the one it
+/// reaches, which `go` made.
+#[test]
+fn a_program_limits_the_instances_made_from_one_call() {
+    let mut checked = module(
+        "const fn same<T>(x: T) -> T => x\n\
+         const fn second<T>(x: i64, y: T) -> i64 => x\n\
+         const fn both<T>(x: T) -> i64 => second(same(1), same(x))\n\
+         const fn go() -> i64 => same(1)\n\
+         const fn more() -> i64 => both(\"s\")\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let same = position_of(&checked, "same");
+    assert_eq!(made(&checked, same), 2);
+    checked.program.limits = Limits::DEFAULT.with(Limit::Instances, 1);
+    assert_eq!(made(&checked, same), 1);
+}
+
+/// GEN-13: an instance that the analysis has read is not made for a target
+/// either where its arguments are past a limit of the program.
+#[test]
+fn a_program_limits_the_arguments_of_the_instances_made() {
+    let mut checked = module(
+        "const fn same<T>(x: T) -> T => x\n\
+         const fn go() -> list<i64> => same([1])\n",
+    );
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let same = position_of(&checked, "same");
+    assert_eq!(made(&checked, same), 1);
+    for limit in [Limit::TypeNesting, Limit::ArgumentText] {
+        checked.program.limits = Limits::DEFAULT.with(limit, 1);
+        assert_eq!(made(&checked, same), 0, "{limit:?}");
+    }
+}
+
+/// TYPE-25.8: the parts of a key are dropped at a position that is no key's,
+/// whatever weight the program sets: no check refuses the type for it yet.
+#[test]
+fn a_type_weight_does_not_keep_the_parts_of_a_key() {
+    let mut checked = module("struct Row<...Ts> { cells: tuple<...Ts> }\n");
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let row = position_of(&checked, "Row");
+    let plain = Type::Scalar(Scalar::I64);
+    for weight in [10_000, 0] {
+        checked.program.limits = Limits::DEFAULT.with(Limit::TypeWeight, weight);
+        let keyed = Type::Keyed(Box::new(plain.clone()), vec![".id".to_string()]);
+        let mut packs = [TypePackArgument::positional(0, vec![keyed])];
+        let arguments = &mut [Argument::NoResult];
+        let program = &checked.program;
+        program.normalize_service_arguments(row, arguments, &mut packs);
+        assert_eq!(packs[0].types, [plain.clone()], "{weight}");
+    }
 }
 
 const INSTANCE_CALLS: [&str; 4] = [

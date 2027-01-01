@@ -31,7 +31,7 @@ use crate::body::TokenSite;
 use crate::constant::NoDefault;
 use crate::declared::{agree, substitute_within};
 use crate::hir::{Expr, ExprKind};
-use crate::program::{OperatorRef, Program};
+use crate::program::OperatorRef;
 use crate::program_tables::{LiftedPlace, ReflectedCall};
 use crate::substitution::Specialization;
 use crate::types::{Argument, GenericKind, GenericParameter, Pack, Signature, Type};
@@ -129,14 +129,9 @@ pub(super) enum Unfit {
 
 impl Unfit {
     /// Report the failed request at the operator call.
-    pub(super) fn diagnostic(
-        &self,
-        program: &Program,
-        public: &Signature,
-        at: Location,
-    ) -> Diagnostic {
+    pub(super) fn diagnostic(&self, public: &Signature, at: Location) -> Diagnostic {
         match self {
-            Self::StorageLimit => crate::key_types::storage_limit(program, at),
+            Self::StorageLimit => crate::key_types::storage_limit(at),
             Self::Unresolved { generic } => {
                 let parameter = &public.generics[*generic].name;
                 error(
@@ -1233,10 +1228,9 @@ impl<'a> Typer<'a> {
             self.argument_output_requested(operator, public, call.found.clone(), given, call.said)
         };
         if let Some(unfit) = request.unfit.take() {
-            let at = Location::new(self.env.file, call.name.span);
             self.results
                 .diagnostics
-                .emit(unfit.diagnostic(self.env.program, public, at));
+                .emit(unfit.diagnostic(public, Location::new(self.env.file, call.name.span)));
             return Err(());
         }
         Ok(request)

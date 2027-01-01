@@ -714,11 +714,7 @@ impl Check<'_> {
             applied: HashSet::new(),
             instances: HashSet::new(),
             // GEN-13: none where the program's instances may never end.
-            left: if self.follows {
-                self.program.most_instances()
-            } else {
-                0
-            },
+            left: if self.follows { crate::INSTANCES } else { 0 },
             pending: vec![(value_body(written), Slots::Given(given))],
             called: HashSet::new(),
             waiting: HashMap::new(),
@@ -843,7 +839,7 @@ impl Check<'_> {
         if let Some(found) = self.found.get(&key) {
             return Rc::clone(found);
         }
-        if self.found.len() >= self.program.most_instances() {
+        if self.found.len() >= crate::INSTANCES {
             return Rc::default();
         }
         self.found.insert(key.clone(), Rc::default());

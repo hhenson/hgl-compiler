@@ -1178,7 +1178,7 @@ impl<'a> Typer<'a> {
         ) else {
             self.results
                 .diagnostics
-                .emit(crate::key_types::storage_limit(self.env.program, node.at()));
+                .emit(crate::key_types::storage_limit(node.at()));
             return None;
         };
         let written_result = self.results.reports().and_then(|_| {
