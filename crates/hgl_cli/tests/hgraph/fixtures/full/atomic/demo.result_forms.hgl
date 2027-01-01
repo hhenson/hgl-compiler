@@ -103,15 +103,16 @@ test inferred_result_keeps_failures {
 }
 
 # ASG-7, EXPR-18, ERR-15. The right operand runs first. The place is then read
-# as an operand, and one that holds an Err raises it.
-const fn divided(given: result<i64, error>, d: i64) -> result<i64, error> {
+# as an operand, and one that holds an Err raises it. The function gives a `str`:
+# one that gives a `result` would give that Err as its own (ERR-5).
+const fn divided(given: result<i64, error>, d: i64) -> str {
     var q = given
     q //={zero: .error} (1 // d)
-    return q
+    return told(q)
 }
 const fn old() -> result<i64, error> => err(error(message: "old", code: "probe.old"))
 test a_configured_compound_assignment {
-    assert divided(ok(7), 1) == ok(7)
+    assert divided(ok(7), 1) == "7"
     assert raises("numeric.division_by_zero") { let lost = divided(old(), 0) }
     assert raises("probe.old") { let lost = divided(old(), 1) }
     var q: result<i64, error> = ok(7)
