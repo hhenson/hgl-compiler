@@ -1059,6 +1059,26 @@ bool child_lost_its_value(const E& child) {
     }
 }
 
+/// Whether the writer of `part`, a position of a list, recorded in this cycle that
+/// it held no value before its first write (`remember_vacant`). A value that came
+/// and went since is no loss (TIME-7, TYPE-16e.1).
+[[nodiscard]] bool held_nothing(const hgraph::TSInputView& part);
+[[nodiscard]] bool held_nothing(const hgraph::TSOutputView& part);
+
+/// The same of a child, a view or a `Child`. One that is not there has no record.
+template <class E>
+bool child_held_nothing(const E& child) {
+    if (!present(child)) {
+        return false;
+    }
+    const auto& view = viewed(child);
+    if constexpr (requires { held_nothing(view.base()); }) {
+        return held_nothing(view.base());
+    } else {
+        return held_nothing(view);
+    }
+}
+
 /// Whether the delta of `parent` names its child `child`, at `index`, in
 /// `removed` (TYPE-16i): it has no value, and the reader held one before the
 /// cycle (END-3). A reader that moved lost what the source it left held there,

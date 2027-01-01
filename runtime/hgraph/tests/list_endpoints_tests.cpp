@@ -246,11 +246,69 @@ struct ShrinkTupleRows {
     }
 };
 
-TEST_CASE("shrinking past an already vacant tuple loses only the live row (TIME-7, TYPE-16, #2907)") {
+TEST_CASE("a shrink names each row it drops, an already vacant tuple too (TYPE-16e.6)") {
     const auto& changes = changes_of<TupleRows, ShrinkTupleRows>(Dense<i64>{0, 1, 2});
     REQUIRE(changes.size() == 2);
     CHECK(changes.front().removed.empty());
-    CHECK(changes.back() == ShrinkTupleRows::Delta{.removed = {1}, .size_modified = 0});
+    CHECK(changes.back() == ShrinkTupleRows::Delta{.removed = {0, 1}, .size_modified = 0});
+}
+
+/// Gives position 1 of a growing list of scalars a value and takes it in one
+/// evaluation: as the list grows by it, and where it is there with no value.
+struct TransientPosition {
+    static constexpr auto name = "test::transient_position";
+    using Delta = list_delta<list<i64>>;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Growing> out) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out, list<i64>{1});
+            break;
+        case 1:
+            hglrt::publish(out, Delta{.updated = {{0, 2}, {1, 3}}});
+            hglrt::invalidate_part(out, {1});
+            break;
+        case 2:
+            hglrt::publish(out, Delta{.updated = {{1, 4}}});
+            hglrt::publish(out, Delta{.removed = {1}});
+            break;
+        case 3:
+            hglrt::publish(out, Delta{.updated = {{1, 5}}});
+            break;
+        default:
+            hglrt::publish(out, Delta{.updated = {{1, 6}}});
+            hglrt::publish(out, Delta{.removed = {1}});
+        }
+    }
+};
+
+std::vector<std::optional<list_delta<list<i64>>>> transient_seen;
+
+struct TransientSeen {
+    static constexpr auto name = "test::transient_seen";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>>,
+                     hgraph::In<"values", Growing, hgraph::InputActivity::Passive> values) {
+        transient_seen.push_back(hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values)}
+                                                            : std::nullopt);
+    }
+};
+
+TEST_CASE("a scalar position that held nothing before the cycle loses nothing (TIME-7, TYPE-16e.1)") {
+    using Delta = TransientPosition::Delta;
+    transient_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2, 3, 4});
+        hgraph::wire<TransientSeen>(wiring, steps, hgraph::wire<TransientPosition>(wiring, steps));
+    });
+    CHECK(transient_seen == std::vector<std::optional<Delta>>{
+                                Delta{.updated = {{0, 1}}, .size_modified = 1},
+                                Delta{.updated = {{0, 2}}, .size_modified = 2},
+                                // Nothing changed: no tick.
+                                std::nullopt,
+                                Delta{.updated = {{1, 5}}},
+                                Delta{.removed = {1}},
+                            });
 }
 
 using SingleRow = hgraph::TSL<Growing, 1>;
