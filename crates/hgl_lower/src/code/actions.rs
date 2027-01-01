@@ -5,7 +5,7 @@ use crate::endpoints::{Root, read_path};
 use crate::nodes::is_out;
 use crate::references::follow::{self, Designation, Path};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, LocalId, Stmt};
-use hgl_analyser::{LocalKind, Program};
+use hgl_analyser::{LocalKind, Program, Type};
 use hgl_diagnostics::Location;
 
 /// What follows a call in statement position.
@@ -85,9 +85,9 @@ impl Lower<'_> {
     /// The plan of a statement of a hook that stays typed: a `var` of the hook,
     /// what assigns it, a cell or a part of either, a loop and a `switch` (EXPR-3, CTRL-6,
     /// CTRL-12, TIME-6), an expression that stands as a statement (FN-7, CTRL-5),
-    /// a write or an `invalidate` of a part of `out` (TIME-7, END-11), and what gives a `ref`
-    /// result its designation (FN-16). `None` for another assignment of `out` and for a
-    /// binding of an endpoint.
+    /// a write or an `invalidate` of a part of `out` (TIME-7, END-11), what gives a `ref`
+    /// result its designation (FN-16), and a `let` of a window that is a part of an input
+    /// (ERR-14). `None` for another assignment of `out` and for a binding of another endpoint.
     pub(super) fn hook_action(&self, statement: &Stmt, hoisted: &[LocalId]) -> Option<K> {
         if self.returns != super::Returns::Publishes {
             return None;
@@ -125,6 +125,20 @@ impl Lower<'_> {
                 Some(K::Do {
                     value,
                     effect: Effect::Store(*local),
+                })
+            }
+            // ERR-14, TYPE-11. The name of a window that is a part of an input holds its
+            // endpoint. The value has the part.
+            Stmt::Declare {
+                local,
+                value: Some(value),
+            } if matches!(&self.body.locals[*local].ty, Type::Endpoint(of)
+                if matches!(**of, Type::RollingWindow { .. })) =>
+            {
+                Some(K::Let {
+                    local: *local,
+                    bind: Bind::Refer,
+                    value: self.values().value(value),
                 })
             }
             Stmt::Declare { local, .. } | Stmt::Assign { local, .. } if var(*local) => {

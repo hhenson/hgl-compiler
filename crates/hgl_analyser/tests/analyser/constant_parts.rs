@@ -2184,6 +2184,141 @@ test projected {
     )]);
 }
 
+/// TYPE-9, UNIT-13 (#5324): a part read through an `atomic<...>` field, entry
+/// or position is the value written for it, as it is without `atomic`.
+#[test]
+fn a_part_behind_an_atomic_is_its_value() {
+    let shared = "struct P { v: i64 }
+struct Z<const n: i64> { w: i64 }
+struct Held {
+    one: atomic<P>
+    many: list<atomic<P>>
+    numbers: atomic<list<i64>>
+    named: atomic<dict<str, i64>>
+    by: dict<str, atomic<P>>
+    pair: tuple<atomic<P>, i64>
+    maybe: atomic<P?>
+    plain: atomic<i64>
+}
+const H: Held = Held(one: P(v: 4), many: [P(v: 4)], numbers: [4], named: {\"a\": 4},
+    by: {\"a\": P(v: 4)}, pair: (P(v: 4), 4), maybe: null, plain: 4)
+const K: Held = {one: {v: 4}, many: [{v: 4}], numbers: [4], named: {\"a\": 4},
+    by: {\"a\": {v: 4}}, pair: ({v: 4}, 4), plain: 4}
+const PART: P = H.many[0]
+";
+    for part in [
+        "one.v",
+        "many[0].v",
+        "numbers[0]",
+        "named[\"a\"]",
+        "by[\"a\"].v",
+        "pair[0].v",
+        "plain",
+    ] {
+        for of in ["H", "K"] {
+            let text = |size: i64| {
+                format!(
+                    "{shared}const fn place(x: Z<{of}.{part}>) -> Z<{size}> => x\n\
+                     const NAMED: i64 = {of}.{part}\n\
+                     const fn through(x: Z<NAMED>) -> Z<{size}> => x\n"
+                )
+            };
+            let accepted = case(&text(4));
+            assert!(
+                accepted.summary().is_empty(),
+                "{of}.{part}\n{}",
+                accepted.report
+            );
+            assert_eq!(case(&text(5)).summary().len(), 2, "{of}.{part}");
+        }
+    }
+    let whole = case(&format!(
+        "{shared}const fn taken(x: Z<PART.v>) -> Z<4> => x\n"
+    ));
+    assert!(whole.summary().is_empty(), "{}", whole.report);
+}
+
+/// NUM-1, GEN-8c.3, CTRL-10 (#5324): an `if` of `i64`s beside an `f64` keeps
+/// its type where an arm is a field or an entry, as where it is a name.
+#[test]
+fn an_if_over_parts_keeps_its_type_beside_an_f64() {
+    let shared = "struct P { y: i64 }
+struct R { y: f64 }
+const PC: P = P(y: 5)
+const RC: R = R(y: 0.5)
+const K: i64 = 7
+const fn id<const X: f64>() -> f64 => X
+struct F<const X: f64> { w: i64 }
+";
+    for arm in ["PC.y", "XS[0]", "ROWS[0].width", "p.y"] {
+        for operator in ["*", "+", "-"] {
+            let text = format!(
+                "{shared}const fn first<const c: bool, const f: f64, const p: P>() -> f64 => \
+                 id<(f {operator} (if c {{ {arm} }} else {{ K }}))>()\n\
+                 const fn second<const c: bool, const f: f64, const p: P>() -> f64 => \
+                 id<((if c {{ K }} else {{ {arm} }}) {operator} f)>()\n\
+                 const fn called() -> f64 => first<true, 2.0, PC>() + second<false, 2.0, PC>()\n"
+            );
+            let checked = case(&text);
+            assert!(checked.summary().is_empty(), "{text}{}", checked.report);
+        }
+    }
+    // The value is the one of the same operation on names.
+    for (argument, value) in [
+        ("(2.0 * (if true { PC.y } else { K }))", "10.0"),
+        ("(2.0 * (if false { PC.y } else { K }))", "14.0"),
+        ("(2.0 * (if false { 1 } else { RC.y }))", "1.0"),
+    ] {
+        let text =
+            |value: &str| format!("{shared}const fn same(x: F<{argument}>) -> F<{value}> => x\n");
+        let accepted = case(&text(value));
+        assert!(
+            accepted.summary().is_empty(),
+            "{argument}\n{}",
+            accepted.report
+        );
+        assert_eq!(case(&text("3.0")).summary().len(), 1, "{argument}");
+    }
+}
+
+/// OPS-14, OPS-2 (#5324): an entry that a comparison of struct constants
+/// selects is taken in an instance only where their fields tell the
+/// comparison. Two that hold an abstract struct can differ in what its parent
+/// does not say, and the entry is then left unread.
+#[test]
+fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
+    for (ty, given, other, instances) in [
+        ("Point", "Point(x: 1)", "Point(x: 2)", 1),
+        (
+            "Holds",
+            "Holds(s: Round(area: 1.0, radius: 2.0))",
+            "Holds(s: Square(area: 1.0, side: 2.0))",
+            0,
+        ),
+    ] {
+        let checked = module(&format!(
+            "struct Point {{ x: i64 }}\n\
+             abstract struct Shape {{ area: f64 }}\n\
+             struct Round : Shape {{ radius: f64 }}\n\
+             struct Square : Shape {{ side: f64 }}\n\
+             struct Holds {{ s: Shape }}\n\
+             const GIVEN: {ty} = {given}\n\
+             const OTHER: {ty} = {other}\n\
+             const STEPS: dict<i64, i64> = {{1: 10, 2: 20}}\n\
+             const fn counted<const n: i64>() -> i64 => n\n\
+             const fn step<const at: {ty}>() -> i64 =>\n    \
+             counted<STEPS[(if at == OTHER {{ 1 }} else {{ 2 }})]>()\n\
+             const fn called() -> i64 => step<GIVEN>()\n"
+        ));
+        assert_eq!(
+            specializations(&checked, "counted").len(),
+            instances,
+            "{ty}\n{}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-8c.3, GEN-13, UNIT-13: an operation on a part of what an instance is
 /// given is the constant its value is, also inside a tuple, a list or an
 /// index. It names the instance that the value written out does.

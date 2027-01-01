@@ -32,7 +32,7 @@ use hgl_lower::wire::{
     Capture, CaptureInput, CaptureSource, Operand, Read, ReadKind, Unwritten, Wire,
 };
 
-use super::structs::{Projection, struct_of};
+use super::structs::{Projection, holds_window, struct_of};
 use super::{STR, Writer, indent, scalar_type, single_type};
 use crate::collections::Keyed;
 use crate::composites::{Shape, failure_type, nullable_scalar, port_type};
@@ -227,7 +227,7 @@ impl Writer<'_> {
         };
         let held = single_type(ty).is_some()
             || Keyed::of(ty).is_some()
-            || Shape::of(self.lowered.program, ty).is_some()
+            || Shape::whole(self.lowered.program, ty).is_some()
             || nullable_scalar(ty).is_some()
             || failure_type(ty).is_some();
         if held {
@@ -241,10 +241,11 @@ impl Writer<'_> {
     /// part samples it (ERR-8.3), and a window has nothing to sample then (TYPE-11).
     fn crosses(&self, ty: &Type) -> bool {
         let program = self.lowered.program;
-        struct_of(ty).is_some()
-            || single_type(ty).is_some()
-            || Shape::of(program, ty).is_some()
-            || (port_type(program, ty).is_some() && Window::of(program, ty).is_none())
+        !holds_window(program, ty)
+            && (struct_of(ty).is_some()
+                || single_type(ty).is_some()
+                || Shape::of(program, ty).is_some()
+                || (port_type(program, ty).is_some() && Window::of(program, ty).is_none()))
     }
 
     /// The connection `name` of `ty` in a graph inside the one that has it.

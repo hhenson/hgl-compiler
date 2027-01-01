@@ -12,6 +12,10 @@ const fn apply(f: const fn(tuple<Grade, Grade>, tuple<Grade, Grade>, tuple<i64, 
 const fn given(x: tuple<Grade, Grade>) -> bool => apply(splat, x)
 const fn direct(x: tuple<Grade, Grade>, y: tuple<Grade, Grade>) -> bool => splat(x, y, (1, 2))
 
+# GEN-10, GEN-16: the pack follows the compared part in one tuple, as in `examples/generic-stats`.
+const fn same_tagged<U, ...Tags>(a: tuple<U, ...Tags>, b: tuple<U, ...Tags>) -> bool
+    requires eq_(U, U) -> bool => a[0] == b[0]
+
 operator weight<T>(value: T) -> i64
 impl const fn weight(value: i64) -> i64 => value * 10
 impl const fn weight(value: str) -> i64 => 3
@@ -27,6 +31,9 @@ test requirements_beside_a_type_pack {
     assert given((one, two))
     assert direct((one, two), (one, two))
     assert !direct((one, two), (two, one))
+    assert same_tagged(((one, 10), "hedge", 1), ((one, 10), "client", 2))
+    assert !same_tagged(((one, 10), "hedge", 1), ((two, 10), "hedge", 1))
+    assert same_tagged((one, "hedge"), (one, "client"))
     assert first("abc", 1, 2.0) == 3
     assert first(4) == 40
     assert outer(4, "x") == 40

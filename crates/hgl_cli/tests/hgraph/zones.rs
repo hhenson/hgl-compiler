@@ -43,6 +43,12 @@ fn a_zone_literal_is_checked_by_the_run_provider() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     let absent = "date_time.zone_resolution: the zone `Nowhere/Atlantis` is not in the run provider's zone catalogue";
     for (test, line, message) in [
         ("a_zone_not_in_the_catalogue", 3, absent),

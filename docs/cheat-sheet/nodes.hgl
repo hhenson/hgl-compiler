@@ -649,6 +649,22 @@ fn forward_recent(r: Recent) -> Recent { when all_valid(r) && all_valid(r.prices
 fn forwarded_rise(price: i64) -> i64 => risen(forward_recent(Recent(prices: last_two(price))).prices)
 fn recent_count(xs: list<Recent, 2>?) -> i64 => len(xs)
 
+# TIME-7, TYPE-9, ERR-14. Each name has its own window. One entry passes on its arrivals.
+fn last_named(name: str, price: i64) -> dict<str, rolling_window<i64, 2>> {
+    when modified(price) { return delta<dict<str, rolling_window<i64, 2>>>(updated: {name: price}) }
+}
+fn hall_window(d: dict<str, rolling_window<i64, 2>>) -> rolling_window<i64, 2> {
+    when valid(d["hall"]) {
+        let w = d["hall"]
+        return w
+    }
+}
+fn hall_prices(name: str, price: i64) -> rolling_window<i64, 2> =>
+    hall_window(last_named(name, price))
+test an_entry_passes_on_its_arrivals {
+    assert eval hall_prices(name: ["hall", "lab", "hall"], price: [1, 9, 3]) == [1, _, 3]
+}
+
 test a_list_of_window_structs {
     assert eval forwarded_rise([1, 3, 6]) == [_, _, 3]
     assert eval recent_count(xs: null) == []

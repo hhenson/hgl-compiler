@@ -8,20 +8,20 @@ use crate::hir;
 use crate::hir::ExprKind;
 use crate::key_types::UnstableFloats;
 use crate::layout_queries::LayoutChecks;
-use crate::types::{
-    Argument, Detail, NamedKind, Parameter, Scalar, Signature, StructType, StructWidths, Type,
-};
+use crate::types::{Argument, Detail, NamedKind, Parameter, Scalar, Signature, StructWidths, Type};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 
-use super::fit::{nullable, window_value};
+use super::fit::window_value;
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
 use crate::substitution::{Specialization, WEIGHT, weight};
-use crate::type_facts::stays_atomic;
+use crate::type_facts::{
+    StructId as Id, declared_struct as declared, held_value, names_at, stays_atomic, structure,
+};
 use crate::type_values::TypeStorageLimit;
 
 /// The type of the value a connection of type `ty` holds, read whole.
@@ -862,143 +862,13 @@ struct Reading<'a> {
 }
 
 impl Reading<'_> {
-    /// `ty` as the value held. A key and a set's member are ordinary
-    /// already (TYPE-12), and a `delta` is the type it is written as.
+    /// `ty` as the value held ([`held_value`]).
     fn value(&self, ty: &Type) -> Type {
-        match ty {
-            Type::Atomic(payload) => payload.as_ref().clone(),
-            Type::RollingWindow { .. } if !matches!(self.purpose, Purpose::Place) => {
-                window_value(ty)
-            }
-            Type::Nullable(inner) => nullable(self.value(inner)),
-            Type::Tuple(elements) => {
-                Type::Tuple(elements.iter().map(|part| self.value(part)).collect())
-            }
-            Type::List { element, size } => Type::List {
-                element: Box::new(self.value(element)),
-                size: size.clone(),
-            },
-            Type::Dict { key, value } => Type::Dict {
-                key: key.clone(),
-                value: Box::new(self.value(value)),
-            },
-            Type::Named { .. } => self.arguments(ty),
-            other => other.clone(),
-        }
-    }
-
-    /// The struct `ty` with each of its type arguments as the value held,
-    /// but one its fields have inside a `delta`.
-    fn arguments(&self, ty: &Type) -> Type {
-        let mut ty = ty.clone();
-        let Some((id, read)) = declared(self.program, &ty) else {
-            return ty;
-        };
-        if let Type::Named {
-            arguments, widths, ..
-        } = &mut ty
-        {
-            let count = arguments.len();
-            for (index, argument) in arguments.iter_mut().enumerate() {
-                let Argument::Type(given) = argument else {
-                    continue;
-                };
-                let held = self.value(given);
-                if held != *given
-                    && let Some(parameter) = read.slot_in(index, count, widths.as_deref())
-                    && (matches!(self.purpose, Purpose::OrdinaryFields)
-                        || !in_a_delta(self.program, (id, parameter)))
-                {
-                    *argument = Argument::Type(held);
-                }
-            }
-        }
-        ty
-    }
-}
-
-/// A struct's declaration: its module and its place there.
-type Id = (usize, usize);
-
-/// The declaration of the struct `ty` is.
-fn declared<'p>(program: &'p Program, ty: &Type) -> Option<(Id, &'p StructType)> {
-    let Type::Named {
-        module,
-        declaration,
-        kind: NamedKind::Struct,
-        ..
-    } = ty
-    else {
-        return None;
-    };
-    let id = (*module, *declaration);
-    Some((id, structure(program, id)?))
-}
-
-/// The struct declared at `id`.
-fn structure(program: &Program, (module, declaration): Id) -> Option<&StructType> {
-    match program.modules.get(module)?.details.get(declaration)? {
-        Detail::Struct(read) => Some(read),
-        _ => None,
-    }
-}
-
-/// Whether a part of a type names the generic parameter declared at `at`.
-fn names_at(at: Location) -> impl Fn(&Type) -> bool {
-    move |part| match part {
-        Type::Parameter { at: named, .. } | Type::PackMember { pack: named, .. } => *named == at,
-        _ => false,
-    }
-}
-
-/// True where a field of a struct has the struct's parameter inside a
-/// `delta`: its own, or that of a generic struct the field is given the
-/// parameter for. `asked` names the struct and the parameter's position.
-///
-/// A struct may hold itself (TYPE-6), so each parameter is looked at once.
-fn in_a_delta(program: &Program, asked: (Id, usize)) -> bool {
-    // The test of a type's parts takes a shared closure, which adds to the
-    // list through this cell.
-    let seen = RefCell::new(vec![asked]);
-    let mut next = 0;
-    loop {
-        let Some((id, parameter)) = seen.borrow().get(next).copied() else {
-            return false;
-        };
-        next += 1;
-        let Some(read) = structure(program, id) else {
-            continue;
-        };
-        let named = names_at(read.generics[parameter].at);
-        let names = |ty: &Type| ty.any_part(&named, &|_| false);
-        let inside = |part: &Type| {
-            if let Type::Delta(of) = part {
-                return names(of);
-            }
-            if let Some((id, read)) = declared(program, part)
-                && let Type::Named {
-                    arguments, widths, ..
-                } = part
-            {
-                for (index, argument) in arguments.iter().enumerate() {
-                    if let Argument::Type(given) = argument
-                        && names(given)
-                        && let Some(taken) = read.slot_in(index, arguments.len(), widths.as_deref())
-                        && !seen.borrow().contains(&(id, taken))
-                    {
-                        seen.borrow_mut().push((id, taken));
-                    }
-                }
-            }
-            false
-        };
-        if read
-            .members
-            .iter()
-            .any(|member| member.ty.any_part(&inside, &|_| false))
-        {
-            return true;
-        }
+        let deltas = !matches!(self.purpose, Purpose::OrdinaryFields);
+        held_value(self.program, ty, deltas, &|window| match self.purpose {
+            Purpose::Place => window.clone(),
+            _ => window_value(window),
+        })
     }
 }
 
