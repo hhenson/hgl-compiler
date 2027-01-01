@@ -600,6 +600,7 @@ impl From<LimitArgs> for TargetLimitArgs {
         Self {
             nesting_limit: arguments.nesting_limit,
             tree_depth_limit: arguments.tree_depth_limit,
+            lowering: hgl_lower::Limits::default(),
         }
     }
 }

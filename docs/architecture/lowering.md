@@ -7,8 +7,11 @@ returns plans that preserve its places and source spans. The first pass
 uses the checked Core string operator and the body's local declarations.
 Further passes belong beside it in `hgl_lower::optimise`.
 
-The one entry is `lower(program, limits, passes, diagnostics) -> Lowered`. The
-limits are the target's (FN-17); a target's driver supplies them. `Lowered`
+The one entry is `Lowered::of(program, &limits, diagnostics)`. Its caller gives
+the `Limits` (FN-17, CTRL-5), whose defaults are in `limits`, and a transpiler
+reads them from `Lowered::limits()`. `limits::check` is for a program that no
+target writes. `lower` and `check_program` are the same two with the limits
+apart: the drivers still call them with their target's own. `Lowered`
 (`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`,
 its `Runs`, `Services`, `Graphs` and `Nodes`.
 A transpiler reads these from `&Lowered`.
