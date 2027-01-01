@@ -2,7 +2,7 @@
 
 use hgl_analyser::hir::{Body, ExprKind, Stmt};
 
-use crate::copies::{Copies, changed_in_place, changes, fresh, is_place, place_of};
+use hgl_lower::copies::{Copies, changed_in_place, changes, fresh, is_place, place_of};
 
 use super::{body, program, returned};
 
