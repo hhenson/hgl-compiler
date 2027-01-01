@@ -231,6 +231,68 @@ fn a_node_that_asks_for_the_time_of_a_part_holds_its_writes() {
     );
 }
 
+/// TIME-9: a native borrows a part of `out`, of any form, through the view that its
+/// writes go to, held by an evaluation or not.
+#[test]
+fn a_native_borrows_a_part_of_the_result() {
+    const PAIR: &str = "Pair(a: x, b: x)";
+    const ENTRY: &str = "{\"k\": Pair(a: x, b: x)}";
+    for (ty, whole, part, view) in [
+        ("Pair", PAIR, "out.a", "::hglrt::child<0>(out_)"),
+        (
+            "Pair?",
+            PAIR,
+            "out.a",
+            "::hglrt::child<0>(::hglrt::held_view(out_))",
+        ),
+        ("list<i64, 2>", "[x, x]", "out[0]", "::hglrt::child(out_, 0"),
+        (
+            "dict<str, Pair>",
+            ENTRY,
+            "out[\"k\"]",
+            "::hglrt::keyed_child(out_, ",
+        ),
+        (
+            "dict<str, Pair>",
+            ENTRY,
+            "out[\"k\"].a",
+            "::hglrt::child<0>(::hglrt::keyed_child(out_, ",
+        ),
+    ] {
+        for (body, held) in [
+            (format!("if !peek({part}) {{ out = {whole} }}"), false),
+            (
+                format!("out = {whole}\n        if peek({part}) {{ invalidate(out) }}"),
+                true,
+            ),
+        ] {
+            let text = asking_source(ty, &body);
+            let emitted = super::emit_with(
+                &[
+                    (
+                        "peek.hgl",
+                        "module core part peeking\n\
+                         export native const fn peek<T>(input: endpoint<T>) -> bool\n",
+                    ),
+                    ("m.hgl", text.as_str()),
+                ],
+                &|name| name == "fn_peek" || hgl_hgraph::runtime::provides(name),
+            );
+            assert_eq!(emitted.reported, Vec::<String>::new(), "{part} of {ty}");
+            let unit = emitted.module_cpp("m");
+            assert!(
+                unit.contains(&format!("::hglrt::fn_peek({view}")),
+                "{part} of {ty}:\n{unit}"
+            );
+            assert_eq!(
+                unit.contains("Evaluation<"),
+                held,
+                "{part} of {ty}:\n{unit}"
+            );
+        }
+    }
+}
+
 /// A program whose node of the result `ty` runs `body`.
 fn asking_source(ty: &str, body: &str) -> String {
     format!(

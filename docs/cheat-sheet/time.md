@@ -47,7 +47,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `out.bid = 1.0`<br>`invalidate(out.ask)` | On both targets a field or fixed position loses its value. The others stay. Clearing an absent field wakes nobody | [END-11][end] |
 | `fn first_only(x: i64) -> Pair? {`<br>&nbsp;&nbsp;`if x > 1 { out = Pair(a: x, b: x) } else { invalidate(out.b) }` | On hgraph only, a field or position of a nullable result loses its value alone. After `Pair(a: 2, b: 2)` it publishes `delta<Pair>(removed: {"b",})` | [END-11][end], [TYPE-9][types] |
 | `if !valid(out.ask) { out.ask = bid + 1.0 }` | A field, position or entry of the result is asked as the result is: `valid(out.ask)`, `all_valid(out[name])`. It sees the writes so far | [TIME-9][time] |
-| `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it. On hgraph `last_modified(out.bid)` gives a field's own time. A result with a growing list or a window in it is not yet written.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time] |
+| `last_modified(out)` | When a node's result last changed, before this evaluation: its own writes do not move it. `null` before it first publishes.<br>`modified(out)` and `delta_value(out)` are errors | [TIME-9][time], [END-6][end] |
+| `last_modified(out.bid)` | The same for one field, position or entry: `null` before that part first publishes. On hgraph a part of a `ref` result, or of a result that holds a growing list or a window, is not yet written | [TIME-9][time], [END-6][end] |
 
 | Write | Get | In hgraph | Rule |
 | --- | --- | --- | --- |

@@ -1737,30 +1737,40 @@ impl<'a> Typer<'a> {
     /// that place (EXPR-18)". The place is named and not read. A read of
     /// `out` is checked as it runs, so a test of the place proves nothing here.
     fn own_child_endpoint(&mut self, node: Written<'_>) -> Option<Option<Expr>> {
-        let named = self
-            .env
-            .program
-            .operand_use(node.owner, node.used)
-            .ungrouped();
-        let root = self.named_root(named)?;
-        self.local_use(root)
-            .filter(|&local| Some(local) == self.flow.out())?;
-        if root.at() == named.at() {
-            return None;
-        }
-        let reported = self.results.diagnostics.len();
-        let naming = Some(root.at());
-        let place = self.with_position(Modes::NAMING, naming, |typer| {
-            typer.expression_use(named, None)
-        });
+        let named = node.ungrouped();
+        let (_, root) = self.own_root(named)?;
         // It is no place, or no hook reads `out` here.
-        if self.results.diagnostics.len() != reported || !self.own_place(&place) {
+        let Some(place) = self
+            .own_projection(named, root?)
+            .filter(|place| self.own_place(place))
+        else {
             return Some(None);
-        }
+        };
         // An atomic or a window is typed as what it holds: its declared type
         // says what the endpoint is.
         let ty = self.child_type(&place).unwrap_or_else(|| place.ty.clone());
         Some(Some(Expr { ty, ..place }))
+    }
+
+    /// The node's own `out`, where `named` is it or is written as a part of it,
+    /// and for a part where that `out` stands.
+    fn own_root(&self, named: Written<'_>) -> Option<(LocalId, Option<Location>)> {
+        let root = self.named_root(named)?;
+        let out = self
+            .local_use(root)
+            .filter(|&local| Some(local) == self.flow.out())?;
+        Some((out, (root.at() != named.at()).then(|| root.at())))
+    }
+
+    /// The part of `out` written at `named`, where `root` is its `out`: named
+    /// and not read, though an index in it is read, as any value is. `None`
+    /// where reading it reported anything.
+    fn own_projection(&mut self, named: Written<'_>, root: Location) -> Option<Expr> {
+        let reported = self.results.diagnostics.len();
+        let place = self.with_position(Modes::NAMING, Some(root), |typer| {
+            typer.expression_use(named, None)
+        });
+        (self.results.diagnostics.len() == reported).then_some(place)
     }
 
     /// The child of a temporal input that `node` names, with the results of
@@ -1899,13 +1909,8 @@ impl<'a> Typer<'a> {
     /// read; an index in it is read, as any value is.
     pub(super) fn invalidated_place(&mut self, argument: &SourceUse) -> Option<(ExprKind, Type)> {
         let named = argument.view().ungrouped();
-        let root = self.named_root(named)?;
-        let out = self
-            .local_use(root)
-            .filter(|&local| Some(local) == self.flow.out())?;
-        if root.at() == named.at() {
-            return None;
-        }
+        let (out, root) = self.own_root(named)?;
+        let root = root?;
         let rejected = Some((ExprKind::Unread, Type::Unknown));
         let hook = self.modes.hook();
         if hook == Some(Hook::Stop) {
@@ -1915,15 +1920,13 @@ impl<'a> Typer<'a> {
             );
             return rejected;
         }
-        let reported = self.results.diagnostics.len();
-        let naming = Some(root.at());
-        let place = self.with_position(Modes::NAMING, naming, |typer| {
-            typer.expression_use(named, None)
-        });
         // It is no place, or no hook writes `out` here.
-        if self.results.diagnostics.len() != reported || hook != Some(Hook::When) {
+        let Some(place) = self
+            .own_projection(named, root)
+            .filter(|_| hook == Some(Hook::When))
+        else {
             return rejected;
-        }
+        };
         // FN-16: a `ref` result designates one endpoint whole, which the node
         // does not write.
         if self.designates(out) {
@@ -2501,18 +2504,12 @@ impl Typer<'_> {
     /// value is.
     pub(super) fn own_tick(&mut self, read: OwnTick, at: Location, argument: &SourceUse) -> bool {
         let named = argument.view().ungrouped();
-        let Some(root) = self.named_root(named) else {
-            return false;
-        };
-        let Some(out) = self
-            .local_use(root)
-            .filter(|&local| Some(local) == self.flow.out())
-        else {
+        let Some((out, part)) = self.own_root(named) else {
             return false;
         };
         let hook = self.modes.hook();
         let window = |ty: &Type| matches!(ty, Type::RollingWindow { .. } | Type::Unknown);
-        let child = (root.at() != named.at()).then(|| named.text().to_string());
+        let child = part.map(|_| named.text().to_string());
         let designation = match read {
             OwnTick::Modified => None,
             OwnTick::Delta => Some(RefRead::Delta),
@@ -2520,16 +2517,11 @@ impl Typer<'_> {
         };
         let reference = designation
             .filter(|_| matches!(hook, Some(Hook::When | Hook::Stop)) && self.designates(out));
-        if child.is_some() {
-            let reported = self.results.diagnostics.len();
-            let naming = Some(root.at());
-            let place = self.with_position(Modes::NAMING, naming, |typer| {
-                typer.expression_use(named, None)
-            });
+        if let Some(root) = part {
             // It is no place, or no hook reads `out` here.
-            if self.results.diagnostics.len() != reported {
+            let Some(place) = self.own_projection(named, root) else {
                 return true;
-            }
+            };
             // A window is typed as the list it holds: its declared type says.
             let removes =
                 read != OwnTick::Removed || self.child_type(&place).is_none_or(|ty| window(&ty));

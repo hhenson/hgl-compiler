@@ -17,7 +17,7 @@ analyser: partial
 - Left: a child of `out` whose field waits for the instance, `valid(out.bid)` of a result `S`, is `endpoint.argument`
 - In a node's hooks the endpoint operations are read as the forms they are, by their name or through an alias of core, `c::valid(a)`, whether core declares them or nothing does yet: `valid`, `all_valid`, `modified` and `scheduled` are bools, `delta_value` the `delta<T>` of the input's type (TYPE-16), or where its place takes a `result` that result (ERR-14), `last_modified` a `datetime?`; each takes a temporal input of the node by its name, or `out` (`endpoint.argument`), and `valid`, `all_valid`, `modified`, `delta_value` and `last_modified` a child of one, `parts[1]`, `quote.bid`, `parts[i]`, alone (END-8); an `atomic<V>`'s field is no child; a selector may stand with no argument or with several inputs, and `valid` and `modified` with `[]`
 - Native endpoint packs borrow each matched temporal input without reading its payload, including entries forwarded in a hook. A literal, local value or computed payload given to a borrowed slot reports `endpoint.argument`.
-- An `endpoint<T>` parameter of a native value function is given an input by its name, a child of one, or `out`, in a hook, and its payload is not read; anything else, and any argument in a graph or a value function, is `endpoint.argument`
+- An `endpoint<T>` parameter of a native value function is given an input by its name, `out`, or a child of either, in a hook, and its payload is not read; anything else, and any argument in a graph or a value function, is `endpoint.argument`
 - A hook's value lambda can pass a captured input to that parameter before the input ticks. The borrow admits no payload read (FN-14, TIME-1, #3190, tested in `endpoint_capture`).
 - Its default retains the endpoint expectation in the cold defining scope (UNIT-7, UNIT-8), so an ordinary value cannot supply the borrowed binding, even where the payload type remains generic.
 - Core declares the endpoint operations, including `delta_value` (UNIT-12)
@@ -64,7 +64,8 @@ hgraph: partial
 - Asks a child of `out` through the view that its writes go to, so the answer has the writes so far.
   A node that asks `last_modified` of one holds its writes, a single one too, as a write published where it
   is made would move the time (#4602). Left: that question where no evaluation holds the writes: a result
-  with a growing list or a window in it, and a `ref` result (#2026). Tests: `review.own_tick`, `demo.cancelled_parts`.
+  with a growing list or a window in it, and a `ref` result (#2026). A core native borrows a child of `out`
+  through the same view. Tests: `review.own_tick`, `demo.cancelled_parts`.
 - Left: Reports unsupported endpoint views, `modified([])` used as a value in
   `stop`, and `scheduled()` in a state initializer or an inline callback.
   END-5 records changes of input activity during stop.

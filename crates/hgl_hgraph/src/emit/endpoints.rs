@@ -357,7 +357,13 @@ impl Family for Endpoints {
                     "::{lib}::read_bound_child(::{lib}::{native}({view}), {at})"
                 ))
             }
-            ExprKind::ChildEndpointOf(child) if bound_local(child).is_some() => {
+            // TIME-9: a native borrows a part of `out` through the view that its
+            // writes go to, an entry or an element among them.
+            ExprKind::ChildEndpointOf(child)
+                if bound_local(child).is_some()
+                    || (child.place_root().local_read())
+                        .is_some_and(|local| emitter.role(local) == Role::Out) =>
+            {
                 let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 Some(view)
