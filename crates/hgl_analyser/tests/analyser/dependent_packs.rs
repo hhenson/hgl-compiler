@@ -1206,7 +1206,7 @@ const fn called() -> f64 => shared(sub, {arguments})"
 
 /// FN-8b, GEN-7a.1, GEN-17 (#5544): a tail whose types only the caller's pack
 /// knows is checked at the input it stands at, in whatever order the call
-/// writes the names. The pack has the callback's order too.
+/// writes the names.
 #[test]
 fn a_forwarded_tail_is_checked_at_its_own_input() {
     let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
@@ -1234,27 +1234,11 @@ fn a_forwarded_tail_is_checked_at_its_own_input() {
             );
         }
     }
-    let ordered = "const fn rows_of<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>> => []
-const fn starts_with_a<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true";
-    for arguments in ["a: 1.0, tail: xs[0]", "tail: xs[0], a: 1.0"] {
-        let checked = module(&format!(
-            "{ordered}
-export const fn probe{parameters} -> bool {{
-    let rows = rows_of(g, {arguments})
-    return starts_with_a(rows)
-}}"
-        ));
-        assert!(
-            checked.findings.is_empty(),
-            "{arguments}: {}",
-            checked.report
-        );
-    }
 }
 
-/// FN-8b, GEN-17 (#5830): the pack has the order of the callback's inputs in the
-/// result, for a function and for an operator, in whatever order the call
-/// writes the names.
+/// FN-8b, GEN-17 (#5544, #5830): the pack has the order of the callback's
+/// inputs in the result, for a function and for an operator, in whatever order
+/// the call writes the names.
 #[test]
 fn a_forwarded_pack_has_the_callbacks_order_in_the_result() {
     let signature =

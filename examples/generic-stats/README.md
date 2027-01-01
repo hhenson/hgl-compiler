@@ -71,6 +71,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - An operator whose type pack only its result names, `opening_rows`. Its
   candidate's result gives the cells of an audit row their types
   ([GEN-6][generics], [GEN-31][generics]).
+- An operator, `checked_rows`, whose rows have the order of the inputs of the
+  check it is given, in whatever order the call names the cells
+  ([FN-8][functions], [GEN-17][generics]).
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
@@ -112,6 +115,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
   field. It tests which kind of offer it is given, and a node reads the
   quote, which can be withdrawn ([TIME-9a][temporal],
   [EXPR-34][expressions], [TYPE-14][types]).
+- A `requires` that offers alternatives, `T in {i64} || lt_(T, T) -> bool`,
+  and one of each cell of a row that is turned into text by `convert`
+  ([GEN-7b][generics], [GEN-10][generics], [GEN-16][generics]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
   ([TST-5][tests], [TST-6][tests]).
 
@@ -217,6 +223,41 @@ impl const fn opening_rows(amount: Money) -> list<tuple<str, str, i64>> =>
 const fn audit_batch(amount: Money) -> list<tuple<str, str, i64>> {
     let rows = opening_rows(amount)
     return rows
+}
+```
+
+A batch can also take its cells from a check of its rows, given as a function.
+`checked_rows` names each cell as the check names its input, and its rows have
+the order of those inputs ([FN-8][functions], [GEN-17][generics]).
+`starts_empty` knows only that the check takes a `label` first. It writes the
+amount before the label, and `no_rows_yet` still takes the rows, whose first
+cell has to be a `str`.
+
+```hgl
+operator checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>>
+
+impl const fn checked_rows<...Cells>(
+    check: const fn(...{Cells}) -> bool,
+    cells: ...{Cells},
+) -> list<tuple<...Cells>> => []
+
+const fn no_rows_yet<...Rest>(labelled: list<tuple<str, ...Rest>>) -> bool => len(labelled) == 0
+
+const fn starts_empty<...Us{1}>(
+    check: const fn(label: str, ...{Us}) -> bool,
+    rest: tuple<...Us>,
+) -> bool {
+    let rows = checked_rows(check, amount: rest[0], label: "opening")
+    return no_rows_yet(rows)
+}
+
+const fn has_amount(label: str, amount: i64) -> bool => amount != 0
+
+test a_checked_batch_keeps_the_label_first {
+    assert starts_empty(has_amount, (150,))
 }
 ```
 
@@ -752,6 +793,33 @@ test missing_currency_keeps_the_amount {
     })
     assert checked[0] == ["missing currency"]
     assert checked[1] == 250
+}
+```
+
+`went_up` offers two ways to meet its `requires`. Each of them makes the
+`<` in its body known: the list names a type that has it, and the other
+side asks for it ([GEN-7b][generics]). `cells_text` offers two for each
+cell. The candidate of `convert` that takes a tuple asks a `convert` of
+every cell, and both ways give one ([GEN-10][generics],
+[GEN-16][generics]):
+
+```hgl
+/** Whether a cell went up: a count, or a value of any type that has `<`. */
+const fn went_up<T>(before: T, after: T) -> bool
+    requires T in {i64} || lt_(T, T) -> bool
+    => before < after
+
+/** The cells of an audit row as one text. */
+const fn cells_text<...Ts{2:*}>(cells: tuple<...Ts>) -> str
+    requires each T in types(Ts) { T in {str} || convert(T) -> str }
+    => convert<str>(cells)
+
+test a_change_is_told_as_text {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert went_up(before.minor, after.minor) && went_up(before, after)
+    assert !went_up(2.5, 1.5)
+    assert cells_text(audit_cells(audit_row(before, after).cells)) == "(\"GBP\", 250)"
 }
 ```
 
