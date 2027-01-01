@@ -7,6 +7,7 @@ analyser: partial
 - A function parameter is a callable it names (FN-17, #2391): the call is checked against the parameter's function type, and a `const fn` parameter given no connection is `capture.phase` at the call that makes the instance
 - An instance also rechecks captures in nested anonymous graph bodies once the captured callable or the category of a captured local is known (FN-14, #2460, #4183). Test: `results::a_capture_inside_an_anonymous_graph_is_checked_in_the_instance`.
 - Checks a direct `.value` or `.error` read as well as projection from a `let` binding.
+- A list written out with `.value` or `.error` in it is settled before the `reduce` or `map` it is given to selects, as the same list bound with `let` is (RED-3, RED-5, MAP-1, #5365). Tests: `results::a_part_of_a_capture_in_a_list_settles_the_call_around_it`, `tests::captures::a_list_written_out_takes_a_part_of_a_capture`, `generated::captures::a_list_written_out_takes_a_part_of_a_capture`, `review.capture_list_entries.hgl`, `review.capture_error_entries.hgl`.
 - Core's captured `slice` rejects a constant zero step at the argument (EXPR-35). A live zero step fails inside the boundary. Tests: `slices`, `child_sinks`.
 - Any other use of a whole `capture`, bound with `var` among them, is `type.mismatch` at it: the name a `let` gives it is read only as `.value` or `.error`, and a second `let` takes neither.
 - Left: Dropping the whole `capture` is unchecked.
