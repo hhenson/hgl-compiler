@@ -1352,14 +1352,12 @@ impl<'a> Typer<'a> {
         let [name] = names else {
             return None;
         };
-        if !self.modes.graph()
-            || !self.constant_range(domain, sequence)
-            || !self.bounds_answered_by_core(sequence)
-        {
+        if !self.modes.graph() || !self.constant_range(domain, sequence) {
             return None;
         }
         let at = Location::new(self.env.file, name.span);
-        let passes = self.range_passes(domain, at, body)?;
+        let passes = self.passes_over(domain, sequence)?;
+        let passes = self.range_passes(passes, at, body)?;
         // GEN-5, GEN-7: an operator can select another candidate in each pass,
         // at one place. An instance selects them as it reads the passes.
         if self.env.inputs.arguments.is_none() && !self.env.generic_locations().is_empty() {
@@ -1780,29 +1778,34 @@ impl<'a> Typer<'a> {
 
     /// True where `sequence`, read at `node`, is a range whose bounds are
     /// both compile-time constants (EXPR-16, GEN-8c): neither names a local
-    /// or a `const` parameter. The name of an enclosing pass over such a
-    /// range is itself a constant (CTRL-16).
+    /// or a `const` parameter, nor needs the offset that the run's provider
+    /// finds (LEX-12).
     fn constant_range(&self, node: &SourceUse, sequence: &Expr) -> bool {
         let ExprKind::Range { lower, upper } = &sequence.kind else {
             return false;
         };
         let constant = |local| self.flow.unrolled_range_bindings().contains(&local);
-        // An instance can hold a `const` parameter's value in place of its
-        // name, so the names are those written.
-        let written = node.view();
-        crate::body::walk::references(written.body(), written.used)
-            .filter_map(|name| self.local_use(written.to(name)))
-            .all(constant)
-            && [(lower, Operand::Lower), (upper, Operand::Upper)]
-                .into_iter()
-                .all(|(bound, slot)| {
-                    fixed_expression(bound, &|read| {
-                        matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
+        [(lower, Operand::Lower), (upper, Operand::Upper)]
+            .into_iter()
+            .all(|(bound, slot)| {
+                let Some(written) = node.operand(slot) else {
+                    return false;
+                };
+                if !self.names_constants(written.view()) {
+                    return false;
+                }
+                if self.bound_value(node, slot, bound).is_some() {
+                    return true;
+                }
+                // One that is a constant all the same has a value that this
+                // compiler does not work out.
+                fixed_expression(bound, &|read| {
+                    matches!(read.kind, ExprKind::Local(local) | ExprKind::Narrowed(local)
                         if constant(local))
-                    }) || self
-                        .range_bound(node, slot)
-                        .is_some_and(|value| crate::constant::worked_out(&value))
-                })
+                }) && !self
+                    .constants
+                    .reads_left_out(self.env.program, (written.owner, written.used))
+            })
     }
 
     /// An iterable has the ordinary collection rules (CTRL-12), or is a
@@ -2183,18 +2186,10 @@ impl<'a> Typer<'a> {
         expected: Option<&Constant>,
         over: ValueCategory,
     ) -> Option<Constant> {
-        let size = if matches!(sequence.kind, ExprKind::Range { .. }) {
-            let read = |slot| self.range_bound(node, slot);
-            match (read(Operand::Lower), read(Operand::Upper)) {
-                (Some(lower), Some(upper))
-                    if self.bounds_answered_by_core(sequence)
-                        && crate::constant::worked_out(&lower)
-                        && crate::constant::worked_out(&upper) =>
-                {
-                    Some(ConstantValue::range_length(lower, upper))
-                }
-                _ => None,
-            }
+        let size = if let ExprKind::Range { lower, upper } = &sequence.kind {
+            let lower = self.bound_value(node, Operand::Lower, lower);
+            let upper = self.bound_value(node, Operand::Upper, upper);
+            (lower.zip(upper)).map(|(lower, upper)| ConstantValue::range_length(lower, upper))
         } else if let Some(size) = fixed_list_extent(&sequence.ty) {
             if crate::constant::worked_out(&size.value) {
                 return Some(Constant {

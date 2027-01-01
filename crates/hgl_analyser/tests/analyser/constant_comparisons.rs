@@ -273,8 +273,8 @@ fn a_comparison_with_no_value_is_reported_at_the_argument() {
     }
 }
 
-/// UNIT-13, GEN-8c: an operation on a constant that a generic call computes has
-/// no value here, and is made when the program runs. A comparison of one is
+/// UNIT-13, GEN-8c: an operation on a constant whose value takes more steps than
+/// a read may has no value here, and is made when the program runs. A comparison of one is
 /// reported where a `compare_` decides it: one of its struct, or one that the
 /// module's tests declare for its type.
 #[test]
@@ -283,8 +283,13 @@ fn an_operation_on_a_constant_with_no_value_here_is_held() {
         "{SHARED}{UNREAD}{}",
         r#"
 const fn kept<T>(value: T) -> T => value
+const fn slow(value: i64) -> i64 {
+    var last = value
+    for i in 0..<100_000 { last = value }
+    return last
+}
 const fn counted<const n: i64>() -> i64 => n
-const N: i64 = kept(2)
+const N: i64 = slow(2)
 const XS: list<i64> = kept([1, 2])
 const K: M = kept(M(at: @2026-01-01T00:00Z))
 "#

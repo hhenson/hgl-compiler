@@ -1784,7 +1784,17 @@ fn recent(price: i64) -> rolling_window<i64, SLOTS> {
 }
 fn recent_count(price: i64) -> i64 => len(recent(price))
 
+const fn rung_total(rungs: i64) -> i64 {
+    var total = 0
+    for rung in 0..<rungs { total += rung }
+    return total
+}
+const RUNG_TOTAL: i64 = rung_total(4)
+const fn rung_sizes() -> list<i64, 6> => [for i in 0..<RUNG_TOTAL: i]
+const fn sized_rungs() -> list<i64, RUNG_TOTAL> => rung_sizes()
+
 test a_window_sized_by_a_constant_that_a_call_gives {
+    assert sized_rungs()[5] == 5
     assert eval recent_count(price: [1, 2, 3, 4]) == [_, _, _, 4]
 }
 

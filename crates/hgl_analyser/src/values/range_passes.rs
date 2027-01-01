@@ -55,8 +55,8 @@ enum RangeIndex {
 }
 
 impl Typer<'_> {
-    /// The passes in which `body` is to be read, of a loop that binds the name
-    /// declared at `name` over the constant range `domain` (CTRL-16). `None`
+    /// Those of `passes` in which `body` is to be read, of a loop over a
+    /// constant range that binds the name declared at `name` (CTRL-16). `None`
     /// where one reading stands for all of them.
     ///
     /// Loops within one another are read in no more passes in all than one
@@ -64,11 +64,10 @@ impl Typer<'_> {
     /// work is bounded.
     pub(super) fn range_passes(
         &mut self,
-        domain: &SourceUse,
+        mut passes: RangePasses,
         name: Location,
         body: &SourceUse,
     ) -> Option<RangePasses> {
-        let mut passes = self.range_bounds(domain)?;
         if let RangePasses::Known(values) = &passes
             && self.past_pass_limit(values)
         {

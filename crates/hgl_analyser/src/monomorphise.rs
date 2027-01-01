@@ -1540,7 +1540,11 @@ fn resolve_defaults<'a>(
 /// GEN-13: the evaluated constructor has all fields in declaration order.
 /// The parameter's specialized type supplies the struct identity when the
 /// instance reads this tuple of field values.
-fn default_value(program: &Program, value: &Expr, expected: &Type) -> Option<ConstantValue> {
+pub(crate) fn default_value(
+    program: &Program,
+    value: &Expr,
+    expected: &Type,
+) -> Option<ConstantValue> {
     use crate::constant::{Typed, fit, non_null};
 
     // TYPE-8, TYPE-14: a non-null argument can enter any without a Widen

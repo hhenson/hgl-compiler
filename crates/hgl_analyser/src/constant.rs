@@ -2202,7 +2202,8 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
             continue;
         }
         // What it names is known, or is in a cycle with it.
-        let read = computed::by_name(scope, || constant_expression(scope, top));
+        let read = typed_value(scope, top)
+            .unwrap_or_else(|| computed::by_name(scope, || constant_expression(scope, top)));
         constants.known.borrow_mut().insert(top, read);
         constants
             .following
@@ -2217,6 +2218,106 @@ fn module_constant(scope: &Scope, key: (usize, usize)) -> Result<Typed, Fault> {
         .get(&key)
         .cloned()
         .unwrap_or(Err(Fault::Reported))
+}
+
+/// UNIT-13: the constant `key` with the value that its typed expression came
+/// to, where the pipeline has asked for that ([`open_constants`]).
+fn typed_value(scope: &Scope, key: (usize, usize)) -> Option<Result<Typed, Fault>> {
+    let value = scope.program.constant_values.get(&key)?;
+    let owner = scope.program.modules[key.0].declarations[key.1].owner?;
+    let body = body_of(scope.program, owner)?;
+    let ty = declared_constant_type(key, (owner, body), scope);
+    Some(Ok(Typed::of(value.clone(), ty)))
+}
+
+/// UNIT-13: the module constants that this reader gives no value, as it does
+/// not follow what computes them: a loop, a generic function, a native one.
+/// Their typed expressions can still tell it
+/// ([`Program::constant_values`]). One that leaves an offset to the run is
+/// none of them (LEX-12), nor is one held by its name for what its type
+/// holds ([`held_by_value`]).
+pub(crate) fn open_constants(program: &Program) -> Vec<(usize, usize)> {
+    let constants = Constants::default();
+    let mut open = Vec::new();
+    for (index, module) in program.modules.iter().enumerate() {
+        for (position, declared) in module.declarations.iter().enumerate() {
+            if !matches!(module.details.get(position), Some(Detail::Constant(ty)) if held_by_value(ty))
+            {
+                continue;
+            }
+            constants.see(crate::TestCandidateScope::of(
+                program,
+                module,
+                declared.test_only,
+            ));
+            let scope = Scope {
+                program,
+                file: module.files[declared.file].file,
+                parameter: &|_| None,
+                arguments: &[],
+                type_packs: &[],
+                present: &[],
+                constants: &constants,
+            };
+            let id = (index, position);
+            let unvalued = module_constant(&scope, id).is_ok_and(|read| {
+                !read.needs_offset
+                    && match &read.value {
+                        ConstantValue::Named {
+                            module,
+                            declaration,
+                            ..
+                        } => (*module, *declaration) == id,
+                        value => matches!(value, ConstantValue::Unevaluated),
+                    }
+            });
+            if unvalued {
+                open.push(id);
+            }
+        }
+    }
+    open
+}
+
+/// UNIT-13: what to say beside two types that differ where one of `types` holds
+/// a constant by its name for want of its value: the two may be one type.
+pub(crate) fn unvalued_note(program: &Program, types: [&Type; 2]) -> Option<String> {
+    let name = RefCell::new(None);
+    let unvalued = |constant: &crate::types::Constant| {
+        let ConstantValue::Named {
+            module,
+            declaration,
+            ..
+        } = &constant.value
+        else {
+            return false;
+        };
+        let unit = &program.modules[*module];
+        let by_value = matches!(unit.details.get(*declaration), Some(Detail::Constant(ty)) if held_by_value(ty));
+        if by_value {
+            name.replace(Some(unit.declarations[*declaration].name.clone()));
+        }
+        by_value
+    };
+    types.iter().any(|ty| ty.any_part(&|_| false, &unvalued));
+    let name = name.into_inner()?;
+    Some(format!(
+        "this compiler does not work out the value of `{name}`, which is held by its name"
+    ))
+}
+
+/// Whether a constant of the type `ty` is held by its value. A struct, a box
+/// and a `bytes` are held by the name of the constant that has one.
+fn held_by_value(ty: &Type) -> bool {
+    match ty {
+        Type::Scalar(scalar) => !matches!(scalar, Scalar::Bytes | Scalar::Any),
+        Type::Named { kind, .. } => matches!(kind, NamedKind::Enum),
+        Type::Nullable(of) | Type::Set(of) => held_by_value(of),
+        Type::List { element, .. } => held_by_value(element),
+        Type::Tuple(elements) => elements.iter().all(held_by_value),
+        Type::Dict { key, value } => held_by_value(key) && held_by_value(value),
+        _ => false,
+    }
 }
 
 /// True where evaluating the constant `key` fails ([`fails`]): UNIT-13,

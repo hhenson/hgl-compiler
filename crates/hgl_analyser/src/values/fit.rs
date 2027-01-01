@@ -786,11 +786,12 @@ impl<'a> Typer<'a> {
         } else {
             error(Category::Type, codes::TYPE_MISMATCH, at, message, "EXPR-5")
         };
-        let apart = told_apart(self.env.program, &shown_actual, &shown_expected);
-        Some(match apart {
-            Some(apart) => diagnostic.with_note(apart),
-            None => diagnostic,
-        })
+        let notes = [
+            told_apart(self.env.program, &shown_actual, &shown_expected),
+            crate::constant::unvalued_note(self.env.program, [ty, expected]),
+        ];
+        let notes = notes.into_iter().flatten();
+        Some(notes.fold(diagnostic, |diagnostic, note| diagnostic.with_note(note)))
     }
 
     /// True when an argument of type `later` widens a generic parameter

@@ -192,6 +192,11 @@ pub(crate) fn constant_argument(
     reader.evaluate(calls, argument, &[], Vec::new())
 }
 
+/// [`written_constant`], for a caller that asks no more.
+pub(crate) fn is_written_constant(program: &Program, value: &Expr) -> bool {
+    written_constant(program, value).is_ok()
+}
+
 /// UNIT-13, GEN-8c: whether `value` is made of what a const expression is:
 /// "of literals, enum members, constructors, other constants, and calls of
 /// value functions and operators, and an `if`, on those". One is none that

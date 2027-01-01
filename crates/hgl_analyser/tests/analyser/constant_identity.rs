@@ -1886,3 +1886,121 @@ fn unread_type_parameters_do_not_hide_a_tie() {
         );
     }
 }
+
+/// Functions that the constant reader does not follow: a loop, and a generic
+/// function whose operator each instance selects.
+const COMPUTED: &str = concat!(
+    "const fn up_to(n: i64) -> i64 {\n",
+    "    var total = 0\n",
+    "    for i in 0..<n { total += i }\n",
+    "    return total\n",
+    "}\n",
+    "const fn twice_any<T>(x: T) -> T requires T in {i64, f64} => x + x\n",
+    "struct Box<const W: i64> { value: i64 }\n",
+);
+
+/// UNIT-13, TYPE-3 (#4749): "Two compile-time constants are one where those
+/// values are the same, however each is written": by an operator, a function of
+/// core's, a loop, a generic function or a constant computed from one of them.
+/// The order of the declarations says nothing (UNIT-6).
+#[test]
+fn a_constant_that_only_its_typed_expression_tells_is_its_value() {
+    let constants = [
+        "const A: i64 = 2 + 2\n",
+        "const B: i64 = twice_any(2)\n",
+        "const C: i64 = up_to(4)\n",
+        "const D: i64 = len([1, 2, 3, 4])\n",
+        "const E: i64 = D + 1\n",
+        "const F: i64 = up_to(E)\n",
+    ];
+    let uses = concat!(
+        "const fn a() -> Box<4> => Box<A>(value: 1)\n",
+        "const fn b() -> Box<4> => Box<B>(value: 1)\n",
+        "const fn c() -> Box<6> => Box<C>(value: 1)\n",
+        "const fn d() -> Box<4> => Box<D>(value: 1)\n",
+        "const fn e() -> Box<5> => Box<E>(value: 1)\n",
+        "const fn f(x: Box<F>, y: list<i64, D>) -> tuple<Box<10>, list<i64, 4>> => (x, y)\n",
+    );
+    let forward = constants.concat();
+    let backward: String = constants.iter().rev().copied().collect();
+    for text in [
+        format!("{COMPUTED}{forward}{uses}"),
+        format!("{uses}{backward}{COMPUTED}"),
+    ] {
+        expect(&text, &[]);
+    }
+    // And is no other.
+    expect(
+        &format!(
+            "{COMPUTED}{forward}const fn c() -> Box<7> => Box<C>(value: 1)\n\
+             const fn d() -> Box<5> => Box<D>(value: 1)\n"
+        ),
+        &["15 type.mismatch", "16 type.mismatch"],
+    );
+}
+
+/// UNIT-13: the value is one inside a composite too.
+#[test]
+fn a_computed_part_of_a_composite_is_its_value() {
+    expect(
+        &format!(
+            "{COMPUTED}{}",
+            concat!(
+                "const fn totals(n: i64) -> list<i64> => [up_to(n), up_to(n + 1)]\n",
+                "const LISTED: list<i64> = totals(3)\n",
+                "const PAIR: tuple<i64, str> = (up_to(4), \"a\")\n",
+                "struct L<const X: list<i64>> { value: i64 }\n",
+                "struct P<const X: tuple<i64, str>> { value: i64 }\n",
+                "const fn listed(x: L<LISTED>) -> L<[3, 6]> => x\n",
+                "const fn pair(x: P<PAIR>) -> P<(6, \"a\")> => x\n",
+            )
+        ),
+        &[],
+    );
+}
+
+/// GEN-2, GEN-13 (#4749): an instance made for a computed constant and one made
+/// for its value are one instance.
+#[test]
+fn a_computed_constant_and_its_value_make_one_instance() {
+    let checked = module(&format!(
+        "{COMPUTED}{}",
+        concat!(
+            "const C: i64 = up_to(4)\n",
+            "const D: i64 = len([1, 2, 3, 4])\n",
+            "const fn width<const N: i64>() -> i64 => N\n",
+            "const fn sum() -> i64 => width<D>() + width<4>() + width<C>() + width<6>()\n",
+        )
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    common::monomorphise(&checked.program);
+    let unit = (checked.program.modules.iter())
+        .position(|unit| unit.path == "m")
+        .expect("the module exists");
+    let width = (checked.program.modules[unit].declarations.iter())
+        .position(|declaration| declaration.name == "width")
+        .expect("the function exists");
+    let instances = checked.program.instances();
+    assert_eq!(instances.of_declaration((unit, width)).len(), 2);
+}
+
+/// UNIT-13, GEN-13 (#4749): a constant whose value takes more steps than a read
+/// may keeps its name: it is itself and no other, and the report says so.
+#[test]
+fn a_constant_past_the_bounds_of_a_read_keeps_its_name() {
+    let text = format!(
+        "{COMPUTED}{}",
+        concat!(
+            "const LONG: i64 = up_to(100_000)\n",
+            "const fn same() -> Box<LONG> => Box<LONG>(value: 1)\n",
+            "const fn other() -> Box<4> => Box<LONG>(value: 1)\n",
+        )
+    );
+    expect(&text, &["11 type.mismatch"]);
+    let checked = module(&text);
+    assert!(
+        (checked.report).contains("does not work out the value of `LONG`"),
+        "{}",
+        checked.report
+    );
+}

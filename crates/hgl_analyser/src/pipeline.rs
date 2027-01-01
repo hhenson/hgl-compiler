@@ -23,7 +23,8 @@ use crate::rejection_cases::{ModuleTests, ProgramKeys, Surviving};
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
     expected_calls, forms, imports, laws, near_names, open_calls, phases, pools, read, resolve,
-    selections, services, signatures, store_keys, test_candidates, trace_order, values, warnings,
+    selections, services, signatures, store_keys, test_candidates, trace_order, typed_constants,
+    values, warnings,
 };
 
 /// What an analysis is made for: whose candidates it sees (TST-1), and
@@ -420,6 +421,7 @@ fn resolve_store(
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
     program.comparisons.compare = Some(values::part_equalities::compare_constants);
     program.comparisons.has_order = Some(values::part_orders::has_order);
+    program.comparisons.evaluate = Some(typed_constants::of_bound);
     let installed = core.and_then(|core| core.position(&program).map(|index| (index, core)));
     let resolved = installed.map(|(index, _)| index);
     for (index, module) in program.modules.iter_mut().enumerate() {
@@ -579,6 +581,32 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
     program.keep_requires(requires);
 }
 
+/// [`prepare_signatures`] of `program`, as `resolve` gives it. UNIT-13: a
+/// constant whose value only its typed expression tells has it before any type
+/// is read, so where there is one, the signatures are read again with its value.
+/// A constant that depends on another can need one more reading. Each has one
+/// more value, so there are at most as many as there are such constants.
+fn prepare_with_constants(
+    resolve: &dyn Fn() -> Program,
+    mut program: Program,
+    diagnostics: &mut Diagnostics,
+) -> Program {
+    let (reported, warned) = (diagnostics.len(), diagnostics.warning_mark());
+    loop {
+        prepare_signatures(&mut program, diagnostics);
+        let found = typed_constants::of_open_constants(&program);
+        if found.is_empty() {
+            return program;
+        }
+        let mut known = program.constant_values;
+        known.extend(found);
+        diagnostics.truncate(reported);
+        diagnostics.restore_warnings(warned);
+        program = resolve();
+        program.constant_values = known;
+    }
+}
+
 /// The semantic passes take only builder output, including TST-13 omissions
 /// and TST-20 file-owner flags. Gives the types of each store key too (TIME-12).
 fn analyse_store(
@@ -593,11 +621,15 @@ fn analyse_store(
     let own_allowance = Allowance::default();
     let view = asked.view;
     let tests = view != View::Production;
-    let (mut program, before_bodies) =
+    let (program, before_bodies) =
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
+    let resolve = || {
+        let mut repeated = Diagnostics::new();
+        resolve_store(store, omitted, rejection_owners, core, &mut repeated).0
+    };
+    let mut program = prepare_with_constants(&resolve, program, diagnostics);
     let selected = program.body_tree.clone();
     let store = &selected;
-    prepare_signatures(&mut program, diagnostics);
     if let Some(surviving) = asked.surviving {
         program.left_out = surviving.left_out(&program);
     }

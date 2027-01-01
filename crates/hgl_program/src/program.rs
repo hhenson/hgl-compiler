@@ -374,6 +374,10 @@ pub struct Program {
     /// names where only a generic argument tells that a struct stands there:
     /// the `C` of `W<T, C>`. An instance gives the type its fields.
     pub struct_constants: HashMap<(usize, usize), crate::types::ConstantValue>,
+    /// UNIT-13: the value of each module constant that only its typed
+    /// expression tells, by module and declaration. It is known before any
+    /// type is read, so every reader has the one value.
+    pub constant_values: HashMap<(usize, usize), crate::types::ConstantValue>,
     /// Fields rejected by the declaration recursion check (TYPE-6), keyed
     /// by the struct that has the field and the field's declaration site.
     pub rejected_recursive_fields: HashSet<((usize, usize), Location)>,

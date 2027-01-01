@@ -20,7 +20,7 @@ use crate::hir::{
 };
 use crate::instance_set::whole_generics;
 use crate::key_types::UnstableFloats;
-use crate::known_constants::{Reader, ValueCalls, null_value};
+use crate::known_constants::{Outcome, Reader, ValueCalls, constant_argument, null_value};
 use crate::layout_queries::LayoutChecks;
 use crate::program::{Binding, LocalKind, Program};
 use crate::types::{Argument, Constant, ConstantValue, GenericKind, Pack, Scalar, Type};
@@ -72,6 +72,16 @@ impl ValueCalls for GuardCalls<'_> {
 
     fn member_answers(&self, callee: &Callee) -> Option<Vec<Answer>> {
         member_answers(self.0, callee)
+    }
+}
+
+/// UNIT-13, GEN-8c: the value of an expression of constants, run with the
+/// bodies that typing has given the program. `None` where it is none, or is
+/// not worked out.
+pub(crate) fn closed_value(program: &Program, value: &Expr) -> Option<std::rc::Rc<Expr>> {
+    match constant_argument(program, &GuardCalls(program), value, None) {
+        Outcome::Value(value) => Some(value),
+        _ => None,
     }
 }
 
