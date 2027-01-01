@@ -882,7 +882,7 @@ fn shell_commands(text: &str) -> impl Iterator<Item = &str> {
     let mut escaped = false;
     let mut follows_redirect = false;
     let mut offset = 0;
-    text.split(move |character| {
+    text.split(move |character: char| {
         offset += character.len_utf8();
         let after_redirect = std::mem::take(&mut follows_redirect);
         if std::mem::take(&mut escaped) {
