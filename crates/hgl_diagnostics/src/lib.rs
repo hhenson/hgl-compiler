@@ -237,8 +237,9 @@ pub struct CallNames {
     /// they are not those that the call writes for the callee.
     pub taken: Option<(Vec<String>, usize)>,
     /// The names that the call's spreads give. `None` where the call has a
-    /// spread whose names are not known.
-    pub forwarded: Option<Vec<String>>,
+    /// spread whose names are not known. `Arc` shares the one list between the
+    /// reports of the call.
+    pub forwarded: Option<Arc<[String]>>,
 }
 
 /// Where a call writes an argument's name.
@@ -604,9 +605,10 @@ impl Diagnostics {
 
     /// Says which names the spreads of `call` give, for its unknown names among
     /// the diagnostics after the first `from`.
-    pub fn name_forwarded(&mut self, from: usize, call: CallSite, forwarded: &[String]) {
+    pub fn name_forwarded(&mut self, from: usize, call: CallSite, forwarded: Vec<String>) {
+        let forwarded: Arc<[String]> = forwarded.into();
         for names in self.names_of(from, call) {
-            names.forwarded = Some(forwarded.to_vec());
+            names.forwarded = Some(forwarded.clone());
         }
     }
 

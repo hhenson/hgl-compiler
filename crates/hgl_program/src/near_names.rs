@@ -21,7 +21,7 @@ use crate::body::terms::{Head, Literal, NameKey, Operand, Primitive, Role, Term,
 use crate::body::{BodyStore, OwnerBody, OwnerId, OwnerRole, TermId, Use, walk};
 use crate::candidate_options::{OperatorOptions, options_of, visible_candidates};
 use crate::program::{Binding, DeclarationKind, DependentPack, OperatorRef};
-use crate::types::{Detail, GenericKind, GenericParameter, Signature, StructType, Type};
+use crate::types::{Detail, GenericKind, Signature, StructType, Type};
 use crate::{Program, TestCandidateScope, resolve};
 
 /// Adds to each report of an unknown name the note that says which one was
@@ -219,21 +219,17 @@ impl<'a> Callee<'a> {
         ordinary.or_else(|| options.ordinary.get(name).copied().map(Target::Option))
     }
 
-    /// GEN-8: the generic value parameters that the call's `<...>` gives. A
-    /// type pack takes what the parameters after it leave, and how many that
-    /// are only its types say: those after it count as given.
+    /// GEN-8: the generic value parameters that the call's `<...>` gives: those
+    /// before a type pack. The pack takes the rest (GEN-8b).
     fn generics(&self, given: &[bool]) -> impl Iterator<Item = Target<'a>> {
         let generics = &self.signature.generics;
-        let pack = |one: &GenericParameter| matches!(one.kind, GenericKind::Pack { .. });
-        let fixed = generics.iter().position(pack).unwrap_or(generics.len());
-        let taken = (generics.iter().enumerate()).filter(move |(index, _)| {
-            let index = *index;
-            given.get(index).copied().unwrap_or(false) && index < fixed
-                || index >= fixed && given.len() > fixed
-        });
-        taken
-            .filter(|(_, one)| matches!(one.kind, GenericKind::Value(_)))
-            .map(|(_, one)| Target::Generic(one.name.as_str()))
+        let places = self.signature.written_generics().into_iter();
+        places
+            .map(|index| &generics[index])
+            .take_while(|one| !matches!(one.kind, GenericKind::Pack { .. }))
+            .zip(given)
+            .filter(|(one, given)| **given && matches!(one.kind, GenericKind::Value(_)))
+            .map(|(one, _)| Target::Generic(one.name.as_str()))
     }
 
     /// GEN-6f: the candidate-only options that no candidate has free, once the
@@ -242,9 +238,15 @@ impl<'a> Callee<'a> {
     fn options_taken(&self, taken: &HashSet<Target<'a>>, positions: usize) -> Vec<Target<'a>> {
         let mut free = HashSet::new();
         for candidate in &self.candidates {
-            let public = self.signature.candidate_parameters(candidate);
-            let shared: HashMap<usize, usize> = (public.enumerate())
-                .filter_map(|(public, own)| Some((own?, public)))
+            // The ordinary parameters match in order, a pack's among them.
+            let ordinary = |signature: &'a Signature| {
+                let parameters = signature.parameters.iter().enumerate();
+                parameters.filter(|(_, one)| !one.configuration)
+            };
+            let public = ordinary(self.signature).map(|(index, _)| index);
+            let shared: HashMap<usize, usize> = (ordinary(candidate))
+                .map(|(index, _)| index)
+                .zip(public)
                 .collect();
             let left = candidate.positional_parameters().filter(|(index, one)| {
                 !taken.contains(&match shared.get(index) {

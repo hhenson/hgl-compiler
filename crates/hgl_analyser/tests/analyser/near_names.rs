@@ -238,6 +238,53 @@ fn a_name_beside_a_spread() {
     assert!(!notes("secodn").contains(&near), "{}", checked.report);
 }
 
+/// FN-17, FN-19: a name that a spread gives to a function type is unknown to it
+/// as a written one is. The entries of a call with an unknown name are not read,
+/// so they add no report.
+#[test]
+fn a_spread_beside_an_unknown_input() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m\n\
+         const fn twice(price: i64) -> i64 => price * 2\n\
+         const fn give<...Ks>(f: const fn(price: i64) -> i64, rest: ...{Ks}) -> i64 => f(...rest)\n\
+         const fn used() -> i64 => give(twice, prcie: 1)\n",
+    )]);
+    let mut reports = checked.findings.iter();
+    let found = reports.find(|finding| finding.message.contains("`prcie`"));
+    let found = found.unwrap_or_else(|| panic!("{}", checked.report));
+    let near = "`f` has a parameter `price`".to_string();
+    assert!(found.notes.contains(&near), "{}", checked.report);
+
+    let computed = check(&[(
+        "m.hgl",
+        "module m\n\
+         const fn twice(price: i64) -> i64 => price * 2\n\
+         const fn give<...Ks>(f: const fn(price: i64) -> i64, rest: ...{Ks}) -> i64 =>\n\
+         f(...{for key in arg_keys(Ks): rest[key] + \"a\"}, prcie: 1)\n\
+         const fn used() -> i64 => give(twice, other: 1)\n",
+    )]);
+    let messages: Vec<&str> = (computed.findings.iter())
+        .map(|one| one.message.as_str())
+        .collect();
+    assert!(
+        matches!(messages.as_slice(), [only] if only.contains("`prcie`")),
+        "{}",
+        computed.report
+    );
+}
+
+/// GEN-8b: the types that a call writes are a pack's, and leave the value
+/// parameter after it.
+#[test]
+fn a_generic_value_after_a_pack_is_a_candidate() {
+    notes(
+        "const fn sized<...Ts, const width: i64 = 1>(args: ...Ts) -> i64 => width\n\
+         const fn plain() -> i64 => sized<i64>(1, wdith: 2)\n",
+        &[("wdith", Some("`sized` has a parameter `width`"))],
+    );
+}
+
 /// FN-19: a pack is no value, and brackets read an entry of it.
 #[test]
 fn a_pack_is_a_candidate_where_it_is_indexed() {
@@ -274,12 +321,14 @@ fn a_form_of_an_input() {
         "fn ticked(x: singal) -> i64 { when { return 1 } }\n\
          const fn held(x: sginal) -> i64 => 1\n\
          native const fn watched(x: endpiont<i64>) -> bool\n\
-         const fn plain(x: endpoitn<i64>) -> i64 => 1\n",
+         const fn plain(x: endpoitn<i64>) -> i64 => 1\n\
+         fn named(x: ...{signla}) -> i64 { when { return 1 } }\n",
         &[
             ("singal", signal),
             ("sginal", None),
             ("endpiont", endpoint),
             ("endpoitn", None),
+            ("signla", None),
         ],
     );
 }
@@ -304,6 +353,22 @@ fn an_interface_of_an_adaptor() {
             ("tokcs", None),
         ],
     );
+}
+
+/// SVC-10, UNIT-2: also through the alias of the interface's module.
+#[test]
+fn an_interface_of_another_module() {
+    let market = "module market\nexport feed ticks() -> i64\nexport feed tocks() -> i64\n";
+    let source = "module m\n\
+                  use market as venue\n\
+                  adaptor made serves venue::ticks { venue::tikcs = 1 }\n\
+                  adaptor other serves venue::ticks { venue::tokcs = 1 }\n";
+    let checked = check(&[("m.hgl", source), ("market.hgl", market)]);
+    assert_eq!(
+        report_of(&checked, "tikcs").notes,
+        ["module `market` declares `ticks`"]
+    );
+    assert!(report_of(&checked, "tokcs").notes.is_empty());
 }
 
 /// FN-8: an argument that reaches a function given to the call. What the
@@ -569,4 +634,27 @@ fn many_unknown_names_of_one_call_are_all_reported() {
         checked.findings[0].notes,
         ["`wide` has a parameter `parameter0001`"]
     );
+}
+
+/// The reports of one call share what its spreads give.
+#[test]
+fn many_unknown_names_beside_a_wide_spread_are_all_reported() {
+    let given: Vec<String> = (0..500)
+        .map(|index| format!("given{index:04}: 1"))
+        .collect();
+    let unheard: Vec<String> = (0..1_000)
+        .map(|index| format!("unheard{index:04}: 1"))
+        .collect();
+    let source = format!(
+        "module m\n\
+         const fn less(first: i64, second: i64 = 1) -> i64 => first - second\n\
+         const fn through<...Ks>(rest: ...{{Ks}}) -> i64 => less(...rest, {})\n\
+         const fn used() -> i64 => through({})\n",
+        unheard.join(", "),
+        given.join(", ")
+    );
+    let checked = check(&[("m.hgl", &source)]);
+    let reports = checked.findings.iter();
+    let unknown = reports.filter(|one| one.message.contains("`unheard"));
+    assert_eq!(unknown.count(), 1_000);
 }

@@ -25,6 +25,7 @@
 //! publishes names and decisions in resolution order for output. Readers
 //! look up bindings and decisions by owner and term (UNIT-10, GEN-14).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::nearest::{Allowance, nearest};
@@ -590,6 +591,8 @@ struct Search<'a> {
     /// Where the unknown names are.
     wanted: &'a HashSet<Location>,
     allowance: &'a Allowance,
+    /// The binders of the owner last asked about, each by its name's place.
+    binders: RefCell<(Option<OwnerId>, HashMap<Span, &'a Binder>)>,
     /// The note for each that has a near name.
     found: HashMap<Location, String>,
 }
@@ -708,6 +711,7 @@ pub(crate) fn near_in_scope(
         resolver.search = Some(Search {
             wanted,
             allowance,
+            binders: RefCell::default(),
             found: HashMap::new(),
         });
         resolver.module();
@@ -1089,6 +1093,8 @@ pub fn type_position(body: &OwnerBody, used: Use) -> bool {
 struct HeldName {
     /// The name, where the adaptor writes it.
     token: TokenSite,
+    /// The identifiers of the whole name, `market::ticks` as written.
+    path: Vec<TokenSite>,
     /// True where its `serves` writes it, and false where a channel call
     /// of its body does.
     served: bool,
@@ -1393,9 +1399,10 @@ impl<'a> Resolver<'a> {
             .filter(|(slot, _)| matches!(slot, Slot::Served(_)))
             .filter_map(|(_, served)| {
                 let path = crate::body::walk::written_path(body, *served)?;
-                let token = identifiers(path).next().cloned()?;
+                let path: Vec<TokenSite> = identifiers(path).cloned().collect();
                 Some(HeldName {
-                    token,
+                    token: path.first().cloned()?,
+                    path,
                     served: true,
                 })
             })
@@ -1574,6 +1581,7 @@ impl<'a> Resolver<'a> {
             if channel {
                 found.push(HeldName {
                     token: first.clone(),
+                    path: identifiers(path).cloned().collect(),
                     served: false,
                 });
             }
@@ -4014,7 +4022,7 @@ impl<'a> Resolver<'a> {
             kind.interface().is_some()
                 && self.body().declaration.role == OwnerRole::Adaptor
                 && (self.held_names.iter())
-                    .any(|held| (held.served || !served) && *held.token.text == *declared.name)
+                    .any(|held| (held.served || !served) && self.holds(held, declared))
         };
         match place {
             Place::Value | Place::Spread | Place::Indexed => constant,
@@ -4032,6 +4040,30 @@ impl<'a> Resolver<'a> {
             Place::Adaptor => kind.is_adaptor(),
             Place::Interface => kind.interface().is_some(),
         }
+    }
+
+    /// True where `held` names the declaration `declared` (UNIT-2, UNIT-10).
+    fn holds(&self, held: &HeldName, declared: &crate::Declaration) -> bool {
+        let file = &self.module.files[self.file];
+        let (module, name) = match held.path.as_slice() {
+            [name] => {
+                let own = self.module.scope.contains_key(&*name.text);
+                let module = match file.import(&name.text) {
+                    Some(import) => import.module,
+                    None if own => Some(self.index),
+                    None => self.program.core(),
+                };
+                (module, name)
+            }
+            [alias, name] => {
+                let import = file.alias(&alias.text);
+                (import.and_then(|import| import.module), name)
+            }
+            _ => return false,
+        };
+        let files = module.map(|module| &self.program.modules[module].files);
+        *name.text == *declared.name
+            && files.is_some_and(|files| files.iter().any(|file| file.file == declared.at.file))
     }
 
     /// True where the local bound at `at` can stand at `place`.
@@ -4076,23 +4108,26 @@ impl<'a> Resolver<'a> {
     }
 
     /// The binder of the parameter or local bound at `at`, in the owner being
-    /// walked.
-    fn binder_at(&self, at: Location) -> Option<&Binder> {
-        let body = self.body();
-        let here = |binder: &&Binder| {
-            binder
-                .parameter_name()
-                .is_some_and(|name| name.span == at.span)
-        };
-        let inner = body.terms.iter().filter_map(|term| match term {
-            Term::Lambda { params, .. } => Some(params),
-            _ => None,
-        });
-        parameters(body)
-            .into_iter()
-            .chain(inner.flatten())
-            .find(here)
-            .or_else(|| local_at(body, at))
+    /// walked. An owner's binders are gathered once.
+    fn binder_at(&self, at: Location) -> Option<&'a Binder> {
+        let search = self.search.as_ref()?;
+        let (store, owner) = (self.store, self.owner());
+        let mut known = search.binders.borrow_mut();
+        if known.0 != Some(owner) {
+            let body = store.owner(owner);
+            search.allowance.take(body.terms.len());
+            let inner = body.terms.iter().flat_map(|term| match term {
+                Term::Lambda { params, .. } => params.as_slice(),
+                Term::Bind { binder } => std::slice::from_ref(&**binder),
+                _ => &[],
+            });
+            let declared = &body.declaration;
+            let all = (declared.configuration.iter()).chain(&declared.parameters);
+            let named = (all.chain(inner))
+                .filter_map(|binder| Some((binder.parameter_name()?.span, binder)));
+            *known = (Some(owner), named.collect());
+        }
+        known.1.get(&at.span).copied()
     }
 
     /// FN-17: whether `binder` is written as a function: with a function type,
@@ -4136,7 +4171,9 @@ impl<'a> Resolver<'a> {
             one.annotation
                 .is_some_and(|of| of.term == written || Some(of.term) == element)
         };
-        let Some(parameter) = parameters(body).into_iter().find(whole) else {
+        let declared = &body.declaration;
+        let mut all = (declared.configuration.iter()).chain(&declared.parameters);
+        let Some(parameter) = all.find(whole) else {
             return (false, false, false);
         };
         let owner = Some(self.owner());
@@ -4152,7 +4189,9 @@ impl<'a> Resolver<'a> {
                 role,
                 OwnerRole::Interface | OwnerRole::Adaptor | OwnerRole::NativeAdaptor
             );
-        let signal = !value && free && !option;
+        // FN-8: `...signal` is a pack of signals, and `...{T}` has none.
+        let named = element.is_some();
+        let signal = !value && free && !option && !named;
         let endpoint = value && free && role == OwnerRole::NativeFunction;
         (signal, endpoint, parameter.policy == Policy::Pack)
     }

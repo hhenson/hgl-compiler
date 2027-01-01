@@ -1606,27 +1606,30 @@ impl<'a> Typer<'a> {
             }
         }
         if self.results.diagnostics.len() != before {
+            // The entries are not read: the call has its report (ERR-9).
+            if let Some(names) = self.forwarded_names(list) {
+                self.note_forwarded(before, list, names);
+            }
+            return (ExprKind::Unread, Type::Unknown);
+        }
+        if template.named_pack.is_none() {
             let entries = self.forwarded_arguments(list).into_iter();
-            let names: Vec<String> = entries
-                .filter_map(|entry| match entry.key {
-                    crate::hir::PackKey::Name(name) => Some(name),
+            let keys: Vec<(String, Location)> = entries
+                .filter_map(|given| match given.key {
+                    crate::hir::PackKey::Name(key) => Some((key, given.value.at)),
                     crate::hir::PackKey::Position(_) => None,
                 })
                 .collect();
-            self.note_forwarded(before, list, &names);
-            return (ExprKind::Unread, Type::Unknown);
-        }
-        if template.named_pack.is_none()
-            && let Some((key, at)) = self
-                .forwarded_arguments(list)
-                .into_iter()
-                .find_map(|given| match given.key {
-                    crate::hir::PackKey::Name(key) if !names(&key) => Some((key, given.value.at)),
-                    _ => None,
-                })
-        {
-            self.results.diagnostics.emit(unknown(&key, at));
-            return (ExprKind::Unread, Type::Unknown);
+            if let Some((key, at)) = keys.iter().find(|(key, _)| !names(key)) {
+                let from = self.results.diagnostics.len();
+                let site = (list.owner, list.used);
+                let near = among_call(&name.text, None, site, Section::Arguments);
+                let report = unknown(key, *at).seeking(key, near);
+                self.results.diagnostics.emit(report);
+                let names = keys.into_iter().map(|(key, _)| key).collect();
+                self.note_forwarded(from, list, names);
+                return (ExprKind::Unread, Type::Unknown);
+            }
         }
         let program = self.env.program;
         let (signature, value) = if let Some((module, declaration)) = target.declaration() {

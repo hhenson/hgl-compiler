@@ -674,7 +674,7 @@ impl<'a> Typer<'a> {
     /// Says which names the spreads of the call `list` give, `names`, for its
     /// unknown names reported after the first `from` (FN-19). A body that is
     /// read before its packs are known says so of positional packs alone.
-    pub(super) fn note_forwarded(&mut self, from: usize, list: &SourceUse, names: &[String]) {
+    pub(super) fn note_forwarded(&mut self, from: usize, list: &SourceUse, names: Vec<String>) {
         if self.results.diagnostics.len() == from || list.spreads().next().is_none() {
             return;
         }
@@ -988,7 +988,7 @@ impl<'a> Typer<'a> {
                     hir::PackKey::Position(_) => None,
                 })
                 .collect();
-            self.note_forwarded(reported, list, &names);
+            self.note_forwarded(reported, list, names);
         }
         for (index, slot) in slots.iter().enumerate() {
             if slot.required

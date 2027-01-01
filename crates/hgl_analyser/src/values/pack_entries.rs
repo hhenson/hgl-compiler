@@ -613,7 +613,7 @@ impl<'a> Typer<'a> {
                 })
             });
             match selected {
-                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(_) | Fault::NoEnum)) => true,
+                Ok(_) | Err((_, Fault::Mismatch(_) | Fault::NoMember(..) | Fault::NoEnum)) => true,
                 // TYPE-18: replay a query to publish its diagnostics. Other
                 // reported guards go through the declaration checks instead.
                 Err((condition, Fault::Reported)) => holds_type_query(&condition),
@@ -926,6 +926,50 @@ impl<'a> Typer<'a> {
         }
         forwarded.sort_by_key(|entry| matches!(entry.key, PackKey::Position(_)));
         forwarded
+    }
+
+    /// The names that the spreads of `list` give, from their keys alone: no
+    /// entry is read, and nothing is reported. A pass of a comprehension can
+    /// leave its key out (CTRL-16), and the key counts all the same. `None`
+    /// where the names are not known.
+    pub(super) fn forwarded_names(&self, list: &SourceUse) -> Option<Vec<String>> {
+        let mut names = Vec::new();
+        let mut note = |key: &PackKey| {
+            if let PackKey::Name(name) = key {
+                names.push(name.clone());
+            }
+        };
+        for source in spread_operands(list) {
+            let operand = source.ungrouped();
+            if operand.pack_comprehension() {
+                self.computed_pack(&operand)?
+                    .keys
+                    .iter()
+                    .for_each(&mut note);
+                continue;
+            }
+            // A slice is of a pack by position (FN-19d).
+            if self.sliced_pack(operand.view()).is_some() {
+                continue;
+            }
+            let local = self.pack_entries_of(operand.view())?;
+            match self.flow.bound_packs().get(&local) {
+                Some(BoundPack::Entries(entries)) => entries.iter().for_each(|(key, ..)| note(key)),
+                Some(_) => return None,
+                None => match self.env.inputs.pack_inputs {
+                    Some(inputs) => (inputs.values.iter())
+                        .filter(|input| input.parameter == local)
+                        .for_each(|input| note(&input.key)),
+                    None => {
+                        let parameter = self.parameter_pack(local)?;
+                        if parameter.pack != Some(Pack::Positional) {
+                            return None;
+                        }
+                    }
+                },
+            }
+        }
+        Some(names)
     }
 
     /// FN-19 and CTRL-16: each pass reads its key as a constant and

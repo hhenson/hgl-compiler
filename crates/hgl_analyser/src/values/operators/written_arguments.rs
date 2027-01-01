@@ -269,7 +269,7 @@ impl<'a> Typer<'a> {
             let names: Vec<String> = forwarded
                 .filter_map(|(key, ..)| key.name().map(String::from))
                 .collect();
-            self.note_forwarded(reported, list, &names);
+            self.note_forwarded(reported, list, names);
         }
         // UNIT-8: a `null` that leaves its input out has taken its place,
         // as it does in a function's call (`assign`). Every key is a name or
