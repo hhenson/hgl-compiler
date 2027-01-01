@@ -121,8 +121,8 @@ pub struct Cx<'r> { now: Time, node: u32, says: Says /* DROPS and CLOCKED of its
                     of: Option<(&'r Plan, &'r Shared)> /* None in a test of the engine alone */ }
 pub struct Given { real_time: bool, clock: RunClock /* the computer's, or a Box<dyn HostClock> */, timed: Cell<bool>, began: Cell<Option<Time>>, level: Level, log: Option<Box<dyn Fn(&LogRecord) + Send>>, store: Store }
                                                          // what a run is given
-pub struct Shared { given: Given, state: RunState }      // in the run's Sched; every body and every `stop` reaches it, shared
-pub(crate) struct RunState { books: RefCell<Books>, stops: RefCell<Vec<Failure>>, leading: Cell<usize> }  // what a run notes as it goes; later: channels, tap
+pub struct Shared { identity: u64, given: Given, state: RunState }      // in the run's Sched; every body and every `stop` reaches it, shared
+pub(crate) struct RunState { books: OnceLock<Arc<RunBooks>> /* by instance, behind a lock: one that is dropped takes its own */, stops: RefCell<Vec<Failure>>, leading: Cell<usize> }  // what a run notes as it goes; later: channels, tap
 pub trait HostClock: Send { fn utc(&self) -> Time; fn steady(&self) -> Time; }  // the computer's, or a test's
 pub struct Clock<'c>;  pub struct Logger<'c>;            // what `inject clock` and `inject logger` give: `Copy` views from Cx
 pub struct LogRecord<'a> { level: Level, node: &'static NodeDesc, time: Time, said: Said<'a> /* Text | Dropped(Time) | MoreDropped(u64) */ }
@@ -141,7 +141,7 @@ pub struct Failures { first: Failure, stop: Option<Box<Failure>> }  // the one t
 pub struct NodeDesc { name: &'static str, at: Place }    // later: fields, places
 pub struct TypeDef { name: &'static str, version: u32, print: u128, parts: &'static [Part], key: bool, order: bool, fixed: u32,
                      put: PutFn, view: ViewFn, text: TextFn, hash: Option<HashFn>, cmp: Option<CmpFn>, parse: Option<ParseFn> }
-pub struct Sched { identity: u64, hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, shared: Shared,  // as built; the rest is later
+pub struct Sched { hints: OnceLock<Arc<RunHints>>, numbered: u64, earliest: Time, end: Time, began: Option<Time>, shared: Shared,  // as built; the rest is later
                    watches: Heads, wanted: Wanted, inboxes: Inboxes, waiting: Marks, feedback: Deltas,
                    retire: Retire }
 pub struct Channel { pending: Pending, max_pending: u32, form: Form, status: Stamped<Status>, reader: NodeRef }

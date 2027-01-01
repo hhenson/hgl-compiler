@@ -187,6 +187,61 @@ fn same_limit(x: i64) -> i64 => read(limited(x), limited(x, limit: 0))
 fn other_limit(x: i64) -> i64 => read(limited(x), limited(x, limit: 1))
 test same_limit_case { assert eval same_limit([5]) == [5] }
 test other_limit_case { assert eval other_limit([5]) == [5] }
+
+# FN-3, IDX-8: two equal reads of a property are one connection, so the calls
+# given them are one. Another property, and a branch's own graph, have their own.
+fn seen(number: i64) { when { debug_print("seen {}", number) } }
+fn month_twice(day: date) -> date {
+    seen(day.month)
+    seen(day.month)
+    return day
+}
+fn month_seen(day: date) { seen(day.month) }
+fn month_relayed(day: date) -> date {
+    seen(day.month)
+    month_seen(day)
+    return day
+}
+fn month_and_day(day: date) -> date {
+    seen(day.month)
+    seen(day.day)
+    return day
+}
+fn month_in_branch(day: date, on: bool) -> date {
+    seen(day.month)
+    if on { seen(day.month) }
+    return day
+}
+test month_twice_case { assert eval month_twice([@2024-02-28, @2024-03-29]) == [@2024-02-28, @2024-03-29] }
+test month_relayed_case { assert eval month_relayed([@2024-02-28, @2024-03-29]) == [@2024-02-28, @2024-03-29] }
+test month_and_day_case { assert eval month_and_day([@2024-02-28]) == [@2024-02-28] }
+test month_in_branch_case { assert eval month_in_branch([@2024-02-28], [true]) == [@2024-02-28] }
+
+# FN-3, ERR-3, ERR-4: a tag test and a part of an error cannot fail either.
+fn flagged(flag: bool) { when { debug_print("flag {}", flag) } }
+fn noted(text: str) { when { debug_print("note {}", text) } }
+fn problem(x: i64) -> error { when { return error(message: "low") } }
+fn tag_twice(x: i64) -> i64 {
+    let r = quote(x)
+    flagged(is_ok(r))
+    flagged(is_ok(r))
+    return x
+}
+fn both_tags(x: i64) -> i64 {
+    let r = quote(x)
+    flagged(is_ok(r))
+    flagged(is_err(r))
+    return x
+}
+fn message_twice(x: i64) -> i64 {
+    let e = problem(x)
+    noted(e.message)
+    noted(e.message)
+    return x
+}
+test tag_twice_case { assert eval tag_twice([5, -1]) == [5, -1] }
+test both_tags_case { assert eval both_tags([5]) == [5] }
+test message_twice_case { assert eval message_twice([5]) == [5] }
 "#;
 
 /// FN-3, FN-6, ERR-15, END-4: one start, one check for each price and one
@@ -197,7 +252,7 @@ fn one_result_in_two_forms_is_one_node_on_the_sdk() {
     if !sdk_named() {
         return;
     }
-    let run = printed_cases("shared_results", "probe.results", SOURCE, 27);
+    let run = printed_cases("shared_results", "probe.results", SOURCE, 34);
     let once = "open\ncheck 5\ncheck -1\ncheck -1\ncheck 0\ncheck 7\ncheck 8\nclose\n";
     for case in ["direct_case", "reversed_case", "saved_case", "mixed_case"] {
         assert_eq!(run(case), once, "{case}");
@@ -257,4 +312,23 @@ fn one_result_in_two_forms_is_one_node_on_the_sdk() {
     let mut lines: Vec<&str> = printed.lines().collect();
     lines.sort_unstable();
     assert_eq!(lines, ["limit 0", "limit 1"]);
+
+    // FN-3, #5530: the sinks given equal reads are one, and no others are.
+    for (case, marker, wanted) in [
+        ("month_twice_case", "seen", &["seen 2", "seen 3"][..]),
+        ("month_relayed_case", "seen", &["seen 2", "seen 3"]),
+        ("month_and_day_case", "seen", &["seen 2", "seen 28"]),
+        ("month_in_branch_case", "seen", &["seen 2", "seen 2"]),
+        ("tag_twice_case", "flag", &["flag false", "flag true"]),
+        ("both_tags_case", "flag", &["flag false", "flag true"]),
+        ("message_twice_case", "note", &["note low"]),
+    ] {
+        let printed = run(case);
+        let mut lines: Vec<&str> = printed
+            .lines()
+            .filter(|line| line.starts_with(marker))
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(lines, wanted, "{case}:\n{printed}");
+    }
 }

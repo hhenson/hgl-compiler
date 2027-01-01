@@ -9,14 +9,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, MutexGuard, OnceLock};
 
 use crate::failure::{Failure, Phase, Step};
 use crate::given::Given;
 use crate::hints::{Hint, RunHints};
 use crate::instance::Instance;
 use crate::plan::Plan;
-use crate::services::Books;
+use crate::services::{Books, RunBooks};
 use crate::views::Time;
 use crate::wakes::Found;
 
@@ -128,8 +128,9 @@ fn choose(driver: Driver, hint: Option<Time>, earliest: Time, end: Time) -> Next
 /// shared.
 #[derive(Default)]
 pub(crate) struct RunState {
-    /// The books of the services, for each instance that has some.
-    pub(crate) books: RefCell<Books>,
+    /// The books of the services, once an instance has some. It reaches them without its
+    /// scheduler too, as it is dropped.
+    books: OnceLock<Arc<RunBooks>>,
     /// Each failure as a graph stopped, in their order: see [`stop_failed`](Self::stop_failed).
     stops: RefCell<Vec<Failure>>,
     /// Which of these the run reports, where it reports one of them first.
@@ -137,6 +138,16 @@ pub(crate) struct RunState {
 }
 
 impl RunState {
+    /// The books of the run, or `None` where no instance had a service so far.
+    pub(crate) fn books(&self) -> Option<MutexGuard<'_, Books>> {
+        self.books.get().map(|books| books.lock())
+    }
+
+    /// The same for an instance that starts with services.
+    pub(crate) fn make_books(&self) -> &Arc<RunBooks> {
+        self.books.get_or_init(Arc::default)
+    }
+
     /// How many failures [`stop_failed`](Self::stop_failed) noted so far.
     pub(crate) fn failed_stops(&self) -> usize {
         self.stops.borrow().len()
@@ -178,6 +189,8 @@ impl RunState {
 /// What every body of a run reaches, also a `stop`: what the run is given, and what it
 /// notes as it goes. [`Instance::end`] takes it from [`Sched::given`].
 pub struct Shared {
+    /// The number of the scheduler, by which an instance knows its own.
+    pub(crate) identity: u64,
     pub(crate) given: Given,
     pub(crate) state: RunState,
 }
@@ -185,7 +198,11 @@ pub struct Shared {
 impl Shared {
     /// For a run that begins.
     pub(crate) fn new(given: Given) -> Self {
+        let identity = IDENTITIES
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("scheduler number overflow");
         Shared {
+            identity,
             given,
             state: RunState::default(),
         }
@@ -195,7 +212,6 @@ impl Shared {
 /// What the instances of a run share: the time, the hints of all wakes, what the run is
 /// given and what it notes.
 pub struct Sched {
-    identity: u64,
     hints: OnceLock<Arc<RunHints>>,
     /// How many instances have a number.
     numbered: u64,
@@ -222,11 +238,7 @@ impl Sched {
             "a graph starts at a time above 0"
         );
         assert!(end <= FOREVER, "a run ends before `forever`");
-        let identity = IDENTITIES
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .expect("scheduler number overflow");
         Sched {
-            identity,
             hints: OnceLock::new(),
             numbered: 0,
             earliest: start,
@@ -258,7 +270,7 @@ impl Sched {
 
     /// Identifies the scheduler even before its first hint.
     pub(crate) fn identity(&self) -> u64 {
-        self.identity
+        self.shared.identity
     }
 
     /// The number of a new instance.

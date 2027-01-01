@@ -9,6 +9,7 @@
 
 use std::any::Any;
 use std::marker::PhantomData;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::numbers::ByNumber;
 use crate::sched::InstanceId;
@@ -169,50 +170,69 @@ impl Wiring {
     }
 }
 
-/// The books of a run. Each instance that has services has its own, and nodes at any depth
-/// reach those of the one that is walked.
+/// The books of a run, which an instance also reaches as it is dropped, without its
+/// scheduler. The lock is held only while a book is read or changed.
+#[derive(Default)]
+pub(crate) struct RunBooks(Mutex<Books>);
+
+impl RunBooks {
+    /// A panic in the code of a key does not close the books: the run fails, and its nodes
+    /// still stop (CRUN-6).
+    pub(crate) fn lock(&self) -> MutexGuard<'_, Books> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Each instance that has services has its own books, and nodes at any depth reach those of
+/// the one that is walked.
 #[derive(Default)]
 pub(crate) struct Books {
-    roots: Vec<Root>,
-    /// Which of `roots` is walked. Between two walks it is none.
-    walked: Option<usize>,
+    roots: ByNumber<InstanceId, Root>,
+    /// Which instance is walked. Between two walks it is none.
+    walked: Option<InstanceId>,
 }
 
 /// The books of one instance, by the numbers of its services.
-struct Root {
-    id: InstanceId,
+pub(crate) struct Root {
     books: Vec<Box<dyn Closes>>,
     /// Whether its last walk waits (TIME-2): the next one goes on with it.
     paused: bool,
 }
 
+const HELD: &str = "an instance with services has books until it ends";
+
 impl Books {
     /// The instance `id` has started, with these services.
     pub(crate) fn open(&mut self, id: InstanceId, services: &[Service]) {
-        self.roots.push(Root {
-            id,
+        let root = Root {
             books: services.iter().map(|service| (service.book)()).collect(),
             paused: false,
-        });
+        };
+        self.roots.insert(id, root);
     }
 
     /// A walk of the instance `id` begins. Gives whether it goes on with one that waits.
     pub(crate) fn enter(&mut self, id: InstanceId) -> bool {
-        let at = self.roots.iter().position(|root| root.id == id);
-        let at = at.expect("an instance with services has books until it ends");
-        self.walked = Some(at);
-        self.roots[at].paused
+        self.walked = Some(id);
+        self.roots.get(&id).expect(HELD).paused
     }
 
     /// That walk is over, and `paused` says whether it waits.
     pub(crate) fn leave(&mut self, paused: bool) {
-        let at = self.walked.take().expect("a walk has begun");
-        self.roots[at].paused = paused;
+        let id = self.walked.take().expect("a walk has begun");
+        self.roots.get_mut(&id).expect(HELD).paused = paused;
     }
 
-    /// The instance `id` ends, and its books go.
-    pub(crate) fn close(&mut self, id: InstanceId) {
-        self.roots.retain(|root| root.id != id);
+    /// The instance `id` ends or is dropped. Gives its books, to drop once the lock is free.
+    #[must_use]
+    pub(crate) fn close(&mut self, id: InstanceId) -> Option<Root> {
+        self.roots.remove(&id)
+    }
+
+    /// How many instances have books.
+    #[cfg(test)]
+    pub(crate) fn roots(&self) -> usize {
+        self.roots.len()
     }
 
     /// Whether a service of the walked instance has changes for the cycle at `now`.
@@ -223,7 +243,7 @@ impl Books {
 
     /// The book of a service, or `None` outside a walk, so also as the run ends (CRUN-6).
     fn book(&mut self, index: usize) -> Option<&mut (dyn Closes + 'static)> {
-        let root = &mut self.roots[self.walked?];
+        let root = self.roots.get_mut(&self.walked?)?;
         root.books.get_mut(index).map(|book| &mut **book)
     }
 
@@ -361,7 +381,9 @@ pub(crate) fn send<K: Wantable>(book: usize, held: &mut Option<K>, next: Option<
     if next == *held {
         return;
     }
-    if let Some(book) = cx.state().books.borrow_mut().of::<K>(book) {
+    if let Some(mut books) = cx.state().books()
+        && let Some(book) = books.of::<K>(book)
+    {
         if let Some(old) = held {
             book.change(old, false);
         }
@@ -466,7 +488,7 @@ impl Piece for Keys {
         cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
         const OPEN: &str = "a walk reaches the books of its root";
-        let mut books = cx.state().books.borrow_mut();
+        let mut books = cx.state().books().expect(OPEN);
         match *stage {
             Stage::Direct(i) => {
                 let book = books.of::<i64>(i).expect(OPEN);

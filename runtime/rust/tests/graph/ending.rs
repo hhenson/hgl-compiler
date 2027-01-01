@@ -329,26 +329,49 @@ fn a_node_that_fails_leaves_no_hint() {
     assert_eq!(run.hints(), 0);
 }
 
+/// A client that asks for these keys, in turn. The result has the keys that are held.
+fn asks(keys: &str) -> Arc<Plan> {
+    let mut wiring = Wiring::new();
+    let assigned = keyed(&mut wiring, &[]);
+    let key = row(&mut wiring, keys);
+    let ((), asked) = wiring.subscription(assigned, |w, service| {
+        service.call(w, key);
+    });
+    wiring.result(asked);
+    Arc::new(wiring.plan())
+}
+
+/// The keys that the adaptor of such an instance sees.
+fn asked(part: &Instance, now: Time) -> Vec<i64> {
+    let keys = part.result::<Set<i64>>().expect("it has a result");
+    let keys = keys.value().expect("it is valid").keys(now);
+    keys.members().copied().collect()
+}
+
+/// CRUN-6. Both have the number 1, each in its own scheduler. The end of one with what the
+/// other scheduler shares is refused, and takes nothing from either.
+#[test]
+fn a_part_ends_with_its_own_scheduler_alone() {
+    let mut scheds = [(); 2].map(|()| Sched::new(T0, T0 + 10));
+    let mut parts = scheds
+        .each_mut()
+        .map(|sched| Instance::start(&asks("7"), T0, sched).expect("it starts"));
+    assert_eq!(parts[0].id(), parts[1].id());
+    let end = std::panic::AssertUnwindSafe(|| parts[0].end(scheds[1].given()));
+    assert!(std::panic::catch_unwind(end).is_err());
+    for (part, sched) in parts.iter_mut().zip(&mut scheds) {
+        assert_eq!(sched.next(part, Driver::Simulation), Next::Cycle(T0));
+        sched.begin(part, T0).expect("no clock is read");
+        part.cycle(T0, sched).expect("no node fails");
+        assert_eq!(asked(part, T0), [7]);
+        part.end(sched.given()).expect("it stops");
+    }
+}
+
 /// SVC-9, CRUN-6. Both have a service with the number 0. Each gathers the keys of its own
 /// clients, also once the one that started first has ended and held a key.
 #[test]
 fn a_part_keeps_its_books_as_another_ends() {
-    let asks = |keys: &str| {
-        let mut wiring = Wiring::new();
-        let assigned = keyed(&mut wiring, &[]);
-        let key = row(&mut wiring, keys);
-        let clients = |w: &mut Wiring, service: hgl_engine::Subscription<'_, i64>| {
-            service.call(w, key);
-        };
-        let ((), asked) = wiring.subscription(assigned, clients);
-        wiring.result(asked);
-        Arc::new(wiring.plan())
-    };
-    let asked = |part: &Instance, now| -> Vec<i64> {
-        let keys = part.result::<Set<i64>>().expect("it has a result");
-        let keys = keys.value().expect("it is valid").keys(now);
-        keys.members().copied().collect()
-    };
     let mut sched = Sched::new(T0, T0 + 10);
     let plans = [asks("7"), asks("5 _ 6")];
     let parts = plans.map(|plan| Instance::start(&plan, T0, &mut sched).expect("it starts"));
