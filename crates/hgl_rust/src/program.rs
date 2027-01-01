@@ -327,14 +327,16 @@ fn find_homes(lowered: &Lowered, names: &mut ProgramNames, written: &mut [Pieces
     let places: HashMap<&Used, usize> = named
         .filter_map(|(place, (_, used))| Some((used.as_ref()?, place)))
         .collect();
+    let made: &[Pieces] = written;
+    let mut blocks = Found::new();
     // UNIT-7. A test calls what stands in the crate of its module, and never moves.
-    let stands: Vec<Stand> = written
+    let stands: Vec<Stand> = made
         .iter()
         .flat_map(Pieces::each)
         .zip(&used)
         .map(|(piece, (module, used))| {
-            // What is not written calls nothing.
-            let clear = piece.reach.broken.is_none();
+            // What is left out calls nothing, also where only one that it calls is refused.
+            let clear = blocked_by(made, &mut blocks, &piece.reach).is_none();
             let calls = piece.reach.uses.iter().filter(|_| clear);
             Stand {
                 module: *module,
