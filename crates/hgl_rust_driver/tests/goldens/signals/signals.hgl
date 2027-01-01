@@ -44,6 +44,8 @@ fn of_text(beat: str) -> i64 => count(beat)
 fn of_quote(quote: Quote) -> i64 => count(quote)
 fn of_pair(pair: tuple<i64, bool>) -> i64 => count(pair)
 fn of_side(side: bool, bid: i64, ask: i64) -> i64 => count(if side { bid } else { ask })
+fn either(side: bool, a: signal, b: signal) -> i64 => count(if side { a } else { b })
+fn of_choice(side: bool, bid: i64, beat: str) -> i64 => either(side, bid, beat)
 fn in_branch(open: bool, beat: bool) -> i64 {
     if open { count(beat) }
 }
@@ -53,6 +55,10 @@ fn with_none(x: i64) -> bool => beside(x)
 fn of_two(a: i64, b: str) -> bool => several(a, b)
 
 fn told(price: i64, beat: bool) -> str => format{trigger: beat}("at {*}", price)
+fn watched(price: i64, beat: bool) -> i64 {
+    debug_print{trigger: beat}("at {*}", price)
+    return price
+}
 fn beats(beat: i64) -> str => format{trigger: beat, sample: 2}("beat")
 
 fn absent(command: i64) -> bool => commanded(command) == null
@@ -74,6 +80,7 @@ test ticks_of_each_connection {
 
 test a_selected_connection {
     assert eval of_side([true, false, false, _, true], [7, _, 9], [8, _, _, 8]) == [1, 2, _, 3, 4]
+    assert eval of_choice([true, false, _, true], [1, _, 2], ["a", _, _]) == [1, 2, _, 3]
     assert eval in_branch([false, _, true, _], [true, _, _, true]) == [_, _, 1, 2]
 }
 
@@ -89,6 +96,7 @@ test a_signal_beside_an_input {
 
 test texts_of_a_trigger {
     assert eval told([1, 2, 3, _], [_, true, _, true]) == [_, "at *2", _, "at 3"]
+    assert eval watched([1, 2, _], [_, true, false]) == [1, 2, _]
     assert eval beats([1, 2, _, 3, 4]) == [_, "beat", _, _, "beat"]
 }
 

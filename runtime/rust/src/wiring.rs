@@ -53,7 +53,7 @@ pub use mesh::{Asks, Implementations};
 pub use parts::PartWires;
 pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
-pub use signals::Signal;
+pub use signals::{Reads, Signal};
 
 /// The result of a node of a [`Wiring`], to be given to other nodes.
 ///
@@ -945,7 +945,7 @@ impl Wiring {
     fn branch_result<W: BranchWires>(&mut self, wires: W) {
         assert!(self.result.is_none(), "a branch has one result");
         let mut nodes = Vec::new();
-        wires.nodes(&mut |node| nodes.push(node.of(self.layout.id())));
+        wires.nodes(&mut |node, _| nodes.push(node.of(self.layout.id())));
         self.result = Some(RunResult {
             nodes,
             ty: TypeId::of::<W::Out>(),

@@ -190,8 +190,9 @@ hold a fixed list; the text of an `error`, a result, a `Type` or a tenor; and ev
 A `signal` is a connection of the engine's `Signal`, which carries nothing (#5311). A graph takes any connection as
 one, a node asks whether it ticked and whether it is valid, and a `trigger` is one. A graph also tests a connection of
 a nullable scalar or enum against null, compares two of a nullable scalar, reads a payload that a test proved and reads
-a property of a date or a time. Reported with their place: each of these of a nullable composite (#5215), and a `T`
-taken as a `result`.
+a property of a date or a time. Reported with their place: each of these of a nullable composite (#5215), a `T` taken as a
+`result`, a comparison by an `==` that the program declares, a property of a value with a zone, and a parameter that is
+a `bytes`, whose `is_contiguous` waits for that, or a nullable setting, which a guard in a graph would read.
 
 Of 2b's cells, generated code has a `state` and a `cache` of every ordinary value that a local can have (#4627,
 #5200). Left is one that holds a change.

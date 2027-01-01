@@ -90,7 +90,17 @@ pub(super) const DEFERRED: &[super::Deferred] = &[];
 /// Policy coverage for the transpiler's temporal native bodies.
 #[cfg(test)]
 mod tests {
-    use super::{WRITTEN, Zero};
+    use hgl_analyser::{Scalar, Type};
+
+    use super::{WRITTEN, Zero, property};
+
+    /// IDX-9, TYPE-24. The engine has the octets in one block. No connection of a `bytes`
+    /// reaches this yet, and its type is refused where it is declared.
+    #[test]
+    fn a_bytes_is_contiguous() {
+        let read = property(&Type::Scalar(Scalar::Bytes), 0, "whole");
+        assert_eq!(read.as_deref(), Some("true"));
+    }
 
     /// NUM-3, NUM-9, NUM-10, NUM-12: each ratio policy has its own body.
     /// Only `.fail` routes a zero divisor as an execution failure.

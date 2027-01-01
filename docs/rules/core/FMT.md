@@ -100,7 +100,7 @@ hgl-rust: partial
 - A lifted call of the native value formatter is a node that writes its text at every admitted evaluation, an equal one too. Calls share a node only where their patterns, and the types and values of their constants, are equal (FN-3, #4578).
 - Core's graph candidate, which a call with a temporal `i64`, `f64`, `bool` or `str` selects, is a written node with its clock and its check at the start.
 - A lifted call takes a set, a dictionary of scalars or of structs, an enum, and a struct, tuple or fixed list once every part is valid.
-- A call with a `trigger` gives a text at each tick of it, with or without arguments (#5311).
+- A call with a `trigger` counts the ticks of it that `require_valid` admits, and gives a text at each `sample`-th of them, with or without arguments (#5311).
 - Left: a call with neither a trigger nor arguments, a `?` connection, a list that grows, and a dictionary whose entries are or hold a fixed list.
 
 ## FMT-7

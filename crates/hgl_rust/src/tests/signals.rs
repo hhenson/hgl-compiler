@@ -146,6 +146,18 @@ fn rest(at: civil_datetime) -> i64 => at.microsecond
     );
 }
 
+/// TYPE-24, UNIT-8: what stands before a property of a `bytes` and before a guard of a
+/// nullable setting is the type of the parameter, and it is refused there.
+#[test]
+fn a_parameter_of_another_type_is_refused_first() {
+    let (_, said) = written(
+        "fn whole(data: bytes) -> bool => data.is_contiguous
+fn guarded(const x: i64?) -> bool => x != null && x > 0
+",
+    );
+    assert_eq!(said, ["5: the type `bytes`", "6: the type `i64?`"]);
+}
+
 /// ERR-15: a `result` given where a node takes a `T?` is read by a node of its own.
 #[test]
 fn a_result_is_given_as_a_nullable() {

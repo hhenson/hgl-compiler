@@ -159,3 +159,24 @@ fn a_connection_has_one_signal() {
     assert!(w.signal(&y).node() != tick.node());
     assert!(w.signal(&[x, y]).node() == w.signal(&[x, y]).node());
 }
+
+/// TYPE-5: a composite has one node over all its parts, however many.
+#[test]
+fn a_composite_has_one_node() {
+    let mut w = Wiring::new();
+    let parts = ["1"; 5].map(|cells| row(&mut w, cells));
+    let tick = w.signal(&parts);
+    let heard = w.node::<Heard>((), (tick,));
+    w.result(heard);
+    assert_eq!(w.plan().nodes(), 5 + 2);
+}
+
+/// A signal of another wiring is refused where it is given, as any other wire is.
+#[test]
+#[should_panic = "a wire of one wiring used in another"]
+fn a_signal_of_another_wiring_is_refused() {
+    let (mut one, mut other) = (Wiring::new(), Wiring::new());
+    let x = row(&mut one, "1");
+    let tick = one.signal(&x);
+    other.signal(&tick);
+}

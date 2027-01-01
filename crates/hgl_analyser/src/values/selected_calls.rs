@@ -269,7 +269,7 @@ struct CalledCandidate<'c> {
 
 impl CalledCandidate<'_> {
     /// The key of the argument `given` in the pack at `index`, where
-    /// `bound` is a place in one.
+    /// `bound` is a place in one: that of its own entry (FN-8b).
     fn pack_key(&self, bound: Place, index: usize, given: &Given) -> Option<hir::PackKey> {
         let Place::Pack(_, position) = bound else {
             return None;

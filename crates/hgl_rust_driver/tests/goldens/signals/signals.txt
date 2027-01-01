@@ -1,34 +1,39 @@
 target hgraph
 test demo.signals::ticks_of_each_connection
-eval 70
+eval 76
 cell 0 1
 cell 1 2
 cell 3 3
 ended
-eval 71
+eval 77
 cell 0 1
 cell 1 2
 cell 3 3
 ended
-eval 72
+eval 78
 cell 1 1
 cell 2 2
 ended
 passed
 test demo.signals::a_selected_connection
-eval 76
+eval 82
 cell 0 1
 cell 1 2
 cell 3 3
 cell 4 4
 ended
-eval 77
+eval 83
+cell 0 1
+cell 1 2
+cell 3 3
+ended
+eval 84
 cell 2 1
 cell 3 2
 ended
 passed
 test demo.signals::a_signal_loses_its_validity
-eval 81
+eval 88
 cell 0 true
 cell 1 false
 cell 2 false
@@ -36,50 +41,54 @@ cell 3 true
 ended
 passed
 test demo.signals::a_signal_beside_an_input
-eval 85
+eval 92
 cell 0 false
 cell 1 true
 cell 2 false
 ended
-eval 86
+eval 93
 cell 0 false
 cell 2 false
 ended
-eval 87
+eval 94
 cell 2 true
 ended
 passed
 test demo.signals::texts_of_a_trigger
-eval 91
+eval 98
 cell 1 "at *2"
 cell 3 "at 3"
 ended
-eval 92
+eval 99
+cell 0 1
+cell 1 2
+ended
+eval 100
 cell 1 "beat"
 cell 4 "beat"
 ended
 passed
 test demo.signals::null_questions
-eval 96
+eval 104
 cell 1 false
 cell 2 true
 cell 4 false
 cell 5 true
 cell 6 true
 ended
-eval 97
+eval 105
 cell 0 false
 cell 1 true
 cell 3 false
 ended
-eval 98
+eval 106
 cell 0 false
 cell 1 true
 cell 2 false
 ended
 passed
 test demo.signals::a_proved_payload
-eval 102
+eval 110
 cell 0 6
 cell 1 1002
 cell 2 10
@@ -87,11 +96,11 @@ cell 3 1004
 ended
 passed
 test demo.signals::properties
-eval 106
+eval 114
 cell 0 2
 cell 2 2
 ended
-eval 107
+eval 115
 cell 0 59
 cell 1 30
 ended

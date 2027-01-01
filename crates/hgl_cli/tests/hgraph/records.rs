@@ -265,10 +265,12 @@ fn split_departure_on_the_application_host() {
 }
 
 /// Records `NAME.hgl` of the Rust driver's goldens, with `more` after it, on
-/// the SDK. It exits with `status`, and its record is `NAME.txt`. Gives what it said.
+/// the SDK. It exits with `status`, and its record is `NAME.txt`. Gives what it said. A
+/// golden with a folder of its own is `FOLDER/NAME`.
 fn golden_on_the_sdk(name: &str, more: &str, status: i32) -> String {
     let root = workspace().join("crates/hgl_rust_driver/tests/goldens");
     let [source, record] = ["hgl", "txt"].map(|kind| root.join(format!("{name}.{kind}")));
+    let name = name.rsplit('/').next().unwrap_or(name);
     same_record_on_the_sdk(name, (&source, &record), more, status)
 }
 
@@ -465,9 +467,7 @@ fn results_on_the_sdk() {
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn signals_on_the_sdk() {
     if sdk_named() {
-        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/signals");
-        let [source, record] = ["signals.hgl", "signals.txt"].map(|file| root.join(file));
-        same_record_on_the_sdk("signals", (&source, &record), "", 0);
+        golden_on_the_sdk("signals/signals", "", 0);
     }
 }
 

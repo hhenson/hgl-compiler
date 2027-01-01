@@ -9,8 +9,6 @@
 //! trade.month              a node that reads the property at each tick
 //! ```
 
-use std::fmt::Write as _;
-
 use hgl_diagnostics::Location;
 use hgl_lower::equality::{Equality, structural};
 use hgl_lower::wire::{Operand, Read, ReadKind, Unwritten};
@@ -19,7 +17,6 @@ use super::Writer;
 use super::structs::Projection;
 use crate::composites::{nullable_scalar, port_type};
 use crate::natives;
-use crate::program::place;
 
 /// What lowering gives for a connection that is read, or why it has none.
 type Source = Result<Operand, Unwritten>;
@@ -101,30 +98,14 @@ impl Writer<'_> {
             return Err("a comparison of two connections by an `==` of the program's");
         }
         let [left, right] = sides.map(|side| self.taken(side, read.at));
-        self.piece.engine.extend(natives::ENGINE);
-        let at = place(lowered, self.module, read.at);
-        let n = self.node_count;
-        self.node_count += 1;
         let sign = if equal { "==" } else { "!=" };
-        let _ = writeln!(
-            self.nodes,
-            "    stored! {{ struct Compared{n} {{}} }}
-    impl Piece for Compared{n} {{
-        const DESC: &'static NodeDesc = &NodeDesc {{ name: \"compared\", at: {at} }};
-        type Consts = ();
-        type In = ({from}, {from});
-        type Out = bool;
-        fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
-        fn run(&mut self, _: &Self::Consts, (left, right): (In<'_, {from}>, In<'_, {from}>), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
-            let null = None;
-            out.write(left.value().unwrap_or(&null) {sign} right.value().unwrap_or(&null));
-            Ok(())
-        }}
-    }}"
+        let body = format!(
+            "            let null = None;
+            out.write(left.value().unwrap_or(&null) {sign} right.value().unwrap_or(&null));"
         );
-        Ok(format!(
-            "wiring.value_call::<Compared{n}, _, _>(\"nullable {sign}\", (), ({left}, {right}), [{left}.node(), {right}.node()], ())"
-        ))
+        let inputs = [("left", &*from, &*left), ("right", &*from, &*right)];
+        let key = format!("nullable {sign}");
+        Ok(self.stateless("Compared", &inputs, ("bool", &body), &key, read.at))
     }
 
     /// IDX-8, FN-6. The property `member` of a scalar, at each tick of the connection, an

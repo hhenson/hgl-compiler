@@ -105,7 +105,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- A property of a connection is read at each tick, a `datetime` in UTC (#5311).
+- A property of a connection is read at each tick, a `datetime` in UTC, and equal reads are one node (FN-3, #5311).
 - Left: a value with a zone.
 
 ## IDX-9

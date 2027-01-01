@@ -90,7 +90,9 @@ hgl-rust: partial
   and zoned equality remain open.
 - Value code compares two structs, tuples, lists, sets, dictionaries, nullables or enum
   members part by part, each by the `==` that its type selects (#4683).
-- Left: the lifted `==` of these, a result, an abstract struct, and a comparison in an
+- The lifted `==` and `!=` of two nullable scalars compare them whole, where no program
+  declares an `==` of the payload (#5311).
+- Left: the lifted `==` of the others, a result, an abstract struct, and a comparison in an
   instance of another module's generic function, core's `!=` among them, that would have to
   call an `==` of a module whose crate uses its own.
 

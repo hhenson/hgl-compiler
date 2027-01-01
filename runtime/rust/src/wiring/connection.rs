@@ -3,7 +3,7 @@
 //! That of a composite is one of each part, and all of them come in: which part the
 //! branch reads makes no difference to when the selection runs (TIME-2).
 
-use super::{NodeId, Wire, Wiring};
+use super::{NodeId, Reads, Wire, Wiring};
 use crate::composite::Both;
 use crate::memory::Stored;
 use crate::shape::StructWire;
@@ -16,8 +16,6 @@ pub enum Bring {
     Outer,
     /// As [`Wiring::held`] does.
     Held,
-    /// It does not come in: its signal stands in its place, for [`Wiring::signal`].
-    Signal,
 }
 
 impl Bring {
@@ -27,7 +25,6 @@ impl Bring {
         match self {
             Bring::Outer => wiring.outer(wire).node,
             Bring::Held => wiring.held(wire).node,
-            Bring::Signal => wiring.ticked(wire).node,
         }
     }
 }
@@ -38,9 +35,9 @@ pub trait Connection: Sized {
     /// The same connection inside a branch.
     #[doc(hidden)]
     fn bring(&self, wiring: &mut Wiring, how: Bring) -> Self;
-    /// The node of each part.
+    /// The node of each part, and what its type says of it.
     #[doc(hidden)]
-    fn nodes(&self, each: &mut dyn FnMut(NodeId));
+    fn nodes(&self, each: &mut dyn FnMut(NodeId, Reads));
 }
 
 impl<T: Stored> Connection for Wire<T> {
@@ -48,8 +45,8 @@ impl<T: Stored> Connection for Wire<T> {
         Wire::of_node(how.wire::<T>(wiring, self.node))
     }
 
-    fn nodes(&self, each: &mut dyn FnMut(NodeId)) {
-        each(self.node);
+    fn nodes(&self, each: &mut dyn FnMut(NodeId, Reads)) {
+        each(self.node, Reads::of::<T>());
     }
 }
 
@@ -58,7 +55,7 @@ impl Connection for StructWire {
         self.brought(wiring, how)
     }
 
-    fn nodes(&self, each: &mut dyn FnMut(NodeId)) {
+    fn nodes(&self, each: &mut dyn FnMut(NodeId, Reads)) {
         self.each_node(each);
     }
 }
@@ -67,7 +64,7 @@ impl Connection for StructWire {
 impl Connection for () {
     fn bring(&self, _: &mut Wiring, _: Bring) -> Self {}
 
-    fn nodes(&self, _: &mut dyn FnMut(NodeId)) {}
+    fn nodes(&self, _: &mut dyn FnMut(NodeId, Reads)) {}
 }
 
 impl<A: Connection, B: Connection> Connection for Both<A, B> {
@@ -78,7 +75,7 @@ impl<A: Connection, B: Connection> Connection for Both<A, B> {
         }
     }
 
-    fn nodes(&self, each: &mut dyn FnMut(NodeId)) {
+    fn nodes(&self, each: &mut dyn FnMut(NodeId, Reads)) {
         self.first.nodes(each);
         self.rest.nodes(each);
     }
@@ -89,7 +86,7 @@ impl<C: Connection, const N: usize> Connection for [C; N] {
         std::array::from_fn(|nth| self[nth].bring(wiring, how))
     }
 
-    fn nodes(&self, each: &mut dyn FnMut(NodeId)) {
+    fn nodes(&self, each: &mut dyn FnMut(NodeId, Reads)) {
         self.iter().for_each(|part| part.nodes(each));
     }
 }
@@ -107,6 +104,6 @@ impl Wiring {
 
     /// [`reads`](Self::reads) for such a connection.
     pub fn reads_whole<C: Connection>(&mut self, of: &C) {
-        of.nodes(&mut |node| self.take(node.of(self.layout.id())));
+        of.nodes(&mut |node, _| self.take(node.of(self.layout.id())));
     }
 }

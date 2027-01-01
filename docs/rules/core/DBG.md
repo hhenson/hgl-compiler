@@ -81,7 +81,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Core's trigger candidate writes a line at each tick of the trigger, with or without arguments (#5311).
+- Core's trigger candidate writes a line at each `sample`-th tick of the trigger that `require_valid` admits, with or without arguments (#5311).
 - Left: what the `hgraph` entry lists.
 
 ## DBG-9
