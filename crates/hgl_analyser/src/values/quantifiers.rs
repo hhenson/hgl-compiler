@@ -1341,9 +1341,10 @@ pub(super) fn field_subject<'a>(
 /// GEN-2b, GEN-3c.1: caller parameters are data. A missing part,
 /// including a size lost while folding an open expression, is not.
 pub(super) fn known_type(ty: &Type) -> bool {
-    !ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
-        crate::constant::contains_unknown(&constant.value)
-    })
+    !ty.any_part(
+        &|part| matches!(part, Type::Unknown | Type::Hole),
+        &|constant| crate::constant::contains_unknown(&constant.value),
+    )
 }
 
 /// GEN-3c, GEN-34: read written types with non-pack arguments and

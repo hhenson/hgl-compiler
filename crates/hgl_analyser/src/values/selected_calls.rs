@@ -1870,6 +1870,19 @@ impl<'a> Typer<'a> {
         (kind, result.unwrap_or(Type::Unknown))
     }
 
+    /// [`Typer::unselected`] for a named call that still waits, with its type
+    /// `ty`. An operand can report for the first time where it is read again
+    /// here. Nothing in `ty` is then still to be inferred (ERR-9).
+    pub(super) fn unselected_waiting(&mut self, given: Vec<Given>, ty: Type) -> (ExprKind, Type) {
+        let reported = self.results.diagnostics.len();
+        let kind = self.unselected(given, Form::Named);
+        if self.results.diagnostics.len() == reported {
+            (kind, ty)
+        } else {
+            (kind, super::fit::rejected(ty))
+        }
+    }
+
     /// The call of an operator for which no candidate is selected: its
     /// arguments as they were read, and no callee. One whose first
     /// reading was taken back is read where it stands.

@@ -15,6 +15,7 @@ use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
+use crate::services::callable_value_pattern;
 use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
@@ -901,7 +902,7 @@ impl<'a> Typer<'a> {
             // would ask of it, solely to report a mismatch (FN-17).
             let mut operands = given.to_vec();
             for operand in operands.iter_mut().filter(|given| given.by_function) {
-                operand.value.ty = Type::Unknown;
+                operand.value.ty = Type::Hole;
             }
             trials.failed = self
                 .function_trials(
@@ -1817,7 +1818,7 @@ impl<'a> Typer<'a> {
                             ))
                         }),
                     );
-                    if template.result.as_ref() == Some(&Type::Unknown) {
+                    if template.result.as_ref().is_some_and(Type::is_untold) {
                         template.result.clone_from(&reading.template.result);
                     }
                     let mut law_inputs = Vec::new();
@@ -2057,7 +2058,7 @@ impl Given {
         if self.type_evidence {
             self.explicit.as_ref().unwrap_or(self.ty())
         } else {
-            &Type::Unknown
+            &Type::Hole
         }
     }
 }
