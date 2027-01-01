@@ -185,6 +185,18 @@ test a_struct {
     assert add_(order, {lots: 2}).lots == 5
 }
 
+# GEN-2b, TYPE-5: `order` gives the braces their type, and the candidate types `[]`.
+operator fills<T, R, U>(f: const fn(T) -> bool, row: tuple<T, R, U>, prices: T, order: R) -> bool
+impl const fn fills<T>(f: const fn(T) -> bool, row: tuple<T, Order, list<str>>, prices: T, order: Order) -> bool
+    requires T == list<f64, 2> => f(prices) && row[1].lots == 3
+
+const fn filled(prices: list<f64, 2>, order: Order) -> bool =>
+    fills(fn(a) => true, ([1, 2], {lots: 3}, []), prices, order)
+
+test braces_in_a_mixed_tuple {
+    assert filled([1.5, 2.5], Order(lots: 1))
+}
+
 const GREETING: bytes = convert<bytes>("hello")
 
 fn single_block(const data: bytes) -> bool {
@@ -1165,6 +1177,21 @@ fn shape_trio<T>(const input: T, const squared: bool) -> ShapeTrio<Shape> {
     return trio
 }
 fn mixed_trio() -> ShapeTrio<Shape> => shape_trio(1, true)
+
+# GEN-1c, ERR-2: the last field widens what stands in the tag too.
+struct ShapeCheck<T> {
+    first: T
+    checked: result<T, error>
+    last: T
+}
+const fn shape_check(disc: Round) -> ShapeCheck<Shape> {
+    let check = ShapeCheck(first: disc, checked: ok(disc), last: any_shape())
+    return check
+}
+
+test a_tagged_shape_is_widened {
+    assert is_ok(shape_check(Round(area: 3.0, radius: 1.0)).checked)
+}
 
 struct Tagged<T> : Shape { tag: T }
 fn tagged_trio<T>(const input: T) -> ShapeTrio<Shape> {

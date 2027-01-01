@@ -3,6 +3,9 @@
 //! the whole program is typed ([`crate::analyse`]): an error reported before
 //! then is not followed by a warning about the same source (ERR-9).
 //!
+//! `switch.return_value` is asked apart, in `return_labels`: it needs a second
+//! analysis.
+//!
 //! A warning that needs a name, a type or a selected call is given where
 //! that is found: `name.hides_declaration` and `name.hides_function` in
 //! [`crate::resolve`], `node.no_activation` in the typing pass.

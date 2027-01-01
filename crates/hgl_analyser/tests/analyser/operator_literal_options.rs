@@ -1566,3 +1566,61 @@ fn controls(items: list<f64, 2>) -> f64 {
         assert_eq!(checked.summary(), NONE, "{extra}: {}", checked.report);
     }
 }
+
+/// The generic parameters, the third member of the tuple and the parameters
+/// after `row` of the operator `mix` or of its candidate.
+type Mix<'a> = (&'a str, &'a str, &'a str);
+
+/// GEN-2b, TYPE-5, FN-17: `{value: 1}` is the `Row` that the operand `row`
+/// says, under either form of the callback. Each case has the operator, its
+/// candidate, and what the call gives for the third member and after `row`.
+fn check_sibling_schema(cases: &[(Mix<'_>, Mix<'_>, (&str, &str))]) {
+    let mut wrong = Vec::new();
+    for ((generics, third, more), (own, own_third, own_more), (entry, given)) in cases {
+        for callback in ["fn(a) => true", "fn(a: list<f64, 2>) => true"] {
+            let call =
+                format!("mix({callback}, ([1, 2], {{value: 1}}, {entry}), items, row{given})");
+            let checked = module(&format!(
+                "struct Row {{ value: i64 }}\n\
+                 operator mix<{generics}>(f: const fn(T) -> bool, x: tuple<T, R, {third}>, y: T, row: R{more}) -> bool\n\
+                 impl const fn mix<{own}>(f: const fn(T) -> bool, x: tuple<T, Row, {own_third}>, y: T, row: Row{own_more}) -> bool requires T == list<f64, 2> => f(y)\n\
+                 const fn mixed(items: list<f64, 2>, row: Row) -> bool => {call}\n"
+            ));
+            if !checked.summary().is_empty() {
+                wrong.push(format!("{call} with {own_third}: {}", checked.report));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// GEN-2b, TYPE-5, EXPR-9, FN-17: a third member that only the candidate
+/// types, whatever the separate argument of its generic is, takes neither the
+/// struct from the braces beside it nor the list type from the callback.
+#[test]
+fn callback_context_keeps_a_sibling_schema_beside_an_open_member() {
+    let public = ("T, R, U", "U", ", z: U");
+    check_sibling_schema(&[
+        (public, ("T", "list<str>", ", z: any"), ("[]", ", 99")),
+        (public, ("T", "list<str>", ", z: list<str>"), ("[]", ", []")),
+        (
+            public,
+            ("T", "list<str>", ", z: list<str>"),
+            ("[]", ", [\"a\"]"),
+        ),
+        (("T, R, U", "U", ""), ("T", "list<str>", ""), ("[]", "")),
+    ]);
+}
+
+/// GEN-2, GEN-2b, TYPE-5, TYPE-10: a size that only the candidate gives stays
+/// open beside `{field: value}`, as a type does. It is no reading of the list.
+#[test]
+fn callback_context_keeps_a_sibling_schema_beside_an_open_size() {
+    let public = ("T, R, const N: i64", "list<str, N>", "");
+    let two = ("[\"a\", \"b\"]", "");
+    check_sibling_schema(&[
+        (public, ("T", "list<str, 1>", ""), ("[\"a\"]", "")),
+        (public, ("T", "list<str, 2>", ""), two),
+        (public, ("T, const N: i64", "list<str, N>", ""), two),
+    ]);
+}
