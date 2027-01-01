@@ -6,7 +6,7 @@
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::{LocalId, Stmt};
-use hgl_analyser::{Detail, Type};
+use hgl_analyser::{Detail, PartEqualities, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
 use hgl_lower::code::Propagation;
@@ -49,6 +49,19 @@ const KEYED_SETTINGS: usize = 12;
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
     repr::Repr::of(program, ty).map(|repr| repr.text())
+}
+
+/// TYPE-5. Whether value code can hold each field of the struct at `declaration`, which
+/// has no generic parameters. A connection of it is another matter (`graphs::structs`).
+pub(crate) fn holds_struct(
+    program: &hgl_analyser::Program,
+    (module, declaration): (usize, usize),
+) -> bool {
+    let Detail::Struct(read) = &program.modules[module].details[declaration] else {
+        return false;
+    };
+    let held = |ty: &Type| ordinary_type(program, &program.equality_field_type(ty)).is_some();
+    read.generics.is_empty() && read.members.iter().all(|member| held(&member.ty))
 }
 
 /// The local of a node's `run` that says whether the evaluation invalidated the result.

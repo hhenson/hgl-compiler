@@ -194,6 +194,8 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         [
             "crates/bench_common/src/lib.rs",
             "crates/bench_scalar/src/lib.rs",
+            // UNIT-11: what the program reaches of core.
+            "crates/core_/src/lib.rs",
             "program/src/main.rs"
         ]
     );
@@ -346,7 +348,8 @@ fn taken(x: i64) -> i64 {
 }
 
 /// TIME-5, TIME-9: the first value of a cell is made before any evaluation, where nothing
-/// says what woke the node. That is named where it stands, and no Rust is written for it.
+/// says what woke the node. The analyser leaves the call unread there, which is named where
+/// it stands, and no Rust is written for it.
 #[test]
 fn a_first_value_does_not_ask_what_woke_the_node() {
     let (text, said) = module(
@@ -359,7 +362,7 @@ fn woken(x: i64) -> bool {
 fn doubled(x: i64) -> i64 { when { return x + x } }
 ",
     );
-    assert_eq!(said, ["4: `scheduled()` in the first value of a cell"]);
+    assert_eq!(said, ["4: an unresolved call (Unread)"]);
     assert!(text.contains("fn doubled("), "{text}");
     assert!(!text.contains("_timer_woke"), "{text}");
 }
@@ -891,7 +894,7 @@ fn constant(const n: i64) -> i64 => n
 fn above(value: i64) -> bool => value > 1
 fn selects(xs: rolling_window<i64, 3>, on: bool) -> rolling_window<i64, 3> => if on { xs }
 fn generic<T>(value: T) -> T => value
-struct Point { x: list<i64> }
+struct Point { x: rolling_window<i64, 3> }
 fn counts(value: i64) -> i64 {
     let n = 1 + 1
     return value
@@ -910,7 +913,7 @@ fn instance(value: i64) -> i64 => generic(value)
         [
             "3: an `expect` line",
             "9: an `if` that gives a connection of `rolling_window<i64, 3>`",
-            "11: the field `x: list<i64>` of the struct `Point`",
+            "11: the field `x: rolling_window<i64, 3>` of the struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
             "21: a part of a connection",
@@ -1129,6 +1132,8 @@ fn saved(probe: i64) -> i64 {
 ",
     );
     assert_eq!(said, [""; 0]);
+    // A block can stand over several lines.
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for read in [
         r#"({ _run.global_state().get::<i64>("last", crate::at(5)) }).ok()"#,
         r#"{ ({ _run.global_state().get::<i64>("a", crate::at(6)) })? }"#,

@@ -156,7 +156,8 @@ test t { eval seen(shape: [Round(name: \"a\\\"\", radius: 2), _, delta<Shape>(na
 }
 
 /// Each struct form that is not written is named where it stands: what a node or a
-/// value function takes, a test of each value, and what holds other types.
+/// value function takes, a test of each value, and what holds other types. A struct that
+/// value code can hold, as `Row`, is named only where a connection has it.
 #[test]
 fn every_other_struct_form_is_named() {
     let (_, said) = written(
@@ -173,6 +174,7 @@ fn mixed(on: bool, round: Round, square: Square) -> Shape =>
     if on { round } else { square }
 fn first(rounds: list<Round>) -> Round => rounds[0]
 fn joined(shape: Shape) -> Shape => shape
+fn noted(row: Row) -> i64 => 1
 test traced { eval joined(shape: [Round(name: \"a\", radius: 1)]) }
 test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
 ",
@@ -182,7 +184,6 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
         [
             "5: the field `last: rolling_window<i64, 2>` of the struct `Prices`",
             "6: the generic struct `Box`",
-            "7: the field `note: str?` of the struct `Row`",
             "8: the type `Shape` of the input `shape`",
             "9: the parameter type `Shape` of `area`",
             "10: the type `Shape`",
@@ -191,8 +192,9 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
             "13: an ordinary value as a connection",
             "15: an `if` that gives a connection of `Shape`",
             "16: the type `list<Round>`",
-            "18: the record of a result of type `Shape`",
-            "19: a cell of a trace that is no literal",
+            "18: the field `note: str?` of the struct `Row`",
+            "19: the record of a result of type `Shape`",
+            "20: a cell of a trace that is no literal",
         ]
     );
 }
