@@ -23,6 +23,9 @@ const EMBEDS: [&str; 3] = ["include", "include_bytes", "include_str"];
 /// `hgl_test_paths::fixture!`, which embeds a file named from the root.
 const FIXTURE: &str = "fixture";
 
+/// The file that defines [`FIXTURE`].
+const FIXTURE_SOURCE: &str = "crates/hgl_test_paths/src/lib.rs";
+
 /// Whether a macro of this name reads a file when the crate is compiled.
 fn embeds(name: &str) -> bool {
     name == FIXTURE || EMBEDS.contains(&name)
@@ -346,20 +349,17 @@ impl File<'_, '_> {
         }
     }
 
-    /// Take the file that `fixture!` names in one or more pieces.
+    /// Take the file that `fixture!` names, which is one literal.
     fn fixture(&mut self, tokens: TokenStream) {
-        let pieces = List::<Expr>::parse_terminated.parse2(tokens.clone()).ok();
-        let name: Option<String> = pieces.and_then(|all| all.iter().map(text_of).collect());
-        if let Some(file) = name.and_then(|name| resolve("", &name)) {
-            self.walk.inputs.insert(file);
-            return;
-        }
-        let known = self.walk.reads_from.is_some() && self.folder_of_first("", tokens.clone());
-        assert!(
-            known,
-            "{}: cannot tell what {FIXTURE}!({tokens}) reads. Give it literals.",
-            self.path
-        );
+        let shown = tokens.to_string();
+        let file = first_text(tokens).and_then(|name| resolve("", &name));
+        let Some(file) = file else {
+            panic!(
+                "{}: cannot tell what {FIXTURE}!({shown}) reads. Give it a literal.",
+                self.path
+            );
+        };
+        self.walk.inputs.insert(file);
     }
 
     /// A macro may supply the filename after a fixed directory in concat!.
@@ -376,13 +376,7 @@ impl File<'_, '_> {
         if name != "concat" || bang.as_char() != '!' {
             return false;
         }
-        let from = self.folder.clone();
-        self.folder_of_first(&from, parts.stream())
-    }
-
-    /// Open the folder that the first of `pieces` names, seen from `from`.
-    fn folder_of_first(&mut self, from: &str, pieces: TokenStream) -> bool {
-        let Some(TokenTree::Literal(first)) = pieces.into_iter().next() else {
+        let Some(TokenTree::Literal(first)) = parts.stream().into_iter().next() else {
             return false;
         };
         let Ok(first) = syn::parse_str::<syn::LitStr>(&first.to_string()) else {
@@ -391,7 +385,7 @@ impl File<'_, '_> {
         let prefix = first.value();
         let Some(folder) = prefix
             .strip_suffix('/')
-            .and_then(|folder| resolve(from, folder))
+            .and_then(|folder| resolve(&self.folder, folder))
         else {
             return false;
         };
@@ -770,9 +764,15 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
         }
     }
 
-    /// The definition of `fixture!` names no file. Each call of it does.
+    /// The rules of `hgl_test_paths::fixture!` name no file: each call does.
+    /// Its attributes are read, and any other macro of that name whole.
     fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
-        if item.ident.as_ref().is_none_or(|name| name != FIXTURE) {
+        let named = item.ident.as_ref().is_some_and(|name| name == FIXTURE);
+        if named && self.path == FIXTURE_SOURCE {
+            for attribute in &item.attrs {
+                self.visit_attribute(attribute);
+            }
+        } else {
             visit::visit_item_macro(self, item);
         }
     }

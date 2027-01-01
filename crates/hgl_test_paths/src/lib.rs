@@ -18,8 +18,8 @@ macro_rules! path {
 
 /// The text of a fixture, read when the caller is compiled. Its path is from the
 /// root of the repository, the same in every file that names it:
-/// `fixture!("crates/hgl_cli/tests/fixtures/accepted.hgl")`. A macro that makes
-/// the name gives the path in pieces, the first a folder that ends in `/`.
+/// `fixture!("crates/hgl_cli/tests/fixtures/accepted.hgl")`. The path is
+/// one literal, so that the file can be told from the call alone.
 ///
 /// The caller is a crate in `crates/`: `env!` gives the folder of the crate that
 /// the macro is used in, not of this one. Use [`path!`] for a file that a test
@@ -27,8 +27,8 @@ macro_rules! path {
 /// its name (`list_checks/step_inputs/sources.rs`).
 #[macro_export]
 macro_rules! fixture {
-    ($($piece:literal),+ $(,)?) => {
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../", $($piece),+))
+    ($path:literal $(,)?) => {
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../", $path))
     };
 }
 

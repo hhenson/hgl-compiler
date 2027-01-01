@@ -8,25 +8,6 @@ use std::process::Command;
 
 use super::{scratch, sdk_named, text, write};
 
-/// A module of the fixture's `alone`, with its name and its provider.
-macro_rules! alone {
-    ($name:literal) => {
-        (
-            $name,
-            hgl_test_paths::fixture!(
-                "crates/hgl_cli/tests/fixtures/demo.native_types/alone/",
-                $name,
-                ".hgl"
-            ),
-            hgl_test_paths::fixture!(
-                "crates/hgl_cli/tests/fixtures/demo.native_types/alone/",
-                $name,
-                ".cpp"
-            ),
-        )
-    };
-}
-
 const WIRES: &str =
     hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/wires.hgl");
 const WIRES_CPP: &str =
@@ -42,10 +23,34 @@ const FAILING: &str =
 /// Modules with nothing beside what each tries: the name, the module and its
 /// provider.
 const ALONE: [(&str, &str, &str); 4] = [
-    alone!("peers"),
-    alone!("outcomes"),
-    alone!("replies"),
-    alone!("sides"),
+    (
+        "peers",
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/alone/peers.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/alone/peers.cpp"),
+    ),
+    (
+        "outcomes",
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/demo.native_types/alone/outcomes.hgl"
+        ),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/demo.native_types/alone/outcomes.cpp"
+        ),
+    ),
+    (
+        "replies",
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/demo.native_types/alone/replies.hgl"
+        ),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/demo.native_types/alone/replies.cpp"
+        ),
+    ),
+    (
+        "sides",
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/alone/sides.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/demo.native_types/alone/sides.cpp"),
+    ),
 ];
 const SOURCE: &str = "native/hgraph/demo/wires.cpp";
 
