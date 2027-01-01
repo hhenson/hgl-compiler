@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <exception>
 #include <expected>
 #include <format>
 #include <initializer_list>
@@ -1367,16 +1368,31 @@ class Invalidation {
 
     /// Runs `call`, a native's that takes `out` or a part of it as a `var`
     /// endpoint (FN-15). Only the native knows what it writes, so what it
-    /// leaves is looked at once it returns.
+    /// leaves is looked at once it ends. One that fails passes its own failure on,
+    /// and what it gave an invalidated place is cleared all the same (TIME-7,
+    /// ERR-8). `out` may be an evaluation that holds its writes, which only one
+    /// that is not `const` can clear.
     template <class E, class F>
-    decltype(auto) lend(const E& out, F&& call,
+    decltype(auto) lend(E& out, F&& call,
                         std::source_location where = std::source_location::current()) const {
+        // Taken before the call, so that clearing after its failure needs no room.
+        std::vector<i64> path = path_room();
+        const auto run = [&]() -> decltype(auto) {
+            try {
+                return std::forward<F>(call)();
+            } catch (...) {
+                // A failure to clear is dropped: the call's own is passed on.
+                std::exception_ptr unclear;
+                static_cast<void>(clear_restored(out, path, where, unclear));
+                throw;
+            }
+        };
         if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
-            std::forward<F>(call)();
-            returned(out, where);
+            run();
+            returned(out, path, where);
         } else {
-            decltype(auto) result = std::forward<F>(call)();
-            returned(out, where);
+            decltype(auto) result = run();
+            returned(out, path, where);
             return result;
         }
     }
@@ -1424,19 +1440,77 @@ class Invalidation {
              "a part of `out` is given a value after `invalidate` took it in the same evaluation", where);
     }
 
+    /// What a lent call gave a value after it was invalidated.
+    enum class Restored { Nothing, Whole, Part };
+
+    /// An empty path with room for the longest of `places_`.
+    [[nodiscard]] std::vector<i64> path_room() const {
+        std::size_t longest = 0;
+        for (const std::vector<i64>& place : places_) {
+            longest = std::max(longest, place.size());
+        }
+        std::vector<i64> path;
+        path.reserve(longest);
+        return path;
+    }
+
+    /// A lent call returned: fails where it gave an invalidated place a value.
     template <class E>
-    void returned(const E& out, std::source_location where) const {
-        if (marked_ && fn_valid(out)) {
-            fn_invalidate(out);
+    void returned(E& out, std::vector<i64>& path, std::source_location where) const {
+        std::exception_ptr unclear;
+        const Restored restored = clear_restored(out, path, where, unclear);
+        if (unclear) {
+            std::rethrow_exception(unclear);
+        }
+        if (restored == Restored::Whole) {
             refuse(where);
         }
-        for (const std::vector<i64>& place : places_) {
-            if (detail::valid_at(out, place, where)) {
-                std::vector<i64> cleared;
-                detail::invalidate_at(out, place, cleared, where);
-                refuse_part(where);
+        if (restored == Restored::Part) {
+            refuse_part(where);
+        }
+    }
+
+    /// Clears every invalidated place of `out` that has a value again, and says
+    /// whether it cleared one. A failure to clear one keeps none of the others from
+    /// being cleared, and the first is left in `unclear`. `path` is room to write a
+    /// place's positions in.
+    template <class E>
+    [[nodiscard]] Restored clear_restored(E& out, std::vector<i64>& path, std::source_location where,
+                                          std::exception_ptr& unclear) const {
+        const auto attempt = [&unclear](const auto& clear) {
+            try {
+                clear();
+            } catch (...) {
+                if (!unclear) {
+                    unclear = std::current_exception();
+                }
+            }
+        };
+        Restored restored = Restored::Nothing;
+        if (marked_) {
+            attempt([&] {
+                if (fn_valid(out)) {
+                    fn_invalidate(out);
+                    restored = Restored::Whole;
+                }
+            });
+            if (restored == Restored::Whole) {
+                return restored;
             }
         }
+        // END-11: only a form with parts has one invalidated alone.
+        if constexpr (detail::has_parts<schema_of<E>>) {
+            for (const std::vector<i64>& place : places_) {
+                attempt([&] {
+                    if (detail::valid_at(out, place, where)) {
+                        path.clear();
+                        detail::invalidate_at(out, place, path, where);
+                        restored = Restored::Part;
+                    }
+                });
+            }
+        }
+        return restored;
     }
 
     bool marked_{};

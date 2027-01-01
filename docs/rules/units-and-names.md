@@ -181,6 +181,8 @@ parser: done
 
 analyser: partial
 
+- A struct constant named in a written type is its fields, as it is at a call and as a default: `W<C>` is the type `mk<C>()` gives for `-> W<s>`, and `W<S(a: 1, b: 2.0)>` (TYPE-3, GEN-13, #5275, `constant_comparisons`). So it is where another argument gives the parameter its struct type: the `C` of `W<S, C>` for `<T, const s: T>`, and of a field `W<T, C>` once `T` is known. One whose fields are not all known stays held by its name.
+- A constant with a child struct in the place of its abstract parent keeps its other parts known, and the value keeps the child's type (TYPE-3, #5275).
 - A field label in a folded struct argument reads no constant, including in nested braces. A constant holding a struct keeps its declaration reference, including through boxes and collections. A dynamic enum lookup by name can read the member numbers (TYPE-5, TYPE-7, `constant_values`, `constants`).
 - For an `expect` at a call, the constant reader runs value functions that loop over sets and dictionaries with whole keys (FN-20, CTRL-12, tested in `expected_calls.rs`).
 - A constant can give a different list size in each application (UNIT-14). The constant reader follows a single selectable value implementation under the same limits as a value function. It reads an inherited parameter default in the operator’s scope before using implicit null (GEN-5, GEN-6g, `application_candidates`).
@@ -192,7 +194,7 @@ analyser: partial
 - Every operand of a part read, of a slice, written in brackets or as core's `slice`, and of core's `len` is evaluated, in the body of a function that it calls too, so one that fails is `constant.failure` where the read itself is not worked out: `[1 // 0, 7][-1]`, `P(a: 1 // 0, b: 7).b`, `(1 // 0, 7)[1:]` and `len([1, 1 // 0])` (ERR-9, EXPR-2, `constant_values`). Left: in an operation outside such a read, an operand after one that is not worked out, `len([7]) + 1 // 0`, is not judged; nor is an `if` that is not decided here, or whose arm has statements, given to a field whose type a generic parameter leaves open beside an `f64`, `tuple<T, f64>`; nor is a failure told that takes more than half the call limit to reach, in a field of the type `T` beside another that may make `T` an `f64`, since it is judged as both types
 - Left: a part whose type is not told by the written types on the way to it, such as a list of structs taken whole, is no constant in place
 - A part behind an `atomic<...>` field, entry or position is the value written for it (TYPE-9, #5324, `constant_parts`)
-- `==` of two struct constants in a declared type is worked out from their fields, and by the program's `compare_` where it declares one: `F<(A == B)>` (OPS-2, #5324, `constant_identity`)
+- `==` of two struct constants in a type is worked out from their fields, and by the program's `compare_` where it declares one: `F<(A == B)>`. It is so wherever the type is written: a declaration, a body, or a generic argument of a call, an `instantiate`, a `bind` or a `serves` (OPS-2, GEN-3, GEN-8, #5324, #5642, `constant_identity`)
 - Left: an `if` of another type than `bool` whose guard compares two struct constants, with no generic parameter in it, is no compile-time constant (`generic.argument_constant`). Where a generic parameter is compared, `XS[(if t == C { 0 } else { 1 })]`, the instance has the value
 - Left: a collection of atomics read whole from a constant's field is no constant in place
 - Left: in a declared type, an equality of constants that may hold an abstract struct, an `any` or a `T?` of a struct is kept as written, and is known beside no other
@@ -229,8 +231,9 @@ parser: partial
 - `store_statement` reads `inject ...` or a name with a call suffix, including configuration. The parser keeps generic calls, assignments, `let` and `if` in an application for the analyser to reject, including after a malformed item.
 - Left to handle with `application.statement` are expressions such as `1 + 2` and `put(store, "a", 1) + 2`. They still report `syntax.expected_token`.
 
-analyser: done
+analyser: partial
 
+- Left: an application's file may declare no candidate. The compiler still accepts one and reads the modules with it, as the entries below say (#5575).
 - An application `bind` option can read an earlier explicit `inject run_config` (RUN-6).
 - An application is a unit of its own, holding what a module holds
 - It exports nothing (`application.export`), no `use` names one (`application.import`), and it has one run statement (`application.run_count`), which follows its declarations and stands in no module (`run.position`)
@@ -259,3 +262,23 @@ analyser: partial
 
 - An import alias named `scheduled` reports `name.duplicate`.
 - Left: the proposed reservation on other declaration kinds.
+
+## UNIT-16
+
+diagnostics: done
+
+- The catalogue lists the proposed `application.implementation`
+
+analyser: planned
+
+- Report it at the name of a candidate in an application's file, before every other fault of the candidate (#5575)
+
+## UNIT-17
+
+diagnostics: done
+
+- The catalogue lists the proposed `application.operator`
+
+analyser: planned
+
+- Report it at the name of an operator, a dispatch or a mesh that an application's file declares (#5575)

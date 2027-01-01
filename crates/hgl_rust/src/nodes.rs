@@ -14,7 +14,7 @@ use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 
 use crate::composites::{self, Shape, port_type};
-use crate::graphs::{Piece, STR, indent, scalar_type, unsupported};
+use crate::graphs::{Piece, indent, refused, scalar_type, unsupported};
 use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
@@ -35,6 +35,7 @@ mod ordinary;
 mod outcomes;
 mod parts;
 mod repr;
+mod settings;
 mod sources;
 mod statements;
 mod texts;
@@ -43,15 +44,23 @@ pub(crate) use checks::takes_its_call;
 pub(crate) use enums::{member_of, name_of, number_of};
 pub(crate) use format::{CYCLE, Cycle};
 pub(crate) use functions::{
-    Code, boolean_equality, constant, expression, fitted, function, in_graph, test_code,
+    Code, boolean_equality, constant, expression, fitted, function, in_graph, statements_in_graph,
+    test_code,
 };
 pub(crate) use outcomes::{part_method, test_method};
+pub(crate) use settings::{Setting, setting};
 pub(crate) use texts::{OUTPUT, stream};
 pub(crate) use values::called_at;
 
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
     repr::Repr::of(program, ty).map(|repr| repr.text())
+}
+
+/// Whether Rust moves an ordinary value of `ty` where that is named, so that a second read
+/// needs a clone: a text, a list and what holds one.
+pub(crate) fn moved(program: &hgl_analyser::Program, ty: &Type) -> bool {
+    repr::Repr::of(program, ty).is_some_and(|repr| !repr.copied())
 }
 
 /// TYPE-5. Whether value code can hold the struct at `declaration`, which has no generic
@@ -80,8 +89,9 @@ pub(crate) fn holds_struct(
 /// result, after a write of it.
 const EXITS: &str = "temp0.exits(&mut self.temp6);";
 
-/// The local of a node's `run` that says whether the evaluation invalidated the result.
-const CLEARED: &str = "temp7";
+/// The local of a node's `run` that says whether the evaluation invalidated the result. It
+/// is no numbered `temp`, as the arguments of a call take as many of those as they are.
+const CLEARED: &str = "_cleared";
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(
@@ -100,10 +110,12 @@ pub(crate) fn write(
         unreachable!("a declared node has a callable signature");
     };
     let signature = instance.map_or(signature, |instance| &instance.signature);
+    let id = node.of.declaration;
+    let home = names.home(id, instance);
     let mut writer = Writer {
         lowered,
         node: Some(node),
-        module,
+        module: home,
         names,
         bindings: &node.locals,
         buffers: Default::default(),
@@ -134,16 +146,16 @@ pub(crate) fn write(
     let mut passive = 0u64;
     for &local in &node.settings {
         let parameter = &signature.parameters[local];
-        let ty = writer.scalar(&node.locals[local].ty, parameter.at, "setting");
+        let setting = writer.setting(&node.locals[local].ty, parameter.at);
         let name = &writer.locals[local];
-        parameters[local] = format!("{name}: {ty}");
-        settings.push((local, ty));
+        parameters[local] = format!("{name}: {}", setting.ty);
+        settings.push((local, setting));
     }
     let key = writer.shared(&settings);
     if key.is_some() && settings.len() > MOST_SETTINGS {
         writer.decline(
             node.at,
-            "a node with a text among more than twelve settings",
+            "a node with a text or a list among more than twelve settings",
         );
     }
     for (slot, input) in node.inputs.iter().enumerate() {
@@ -280,7 +292,7 @@ pub(crate) fn write(
     }
 
     let mut text = String::new();
-    let public = names::is_public(lowered.program, (module, declaration));
+    let public = names::is_public(lowered.program, id) || names.is_opened(id, instance);
     let visibility = if public { "pub " } else { "" };
     parameters.insert(0, "wiring: &mut Wiring".into());
     let function = names.function((module, declaration), instance);
@@ -299,17 +311,17 @@ pub(crate) fn write(
     let (const_type, const_values) = writer.settings(&mut text, &settings, placed);
     let input_types = tuple(inputs.into_iter());
     let input_names = tuple(node.inputs.iter().map(|input| &writer.locals[input.local]));
-    let desc = place(lowered, module, node.at);
+    let desc = place(lowered, home, node.at);
     let name = &declared.name;
     let mut given = String::new();
-    for &(local, ty) in &settings {
-        let name = &writer.locals[local];
-        let from = match (settings.len(), ty) {
-            (1, STR) if !placed => "temp1".to_owned(),
-            (1, _) if !placed => "*temp1".to_owned(),
+    for (local, setting) in &settings {
+        let name = &writer.locals[*local];
+        let from = match (settings.len(), setting.is_bits()) {
+            (1, false) if !placed => "temp1".to_owned(),
+            (1, true) if !placed => "*temp1".to_owned(),
             _ => format!("temp1.{name}"),
         };
-        let clone = if ty == STR { ".clone()" } else { "" };
+        let clone = if setting.is_bits() { "" } else { ".clone()" };
         let _ = writeln!(given, "            let {name} = {from}{clone};");
     }
     let lifecycle = writer.lifecycle(node, &given, &input_names);
@@ -376,10 +388,9 @@ pub(crate) fn write(
             "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>(concat!(module_path!(), \"::{function}\"), {const_values}, {input_names}, [{endpoints}], settings_key) }}"
         )
     } else {
-        let bits = settings.iter().map(|&(local, _)| {
-            let name = &writer.locals[local];
-            format!("Wiring::setting_bits({name})")
-        });
+        let bits = settings
+            .iter()
+            .map(|(local, setting)| setting.key(&writer.locals[*local]));
         let bits = bits.collect::<Vec<_>>().join(", ");
         format!(
             "wiring.written::<{piece_type}, _, _>({const_values}, {input_names}, [{endpoints}], [{bits}])"
@@ -469,6 +480,7 @@ struct Writer<'a> {
     cycle: Cycle,
     /// FN-7. What a hook or the body of a source gives as it leaves.
     leaves: &'static str,
+    /// The module in whose crate the text stands ([`crate::homes`]).
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
@@ -482,6 +494,17 @@ impl Writer<'_> {
     /// hooks, storage and checks separately.
     fn decline(&mut self, at: Location, what: impl Display) {
         self.keep_report(unsupported(at, what));
+    }
+
+    /// The same for a refusal of the catalogue ([`crate::reasons`]), with `detail` where
+    /// its text has a place for it.
+    fn decline_for(
+        &mut self,
+        at: Location,
+        reason: &'static hgl_lower::reasons::Reason,
+        detail: Option<&str>,
+    ) {
+        self.keep_report(refused(at, reason, detail));
     }
 
     /// The same for the report of a form.
@@ -511,27 +534,34 @@ impl Writer<'_> {
     /// FMT-6, FMT-8, CORE-11. Whether this is a node by which core writes the `format` of
     /// a graph. Its texts can name the time of the cycle.
     fn formats(&self) -> bool {
-        let Some(node) = self.node.filter(|_| self.names.core == Some(self.module)) else {
+        let Some((module, declaration)) = self.node.map(|node| node.of.declaration) else {
             return false;
         };
-        let (module, declaration) = node.of.declaration;
+        if self.names.core != Some(module) {
+            return false;
+        }
         let name = &self.lowered.program.modules[module].declarations[declaration].name;
         name.starts_with("_format_on_")
     }
 
-    /// FN-3. The fields of the key that two equal calls share, where a setting is a text.
-    /// `None` where the bits of the settings are enough.
-    fn shared(&self, settings: &[(LocalId, &str)]) -> Option<String> {
-        settings.iter().any(|(_, ty)| *ty == STR).then(|| {
+    /// FN-3. The fields of the key that two equal calls share, where a setting is a text
+    /// or a list. `None` where the bits of the settings are enough.
+    fn shared(&self, settings: &[(LocalId, Setting)]) -> Option<String> {
+        let bits = settings.iter().all(|(_, setting)| setting.is_bits());
+        (!bits).then(|| {
             let mut key = String::new();
-            for &(local, ty) in settings {
-                let name = &self.locals[local];
-                let _ = match ty {
-                    STR => write!(key, "{name}.clone(), "),
-                    _ => write!(key, "Wiring::setting_bits({name}), "),
-                };
+            for (local, setting) in settings {
+                let _ = write!(key, "{}, ", setting.key(&self.locals[*local]));
             }
             key
+        })
+    }
+
+    /// The form of a setting of the type `ty`, which is declined at `at` where it has none.
+    fn setting(&mut self, ty: &Type, at: Location) -> Setting {
+        setting(ty).unwrap_or_else(|| {
+            self.decline(at, format_args!("the type `{ty}` of the setting"));
+            Setting::NONE
         })
     }
 
@@ -553,16 +583,16 @@ impl Writer<'_> {
     fn settings(
         &self,
         text: &mut String,
-        settings: &[(LocalId, &str)],
+        settings: &[(LocalId, Setting)],
         placed: bool,
     ) -> (String, String) {
         match settings {
             [] if !placed => ("()".into(), "()".into()),
-            [(local, ty)] if !placed => ((*ty).into(), self.locals[*local].clone()),
+            [(local, setting)] if !placed => (setting.ty.clone(), self.locals[*local].clone()),
             several => {
                 let mut fields: Vec<_> = several
                     .iter()
-                    .map(|&(local, ty)| format!("{}: {ty}", self.locals[local]))
+                    .map(|(local, setting)| format!("{}: {}", self.locals[*local], setting.ty))
                     .collect();
                 if placed {
                     fields.push(format!("{}: Place", checks::CALLED));
@@ -574,7 +604,7 @@ impl Writer<'_> {
                 );
                 let mut fields: Vec<_> = several
                     .iter()
-                    .map(|&(local, _)| self.locals[local].as_str())
+                    .map(|(local, _)| self.locals[*local].as_str())
                     .collect();
                 if placed {
                     fields.push(checks::CALLED);

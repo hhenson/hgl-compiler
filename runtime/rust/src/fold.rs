@@ -26,14 +26,13 @@ use std::sync::Arc;
 
 use crate::failure::{Failure, Step};
 use crate::flow::{Flow, Job};
-use crate::given::Given;
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
 use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
 use crate::outer::{Divided, GONE, MOST_SPLITS, Splits, Tell, Up};
 use crate::piece::{Cx, NodeDesc};
 use crate::plan::Plan;
-use crate::sched::InstanceId;
+use crate::sched::{InstanceId, Shared};
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::slots::Seen;
@@ -219,12 +218,11 @@ registered! {
 
 /// What one visit of the host works on.
 struct Turn<'t, K, V> {
-    node: u32,
     now: Time,
     host: Lower<'t>,
     /// The dictionary, where it has a value or a key.
     dict: Option<&'t Stamped<Dict<K, V>>>,
-    given: &'t Given,
+    shared: &'t Shared,
 }
 
 /// What lies at `at` below a pair: a pair of the level `below`, or a leaf.
@@ -274,18 +272,16 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
     fn turn<'t>(&self, host: Lower<'t>, cx: &Cx<'t>) -> Turn<'t, K, V> {
         let items = host.input(self.items, cx.now());
         Turn {
-            node: cx.node,
             now: cx.now(),
             host,
             dict: items.delta_source().and(items.place()),
-            given: cx.given(),
+            shared: cx.shared(),
         }
     }
 
-    /// What the step in `seat` sees around it.
+    /// What a step sees around it.
     fn up<'c>(
         turn: &Turn<'c, K, V>,
-        seat: u32,
         (splits, slots): (&'c Splits<'c>, &'c [u32]),
         started: Time,
         stops: bool,
@@ -298,9 +294,6 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
             valid: BOTH_VALID,
             started,
             stops,
-            mesh: None,
-            step: (turn.node, seat),
-            others: None,
         }
     }
 
@@ -333,14 +326,16 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         });
         made.map_err(|failure| self.inside(*failure, &steps.seats[seat as usize]))?;
         let number = steps.number(seat);
-        let up = Self::up(turn, seat, from, now, false);
+        let up = Self::up(turn, from, now, false);
         let mut frame = steps.slab.one(seat).0.inside(&up);
-        let mut cx = Cx::new(now, number, &mut steps.hints, true).of(plan, turn.given);
-        let failed_stops = turn.given.failed_stops();
+        let mut cx = Cx::new(now, number, &mut steps.hints, true).of(plan, turn.shared);
+        let failed_stops = turn.shared.state.failed_stops();
         if let Err(failed) = graph::start(plan, &mut frame, &mut cx) {
             steps.hints.retire(number);
             let of = &steps.seats[seat as usize];
-            turn.given.stops_inside(failed_stops, || self.step(of));
+            turn.shared
+                .state
+                .stops_inside(failed_stops, || self.step(of));
             steps.unstopped = failed.stop.map(|failure| self.inside(*failure, of));
             return Err(self.inside(failed.first, of));
         }
@@ -366,14 +361,16 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         steps.hints.retire(number);
         steps.seats[seat as usize].live = false;
         let started = steps.slab.read(seat).started();
-        let up = Self::up(turn, seat, from, started, true);
+        let up = Self::up(turn, from, started, true);
         let mut frame = steps.slab.one(seat).0.inside(&up);
-        let failed_stops = turn.given.failed_stops();
-        let ended = graph::end(&self.plan, &mut frame, turn.now, 0, u32::MAX, turn.given);
+        let failed_stops = turn.shared.state.failed_stops();
+        let ended = graph::end(&self.plan, &mut frame, turn.now, 0, u32::MAX, turn.shared);
         steps.slab.clear(seat);
         steps.free.push(seat);
         let of = &steps.seats[seat as usize];
-        turn.given.stops_inside(failed_stops, || self.step(of));
+        turn.shared
+            .state
+            .stops_inside(failed_stops, || self.step(of));
         ended.map_err(|failure| self.inside(failure, of))
     }
 
@@ -389,7 +386,7 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         let plan = &self.plan;
         let number = steps.number(seat);
         let started = steps.slab.read(seat).started();
-        let up = Self::up(turn, seat, from, started, false);
+        let up = Self::up(turn, from, started, false);
         let mut frame = steps.slab.one(seat).0.inside(&up);
         for (side, port) in [LEFT, RIGHT].into_iter().zip(plan.ports.iter()) {
             if changed & side != 0 {
@@ -398,11 +395,13 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
                 }
             }
         }
-        let mut cx = Cx::new(turn.now, number, &mut steps.hints, true).of(plan, turn.given);
-        let failed_stops = turn.given.failed_stops();
+        let mut cx = Cx::new(turn.now, number, &mut steps.hints, true).of(plan, turn.shared);
+        let failed_stops = turn.shared.state.failed_stops();
         let walked = graph::walk(plan, &mut frame, &mut cx);
         let of = &steps.seats[seat as usize];
-        turn.given.stops_inside(failed_stops, || self.step(of));
+        turn.shared
+            .state
+            .stops_inside(failed_stops, || self.step(of));
         if walked.map_err(|failure| self.inside(*failure, of))? == Walked::Waits {
             return Ok(None);
         }
@@ -683,7 +682,10 @@ impl<K: Key, V: Stored + Clone + Default> Called for Host<K, V> {
             }
             // The steps start in its evaluations.
             Job::Start(..) => {}
-            Job::Run(frame, cx) => return self.run(frame, readers, cx),
+            // It keeps no value: it stands in no member of a mesh yet.
+            Job::Run(frame, cx) | Job::Keep(frame, cx, _) => {
+                return self.run(frame, readers, cx);
+            }
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
                 let turn = self.turn(host, cx);

@@ -61,7 +61,7 @@ pub enum Scalar {
 
 impl Scalar {
     /// Every scalar, in the order the language lists them.
-    const ALL: [Scalar; 15] = [
+    pub(crate) const ALL: [Scalar; 15] = [
         Scalar::Bool,
         Scalar::I64,
         Scalar::F64,
@@ -449,8 +449,9 @@ pub enum Type {
     /// reported; nothing is reported about a use of it (ERR-9).
     Unknown,
     /// To be inferred, which is not [`Type::Unknown`]: nothing has been
-    /// reported of it. Nothing makes one yet, and each `match` arm that
-    /// names `Unknown` takes it the same way.
+    /// reported of it. A reader that asks only whether a type is known uses
+    /// [`Type::is_untold`], which is true of both. Equality and `Debug` tell
+    /// them apart.
     Hole,
 }
 
@@ -663,6 +664,12 @@ impl FunctionType {
 }
 
 impl Type {
+    /// True for a type that nothing has told: [`Type::Unknown`] and
+    /// [`Type::Hole`].
+    pub fn is_untold(&self) -> bool {
+        matches!(self, Self::Unknown | Self::Hole)
+    }
+
     /// TYPE-10: `list<T>` and `list<T, unbounded>` are one type.
     pub fn list(element: Type, size: Option<Constant>) -> Self {
         Self::List {
@@ -1396,6 +1403,50 @@ impl fmt::Display for Type {
     }
 }
 
+impl FunctionType {
+    /// The type as source writes it, such as `fn(x: i64) -> str`.
+    fn fmt_with_aliases<'a>(
+        &'a self,
+        f: &mut fmt::Formatter<'_>,
+        alias: TypeAlias<'a>,
+    ) -> fmt::Result {
+        if self.value {
+            f.write_str("const ")?;
+        }
+        f.write_str("fn(")?;
+        let written = self
+            .parameters
+            .iter()
+            .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
+        for (index, parameter) in written.enumerate() {
+            if index != 0 {
+                f.write_str(", ")?;
+            }
+            match parameter {
+                FunctionParameter::Fixed { name, ty } => {
+                    if let Some(name) = name {
+                        write!(f, "{name}: ")?;
+                    }
+                    write!(f, "{}", ty.with_aliases(alias))?;
+                }
+                FunctionParameter::Declared(parameter) => parameter.fmt_with_aliases(f, alias)?,
+            }
+        }
+        if let Some(pack) = &self.named_pack {
+            if !self.parameters.is_empty() {
+                f.write_str(", ")?;
+            }
+            write!(f, "...{{{}}}", pack.name)?;
+        }
+        f.write_str(")")?;
+        if let Some(result) = &self.result {
+            let mode = if self.reference { "ref " } else { "" };
+            write!(f, " -> {mode}{}", result.with_aliases(alias))?;
+        }
+        Ok(())
+    }
+}
+
 impl Type {
     fn fmt_with_aliases<'a>(
         &'a self,
@@ -1500,44 +1551,7 @@ impl Type {
             Type::Delta(shape) => write!(f, "delta<{}>", shape.with_aliases(alias)),
             // No type that source writes: named in words.
             Type::Trace { cell, .. } => write!(f, "trace of {}", cell.with_aliases(alias)),
-            Type::Function(function) => {
-                if function.value {
-                    f.write_str("const ")?;
-                }
-                f.write_str("fn(")?;
-                let written = function
-                    .parameters
-                    .iter()
-                    .filter(|parameter| !parameter.declared().is_some_and(Parameter::unwritten));
-                for (index, parameter) in written.enumerate() {
-                    if index != 0 {
-                        f.write_str(", ")?;
-                    }
-                    match parameter {
-                        FunctionParameter::Fixed { name, ty } => {
-                            if let Some(name) = name {
-                                write!(f, "{name}: ")?;
-                            }
-                            write!(f, "{}", ty.with_aliases(alias))?;
-                        }
-                        FunctionParameter::Declared(parameter) => {
-                            parameter.fmt_with_aliases(f, alias)?
-                        }
-                    }
-                }
-                if let Some(pack) = &function.named_pack {
-                    if !function.parameters.is_empty() {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "...{{{}}}", pack.name)?;
-                }
-                f.write_str(")")?;
-                if let Some(result) = &function.result {
-                    let mode = if function.reference { "ref " } else { "" };
-                    write!(f, " -> {mode}{}", result.with_aliases(alias))?;
-                }
-                Ok(())
-            }
+            Type::Function(function) => function.fmt_with_aliases(f, alias),
             Type::Nullable(inner) => match inner.as_ref() {
                 Type::Keyed(base, parts) => write!(
                     f,

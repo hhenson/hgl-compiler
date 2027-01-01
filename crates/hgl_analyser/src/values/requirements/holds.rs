@@ -105,6 +105,17 @@ pub(in crate::values) fn required(
     required_at(program, owner, Slot::Requires)
 }
 
+/// [`required`] as the body of `owner` is judged by it, which can be by one
+/// side of an `||` at a time (GEN-7b, GEN-7c).
+pub(super) fn required_of_body(
+    program: &Program,
+    owner: (usize, usize),
+) -> Option<(&[GenericParameter], SourceUse)> {
+    let parameters = condition_parameters(program, owner)?;
+    let declared = &program.modules[owner.0].declarations[owner.1];
+    Some((parameters, declared.stated_condition(program)?))
+}
+
 /// The generic parameters that a condition of a function or a struct can name.
 pub(super) fn condition_parameters(
     program: &Program,
@@ -150,9 +161,10 @@ pub(in crate::values) struct GuardFacts {
 
 /// Whether a named operator requirement inside a quantifier holds: the
 /// call, how its operands are typed on this pass, and the pack entries the
-/// quantifiers around it bind (GEN-10, GEN-16).
-pub(super) type QuantifiedCall<'a> =
-    dyn Fn(&SourceUse, &RequirementType<'_>, &[PackEntry]) -> Option<bool> + 'a;
+/// quantifiers around it bind (GEN-10, GEN-16). Once its types are read, the
+/// last says whether they take [`one_entry_of_each`] pack of the caller's.
+pub(super) type QuantifiedCall<'a> = dyn Fn(&SourceUse, &RequirementType<'_>, (&[PackEntry], &dyn Fn() -> bool)) -> Option<bool>
+    + 'a;
 
 /// EXPR-6, GEN-10a: the solver can inspect a later operand or pack
 /// entry to settle the verdict even when an instance might skip it.
@@ -237,7 +249,7 @@ pub(super) fn with_open_values<'g>(
     value_types: &[(usize, Type)],
 ) -> Cow<'g, [Argument]> {
     let mut opened = Cow::Borrowed(generics);
-    for (slot, _) in (value_types.iter()).filter(|(_, ty)| *ty == Type::Unknown) {
+    for (slot, _) in (value_types.iter()).filter(|(_, ty)| ty.is_untold()) {
         if *slot < generics.len() {
             opened.to_mut()[*slot] = Argument::Constant(unsaid());
         }
@@ -497,12 +509,27 @@ pub(super) fn requires_holds(
     let named = |name: &SourceUse| named_subject(program, name);
     let callable = |call: &SourceUse, keys: &[ConstraintKey<'_>]| {
         // GEN-10, GEN-16: a pack expands in `Packed<E, ...Ts, A>` too.
+        // One that names a parameter of the caller is read there.
+        let read = std::cell::RefCell::new(Vec::new());
+        // GEN-10a, GEN-17: the key that a pass has for an entry of a pack that
+        // is passed on is not the key of each. A type that holds it, `Tag<k>`,
+        // is another type for each entry, so it is not read as that of one.
+        let inexact: Vec<_> = (keys.iter().filter(|key| !key.exact))
+            .map(|key| key.at)
+            .collect();
         let written = |operand: &SourceUse| {
+            let as_written = program.written_of(operand.owner, operand.used)?;
+            if pack_keys::holds_key(&as_written.ty, &inexact) {
+                return None;
+            }
             let ty = placed(keyed_type(operand, keys)?, &own);
-            (whole(&ty) && !names_parameter(&ty)).then_some(ty)
+            read.borrow_mut().push(as_written.ty.clone());
+            whole(&ty).then_some(ty)
         };
         let entries: Vec<PackEntry> = keys.iter().filter_map(|key| key.entry.clone()).collect();
-        (place.quantified)(call, &written, &entries)
+        let one_of_each =
+            || one_entry_of_each(&read.borrow(), keys, (parameters, place.type_packs));
+        (place.quantified)(call, &written, (&entries, &one_of_each))
     };
     // A constant the condition compares an option with is a value of
     // the option's type (EXPR-5), its generic parameters in place.
@@ -703,6 +730,100 @@ pub(super) struct ConstraintKey<'a> {
     pub(super) exact: bool,
     /// Where it stands for each name in a named pack of the caller's.
     pub(super) named: Option<pack_keys::NameKey>,
+}
+
+/// GEN-10, GEN-17: whether `read`, the types of a requirement as it is written
+/// inside the quantifiers of `keys`, take one entry at most of each pack that
+/// the caller passes on. A pack's marker stands for any entry of it: two passes
+/// over it, or a pass and `Ts[0]`, read alike but do not take the same one.
+fn one_entry_of_each(
+    read: &[Type],
+    keys: &[ConstraintKey<'_>],
+    (parameters, packs): (&[GenericParameter], &[hir::TypePackArgument]),
+) -> bool {
+    let given = |at: Location| {
+        let of = |pack: &&hir::TypePackArgument| {
+            (parameters.get(pack.parameter)).is_some_and(|parameter| parameter.at == at)
+        };
+        packs.iter().find(of)
+    };
+    // `Ts[k]` of `each k in arg_keys(Ps)` is the entry of that pass only where
+    // the two packs are laid out alike.
+    let of_pass = |pack: Location, key: &ConstraintKey<'_>| {
+        key.entry.as_ref().is_some_and(|entry| {
+            let alike = |one: &hir::TypePackArgument, other: &hir::TypePackArgument| {
+                one.types == other.types && one.keys == other.keys
+            };
+            entry.pack == pack
+                || (given(entry.pack).zip(given(pack)))
+                    .is_some_and(|(one, other)| alike(one, other))
+        })
+    };
+    let passes = std::cell::RefCell::new(vec![false; keys.len()]);
+    let others = std::cell::Cell::new(0);
+    for ty in read {
+        ty.any_part(
+            &|part| {
+                match part {
+                    Type::Parameter { at, .. } => {
+                        if let Some(index) = keys.iter().position(|key| key.at == *at) {
+                            passes.borrow_mut()[index] = true;
+                        }
+                    }
+                    Type::PackMember { pack, key, .. } => {
+                        let pass = match &key.value {
+                            ConstantValue::Parameter { at, .. } => {
+                                keys.iter().position(|key| key.at == *at)
+                            }
+                            _ => None,
+                        };
+                        if let Some(index) = pass {
+                            passes.borrow_mut()[index] = true;
+                        }
+                        if pass.is_none_or(|index| !of_pass(*pack, &keys[index]))
+                            && given(*pack).is_none_or(|pack| !pack_keys::exact(pack))
+                        {
+                            others.set(others.get() + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                false
+            },
+            &|constant| {
+                for (index, key) in keys.iter().enumerate() {
+                    if constant.value.names_one_of(&[key.at]) {
+                        passes.borrow_mut()[index] = true;
+                    }
+                }
+                false
+            },
+        );
+    }
+    // The pack that each takes its entry from: `None` where that is not known.
+    let mut sources = vec![None; others.get()];
+    for (key, _) in keys
+        .iter()
+        .zip(passes.into_inner())
+        .filter(|(_, used)| *used)
+    {
+        let marker = key.entry.as_ref().and_then(|entry| {
+            let pack = given(entry.pack)?;
+            Some(pack.element_source(pack.types.get(entry.position)?).0)
+        });
+        match (marker, &key.argument) {
+            (Some(Some(source)), _) => sources.push(Some(source)),
+            // The pass is over a type that the call writes.
+            (Some(None), _) => {}
+            (None, Argument::Type(ty)) if !names_parameter(ty) => {}
+            (None, _) => sources.push(None),
+        }
+    }
+    sources.len() < 2
+        || sources
+            .iter()
+            .enumerate()
+            .all(|(index, source)| source.is_some() && !sources[..index].contains(source))
 }
 
 impl ConstraintKey<'_> {
@@ -1084,7 +1205,7 @@ fn holds_subtree(
                     .map(|key| (key, right))
                     .or_else(|| key(right).map(|key| (key, left)))
                 {
-                    // OPS-12: by the `compare_` that the scope selects.
+                    // OPS-12: by the candidate that the scope selects.
                     if crate::constant::compares_in_scope(of.program, known) {
                         return equal(left, right).map(|same| same == wanted);
                     }
@@ -1124,9 +1245,12 @@ fn holds_subtree(
                 })
             };
             if let Some(held) = scope.and_then(|scope| {
+                // GEN-13b: a value's type can be one that the caller names.
+                let value_type =
+                    |operand: &SourceUse| (scope.value_type)(operand).filter(identity::symbolic);
                 identity::one_type(
                     node,
-                    |operand| (scope.symbolic)(operand, keys),
+                    |operand| (scope.symbolic)(operand, keys).or_else(|| value_type(operand)),
                     |left, right| same_type(left, right) == Some(true),
                 )
             }) {
@@ -1168,7 +1292,9 @@ fn holds_subtree(
                     node.predicate(),
                     Some(Predicate::Equal | Predicate::NotEqual)
                 ) {
-                    typed_alike(&written(right)?, ty, of)
+                    // GEN-13b: the query can stand on the right, `str == type(N)`.
+                    let right = written(right).or_else(|| queried_type(right, of, scope))?;
+                    typed_alike(&right, ty, of)
                         .map(|same| same == (node.predicate() == Some(Predicate::Equal)))
                 } else if within && right.constraint_set() {
                     let mut found = Some(false);
@@ -1271,8 +1397,8 @@ fn holds_subtree(
                 // with `const k: f64`, `requires k == 0.0` holds where `k`
                 // is `-0.0`." Where the value is not known, whether it
                 // holds is not either.
-                // OPS-12: one whose type has a `compare_` of the program's is
-                // compared by the candidate that the scope selects.
+                // OPS-12: one whose type a candidate of the program's may take
+                // is compared by the one that the scope selects.
                 named
                     .and_then(|(name, constant)| {
                         let value = (of.value_of)(name)?;

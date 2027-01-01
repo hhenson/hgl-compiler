@@ -5,14 +5,14 @@ use std::sync::{Arc, Weak};
 use crate::due;
 use crate::failure::{Failure, Failures};
 use crate::flow::Job;
-use crate::given::Given;
 use crate::graph::{self, Walked};
 use crate::hints::RunHints;
 use crate::memory::{Frame, In, Stored, Time};
 use crate::piece::Cx;
 use crate::plan::Plan;
 use crate::publications::Publications;
-use crate::sched::{InstanceId, Sched};
+use crate::sched::{InstanceId, RunState, Sched, Shared};
+use crate::services::OwnBooks;
 use crate::wakes::Found;
 use crate::wiring::NodeId;
 
@@ -26,6 +26,8 @@ pub struct Instance {
     id: InstanceId,
     scheduler: u64,
     hints: Option<Weak<RunHints>>,
+    /// The books of its services, if it has some, until it ends.
+    books: Option<Arc<OwnBooks>>,
     plan: Arc<Plan>,
     /// Its values, and which nodes are due.
     frame: Frame,
@@ -36,7 +38,6 @@ pub struct Instance {
     walk: u64,
     completed: bool,
     publications: Publications,
-    services: crate::services::Books,
     /// Whether a hint for its first cycle is still pending (TIME-10).
     begins: bool,
     ended: bool,
@@ -58,7 +59,7 @@ impl Instance {
     /// instances are left alone.
     ///
     /// What the wiring put in the store is not put there again: it is the run that
-    /// begins with it ([`Given::stored`]).
+    /// begins with it ([`Given::stored`](crate::Given::stored)).
     ///
     /// Panics if `now` is no time of a run (CRUN-3), and in the middle of a cycle also if
     /// a node reads how long that takes and [`Sched::may_hold`] did not say so before.
@@ -79,8 +80,8 @@ impl Instance {
         .map_err(|first| Failures::new(*first, Ok(())))?;
         let id = sched.number();
         let in_cycle = sched.began(now);
-        let (hints, given) = sched.shared();
-        let mut cx = Cx::running(now, id, hints, in_cycle).of(plan, given);
+        let (hints, shared) = sched.shared();
+        let mut cx = Cx::running(now, id, hints, in_cycle).of(plan, shared);
         if let Err(failed) = graph::start(plan, &mut frame.write(), &mut cx) {
             if let Some(hints) = hints.get() {
                 hints.lock().retire(id);
@@ -101,17 +102,18 @@ impl Instance {
             let pending = queue.len();
             queue.reserve_deadlines(pending);
         }
+        let books = (!plan.services.is_empty()).then(|| Arc::new(OwnBooks::new(&plan.services)));
         Ok(Instance {
             id,
             scheduler: sched.identity(),
             hints: hints.get().map(Arc::downgrade),
+            books,
             plan: Arc::clone(plan),
             frame,
             now,
             walk: 0,
             completed: false,
             publications: Publications::default(),
-            services: crate::services::Books::new(&plan.services),
             begins,
             ended: false,
             #[cfg(test)]
@@ -194,7 +196,7 @@ impl Instance {
             sched.identity(),
             "an instance uses its own scheduler"
         );
-        let (hints, given) = sched.shared();
+        let (hints, shared) = sched.shared();
         sched.check_end(now);
         if now != self.now {
             self.walk = 0;
@@ -204,10 +206,8 @@ impl Instance {
         self.completed = false;
         self.now = now;
         self.begins = false;
-        if !self.plan.services.is_empty() {
-            self.enter_services(now, given);
-        }
-        let mut cx = Cx::running(now, self.id, hints, true).of(&self.plan, given);
+        self.enter_services(now, &shared.state);
+        let mut cx = Cx::running(now, self.id, hints, true).of(&self.plan, shared);
         cx.walk = self.walk;
         if self.walk != 0 {
             cx.publications = Some(&mut self.publications);
@@ -215,9 +215,9 @@ impl Instance {
         #[cfg(test)]
         std::mem::swap(&mut cx.by_hand, &mut self.by_hand);
         let walked = graph::walk(&self.plan, &mut self.frame.write(), &mut cx);
-        if !self.plan.services.is_empty() {
-            std::mem::swap(&mut self.services, &mut given.services.borrow_mut());
-            self.services.paused = matches!(walked, Ok(Walked::Waits));
+        if let Some(books) = &self.books {
+            shared.state.leave();
+            books.lock().paused = matches!(walked, Ok(Walked::Waits));
         }
         // Those that the walk did not reach wait for the next one.
         #[cfg(test)]
@@ -238,19 +238,24 @@ impl Instance {
 
     /// SVC-23. A gather runs after its hosts even when a member left
     /// without changing the host's result. A wait resumes the same due set.
-    fn enter_services(&mut self, now: Time, given: &Given) {
-        if !self.services.paused {
+    fn enter_services(&mut self, now: Time, state: &RunState) {
+        let Some(own) = self.books.clone() else {
+            return;
+        };
+        let books = own.lock();
+        if !books.paused {
             for index in 0..self.plan.services.len() {
                 let service = self.plan.services[index];
                 if let Some(entry) = service.entry
-                    && self.services.delivers(index, now)
+                    && books.delivers(index, now)
                 {
                     self.wake(entry);
                 }
                 self.wake(service.gather);
             }
         }
-        std::mem::swap(&mut self.services, &mut given.services.borrow_mut());
+        drop(books);
+        state.enter(own);
     }
 
     /// The result of the run as the last cycle left it, or `None` where the
@@ -271,19 +276,27 @@ impl Instance {
     ///   fails or panics does not keep the others from stopping.
     /// - The values stay as they are until the instance is dropped.
     ///
-    /// `given` is what the run is given ([`Sched::given`]): a `stop` may log, read the
-    /// clock and use the store (CAP-6). It gets no queue and no other instance.
+    /// `shared` is what its own [`Sched`] shares ([`Sched::given`]): a `stop` may log, read
+    /// the clock and use the store (CAP-6), and its failure is noted there (ERR-17.6). It
+    /// gets no queue and no other instance.
     ///
     /// The first failure of a `stop` is returned: it fails the run, also where
-    /// the failure before it was captured. A second call does nothing.
-    pub fn end(&mut self, given: &Given) -> Result<(), Failure> {
-        if std::mem::replace(&mut self.ended, true) {
+    /// the failure before it was captured. A second call does nothing. Panics if `shared`
+    /// is that of another scheduler than at start, and has then ended nothing.
+    pub fn end(&mut self, shared: &Shared) -> Result<(), Failure> {
+        if self.ended {
             return Ok(());
         }
+        assert_eq!(
+            self.scheduler, shared.identity,
+            "an instance uses its own scheduler"
+        );
+        self.ended = true;
         self.retire_hints();
-        self.services = Default::default();
+        // CRUN-6. No cycle comes any more in which a key could reach an adaptor.
+        self.books = None;
         let frame = &mut self.frame.write();
-        graph::end(&self.plan, frame, self.now, self.walk, u32::MAX, given)
+        graph::end(&self.plan, frame, self.now, self.walk, u32::MAX, shared)
     }
 
     fn retire_hints(&self) {
@@ -298,5 +311,40 @@ impl Drop for Instance {
         if !self.ended {
             self.retire_hints();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::common::START;
+    use crate::common::refs::{keyed, row};
+    use crate::{FOREVER, Instance, Sched, Wiring};
+
+    /// CRUN-6. An instance that is only dropped leaves no books behind, as one that ends.
+    /// It may go while a book of another one is in use, as from the code of a key there.
+    #[test]
+    fn an_instance_goes_with_its_books_alone() {
+        let mut wiring = Wiring::new();
+        let assigned = keyed(&mut wiring, &[]);
+        let key = row(&mut wiring, "7");
+        let ((), keys) = wiring.subscription(assigned, |w, service| {
+            service.call(w, key);
+        });
+        wiring.result(keys);
+        let plan = Arc::new(wiring.plan());
+        let mut sched = Sched::new(START, FOREVER);
+        let mut start = || Instance::start(&plan, START, &mut sched).expect("it starts");
+        let (walked, dropped, mut ended) = (start(), start(), start());
+        let books = |part: &Instance| Arc::clone(part.books.as_ref().expect("it has some"));
+        let left = [&dropped, &ended].map(|part| Arc::downgrade(&books(part)));
+        let state = &sched.given().state;
+        state.enter(books(&walked));
+        let used = state.in_books(|_| drop(dropped));
+        state.leave();
+        assert!(used.is_some() && state.in_books(|_| ()).is_none());
+        ended.end(sched.given()).expect("it stops");
+        assert!(left.iter().all(|books| books.upgrade().is_none()));
     }
 }

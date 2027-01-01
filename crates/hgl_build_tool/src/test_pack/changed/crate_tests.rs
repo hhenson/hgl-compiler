@@ -47,7 +47,8 @@ pub(in crate::test_pack) fn case_limit() -> Result<usize> {
     }
 }
 
-/// Whether a path of the repository is Rust source of a crate's `src`.
+/// Whether a path of the repository is Rust source in `crates/*/src`. A crate
+/// elsewhere, as under `runtime/`, gets no unit tests from this group.
 pub(super) fn in_src(path: &Path) -> bool {
     let mut parts = path.iter();
     parts.next().is_some_and(|part| part == "crates")
@@ -89,25 +90,44 @@ fn before(text: &str, hunks: &[Hunk]) -> Option<String> {
     Some(before)
 }
 
-/// The lines outside test items, without the blank ones.
+/// The lines outside test items, without the blank ones between tokens. A
+/// blank line within a literal is part of its value and stays (#5545). None
+/// where the text is not a sequence of Rust tokens.
 fn source_lines(text: &str) -> Option<Vec<&str>> {
-    let tests = test_lines(text)?;
+    let tokens: TokenStream = text.parse().ok()?;
+    let mut literals = Vec::new();
+    long_literals(tokens.clone(), &mut literals);
+    let mut tests = Vec::new();
+    test_items(tokens, &mut tests);
+    let within = |items: &[RangeInclusive<usize>], line| items.iter().any(|i| i.contains(&line));
     let lines = text.lines().enumerate().filter(|(index, line)| {
-        !line.trim().is_empty() && !tests.iter().any(|item| item.contains(&(index + 1)))
+        let number = index + 1;
+        (!line.trim().is_empty() || within(&literals, number)) && !within(&tests, number)
     });
     Some(lines.map(|(_, line)| line).collect())
 }
 
-/// The lines of each item marked `#[test]` or `#[cfg(test)]`, with its other
-/// attributes. None where the text is not a sequence of Rust tokens.
-fn test_lines(text: &str) -> Option<Vec<RangeInclusive<usize>>> {
-    let mut found = Vec::new();
-    test_items(text.parse().ok()?, &mut found);
-    Some(found)
+/// Find the lines of each literal that spans more than one. The text of a doc
+/// comment is a literal too.
+fn long_literals(tokens: TokenStream, found: &mut Vec<RangeInclusive<usize>>) {
+    for token in tokens {
+        match token {
+            TokenTree::Group(group) => long_literals(group.stream(), found),
+            TokenTree::Literal(literal) => {
+                let span = literal.span();
+                let (start, end) = (span.start().line, span.end().line);
+                if start != end {
+                    found.push(start..=end);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
-/// Read tokens and not syntax, so that a method or an item in a macro is
-/// found in the same way. An item ends at its first `;` or `{}`.
+/// Find the lines of each item marked `#[test]` or `#[cfg(test)]`, with its
+/// other attributes. Read tokens and not syntax, so that a method or an item in
+/// a macro is found in the same way. An item ends at its first `;` or `{}`.
 fn test_items(tokens: TokenStream, found: &mut Vec<RangeInclusive<usize>>) {
     let mut tokens = tokens.into_iter().peekable();
     // The first line of the attributes before an item, and whether one of
@@ -162,7 +182,8 @@ fn test_items(tokens: TokenStream, found: &mut Vec<RangeInclusive<usize>>) {
     }
 }
 
-/// The changed modules of each library or binary of the pack, by its index.
+/// The changed modules of each library or binary of the pack, by its index, and
+/// of each program that holds unit tests of the crate (#5601).
 /// None are named where no changed file is in a module that the walk could
 /// follow: the tests of the program then keep the order of the listing.
 pub(super) fn changed_modules(
@@ -214,6 +235,23 @@ pub(super) fn changed_modules(
     for (index, edited) in unresolved {
         if edited.iter().any(|path| !owned.contains(path)) {
             changed.entry(index).or_default();
+        }
+    }
+    // A program of unit tests names its modules as the crate's source does, so
+    // it takes the places of the changes from the crate's own programs.
+    for (index, program) in pack.programs.iter().enumerate() {
+        if program.kind != "test"
+            || !selection::holds_unit_tests(&program.crate_dir, Path::new(&program.label))
+        {
+            continue;
+        }
+        let of_crate: Vec<_> = changed
+            .iter()
+            .filter(|(unit, _)| pack.programs[**unit].crate_dir == program.crate_dir)
+            .map(|(_, near)| near.clone())
+            .collect();
+        if !of_crate.is_empty() {
+            changed.insert(index, of_crate.concat());
         }
     }
     changed
@@ -335,6 +373,38 @@ mod tests {
         assert!(!replaces(text, 7, 1, "fn f<A, C>(\n"));
     }
 
+    /// #5545: a blank line is part of a string's value, but not of the code.
+    #[test]
+    fn a_blank_line_within_a_literal_is_source() {
+        let text = "\
+fn f() -> String {
+    format!(
+        r#\"set -eu
+
+exit 0\"#
+    )
+}
+
+#[cfg(test)]
+const T: &str = \"a
+b\";
+";
+        for (at, count, new, expected) in [
+            // Beside the literal's blank line, without it and in its place.
+            (4, 0, "\n", true),
+            (4, 1, "", true),
+            (4, 1, "  \n", true),
+            // Before the literal, after it and between items.
+            (3, 0, "\n", false),
+            (6, 0, "\n", false),
+            (8, 1, "", false),
+            // Within a literal of a test.
+            (11, 0, "\n", false),
+        ] {
+            assert_eq!(replaces(text, at, count, new), expected, "{at}: {new:?}");
+        }
+    }
+
     /// A module that the walk cannot follow leaves the crate its tests, and
     /// the other modules their places.
     #[test]
@@ -387,6 +457,73 @@ mod tests {
                 .collect();
             let changed = changed_modules(&source, &pack, &files);
             assert_eq!(changed, BTreeMap::from_iter(expected), "{paths:?}");
+        }
+        Ok(())
+    }
+
+    /// #5601: the tests in the program `lower` are as near to a change of the
+    /// source as those in the library, for a nested module too.
+    #[test]
+    fn a_program_of_unit_tests_takes_the_places_of_the_source() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        for (krate, both) in [("crates/hgl_lower", true), ("crates/sample", false)] {
+            let src = source.join(krate).join("src");
+            fs::create_dir_all(&src)?;
+            fs::write(src.join("lib.rs"), "mod meshes;\nmod services;")?;
+            fs::write(src.join("meshes.rs"), "pub fn f() {}")?;
+            fs::create_dir_all(src.join("services"))?;
+            fs::write(src.join("services.rs"), "mod flow;")?;
+            fs::write(src.join("services/flow.rs"), "pub fn f() {}")?;
+            let program = |kind: &str, label: &str| Program {
+                crate_dir: krate.into(),
+                kind: kind.into(),
+                label: label.into(),
+                path: label.into(),
+            };
+            let pack = Pack {
+                kind: crate::test_pack::Kind::Full,
+                programs: vec![
+                    program("test", "tests/lower/main.rs"),
+                    program("lib", "unittests src/lib.rs"),
+                    program("test", "tests/whole.rs"),
+                ],
+            };
+            for (path, module, edits_source) in [
+                ("meshes.rs", &["meshes"][..], true),
+                ("meshes.rs", &["meshes"][..], false),
+                ("services/flow.rs", &["services", "flow"][..], true),
+            ] {
+                let file = ChangedFile {
+                    edits_source,
+                    ..ChangedFile::default()
+                };
+                let files = ChangedFiles::from_iter([(src.join(path), file)]);
+                let near = vec![
+                    module
+                        .iter()
+                        .map(|&name| name.to_owned())
+                        .collect::<Vec<_>>(),
+                ];
+                let mut expected = BTreeMap::new();
+                if edits_source {
+                    expected.insert(1, near.clone());
+                }
+                if edits_source && both {
+                    expected.insert(0, near);
+                }
+                let changed = changed_modules(&source, &pack, &files);
+                assert_eq!(changed, expected, "{krate} {path} {edits_source}");
+            }
+        }
+        // The names as `tests/lower/` has them: a change of `services/flow.rs`.
+        let changed = [["services", "flow"].map(String::from).to_vec()];
+        for (name, expected) in [
+            ("services::flow::a", 0),
+            ("services::plans::a", 1),
+            ("meshes::a", usize::MAX),
+        ] {
+            assert_eq!(distance(name, &changed), expected, "{name}");
         }
         Ok(())
     }

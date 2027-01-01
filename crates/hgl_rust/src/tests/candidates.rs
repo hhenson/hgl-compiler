@@ -1,33 +1,14 @@
 //! The temporal candidate that an operator selects for a call in a graph (GEN-4, GEN-5): of
 //! the program, of another module and of core, and core's `keys` of a connection (SET-1).
 
-use super::{module, written};
+use super::{crate_text, holds, module, uses, written};
 use crate::Output;
-
-fn holds(text: &str, parts: &[&str]) {
-    for part in parts {
-        assert!(text.contains(part), "{part}\n{text}");
-    }
-}
-
-/// The text of the crate `name`.
-fn krate<'a>(output: &'a Output, name: &str) -> &'a str {
-    let path = format!("crates/{name}/src/lib.rs");
-    let file = output.files.iter().find(|file| file.path == path);
-    &file.unwrap_or_else(|| panic!("no {path}")).text
-}
 
 /// The text of the public function `name` of the crate text `krate`.
 fn function<'a>(krate: &'a str, name: &str) -> &'a str {
     let from = krate.find(&format!("pub fn {name}(")).expect(name);
     let text = &krate[from..];
     &text[..text.find("\n}\n").expect("its end")]
-}
-
-/// Whether the crate `name` uses the crate `used`.
-fn uses(output: &Output, name: &str, used: &str) -> bool {
-    let made = output.crates.iter().find(|made| made.name == name);
-    made.unwrap().uses.iter().any(|name| name == used)
 }
 
 /// The tests that are blocked, each by its name and the form that is not written.
@@ -70,13 +51,48 @@ fn of_a_set(x: set<str>) -> i64 => score(x)
     );
 }
 
-/// The driver's `generated::candidates` builds and runs the same files.
+/// TST-1, GEN-16: a test with a candidate of its own calls instances, in which its candidate
+/// is seen. The graph and the node that they are of keep their own functions, which the rest
+/// of the program calls.
+#[test]
+fn a_test_with_its_own_candidate_leaves_the_functions_of_the_program() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m
+operator score<T>(x: T) -> i64
+impl fn score(x: i64) -> i64 => x + 1
+fn kept(x: i64) -> i64 { when { return x } }
+fn scored(x: i64) -> i64 => score(kept(x))
+fn outer(x: i64) -> i64 => scored(kept(x))
+test own {
+    impl fn score(x: bool) -> i64 => 7
+    assert eval scored([1]) == [2]
+    assert eval kept([1]) == [1]
+}
+test plain { assert eval outer([1]) == [2] }
+",
+    )]);
+    assert_eq!(said, [""; 0]);
+    assert_eq!(blocked(&output), [("", None); 0]);
+    let text = crate_text(&output, "m");
+    for name in ["scored", "kept"] {
+        for end in ["(", "_"] {
+            holds(
+                text,
+                &[&format!("fn {name}{end}"), &format!("crate::{name}{end}")],
+            );
+        }
+    }
+}
+
+/// The driver's `generated::candidates` builds and runs the same files. Their modules have
+/// names that no other golden has, as the goldens are also checked as one tree (UNIT-1).
 const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/lower.hgl");
 const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/grades.hgl");
 const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/client.hgl");
 
 /// GEN-2, GEN-16: an instance calls the candidate of a module that its own does not import,
-/// where that one's crate does not use it. Where it does, the call is refused.
+/// where that one's crate does not use it. Where it does, the instance stands there.
 #[test]
 fn a_candidate_of_a_module_that_is_not_imported() {
     let files = [
@@ -88,34 +104,44 @@ fn a_candidate_of_a_module_that_is_not_imported() {
     assert_eq!(said, [""; 0]);
     assert_eq!(output.tests.len(), 4);
     assert_eq!(blocked(&output), [("", None); 0]);
-    assert!(uses(&output, "lower", "grades") && !uses(&output, "grades", "lower"));
-    holds(krate(&output, "lower"), &["::grades::score(wiring, x"]);
+    assert!(
+        uses(&output.crates, "scores", "ratings") && !uses(&output.crates, "ratings", "scores")
+    );
+    holds(
+        crate_text(&output, "scores"),
+        &["::ratings::score(wiring, x"],
+    );
 
-    // The crate of `grades` now uses that of `lower`.
+    // The crate of `ratings` now uses that of `scores`.
     let more = GRADES.replacen("{score}", "{score, scored}", 1)
         + "fn here(x: Grade) -> i64 => scored(x)
 test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }
 ";
     let (output, _) = written(&[("lower.hgl", LOWER), ("grades.hgl", &more)]);
-    let back = "a specialization that calls back into a crate that uses its own";
     assert_eq!(output.tests.len(), 4);
-    assert_eq!(blocked(&output), [("near", Some(back))]);
+    assert_eq!(blocked(&output), [("", None); 0]);
+    holds(
+        crate_text(&output, "ratings"),
+        &[
+            "fn scores_scored_",
+            "crate::scores_scored_",
+            "crate::score(wiring, x",
+        ],
+    );
 }
 
-/// FN-17: a candidate that is given a function is refused by its own name.
+/// FN-17: a candidate that is given a function is a function of its own for that one.
 #[test]
-fn what_stays_refused_names_its_form() {
-    let (_, said) = module(
+fn a_candidate_that_is_given_a_function() {
+    let (text, said) = module(
         "module m
 operator visit<R>(f: fn(i64) -> R, a: i64) -> i64
 impl fn visit<R>(f: fn(i64) -> R, a: i64) -> i64 => a + 100
 fn visited(a: i64) -> i64 => visit(fn(x) => x + 1, a)
 ",
     );
-    assert_eq!(
-        said,
-        ["3: the function specialized with a callable argument `visit`"]
-    );
+    assert_eq!(said, [""; 0]);
+    holds(&text, &["pub fn visit_", "crate::visit_"]);
 }
 
 /// SET-1, FN-3: `keys` of a connection is a node of the engine, whatever an entry is.
@@ -153,7 +179,7 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
     )]);
     assert_eq!(said, [""; 0]);
     holds(
-        krate(&output, "core_"),
+        crate_text(&output, "core_"),
         &[
             "fn sum_of_atomic_i64_i64_i64(",
             "fn difference_of_atomic_f64_f64_f64(",
@@ -175,7 +201,7 @@ fn a_null_that_is_dropped_writes_nothing() {
         "module m\nfn present(x: i64?) -> i64 => not_null(x)\n",
     )]);
     assert_eq!(said, [""; 0]);
-    let text = krate(&output, "core_");
+    let text = crate_text(&output, "core_");
     let (before, after) = text
         .split_once("?).is_some() {\n")
         .unwrap_or_else(|| panic!("no test for null in\n{text}"));
@@ -189,8 +215,24 @@ fn a_null_that_is_dropped_writes_nothing() {
     }
     // The `invalidate` of a lost input is in the branch before the one that tests for null.
     assert!(!rest.contains("temp0.invalidate"), "{text}");
-    let (_, tested) = before.rsplit_once("temp0.invalidate").expect(text);
-    assert!(tested.contains("} else {\n"), "{text}");
+    // It is the one statement of that branch: a call before the `if` would run for a null too.
+    let mut lines: Vec<&str> = before.lines().collect();
+    assert_eq!(before.matches("temp0.invalidate").count(), 1, "{text}");
+    let call = lines
+        .iter()
+        .position(|line| line.contains("temp0.invalidate"));
+    let call = call.unwrap();
+    let alone = |lines: &[&str], call: usize| {
+        let lost = lines[call - 1].trim();
+        lost.starts_with("if ") && lost.ends_with('{') && lines[call + 1].trim() == "} else {"
+    };
+    assert!(alone(&lines, call), "{text}");
+    // #5713: with the call moved there, an `else` still follows it, and this check sees the move.
+    lines.swap(call - 1, call);
+    let moved = lines.join("\n");
+    let (_, tested) = moved.rsplit_once("temp0.invalidate").unwrap();
+    assert!(tested.contains("} else {\n"), "{moved}");
+    assert!(!alone(&lines, call - 1), "{moved}");
 }
 
 /// COLL-6, EXPR-21: in value code `in` calls core's candidate for an entry of a list, a member
@@ -207,7 +249,7 @@ const fn paired(x: tuple<str, i64>, values: dict<str, i64>) -> bool => x in valu
 ",
     )]);
     assert_eq!(said, [""; 0]);
-    let (core, m) = (krate(&output, "core_"), krate(&output, "m"));
+    let (core, m) = (crate_text(&output, "core_"), crate_text(&output, "m"));
     let text = "::hgl_engine::types::Str";
     let members = format!("::hgl_engine::collections::Members<{text}>");
     let entries = format!("::hgl_engine::collections::Entries<{text}, i64>");

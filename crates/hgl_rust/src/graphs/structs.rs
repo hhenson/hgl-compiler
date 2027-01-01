@@ -37,11 +37,13 @@ use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wired};
 
+use super::constants::own_type;
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, nested};
 use crate::composites::{
-    self, Held, PATH, Shape, atomic_type, leaf_type, nullable_scalar, together, wire_type,
+    self, Held, PATH, Shape, atomic_type, is_signal, leaf_type, nullable_scalar, together,
+    wire_type,
 };
 use crate::names::ProgramNames;
 use crate::natives;
@@ -332,11 +334,14 @@ impl Writer<'_> {
             Wired::View { of, ty, .. } if nullable_scalar(ty).is_some() => {
                 return Ok(format!("wiring.nullable({})", self.taken(of, at)));
             }
+            // TYPE-12: that it ticks, and no more.
+            Wired::View { of, ty, .. } if is_signal(ty) => {
+                return Ok(format!("wiring.signal(&{})", self.taken(of, at)));
+            }
             Wired::View { .. } => return Err(TAKEN),
             Wired::Unsized { .. } => {
                 return Err("a fixed-size list given to an unsized `list<T>` input");
             }
-            Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
             // invalid.
             Wired::Child { parent, of, by, .. } if matches!(**by, Selector::Payload { .. }) => {
@@ -406,7 +411,12 @@ impl Writer<'_> {
             } if is_null(value) => {
                 return Ok(self.silent(ty, at));
             }
-            Wired::Constant { value, ty, .. } => return self.constant(value, ty, at),
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+                ..
+            } => return self.constant(value, ty, *silent_null, at),
             _ => return Err("this connection"),
         };
         Ok(self.taken(operand, at))
@@ -605,30 +615,63 @@ impl Writer<'_> {
             lost,
             key,
         } = made;
+        let body = format!(
+            "            match whole.value() {{
+                Some(whole) => out.write({value}),
+                None => {lost},
+            }}"
+        );
+        self.stateless(name, &[("whole", from, of)], (to, &body), key, at)
+    }
+
+    /// A node at `at` with no state, which runs `body` at each tick and each loss of its
+    /// `inputs` and gives a `to`. Each of these has the name by which the body reads it, the
+    /// Rust type of what it carries, and the connection. Two nodes of one `key` over the
+    /// same connections are one (FN-3).
+    pub(super) fn stateless(
+        &mut self,
+        name: &str,
+        inputs: &[(&str, &str, &str)],
+        (to, body): (&str, &str),
+        key: &str,
+        at: Location,
+    ) -> String {
         self.piece.engine.extend(natives::ENGINE);
         let at = place_of(self, at);
         let n = self.node_count;
         self.node_count += 1;
         let said = name.to_lowercase();
+        let tuple = |part: &dyn Fn(&(&str, &str, &str)) -> String| {
+            let parts: Vec<_> = inputs.iter().map(part).collect();
+            format!("({},)", parts.join(", "))
+        };
+        let names = tuple(&|(name, ..)| (*name).to_owned());
+        let types = tuple(&|(_, ty, _)| (*ty).to_owned());
+        let views = tuple(&|(_, ty, _)| format!("In<'_, {ty}>"));
+        let wires = tuple(&|(.., wire)| (*wire).to_owned());
+        let nodes: Vec<_> = inputs
+            .iter()
+            .map(|(.., wire)| format!("{wire}.node()"))
+            .collect();
         let _ = writeln!(
             self.nodes,
             "    stored! {{ struct {name}{n} {{}} }}
     impl Piece for {name}{n} {{
         const DESC: &'static NodeDesc = &NodeDesc {{ name: {said:?}, at: {at} }};
         type Consts = ();
-        type In = ({from},);
+        type In = {types};
         type Out = {to};
         fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
-        fn run(&mut self, _: &Self::Consts, (whole,): (In<'_, {from}>,), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
-            match whole.value() {{
-                Some(whole) => out.write({value}),
-                None => {lost},
-            }}
+        fn run(&mut self, _: &Self::Consts, {names}: {views}, out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
+{body}
             Ok(())
         }}
     }}"
         );
-        format!("wiring.value_call::<{name}{n}, _, _>({key:?}, (), ({of},), [{of}.node()], ())")
+        format!(
+            "wiring.value_call::<{name}{n}, _, _>({key:?}, (), {wires}, [{}], ())",
+            nodes.join(", ")
+        )
     }
 
     /// EXPR-8, EXPR-9: a tuple or a fixed list of the connections given. Each is a
@@ -666,7 +709,7 @@ impl Writer<'_> {
     }
 
     /// An operand, or nothing where lowering refused it.
-    fn taken(
+    pub(super) fn taken(
         &mut self,
         operand: &Result<Operand, hgl_lower::wire::Unwritten>,
         at: Location,
@@ -776,6 +819,7 @@ impl Writer<'_> {
         &mut self,
         value: &Operand,
         ty: &Type,
+        silent: bool,
         at: Location,
     ) -> Result<String, &'static str> {
         // RED-6: the `zero` of a dictionary is marked as taken for a `V?`, and its
@@ -783,7 +827,7 @@ impl Writer<'_> {
         if !matches!(ty, Type::Nullable(_))
             && let Some(plain) = value.payload()
         {
-            return self.constant(&plain, ty, at);
+            return self.constant(&plain, ty, silent, at);
         }
         let literal = match value {
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
@@ -817,14 +861,21 @@ impl Writer<'_> {
                 let none = format!("::std::option::Option::<{scalar}>::None");
                 return Ok(format!("wiring.replay(vec![(0, {none})])"));
             }
+            // A `T?` that is worked out, or a local of one, says itself whether it is null.
+            if matches!(own_type(value), Some(Type::Nullable(_)))
+                && matches!(given, None | Some(Simple::Local(_)))
+                && let Some(made) = self.published(value, ty, silent, at)
+            {
+                return Ok(made);
+            }
             let plain = value.payload();
-            let made = self.constant(plain.as_ref().unwrap_or(value), payload, at)?;
+            let made = self.constant(plain.as_ref().unwrap_or(value), payload, false, at)?;
             return Ok(format!("{{ let value = {made}; wiring.nullable(value) }}"));
         }
         if struct_of(ty).is_some() {
             return match given {
                 Some(Simple::Null) => Ok(self.silent(ty, at)),
-                _ => Err(ORDINARY),
+                _ => self.published(value, ty, silent, at).ok_or(ORDINARY),
             };
         }
         match (scalar_type(ty), given) {
@@ -832,7 +883,7 @@ impl Writer<'_> {
                 let value = self.value(Some(given), at);
                 Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"))
             }
-            _ => Err(ORDINARY),
+            _ => self.published(value, ty, silent, at).ok_or(ORDINARY),
         }
     }
 
@@ -1296,7 +1347,8 @@ impl Writer<'_> {
         let same = Entries::of(self.lowered.program, ty).map(|entries| entries.value()) == plain;
         let made = |writer: &Self, whole: &str| {
             if same {
-                return Some(format!("{EDIT}::Whole({whole})"));
+                // COLL-2. Value code holds an index beside them, and the edit does not.
+                return Some(format!("{EDIT}::Whole({whole}.into_vec())"));
             }
             let entry = writer.in_engine_form(held, "held")?;
             Some(format!(

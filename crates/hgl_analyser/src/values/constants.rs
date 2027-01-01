@@ -17,7 +17,7 @@ use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Among, Category, Diagnostic, Diagnostics, Location};
 use std::ops::Range;
 
 use super::env::{Env, InstanceInputs};
@@ -38,6 +38,14 @@ use crate::types::{
     Parameter, Scalar, Signature, Type,
 };
 use crate::{codes, error};
+
+/// What an enum's construction names that the enum has none of (TYPE-7).
+enum Missing {
+    /// A member of this number.
+    Number(i64),
+    /// A member of this name.
+    Name(String),
+}
 
 #[cfg(test)]
 thread_local! {
@@ -80,7 +88,8 @@ fn given_value_type(
 
 /// GEN-3: whether two operands of the `requires` of a declaration with
 /// these generic parameters are equal constants, `given` in their place
-/// ([`crate::constant::equal`]).
+/// ([`crate::constant::equal`]). A quantifier's key among `given` has the
+/// type of its value (GEN-10b, GEN-17).
 pub(super) fn equal_operands(
     (left, right): (&SourceUse, &SourceUse),
     generics: &[GenericParameter],
@@ -90,7 +99,10 @@ pub(super) fn equal_operands(
     let scope = Scope {
         program,
         file: left.at().file,
-        parameter: &|at| given_value_type(generics, given, at),
+        parameter: &|at| {
+            given_value_type(generics, given, at)
+                .or_else(|| bound_constant_type(program, at, given.iter().copied()))
+        },
         arguments: given,
         type_packs: &[],
         present: &[],
@@ -444,33 +456,25 @@ impl<'a> Typer<'a> {
         value: ConstantValue,
         expected: Option<&Type>,
     ) -> ConstantValue {
-        if !matches!(value, ConstantValue::Named { .. })
-            || !matches!(
-                expected,
-                Some(Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                })
-            )
-        {
+        let (ConstantValue::Named { .. }, Some(expected)) = (&value, expected) else {
             return value;
-        }
-        // TYPE-3, TYPE-14: the root can be a child even when the name
-        // written at the call declares a parent or a nullable type.
-        if let ConstantValue::Named {
-            alias: Some(alias), ..
-        } = &value
-            && !matches!(
-                self.env.program.modules[alias.0].details.get(alias.1),
-                Some(Detail::Constant(ty)) if Some(ty) == expected
-            )
-        {
-            return value;
-        }
+        };
         self.value_scope(node, |_, scope| {
-            let found = crate::constant::given_type(scope.program, &value);
-            crate::constant::struct_argument(Typed::of(value, found), expected, scope).value
+            crate::constant::struct_argument(&value, expected, scope.program, scope.constants)
         })
+        .unwrap_or(value)
+    }
+
+    /// UNIT-13: a struct constant that a parameter takes by default is the
+    /// argument that the same constant written out is.
+    pub(super) fn normalize_default(
+        &self,
+        default: &SourceUse,
+        constant: &mut Constant,
+        expected: &Type,
+    ) {
+        let value = std::mem::replace(&mut constant.value, ConstantValue::Unknown);
+        constant.value = self.normalize_struct_argument(default.view(), value, Some(expected));
     }
 
     /// EXPR-2, EXPR-9, GEN-7l: a call may have consumed a duplicate
@@ -918,12 +922,14 @@ impl<'a> Typer<'a> {
                     Argument::Type(_) | Argument::NoResult => None,
                 })
         });
-        crate::constant::scalars_compared(
-            placed,
-            self.env.program,
-            &self.constants,
-            super::part_equalities::compare_constants,
-        )
+        let program = self.env.program;
+        // The pipeline installs the selector, which a higher layer defines.
+        match program.comparisons.compare {
+            Some(select) => {
+                crate::constant::scalars_compared(placed, program, &self.constants, select)
+            }
+            None => placed,
+        }
     }
 
     /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
@@ -1078,6 +1084,19 @@ impl<'a> Typer<'a> {
         crate::constant::computed((default.owner, default.used), expected, &scope)
     }
 
+    /// EXPR-9: whether `sole`, the expression alone in a block
+    /// ([`crate::brackets::one_member`]), is a constant of the type `member`.
+    /// A block's last expression is written as a statement: the constant
+    /// reader goes by the expression's own place.
+    pub(super) fn constant_member(&self, sole: Written<'_>, member: &Type) -> bool {
+        let sole = sole.to(Use {
+            at: sole.body().term_site(sole.used.term),
+            ..sole.used
+        });
+        self.checked_value(sole, Some(member))
+            .is_ok_and(|value| crate::constant::worked_out(&value))
+    }
+
     /// Why the constant read as `read` at `node` is no compile-time constant this
     /// pass has the value of, for a report: GEN-8, "The value a call
     /// gives a generic value parameter is a compile-time constant ... Any
@@ -1089,18 +1108,34 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Option<Refused> {
+        // EXPR-9: only where a comma would make the block a constant set of
+        // `expected`. Evaluated for a refusal alone: it can follow calls.
+        let block = || {
+            expected
+                .and_then(|expected| crate::brackets::one_member(node, expected))
+                .filter(|(sole, member)| self.constant_member(*sole, member))
+                .map(|_| Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET))
+        };
         match read {
-            Err(Fault::NotConstant) => Some(Refused::NoConstant(
+            Err(Fault::NotConstant) => Some(block().unwrap_or(Refused::NoConstant(
                 "the compiler does not know its value here",
-            )),
+            ))),
             Ok(value)
-                if !crate::constant::worked_out(value) || crate::constant::unselected(value) =>
+                if !crate::constant::worked_out(value)
+                    || crate::constant::unsettled_comparison(
+                        value,
+                        self.env.program,
+                        &self.constants,
+                    ) =>
             {
                 let expected = expected.filter(|expected| whole(expected));
                 let failed = self
                     .typed_value(node, expected)
                     .or_else(|_| self.computed_value(node, expected))
                     .is_ok_and(|read| read.evaluation_failed());
+                if !failed && let Some(block) = block() {
+                    return Some(block);
+                }
                 let used = (node.owner, node.used);
                 Some(Refused::unvalued(
                     self.env.program,
@@ -1112,6 +1147,79 @@ impl<'a> Typer<'a> {
             _ => None,
         }
     }
+}
+
+/// The default of a struct's field, in the scope that [`with_field_default`]
+/// reads it in.
+pub(super) struct FieldScope<'a> {
+    /// The default as it is written.
+    initialized: Written<'a>,
+    /// The field.
+    member: &'a crate::types::Field,
+    /// The struct's generic parameters.
+    generics: &'a [GenericParameter],
+    /// What each of them but a pack is given.
+    map: &'a [(Location, &'a Argument)],
+}
+
+/// TYPE-5 and UNIT-7: reads with the typer of the default of `field`, in its
+/// struct's lexical scope and with `arguments` in place. `None` where the
+/// struct writes no default.
+pub(super) fn with_field_default<R>(
+    program: &Program,
+    field: FieldRef,
+    (arguments, widths): (&[Argument], Option<&[usize]>),
+    key_default: bool,
+    diagnostics: &mut Diagnostics,
+    use_typer: impl FnOnce(&mut Typer<'_>, &FieldScope<'_>) -> R,
+) -> Option<R> {
+    let owner = program.modules.get(field.module)?;
+    let declared = owner.declarations.get(field.declaration)?;
+    let Detail::Struct(read) = owner.details.get(field.declaration)? else {
+        return None;
+    };
+    let member = read.fields.get(field.field)?;
+    let initialized = field_initializer(program, declared, member)?;
+    let map = read.single_arguments_in(arguments, widths);
+    let type_packs = crate::key_types::applied_packs(read, arguments, widths);
+    let packs = PackTypes::new(&read.generics, &type_packs);
+    // GEN-13: the type of a generic value parameter can name another.
+    let mut signature = Signature::of_struct(read);
+    for generic in &mut signature.generics {
+        if let GenericKind::Value(ty) = &mut generic.kind {
+            *ty = substitute_within(ty, &map);
+        }
+    }
+    let active = !map.is_empty() || !type_packs.is_empty();
+    let project = |ty: &Type| {
+        program.resolve_instance_type(
+            packs
+                .project(ty, &map)
+                .unwrap_or_else(|_| substitute_within(ty, &map)),
+        )
+    };
+    super::tables::field_default(owner, initialized, active, &map, project, |defaults| {
+        let env = Env {
+            inputs: InstanceInputs {
+                arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
+                pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
+                    values: &[],
+                    types: &packs,
+                }),
+                key_default,
+                ..Default::default()
+            },
+            ..Env::new(program, owner, declared, &signature, defaults)
+        };
+        let mut typer = Typer::from_env(env, defaults.selecting, diagnostics);
+        let scope = FieldScope {
+            initialized,
+            member,
+            generics: &signature.generics,
+            map: &map,
+        };
+        Some(use_typer(&mut typer, &scope))
+    })
 }
 
 /// The defaults of a struct's fields.
@@ -1186,62 +1294,33 @@ impl Program {
         key_default: bool,
         diagnostics: &mut Diagnostics,
     ) -> Option<DefaultExpr> {
-        let owner = self.modules.get(field.module)?;
-        let declared = owner.declarations.get(field.declaration)?;
-        let Detail::Struct(read) = owner.details.get(field.declaration)? else {
-            return None;
-        };
-        let member = read.fields.get(field.field)?;
-        let initialized = field_initializer(self, declared, member)?;
-        let map = read.single_arguments_in(arguments, widths);
-        let type_packs = crate::key_types::applied_packs(read, arguments, widths);
-        let packs = PackTypes::new(&read.generics, &type_packs);
-        // GEN-13: the type of a generic value parameter can name another.
-        let mut signature = Signature::of_struct(read);
-        for generic in &mut signature.generics {
-            if let GenericKind::Value(ty) = &mut generic.kind {
-                *ty = substitute_within(ty, &map);
-            }
-        }
-        let active = !map.is_empty() || !type_packs.is_empty();
-        let project = |ty: &Type| {
-            self.resolve_instance_type(
-                packs
-                    .project(ty, &map)
-                    .unwrap_or_else(|_| substitute_within(ty, &map)),
-            )
-        };
-        super::tables::field_default(owner, initialized, active, &map, project, |defaults| {
-            let env = Env {
-                inputs: InstanceInputs {
-                    arguments: Some(map.iter().map(|(at, arg)| (*at, (*arg).clone())).collect()),
-                    pack_inputs: (!type_packs.is_empty()).then_some(PackInputs {
-                        values: &[],
-                        types: &packs,
-                    }),
-                    key_default,
-                    ..Default::default()
-                },
-                ..Env::new(self, owner, declared, &signature, defaults)
-            };
-            let mut typer = Typer::from_env(env, defaults.selecting, diagnostics);
-            // UNIT-8: read as the declaration reads it, as a value of
-            // what the field's type publishes (TYPE-9, TYPE-11).
-            let published = parameter_default_type(expected, member.null_default);
-            let value = typer.expression_use(initialized, Some(published));
-            let place = format!("the field `{}`", member.name);
-            let value = typer.fit_default(value, expected, published, &place);
-            // UNIT-8 and ERR-9: an argument can make evaluation of the cold
-            // default fail when the generic declaration alone could not tell.
-            if !typer.results.diagnostics.has_errors()
-                && typer
-                    .typed_field_initializer(initialized, published, &signature.generics, &map)
-                    .is_ok_and(|constant| constant.evaluation_failed())
-            {
-                typer.report_failed_default(value.at, &member.name);
-            }
-            Some(typer.take_default(value))
-        })
+        let applied = (arguments, widths);
+        with_field_default(
+            self,
+            field,
+            applied,
+            key_default,
+            diagnostics,
+            |typer, scope| {
+                let (initialized, member) = (scope.initialized, scope.member);
+                // UNIT-8: read as the declaration reads it, as a value of
+                // what the field's type publishes (TYPE-9, TYPE-11).
+                let published = parameter_default_type(expected, member.null_default);
+                let value = typer.expression_use(initialized, Some(published));
+                let place = format!("the field `{}`", member.name);
+                let value = typer.fit_default(value, expected, published, &place);
+                // UNIT-8 and ERR-9: an argument can make evaluation of the cold
+                // default fail when the generic declaration alone could not tell.
+                if !typer.results.diagnostics.has_errors()
+                    && typer
+                        .typed_field_initializer(initialized, published, scope.generics, scope.map)
+                        .is_ok_and(|constant| constant.evaluation_failed())
+                {
+                    typer.report_failed_default(value.at, &member.name);
+                }
+                typer.take_default(value)
+            },
+        )
     }
 
     /// The arguments of the struct that writes this default, following only
@@ -1600,6 +1679,14 @@ impl<'a> Typer<'a> {
                 member,
             },
             Some(Err(missing)) => {
+                let (given, missing) = match missing {
+                    Missing::Number(given) => (None, format!("no member numbered {given}")),
+                    Missing::Name(given) => {
+                        let missing = format!("no member named `{given}`");
+                        (Some(given), missing)
+                    }
+                };
+                let members = Among::Members(module, declaration);
                 self.results.diagnostics.emit(
                     error(
                         Category::Name,
@@ -1608,7 +1695,11 @@ impl<'a> Typer<'a> {
                         format!("`{name}` has {missing}"),
                         "TYPE-7",
                     )
-                    .with_note("a member's name is matched exactly"),
+                    .with_note("a member's name is matched exactly")
+                    .seeking(
+                        given.as_deref().unwrap_or_default(),
+                        given.is_some().then_some(members),
+                    ),
                 );
                 ExprKind::Unread
             }
@@ -1633,7 +1724,7 @@ impl<'a> Typer<'a> {
         module: usize,
         declaration: usize,
         argument: &SourceUse,
-    ) -> Option<Result<usize, String>> {
+    ) -> Option<Result<usize, Missing>> {
         let Some(Detail::Enum(read)) = self.env.program.modules[module].details.get(declaration)
         else {
             return None;
@@ -1645,14 +1736,14 @@ impl<'a> Typer<'a> {
                     members
                         .iter()
                         .position(|member| member.value == Some(given))
-                        .ok_or_else(|| format!("no member numbered {given}")),
+                        .ok_or(Missing::Number(given)),
                 )
             }
             ConstantValue::Str(given) => Some(
                 members
                     .iter()
                     .position(|member| member.name == given)
-                    .ok_or_else(|| format!("no member named `{given}`")),
+                    .ok_or(Missing::Name(given)),
             ),
             // GEN-7l: the instance knows which member it is, or that it
             // is none.
@@ -1688,7 +1779,7 @@ impl<'a> Typer<'a> {
         if !own.contains(at) {
             return None;
         }
-        let condition = self.env.declaration.written_condition(self.env.program)?;
+        let condition = self.env.declaration.stated_condition(self.env.program)?;
         self.type_bound(&condition, *at, &own)
     }
 
@@ -2074,6 +2165,11 @@ impl Program {
             if read.ty != *target && crate::constant::sized_name(self, value, &read.ty, target) {
                 read.ty = target.clone();
             }
+            // TYPE-3: a child that is held by its name.
+            if crate::constant::inherits(&read.ty, target, self) {
+                let at = read.at;
+                read = Expr::unsettled(ExprKind::Widen(Box::new(read)), target.clone(), at);
+            }
             read
         });
         if let Type::Nullable(payload) = ty {
@@ -2112,6 +2208,17 @@ impl Program {
             return (read.ty == *ty).then_some(read.kind);
         }
         let element = |value: &ConstantValue, ty: &Type| -> Option<Expr> {
+            // TYPE-3: a struct in the place of its parent keeps its own type.
+            let ty = match (value, ty) {
+                (
+                    ConstantValue::Struct(actual, _),
+                    Type::Named {
+                        kind: NamedKind::Struct,
+                        ..
+                    },
+                ) => &**actual,
+                _ => ty,
+            };
             Some(Expr {
                 kind: self.constant(value, ty, at)?,
                 ty: ty.clone(),
@@ -2155,6 +2262,11 @@ impl Program {
                     declaration: *declaration,
                     member,
                 })
+            }
+            // TYPE-3, GEN-13: a child is a value of its parent's type, and
+            // keeps its own fields.
+            ConstantValue::Struct(actual, _) if crate::constant::inherits(actual, ty, self) => {
+                Some(ExprKind::Widen(Box::new(element(value, ty)?)))
             }
             // GEN-13, TYPE-5: a concrete instance reads a construction
             // with each field at its applied type.

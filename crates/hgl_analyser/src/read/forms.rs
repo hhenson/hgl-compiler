@@ -814,6 +814,7 @@ impl Reader<'_> {
         {
             self.size_fails(used, read, ("a list's size", "TYPE-10"));
         }
+        let of_pass = self.range_name_size(used, &read);
         // A size reported, or one whose reading was, says nothing more
         // (ERR-9).
         let value = match read {
@@ -821,8 +822,17 @@ impl Reader<'_> {
             Ok(read) if read.evaluation_failed() => ConstantValue::Unknown,
             Ok(read) => crate::constant::fit(read, Some(&count), self.program)
                 .unwrap_or(ConstantValue::Unknown),
-            Err(Fault::NotConstant) => ConstantValue::Unevaluated,
+            Err(Fault::NotConstant) => of_pass.unwrap_or(ConstantValue::Unevaluated),
             Err(_) => ConstantValue::Unknown,
+        };
+        // TYPE-18, OPS-12: a part that waits for the declarations, as the key
+        // `N > A` of `WIDTHS[N > A]`, keeps the whole size waiting, as it does
+        // a window's ([`Self::held`]).
+        let value = if crate::constant::has_deferred_type_query(&value) {
+            self.program.keep_query_source(self.owner, used);
+            ConstantValue::DeferredTypeQuery(self.location(used))
+        } else {
+            value
         };
         self.note_values_in(used);
         if let ConstantValue::Parameter { at, .. } = &value {
@@ -1020,6 +1030,8 @@ impl Reader<'_> {
                 || self.refused_in_size(node, read).is_some()
             {
                 size.value = ConstantValue::Unknown;
+            } else if let Some(open) = self.range_name_size(node, read) {
+                size.value = open;
             }
             size
         };

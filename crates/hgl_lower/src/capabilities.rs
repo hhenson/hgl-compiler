@@ -5,22 +5,13 @@
 //! ```text
 //! hooks of a node --[Reach]--> each call and property read --> Uses { dated, clocked }
 //! ```
-//!
-//! A graph that injects the run's store uses it as it is built (FN-9). [`Evaluate::stored`]
-//! and [`Ordinary::stored`] lower that value code, for a target that reads no typed tree.
 
 use std::collections::HashSet;
 
-use hgl_analyser::hir::{
-    Body, Callee, Expectations, Expr, ExprKind, Local as HirLocal, LocalId, Stmt, walk_statements,
-};
-use hgl_analyser::{DeclarationKind, Detail, LocalKind, Program, Role, Scalar, Type};
+use hgl_analyser::hir::{Body, Callee, Expectations, Expr, ExprKind, Stmt, walk_statements};
+use hgl_analyser::{DeclarationKind, Detail, Program, Role, Scalar, Type};
 
-use crate::Lowered;
-use crate::code::Value;
 use crate::instances::Instances;
-use crate::nodes::Local;
-use crate::statement::{Evaluate, Ordinary};
 
 /// What a node may ask of its run as it is evaluated, started or stopped.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -196,64 +187,4 @@ impl<'a> Reach<'a> {
         }
         self.found
     }
-}
-
-/// FN-9. What an ordinary statement of a graph does with the run's store.
-#[derive(Debug, Clone)]
-pub enum Stored {
-    /// `inject global_state`, which does nothing by itself.
-    Injected,
-    /// A call for its effect, such as a `put`.
-    Effect(Vec<Local>, Value),
-    /// A `let` of this local, whose value reads the store.
-    Bound(LocalId, Vec<Local>, Value),
-}
-
-impl Evaluate {
-    /// What the statement does with the store, in a graph whose locals are `locals`.
-    /// `None` for one that uses no store, that wires, or that is of another form.
-    pub fn stored(&self, lowered: &Lowered, locals: &[HirLocal]) -> Option<Stored> {
-        if !self.inside.is_empty() {
-            return None;
-        }
-        match &self.statement {
-            Stmt::Inject { .. } => Some(Stored::Injected),
-            Stmt::Expr(value) => {
-                let (locals, value) = stored(lowered, locals, value)?;
-                Some(Stored::Effect(locals, value))
-            }
-            Stmt::Declare {
-                local,
-                value: Some(value),
-            } if locals[*local].kind == LocalKind::Let => {
-                let (locals, value) = stored(lowered, locals, value)?;
-                Some(Stored::Bound(*local, locals, value))
-            }
-            _ => None,
-        }
-    }
-}
-
-impl Ordinary {
-    /// The value, lowered with the locals that it reads, where it uses the store of the
-    /// graph whose locals are `locals`. `None` for any other value.
-    pub fn stored(&self, lowered: &Lowered, locals: &[HirLocal]) -> Option<(Vec<Local>, Value)> {
-        let alone = self.inside.is_empty();
-        alone.then(|| stored(lowered, locals, &self.value))?
-    }
-}
-
-/// `value`, where a part of it is the store or uses it.
-fn stored(lowered: &Lowered, locals: &[HirLocal], value: &Expr) -> Option<(Vec<Local>, Value)> {
-    let store = lowered.program.capability_type("global_state")?;
-    let mut uses = false;
-    value.walk(&mut |part| uses |= part.ty == store);
-    if !uses {
-        return None;
-    }
-    let value = Ordinary {
-        value: value.clone(),
-        inside: Vec::new(),
-    };
-    value.lowered(lowered, locals)
 }

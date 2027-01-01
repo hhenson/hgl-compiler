@@ -338,7 +338,7 @@ fn deep(x: i64) -> {ty} {{
 }
 
 /// EXPR-2, TYPE-16g: the change of a nullable field that is a null only once it is evaluated
-/// is not written, and the key of an entry is evaluated once for a nullable part of it.
+/// is no update, and the key of an entry is evaluated once for a nullable part of it.
 #[test]
 fn a_nullable_field_evaluates_what_it_is_given_once() {
     let (text, said) = module(
@@ -369,12 +369,13 @@ fn quiet(x: i64) -> Noted { when { return delta<Noted>(bid: x, note: null) } }
         "{text}"
     );
     assert_eq!(text.matches("book.parts(").count(), 1, "{text}");
-    let (_, said) = module(
+    let (text, said) = module(
         "module m
 struct Noted {
     bid: i64
     note: str?
 }
+fn given(x: i64, note: str?) -> Noted { when { return delta<Noted>(bid: x, note: note) } }
 fn counted(x: i64) -> Noted {
     state seen: i64 = 0
     when {
@@ -386,7 +387,26 @@ fn counted(x: i64) -> Noted {
 }
 ",
     );
-    assert_eq!(said, ["9: this change of a nullable field"]);
+    assert_eq!(said, [""; 0]);
+    let part = "::hgl_engine::composite::Moved::<\
+                ::std::option::Option<::hgl_engine::types::Str>>::from(";
+    assert_eq!(text.matches(part).count(), 2, "{text}");
+    assert!(text.contains(".map(|temp3| Some(temp3))"), "{text}");
+}
+
+/// TYPE-16g: an `i64?` given to a nullable field of a change is written. Its null is no update.
+#[test]
+fn a_nullable_field_takes_a_value_that_can_be_null() {
+    let (text, said) = module(
+        "module m
+struct Row { count: i64? }
+fn counted(x: i64?) -> Row { when { return delta<Row>(count: x) } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let part = "::hgl_engine::composite::Moved::<::std::option::Option<i64>>::from(";
+    assert_eq!(text.matches(part).count(), 1, "{text}");
+    assert!(text.contains(".map(|temp3| Some(temp3))"), "{text}");
 }
 
 /// TIME-1, TIME-9, TYPE-10: the read of a nullable part asks its parent, and value code is
@@ -763,6 +783,76 @@ fn opened(r: result<i64, error>) -> i64? {
             // ERR-15. The result that was published is taken apart, a failure as null.
             "let v: ::std::option::Option<i64> = (((if r.modified() {",
             ").or_null()",
+        ],
+    );
+}
+
+/// TYPE-14, TYPE-16g, ERR-14, ERR-15: a null, no change and a published null are told apart
+/// where each is given for another.
+#[test]
+fn a_null_is_no_published_null() {
+    let (text, said) = module(
+        "module m
+const fn outer(count: i64?) -> delta<i64?>? => count
+const fn told(count: i64?) -> delta<i64?> => delta<i64?>(value: count)
+const fn within(count: i64?) -> delta<i64?>? => told(count)
+const fn fixed() -> delta<i64?>? => 7
+fn kept(x: i64?) -> bool {
+    when {
+        let got: result<delta<i64?>, error> = delta_value(x)
+        let d: delta<i64?>? = got
+        return d == null
+    }
+}
+fn opened(r: result<i64, error>) -> i64? {
+    when {
+        let v: i64? = delta_value(r)
+        return v
+    }
+}
+fn wider(x: i64) -> bool {
+    when {
+        let got: result<i64?, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let change = "::std::option::Option<::std::option::Option<i64>>";
+    holds(
+        &text,
+        &[
+            ".map(|temp3| Some(temp3))",
+            "Some(Some(7_i64))",
+            &format!("let d: {change} = (got.clone()).or_null();"),
+            "let got: ::hgl_engine::Outcome<::std::option::Option<i64>> = \
+             ::hgl_engine::Outcome::from(((if x.modified() {",
+            "else { None }).map(|temp3| Some(temp3))).ok_or_else(",
+        ],
+    );
+    assert!(!text.contains(".flatten()"), "{text}");
+}
+
+/// OPS-2, TYPE-16g: a `T?` beside a `delta<T?>?` is compared as one, on either side.
+#[test]
+fn a_nullable_is_compared_with_a_change_as_one() {
+    let (text, said) = module(
+        "module m
+const fn same(d: delta<i64?>?, c: i64?) -> bool => d == c
+const fn turned(d: delta<i64?>?, c: i64?) -> bool => c != d
+const fn plain(c: i64, d: delta<i64?>?) -> bool => c == d
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let change = "::std::option::Option<::std::option::Option<i64>>";
+    let widened = "(c).map(|temp3| Some(temp3))";
+    holds(
+        &text,
+        &[
+            &format!("let temp3: {change} = d; let temp4: {change} = {widened}; "),
+            &format!("let temp3: {change} = {widened}; let temp4: {change} = d; !("),
+            &format!("let temp3: {change} = Some(Some(c)); let temp4: {change} = d; "),
         ],
     );
 }

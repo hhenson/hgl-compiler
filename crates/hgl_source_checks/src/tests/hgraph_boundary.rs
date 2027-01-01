@@ -29,7 +29,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("each.rs", 1, 0),
     ("keyed.rs", 86, 17),
     // TIME-9, FN-15: `last_modified` of a part of `out`, and a call that borrows `out`.
-    ("nodes.rs", 17, 11),
+    ("nodes.rs", 17, 9),
     ("scheduling.rs", 6, 1),
     // N2 starts at 64ef43f29 (#3296). GEN-20g visits nullable place receivers.
     ("statements.rs", 24, 9),

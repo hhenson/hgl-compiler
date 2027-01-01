@@ -18,6 +18,8 @@ use super::fit::window_value;
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::signals::is_signal;
+// EXPR-34.8: only a bare struct connection carries a build-time shape.
+pub(super) use crate::substitution::plain_struct;
 use crate::substitution::{Specialization, WEIGHT, weight};
 use crate::type_facts::{
     StructId as Id, declared_struct as declared, held_value, names_at, stays_atomic, structure,
@@ -99,15 +101,12 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             _ => false,
         },
         &|application, (id, slot)| {
-            // GEN-1a, GEN-17, TYPE-16: a pack parameter can occur both
-            // inside and outside delta, at different positions. Ask the
-            // ordinary-type walk about those positions together.
+            // GEN-1a, GEN-17, TYPE-14, TYPE-16: a key selects what a field
+            // shows, at any depth, and a pack can stand both inside and
+            // outside a delta. So ask the ordinary-type walk about the whole
+            // application, as a channel does (SVC-41). It reads one pack.
             if let Some(read) = structure(program, id)
-                && matches!(
-                    read.generics[slot].kind,
-                    crate::types::GenericKind::Pack { .. }
-                )
-                && crate::declared::packs_of(&read.generics).len() == 1
+                && crate::declared::packs_of(&read.generics).len() <= 1
             {
                 return crate::ordinary::never(
                     program,
@@ -537,17 +536,6 @@ fn outside_a_delta(
     })
 }
 
-/// EXPR-34.8: only a bare struct connection carries a build-time shape.
-pub(super) fn plain_struct(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Named {
-            kind: NamedKind::Struct,
-            ..
-        }
-    )
-}
-
 /// TIME-9a.3: these core calls can use the structure of a list or
 /// dictionary without taking an ordinary value from its children.
 pub(super) fn structure_only(
@@ -626,7 +614,7 @@ impl super::Typer<'_> {
     }
 
     fn reject_window_path(&mut self, value: &hir::Expr, at: Location) -> bool {
-        if value.ty == Type::Unknown {
+        if value.ty.is_untold() {
             return false;
         }
         if self.reject_window_read(&value.ty, at) {
@@ -872,8 +860,9 @@ impl Reading<'_> {
     }
 }
 
-/// True where a field of a struct has the struct's parameter outside every
-/// `delta`, as [`in_a_delta`] says where one has it inside. A field
+/// True where a field of a struct with several packs has the struct's
+/// parameter outside every `delta`, as [`in_a_delta`] says where one has it
+/// inside. It reads no key. A field
 /// `Box<delta<T>>` has it only inside, and so has a `Box<Only<T>>` where
 /// `Only` has its own only inside.
 ///
@@ -1044,7 +1033,7 @@ fn list_branch_traces(value: &mut hir::Expr) {
 /// still names a generic parameter stands for its cells during inference.
 /// TYPE-14, TYPE-16a: a `?` that marks omission is no part of a cell.
 pub(super) fn trace_input_type(program: &Program, ty: Type) -> Type {
-    let cell = if names_parameter(&ty) || matches!(ty, Type::Unknown) {
+    let cell = if names_parameter(&ty) || matches!(ty, Type::Unknown | Type::Hole) {
         ty
     } else {
         Type::trace_cell(omission_removed(program, &ty).clone())

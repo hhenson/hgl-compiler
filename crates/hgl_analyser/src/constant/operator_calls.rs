@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use hgl_source::FileId;
 
@@ -223,6 +224,154 @@ pub(super) fn declared_result(
         })
 }
 
+/// GEN-5, OPS-12: whether `a <=> b` of two values of the types `operands` may
+/// select a candidate that a program declares, in place of core. `equality`
+/// asks it of `==` and `!=`, which an `eq_` or a `ne_` can decide too. One with a
+/// parameter of another type that the source tells apart does not take them,
+/// nor does one that needs more than the two operands ([`takes_operands_alone`]).
+/// What its `requires` says is left to the typing pass.
+pub(super) fn may_compare(
+    program: &Program,
+    equality: bool,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+) -> bool {
+    may_compare_by(program, equality, operands, candidates, &|_, _| true)
+}
+
+/// TYPE-8, OPS-2, GEN-5l: whether `==` or `!=` of two required boxes, `any`,
+/// may select a candidate that a program declares, where `operands` are the
+/// types of the boxes or of what they hold. An `eq_` or a `ne_` of two `any?`
+/// widens both boxes, and core's takes them as they are, so it is not selected.
+/// A `compare_` of two `any?` counts: it may give `any` an order, which core's
+/// `==` then reads (OPS-12).
+pub(super) fn may_compare_required_boxes(
+    program: &Program,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+) -> bool {
+    let order = compare_operator(program);
+    // A part that is an `any?` itself is taken as it is.
+    let optional_part = |part: &Type| matches!(part, Type::Nullable(_)) && part.is_any_box();
+    let holds_optional = (operands.iter()).any(|ty| ty.any_part(&optional_part, &|_| false));
+    may_compare_by(program, true, operands, candidates, &|operator, body| {
+        holds_optional || Some(operator) == order || !takes_optional_boxes(body)
+    })
+}
+
+/// [`may_compare`] with the candidates that `counts` keeps, each given with the
+/// operator it implements.
+fn may_compare_by(
+    program: &Program,
+    equality: bool,
+    operands: [&Type; 2],
+    candidates: &Candidates,
+    counts: &dyn Fn(Id, &OwnerBody) -> bool,
+) -> bool {
+    let name = match equality {
+        // `ne_` and `eq_`, and `compare_` beside them.
+        true => BinaryOperator::NotEqual,
+        false => BinaryOperator::Compare,
+    };
+    comparison_operators(program, name, equality).any(|operator| {
+        candidates
+            .of(program, operator)
+            .iter()
+            .filter(|id| id.0 != operator.0)
+            .any(|id| {
+                let Some(of) = program.modules[id.0].declarations[id.1].owner else {
+                    return true;
+                };
+                let body = program.body_tree.owner(of);
+                let parameters = &body.declaration.parameters;
+                let alone = takes_operands_alone(program, operator, (of, body));
+                alone
+                    && counts(operator, body)
+                    && parameters.iter().zip(operands).all(|(parameter, ty)| {
+                        let taken = parameter
+                            .annotation
+                            .and_then(|used| written_type(program, (of, body), used));
+                        taken.is_none_or(|taken| may_take(taken.shape, ty))
+                    })
+            })
+    })
+}
+
+/// GEN-6f: whether a plain `a == b` or `a <=> b`, which gives two operands and
+/// no option, may call `candidate`: each further parameter and each option has a
+/// value of its own. `eq_(lhs: i64, rhs: i64, forced: bool)` is called only by
+/// `a =={forced: true} b` or by its name.
+fn takes_operands_alone(
+    program: &Program,
+    operator: Id,
+    (of, candidate): (OwnerId, &OwnerBody),
+) -> bool {
+    // Core's operators declare the two operands alone, so a further parameter
+    // has no default of theirs (GEN-6g).
+    let supplied = |parameter: &Binder| {
+        parameter.policy == Policy::Pack
+            || default_of(candidate, parameter).is_some()
+            || null_of_its_own(candidate, parameter)
+    };
+    (candidate.declaration.parameters.iter().skip(2)).all(supplied)
+        && options_supplied(program, operator, (of, candidate), &[]) != Some(false)
+}
+
+/// GEN-6g.4, UNIT-8: whether `binder` is written `T?`, which has the `null` of
+/// its own where a call leaves it out.
+fn null_of_its_own(body: &OwnerBody, binder: &Binder) -> bool {
+    nullable_payload(body, binder).is_some()
+}
+
+/// The `T` of a `binder` written `T?`.
+fn nullable_payload(body: &OwnerBody, binder: &Binder) -> Option<Use> {
+    match body.term(walk::own(body, binder.annotation?).term) {
+        Term::Apply {
+            head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
+            inputs,
+        } => Some(inputs.first()?.value),
+        _ => None,
+    }
+}
+
+/// TYPE-8: whether both operands of `candidate` are written `any?`.
+fn takes_optional_boxes(candidate: &OwnerBody) -> bool {
+    let optional_box = |binder: &Binder| {
+        nullable_payload(candidate, binder).is_some_and(|payload| {
+            matches!(
+                candidate.term(walk::own(candidate, payload).term),
+                Term::Ref(NameKey::Builtin(word)) if Scalar::from_word(word) == Some(Scalar::Any)
+            )
+        })
+    };
+    matches!(candidate.declaration.parameters.as_slice(),
+        [left, right, ..] if optional_box(left) && optional_box(right))
+}
+
+/// Whether a parameter written with the shape `taken` may take a value of `ty`.
+/// A struct can be taken as its parent (TYPE-3).
+fn may_take(taken: Shape, ty: &Type) -> bool {
+    use TypeConstructor as Of;
+    match ty {
+        Type::Nullable(of) => may_take(taken, of),
+        Type::Scalar(scalar) => taken == Shape::Scalar(*scalar),
+        Type::List { .. } => taken == Shape::Collection(Of::List),
+        Type::Tuple(_) => taken == Shape::Collection(Of::Tuple),
+        Type::Set(_) => taken == Shape::Collection(Of::Set),
+        Type::Dict { .. } => taken == Shape::Collection(Of::Dict),
+        Type::Named {
+            module,
+            declaration,
+            kind,
+            ..
+        } => match taken {
+            Shape::Declared(id) => *kind == NamedKind::Struct || id == (*module, *declaration),
+            _ => false,
+        },
+        _ => true,
+    }
+}
+
 /// OPS-12: a comparison can also use core's compare_ fallback.
 fn comparison_operators(
     program: &Program,
@@ -282,29 +431,52 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
     body.declaration.parameters.iter().filter(takes).count() >= 2
 }
 
-/// GEN-5, OPS-12: whether a `compare_` declared outside core may be the one
-/// selected for two values of `ty`, a scalar or an enum, or of a type not known
-/// yet. What the source does not say of a parameter's type, a generic one's,
-/// leaves it possible. Any other type is compared by parts. A candidate of any
-/// view counts: a body is read once for the callers of every view, and its
-/// instance selects in its own (TST-1, UNIT-14).
-pub(super) fn may_compare(program: &Program, ty: Option<&Type>) -> bool {
-    let (Some(compared), Some((module, declaration))) =
-        (compared_shape(ty), compare_operator(program))
-    else {
+/// GEN-5, OPS-12: whether a `compare_` declared outside core, or for an
+/// `equality` an `eq_` or a `ne_`, may be the one selected for two values of
+/// `ty`, a scalar or an enum, or of a type not known yet. What the source does
+/// not say of a parameter's type, a generic one's, leaves it possible. Any
+/// other type is compared by parts. A candidate of any view counts: a body is
+/// read once for the callers of every view, and its instance selects in its own
+/// (TST-1, UNIT-14).
+pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -> bool {
+    let Some(compared) = compared_shape(ty) else {
         return false;
     };
-    let operator = OperatorRef {
-        module,
-        declaration,
+    // OPS-12: core's own `==` of two numbers is more specific than the one
+    // that reads `compare_`.
+    let numbers = matches!(compared, Some(Shape::Scalar(Scalar::I64 | Scalar::F64)));
+    let equalities = match equality {
+        true => of_symbol(program, CoreName::Binary(BinaryOperator::NotEqual)),
+        false => Vec::new(),
     };
-    let declared = program.comparisons.outside_core(|| {
+    let order = compare_operator(program).filter(|_| !(equality && numbers));
+    order.into_iter().chain(equalities).any(|operator| {
+        let declared = outside_core(program, operator);
+        (declared.iter()).any(|&id| takes_two(program, id, compared))
+    })
+}
+
+/// OPS-12: whether the program declares a `compare_`, an `eq_` or a `ne_`
+/// outside core, in any view.
+pub(super) fn declares_equality(program: &Program) -> bool {
+    comparison_operators(program, BinaryOperator::NotEqual, true)
+        .any(|operator| !outside_core(program, operator).is_empty())
+}
+
+/// The candidates of core's comparison `operator` that are declared outside
+/// core, in every view.
+fn outside_core(program: &Program, operator: Id) -> Arc<[Id]> {
+    program.comparisons.outside_core(operator, || {
+        let (module, declaration) = operator;
+        let operator = OperatorRef {
+            module,
+            declaration,
+        };
         operator_candidates(program, operator, false)
             .map(|(module, declaration, _)| (module, declaration))
             .filter(|id| id.0 != module)
             .collect()
-    });
-    (declared.iter()).any(|&id| takes_two(program, id, compared))
+    })
 }
 
 /// The type that the candidate `id` gives, where it takes two operands of
@@ -440,17 +612,8 @@ fn options_supplied(
         {
             continue;
         }
-        // GEN-6g.4, UNIT-8: a `T?` has the `null` of its own, whatever the
-        // operator's default is.
-        let nullable = option.annotation.is_some_and(|ty| {
-            matches!(
-                candidate.term(walk::own(candidate, ty).term),
-                Term::Apply {
-                    head: Head::Primitive(Primitive::Type(TypeConstructor::Nullable)),
-                    ..
-                }
-            )
-        });
+        // GEN-6g.4: whatever the operator's default is.
+        let nullable = null_of_its_own(candidate, option);
         let inherited = named(&body.declaration.configuration, &name.text)
             .and_then(|(_, option)| Some((option, default_of(body, option)?)));
         let admitted = match inherited {

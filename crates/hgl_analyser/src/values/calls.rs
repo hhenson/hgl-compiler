@@ -16,6 +16,7 @@ mod settling;
 mod unstated;
 
 pub(super) use construction::unresolved_construction;
+pub(super) use settling::DependentValues;
 
 use super::held::null_is_omission;
 use super::shared_packs::{contextual_inputs, forwards_caller_pack, is_pack, packed_value_pattern};
@@ -32,11 +33,11 @@ use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
 use super::dependent_packs::{PackTypes, dependent_slot};
-use super::fit::{no_context, open, placed, whole};
+use super::fit::{no_context, open, placed, rejected, uninferred, whole};
 use super::held::trace_input_type;
 use super::inference::{
-    ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_from_place,
-    mentions, pack_bounds, partial_bindings, tuple_pack_bindings,
+    ExplicitGenerics, Inferred, Places, Source, Sources, generic_value_place, has_tuple_equation,
+    infer_from_place, mentions, pack_bounds, partial_bindings, tuple_pack_bindings,
 };
 use super::requests::PlaceBinding;
 use super::slots::{Slot, Takes, must_be_given, present, takes_any_size};
@@ -49,7 +50,7 @@ use crate::declared::{
     bind_result, names_parameter, substitute_with_packs, substitute_within, with_open_deltas,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
-use crate::program::{Binding, DeclarationKind, Program, Role};
+use crate::program::{Binding, Program, Role};
 use crate::services::{callable_value_patterns, inferred_value_place};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
@@ -236,7 +237,8 @@ struct ResolvedCall<'r> {
 impl Inferred {
     /// What each generic parameter is by the arguments, where they decided it.
     fn decided_by_arguments(&self) -> Vec<Option<Argument>> {
-        let decided = |index: &usize| self.by_argument[*index] || self.by_tuples.contains(index);
+        let decided =
+            |index: &usize| self.by_argument[*index] || self.sources.is(*index, Source::Tuples);
         (self.found.iter().enumerate())
             .map(|(index, found)| found.clone().filter(|_| decided(&index)))
             .collect()
@@ -414,6 +416,13 @@ impl<'a> Typer<'a> {
         self.read_function_call(name, list, (module, declaration), expected, given, flags)
     }
 
+    /// Says that the unknown names of the call `list`, reported after the first
+    /// `from`, are of `callee`: its name can be another function's too (FN-4).
+    fn name_chosen(&mut self, from: usize, list: &SourceUse, callee: (usize, usize)) {
+        let site = crate::near_names::call_site(list.owner, list.used);
+        self.results.diagnostics.name_callee(from, site, callee);
+    }
+
     /// [`Typer::call_function_with`], with `argued` given what the arguments
     /// themselves decide of the generic parameters, and neither the place, the
     /// `requires` nor a default.
@@ -475,7 +484,12 @@ impl<'a> Typer<'a> {
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
+        // GEN-2b.1: what the call writes, then what its place expects.
+        let mut decided = Sources::new(generics.len());
+        decided.record(&found, Source::Written);
         let expected = self.inference_place(call, given, &mut found, reads_activity);
+        // TYPE-9: a nullable argument goes before the place of an atomic.
+        decided.record(&found, Source::Argument);
         let call = FunctionCall { expected, ..call };
 
         // `let names: list<str> = repeat(3)` says what the `T` of
@@ -488,6 +502,7 @@ impl<'a> Typer<'a> {
             .and_then(|(result, expected)| {
                 infer_from_place(result, expected, false, generics, &mut found)
             });
+        decided.record(&found, Source::Place);
         // The inputs.
         let slots = self.generic_slots(call, written_pack.as_ref(), &found);
         let patterns: Vec<Type> = signature
@@ -517,7 +532,9 @@ impl<'a> Typer<'a> {
                 .map(|generic| self.default_constant(callee, generic))
                 .collect(),
         };
-        let mut read = self.infer_arguments(name, list, &places, found, Takes::Parameters);
+        let mut read =
+            self.infer_arguments(name, list, &places, (found, decided), Takes::Parameters);
+        self.name_chosen(reported, list, (module, declaration));
         *argued = read.decided_by_arguments();
         if read.unknown && self.modes.graph() {
             read.reopen_list_sizes(&places);
@@ -684,7 +701,7 @@ impl<'a> Typer<'a> {
         let enclosing = &self.env.signature.generics;
         let known = |ty: &Type| {
             if names_parameter(ty) {
-                Type::Unknown
+                Type::Hole
             } else {
                 ty.clone()
             }
@@ -710,6 +727,7 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mut checked = super::arguments::CheckedArguments::new(program, module, declaration);
         let arguments = self.bind_checked(name, list, &slots, Takes::Parameters, &mut checked);
+        self.name_chosen(reported, list, (module, declaration));
         let ty = signature.result.as_ref().map_or(Type::Unknown, known);
         if computed {
             return (unread_call_kind(arguments), ty);
@@ -782,7 +800,13 @@ impl<'a> Typer<'a> {
         } = call;
         // ERR-9: the mismatch of a braced value is the one report.
         if rejected_generics && !computed {
-            self.generic_values(name, signature, &read.values, &[], &mut read.read.found);
+            self.generic_values(
+                &name.text,
+                signature,
+                &read.values,
+                &[],
+                &mut read.read.found,
+            );
         }
         if computed && !read.faulty && self.results.diagnostics.len() == read.reported {
             let left = self
@@ -928,7 +952,7 @@ impl<'a> Typer<'a> {
                 let index = generics.iter().position(|generic| generic.at == at)?;
                 known(index).map(|types| types.to_vec()).or_else(|| {
                     let (inferred, length) = inferred?;
-                    (index == inferred).then(|| vec![Type::Unknown; length])
+                    (index == inferred).then(|| vec![Type::Hole; length])
                 })
             };
             let expected = substitute_with_packs(pattern, &map, &|_, _, _| None, &pack, 1);
@@ -976,7 +1000,8 @@ impl<'a> Typer<'a> {
             .read
             .found
             .into_iter()
-            .map(|found| found.unwrap_or(Argument::Type(Type::Unknown)))
+            .zip(generics)
+            .map(|(found, generic)| found.unwrap_or_else(|| uninferred(generic)))
             .collect();
         let arguments = read.read.arguments;
         let mut type_packs: Vec<_> = packs.by_generic.into_iter().flatten().collect();
@@ -1009,7 +1034,13 @@ impl<'a> Typer<'a> {
                         && mentions(result, &[generics[*index].at])
                 })
         });
-        let mut ty = bind_result(result, &map).map_or(Type::Unknown, |result| {
+        // A result left out above waits. A function without one gives nothing.
+        let untold = if result.is_none() && signature.result.is_some() {
+            Type::Hole
+        } else {
+            Type::Unknown
+        };
+        let mut ty = bind_result(result, &map).map_or(untold, |result| {
             placed(
                 self.env.program.resolve_instance_type(
                     pack_types.project(result, &map).unwrap_or(Type::Unknown),
@@ -1032,13 +1063,14 @@ impl<'a> Typer<'a> {
         // ERR-9: a rejection already reported here must not be diagnosed
         // again, by the graph when its pack settles or by the instance of
         // a callback and the inputs a pack keeps for it.
-        if (packs.pending || !type_packs.is_empty())
+        let open_pack = self.modes.graph() && generics.iter().any(is_pack);
+        if (packs.pending || open_pack || !type_packs.is_empty())
             && (read.faulty
                 || self.results.diagnostics.as_slice()[read.reported..]
                     .iter()
                     .any(|report| report.severity == hgl_diagnostics::Severity::Error))
         {
-            return (unread_call_kind(arguments), ty);
+            return (unread_call_kind(arguments), rejected(ty));
         }
         // GEN-13, GEN-32: graph settlement can read dependent defaults or
         // blame a written named pack entry at its label.
@@ -1084,7 +1116,7 @@ impl<'a> Typer<'a> {
         }
         // FN-17c, ERR-9: a rejected null-only callback leaves no payload
         // for the caller to check. Avoid a second mismatch on the `_?`.
-        if matches!(&ty, Type::Nullable(inner) if **inner == Type::Unknown)
+        if matches!(&ty, Type::Nullable(inner) if inner.is_untold())
             && self.results.diagnostics.as_slice()[read.reported..]
                 .iter()
                 .any(|fault| fault.code.as_str() == codes::NULL_CONTEXT)
@@ -1094,10 +1126,17 @@ impl<'a> Typer<'a> {
         // ERR-9: the call already rejected its unresolved bare success. Do
         // not check that success again against the nullable place.
         if judgement.reports_unresolved
-            && matches!(&ty, Type::Result { value, .. } if **value == Type::Unknown)
+            && matches!(&ty, Type::Result { value, .. } if value.is_untold())
             && (read.result_fallback).is_some_and(|(_, place)| matches!(place, Type::Nullable(_)))
         {
             return (kind, Type::Unknown);
+        }
+        if read.faulty
+            || self.results.diagnostics.as_slice()[read.reported..]
+                .iter()
+                .any(|report| report.severity == hgl_diagnostics::Severity::Error)
+        {
+            ty = rejected(ty);
         }
         (kind, ty)
     }
@@ -1133,7 +1172,7 @@ impl<'a> Typer<'a> {
                     .iter()
                     .zip(resolved)
                     .any(|(generic, argument)| {
-                        matches!(argument, Argument::Type(Type::Unknown))
+                        matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
                             && mentions(result, &[generic.at])
                     })
             });
@@ -1537,20 +1576,15 @@ pub(super) fn function_pair(
     let mut value = None;
     let mut temporal = None;
     for &index in declarations {
-        match program.modules[module].declarations[index].kind {
-            DeclarationKind::Function(Role::Value)
-            | DeclarationKind::NativeFunction(Role::Value) => {
-                value.get_or_insert(index);
-            }
-            DeclarationKind::Function(Role::Temporal)
-            | DeclarationKind::Mesh
-            | DeclarationKind::Dispatch
-            | DeclarationKind::NativeFunction(Role::Temporal)
-            | DeclarationKind::Interface(_) => {
-                temporal.get_or_insert(index);
-            }
-            _ => {}
-        }
+        let first = match program.modules[module].declarations[index]
+            .kind
+            .binding_role()
+        {
+            Some(Role::Value) => &mut value,
+            Some(Role::Temporal) => &mut temporal,
+            None => continue,
+        };
+        first.get_or_insert(index);
     }
     (value, temporal)
 }

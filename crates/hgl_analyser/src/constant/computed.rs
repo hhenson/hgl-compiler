@@ -194,6 +194,17 @@ pub(super) fn with_given(ty: Type, given: &[(Location, &Argument)], scope: &Scop
 /// The payloads copied with a constant, including the outer value.
 /// The iterator keeps the pending children between calls to `next`.
 pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    parts_of(value, false)
+}
+
+/// The [`copied_parts`] that every instance evaluates: not the right side of
+/// an `&&` or `||`, nor a value of an `if`, that a generic parameter which has
+/// no value yet may still skip (EXPR-6, CTRL-10, GEN-7l).
+pub(super) fn sure_parts(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    parts_of(value, true)
+}
+
+fn parts_of(value: &ConstantValue, sure: bool) -> impl Iterator<Item = &ConstantValue> {
     let mut waiting = vec![value];
     std::iter::from_fn(move || {
         let value = waiting.pop()?;
@@ -205,6 +216,12 @@ pub(super) fn copied_parts(value: &ConstantValue) -> impl Iterator<Item = &Const
             | ConstantValue::Field(of, _, _)
             | ConstantValue::Octets { read: of, .. }
             | ConstantValue::Constructed { from: of, .. } => waiting.push(of),
+            ConstantValue::Binary(operator, left, _)
+                if sure && super::skipping(*operator).is_some() && symbolic(left) =>
+            {
+                waiting.push(left)
+            }
+            ConstantValue::Choice(parts) if sure && symbolic(&parts[0]) => waiting.push(&parts[0]),
             ConstantValue::Binary(_, left, right)
             | ConstantValue::Entry(left, right, _)
             | ConstantValue::RangeLength(left, right) => waiting.extend([&**left, &**right]),
@@ -1685,6 +1702,9 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
     if scope.constants.followed.is_none() {
         return Err(Fault::NotConstant);
     }
+    if let Some(read) = core_comparison(at, scope) {
+        return Ok(read);
+    }
     let (mut function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
     let ended = function.bind_values(at, inputs, scope)?;
     let result = function
@@ -1706,6 +1726,31 @@ pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
             .transpose()?;
         Ok((ty, read))
     })
+}
+
+/// OPS-3, OPS-12: `compare_(a, b)` of two known scalars, as `a <=> b` is.
+/// Core's candidates for them are native, and have no body to follow.
+fn core_comparison(at: At, scope: &Scope) -> Option<Typed> {
+    scope.constants.followed.as_ref()?;
+    let call = named_call(at, scope)?;
+    let declared = &scope.program.modules[call.id.0].declarations[call.id.1];
+    if Some(call.id.0) != scope.program.core()
+        || declared.kind != DeclarationKind::Operator
+        || declared.name != "compare_"
+    {
+        return None;
+    }
+    let [left, right] = call.inputs else {
+        return None;
+    };
+    if [left, right]
+        .iter()
+        .any(|input| input.role != Role::Positional)
+    {
+        return None;
+    }
+    let read = |input: &Input| value(at.to(input.value), None, scope).ok();
+    super::scalar_outcome(&read(left)?.value, &read(right)?.value, scope)
 }
 
 /// Bind the explicit and omitted parameters and charge the same budget

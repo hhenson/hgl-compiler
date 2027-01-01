@@ -13,10 +13,7 @@ const MODULE: &str = "crates/m/src/lib.rs";
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn captures_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/captures/captures.hgl"),
-        include_str!("../../../tests/goldens/captures/captures.txt"),
-    );
+    matches_its_record("captures/captures.txt");
 }
 
 /// ERR-7, RED-3, RED-5, MAP-1: a `.value` in a list written out and given to `reduce` or
@@ -25,8 +22,8 @@ fn captures_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_list_written_out_takes_a_part_of_a_capture() {
-    let source = include_str!(
-        "../../../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl"
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl"
     );
     let directory = scratch();
     let record = record(directory.path(), &[("entries.hgl", source)]);
@@ -124,7 +121,7 @@ test wired {
     run_probe(
         directory.path(),
         &mut output,
-        include_str!("../../../tests/goldens/captures_probe.rs"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/captures_probe.rs"),
     );
 }
 
@@ -212,5 +209,37 @@ fn a_captured_composite_is_written() {
     let directory = scratch();
     let file = directory.path().join("m.hgl");
     fs::write(&file, COMPOSITES).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// The cheat sheet's file on a `switch` that matches no case, with the test that hgraph
+/// does not pass yet (#5887): the price of 8 comes after the failure.
+fn unmatched_switch() -> String {
+    let sheet = hgl_test_paths::fixture!("docs/cheat-sheet/unmatched_switch.hgl");
+    format!(
+        "{sheet}test a_later_price_goes_on {{
+    assert eval last_case(key: [1, 2, _], price: [7, _, 8]) == [7, _, 8]
+}}
+"
+    )
+}
+
+/// ERR-8.5, CTRL-6: `.value` follows the outside price that the last case returned, after
+/// `switch.unmatched` has ended the part.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_cheat_sheets_unmatched_switch_keeps_the_outside_price() {
+    let directory = scratch();
+    let source = unmatched_switch();
+    let record = record(directory.path(), &[("unmatched_switch.hgl", &source)]);
+    assert_eq!(record.matches("\npassed\n").count(), 2, "{record}");
+}
+
+/// ERR-8.5, CTRL-6. The program of the test before this one checks, and the target writes it.
+#[test]
+fn the_cheat_sheets_unmatched_switch_is_written() {
+    let directory = scratch();
+    let file = directory.path().join("unmatched_switch.hgl");
+    fs::write(&file, unmatched_switch()).unwrap();
     assert_eq!(unwritten(&file), Ok(Vec::new()));
 }

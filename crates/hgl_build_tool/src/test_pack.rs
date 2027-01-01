@@ -11,6 +11,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
@@ -23,13 +24,15 @@ use crate::{
 
 const MANIFEST: &str = "target/debug/programs.json";
 
-mod changed;
+pub(crate) mod changed;
 mod documents;
 mod fixtures;
 mod kept;
 mod order;
 mod sdk_fixtures;
 mod selection;
+mod times;
+use times::{Results, Times, Used};
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -402,11 +405,16 @@ fn test(
     threads: usize,
     lists_passed: bool,
     report: &Report,
+    times: &Times,
 ) -> HarnessResult<u8> {
+    let results = Results::of(program);
     let configure = |command: &mut Command| {
         command
             .env("RUST_TEST_THREADS", threads.to_string())
             .env("CARGO_BUILD_JOBS", threads.to_string());
+        if let Some(results) = &results {
+            command.env("RUSTC_BOOTSTRAP", "1").args(results.options());
+        }
         if lists_passed && let Some(name) = program.path.file_name().and_then(|n| n.to_str()) {
             let passed = list_checks::static_tests(name);
             if !passed.is_empty() {
@@ -416,8 +424,23 @@ fn test(
             }
         }
     };
-    let ended = Harness::start(tree, program, None, configure)?
-        .wait(|child| children::wait(child).map(Some));
+    let started = Instant::now();
+    let mut cpu = None;
+    let mut ended = Harness::start(tree, program, None, configure)?.wait(|child| {
+        let (status, used) = children::wait_timed(child);
+        cpu = used;
+        status.map(Some)
+    });
+    // Also for a program that a stop ended: its time is then of most interest.
+    if let Some(cpu) = cpu {
+        let wall = started.elapsed();
+        let used = Used { threads, cpu, wall };
+        let code = match &ended.state {
+            Ok(Ok(Some(status))) => status.code(),
+            _ => None,
+        };
+        ended.log = times.add(program, used, code, ended.log, results);
+    }
     // Take the lock only once the child has ended.
     ended
         .record(report, io::stdout().lock())?
@@ -558,26 +581,36 @@ fn step_jobs() -> Result<usize> {
     Ok(jobs)
 }
 
+/// Run the programs, then print what each took. `whole` says that these are
+/// all the programs of the workspace, so that their shares mean something. They
+/// do not where one of them has no time.
 fn run_programs(
     tree: &Path,
     programs: Vec<&Program>,
     lists_passed: bool,
     report: Report,
+    whole: bool,
 ) -> Result<u8> {
     if programs.is_empty() {
         return Err("no matching test programs".into());
     }
     children::watch()?;
     let jobs = step_jobs()?;
-    let run = |program: &Program, threads| test(tree, program, threads, lists_passed, &report);
+    let times = Times::default();
+    let run =
+        |program: &Program, threads| test(tree, program, threads, lists_passed, &report, &times);
     let error = |e| e as Box<dyn std::error::Error>;
-    report.run(
+    let result = report.run(
         io::stdout(),
         &programs,
         Program::id,
         || queue(programs.clone(), jobs, run).map_err(error),
         |program| run(program, jobs).map_err(error),
-    )
+    );
+    let measured = times.count() == programs.len();
+    let whole = whole && measured && result.is_ok() && !report.is_retry();
+    times.print(whole, io::stdout().lock())?;
+    result
 }
 
 /// The most programs that run at the same time.
@@ -591,34 +624,26 @@ fn lanes(jobs: usize) -> impl Iterator<Item = usize> {
 }
 
 /// #4677: a lane that is done takes the next program, the longest first, so
-/// that no thread stands idle while programs wait. Keep the deadline checks in
-/// analyser_declarations alone, with all the step's threads (#3220, #3298).
+/// that no thread stands idle while programs wait.
 fn queue(
-    programs: Vec<&Program>,
+    mut programs: Vec<&Program>,
     jobs: usize,
     run: impl Fn(&Program, usize) -> HarnessResult<u8> + Sync,
 ) -> HarnessResult<u8> {
-    let (exclusive, mut shared): (Vec<_>, Vec<_>) = programs
-        .into_iter()
-        .partition(|program| program.label == "tests/analyser/analyser_declarations.rs");
     // The sort is stable: programs without a place keep the pack's order.
-    shared.sort_by_key(|program| order::place(program));
+    programs.sort_by_key(|program| order::place(program));
     // Keep the first failure reported by any lane while finishing the queue.
     let first = OnceLock::new();
-    let one = |program: &Program, threads| -> HarnessResult<()> {
-        let code = run(program, threads)?;
-        if code != 0 {
-            let _ = first.set(code);
-        }
-        Ok(())
-    };
-    let waiting = Mutex::new(shared.into_iter());
+    let waiting = Mutex::new(programs.into_iter());
     let lane = |threads| -> HarnessResult<()> {
         loop {
             // The lock ends with this statement, before the program runs.
             let next = waiting.lock().unwrap().next();
             let Some(program) = next else { return Ok(()) };
-            one(program, threads)?;
+            let code = run(program, threads)?;
+            if code != 0 {
+                let _ = first.set(code);
+            }
         }
     };
     std::thread::scope(|scope| {
@@ -631,9 +656,6 @@ fn queue(
             .into_iter()
             .try_for_each(|lane| lane.join().expect("test lane panicked"))
     })?;
-    for program in exclusive {
-        one(program, jobs)?;
-    }
     Ok(first.into_inner().unwrap_or(0))
 }
 
@@ -657,7 +679,13 @@ pub(crate) fn cargo_workspace(args: &[OsString]) -> Result<u8> {
     if !complete {
         return Err("incomplete workspace test build".into());
     }
-    let code = run_programs(&source, programs.iter().collect(), false, Report::default())?;
+    let code = run_programs(
+        &source,
+        programs.iter().collect(),
+        false,
+        Report::default(),
+        true,
+    )?;
     workspace_status(code, cargo_doctests(args))
 }
 
@@ -791,6 +819,7 @@ pub(crate) fn run(mode: PackCommand, pull_request: bool) -> Result<u8> {
         }
     );
     let mut report = Report::default();
+    let whole = matches!(mode, PackCommand::All { shards: 1, .. });
     let programs = match mode {
         PackCommand::Changed => unreachable!(),
         PackCommand::CheckFixtures => return fixtures::run(&tree),
@@ -834,7 +863,7 @@ pub(crate) fn run(mode: PackCommand, pull_request: bool) -> Result<u8> {
                 .into());
         }
     };
-    run_programs(&tree, programs, lists_passed, report)
+    run_programs(&tree, programs, lists_passed, report, whole)
 }
 
 /// #3954: a step starts with what the step it needs left. Its own tree goes
@@ -866,12 +895,12 @@ fn named(krate: &str, label: &str) -> Program {
 }
 
 /// #4677: every program runs even after a failure, the longest first. The
-/// lanes share all the step's threads, and the deadline checks start last.
+/// lanes share all the step's threads, and no program waits for all the others.
 #[test]
 fn the_queue_shares_the_budget_and_keeps_failures() {
-    let deadline = "tests/analyser/analyser_declarations.rs";
+    let declarations = "tests/analyser/analyser_declarations.rs";
     let programs = [
-        named("hgl_analyser", deadline),
+        named("hgl_analyser", declarations),
         named("hgl_cli", "short"),
         named("hgl_cli", "shorter"),
         named("hgl_hgraph", "tests/emit.rs"),
@@ -884,9 +913,8 @@ fn the_queue_shares_the_budget_and_keeps_failures() {
         })
         .unwrap();
         assert_eq!(code, 101);
-        let mut calls = calls.into_inner().unwrap();
-        assert_eq!(calls.pop(), Some((deadline.into(), jobs)));
-        assert_eq!(calls.len(), 3);
+        let calls = calls.into_inner().unwrap();
+        assert_eq!(calls.len(), 4);
         assert_eq!(lanes(jobs).sum::<usize>(), jobs);
         assert!(
             calls
@@ -895,7 +923,7 @@ fn the_queue_shares_the_budget_and_keeps_failures() {
         );
         if lanes(jobs).count() == 1 {
             let names: Vec<_> = calls.iter().map(|(name, _)| name.as_str()).collect();
-            assert_eq!(names, ["tests/emit.rs", "short", "shorter"]);
+            assert_eq!(names, [declarations, "tests/emit.rs", "short", "shorter"]);
         }
     }
     assert_eq!(lanes(5).collect::<Vec<_>>(), [3, 2]);

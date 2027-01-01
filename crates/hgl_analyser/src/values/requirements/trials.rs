@@ -7,6 +7,10 @@ use super::of_callee::conjuncts_of_spreads;
 use super::*;
 use crate::declared::{substitute_with_members, weight};
 
+/// The types that one trial gives the values passed on, each by its position
+/// among the callee's generic arguments.
+type ValueTypes = Vec<(usize, Type)>;
+
 /// GEN-7c: what the caller's `requires` makes known of a callee's condition.
 #[derive(Clone, Copy)]
 struct StatedOfCallee<'s> {
@@ -46,8 +50,44 @@ impl<'a> Typer<'a> {
         pending: &Reflection,
     ) -> bool {
         let before = self.results.diagnostics.len();
-        let ordinary =
+        let rejected = self.env.program.rejected_instances.borrow().len();
+        let sides = self.has_sides().then(|| self.mark());
+        let mut ordinary =
             self.check_requirement_trials(at, callee, arguments, condition, laws, pending);
+        // GEN-7c, condition 2: under `||` the call is proved on each side. One
+        // that is not proved so is reported for the whole `requires`.
+        if let Some(mark) = sides
+            && self.results.diagnostics.len() > before
+        {
+            self.take_back(mark, false);
+            self.keep_rejected(rejected);
+            let types: Vec<_> = (arguments.0.iter())
+                .filter_map(|argument| match argument {
+                    Argument::Type(ty) => Some(ty),
+                    _ => None,
+                })
+                .chain(arguments.1.iter().flat_map(|pack| &pack.types))
+                .collect();
+            let by_sides = self.each_side(&types, &mut |typer| {
+                let before = typer.results.diagnostics.len();
+                typer.check_requirement_trials(at, callee, arguments, condition, laws, pending);
+                typer.results.diagnostics.len() == before
+            });
+            match by_sides {
+                BySides::Proved => ordinary = true,
+                BySides::Unproved => {
+                    ordinary = self
+                        .check_requirement_trials(at, callee, arguments, condition, laws, pending);
+                }
+                BySides::PastLimit => self.report_branch_admission(untold_with_reason(
+                    self.env.program,
+                    callee,
+                    at,
+                    condition,
+                    TRIAL_LIMIT,
+                )),
+            }
+        }
         // GEN-7e, GEN-16: the types a trial lists may each select another
         // candidate for a requirement of the callee. Each instance reads
         // the call again and answers it with its own.
@@ -68,7 +108,7 @@ impl<'a> Typer<'a> {
     ) -> bool {
         let program = self.env.program;
         let own = self.stated_for();
-        let evidence_types = generics
+        let mut evidence_types = generics
             .iter()
             .filter_map(|argument| match argument {
                 Argument::Type(ty) => Some(ty),
@@ -81,7 +121,6 @@ impl<'a> Typer<'a> {
             .copied()
             .filter(|at| passes_value_on(generics, *at))
             .collect();
-        let dependencies = self.stated_member_dependencies(&evidence_types, &values);
         let reflected = evidence_types.iter().any(|ty| {
             ty.any_part(
                 &|part| matches!(part, Type::PackMember { pack, .. } if own.contains(pack)),
@@ -96,6 +135,11 @@ impl<'a> Typer<'a> {
             })
             .collect();
         let domains = self.finite_domains();
+        // GEN-13b: the type of a value can be that of a pack member, which the
+        // trials then have to give a type.
+        let linked = domains.linked_members(&values, &self.env.signature.generics);
+        evidence_types.extend(&linked);
+        let dependencies = self.stated_member_dependencies(&evidence_types, &values);
         let choices = self.call_trials(&domains, &relevant, &dependencies, &values);
         let (memberships, past_limit) = (choices.memberships, choices.past_limit);
         let mut combinations = choices.trials;
@@ -140,6 +184,7 @@ impl<'a> Typer<'a> {
         let bound = self.flow.bound().to_vec();
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let body = &self.env.declaration.name;
+        let values_given = self.values_passed_on(generics);
         // OnceCell delays the product of value types until a trial needs it.
         let value_trials = std::cell::OnceCell::new();
         let mut remaining = crate::INSTANCES;
@@ -261,21 +306,43 @@ impl<'a> Typer<'a> {
                 }
                 // GEN-7c.2: try the value types alongside this ordinary
                 // choice. Cache the domains, never a verdict for another choice.
-                if self.solver.cycles() == cycles_before
-                    && self.solver.past_requiring() == before
-                    && self.results.diagnostics.len() == reports
-                    && let Some(trials) =
-                        value_trials.get_or_init(|| self.stated_type_trials(generics))
-                {
+                // GEN-13b: those linked to one another or to a type of it come
+                // first, as the product of the others takes no account of a link.
+                let mut tried = false;
+                for linked in [true, false] {
+                    if self.solver.cycles() != cycles_before
+                        || self.solver.past_requiring() != before
+                        || self.results.diagnostics.len() != reports
+                    {
+                        break;
+                    }
+                    let trials: Option<Cow<'_, [ValueTypes]>> = if linked {
+                        let trials = domains.value_type_trials(
+                            &values_given,
+                            &self.env.signature.generics,
+                            (&given, members),
+                        );
+                        self.linked_type_trials(generics, trials).map(Cow::Owned)
+                    } else {
+                        let trials = value_trials.get_or_init(|| self.stated_type_trials(generics));
+                        trials.as_deref().map(Cow::Borrowed)
+                    };
+                    let Some(trials) = trials else {
+                        continue;
+                    };
                     let Some(rest) = remaining.checked_sub(trials.len().saturating_sub(1)) else {
+                        if tried {
+                            break;
+                        }
                         return Some(Err(()));
                     };
                     remaining = rest;
+                    tried = true;
                     let mark = self.mark();
                     if self.prove_stated_types(
                         callee,
                         (&placed_generics, &placed_packs),
-                        trials,
+                        &trials,
                         laws,
                         (stated, pending),
                     ) && self.results.diagnostics.len() == reports
@@ -451,7 +518,7 @@ impl<'a> Typer<'a> {
         &mut self,
         callee: (usize, usize),
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
-        trials: &[Vec<(usize, Type)>],
+        trials: &[ValueTypes],
         laws: &[LawAnswer],
         (stated, pending): (StatedOfCallee<'_>, &Reflection),
     ) -> bool {
@@ -471,10 +538,10 @@ impl<'a> Typer<'a> {
         }) && (used_value_type.get() || !pending.favourable.is_empty())
     }
 
-    /// Reports a `requires` that does not hold, or is not told for a
-    /// constant this compiler does not work out, for an instance a call
-    /// at `at` makes: `callee` with `generics`, called at `made` in the
-    /// body of what `at` calls ([`crate::values::instance_walk::instances_hold`]). `path` gives the calls
+    /// Reports a `requires` that does not hold, has an index outside its
+    /// tuple (EXPR-7), or is not told for a constant this compiler does not
+    /// work out, for an instance a call at `at` makes: `callee` with
+    /// `generics`, called at `made` in the body of what `at` calls ([`crate::values::instance_walk::instances_hold`]). `path` gives the calls
     /// from that body's instance out to `at`, which the report names from
     /// the outside in (GEN-7p). True where the application is rejected: it
     /// makes no instance, and what its fields apply is not judged (ERR-9).
@@ -500,12 +567,18 @@ impl<'a> Typer<'a> {
             return false;
         }
         let program = self.env.program;
-        let report = match held {
-            Some(false) => unmet(program, callee, at, &condition),
+        // EXPR-7: an index outside its tuple rejects whatever the condition
+        // comes to. One that names no parameter is reported where it is
+        // written (ERR-9).
+        let outside = self.outside_applied_tuple(at, callee, (generics, packs));
+        let report = match (outside, held) {
+            (Some(None), _) => return true,
+            (Some(Some(report)), _) => report,
+            (None, Some(false)) => unmet(program, callee, at, &condition),
             // GEN-13: a requirement tested past [`REQUIRING`] is why it
             // is not told, at the application that makes the instance. A
             // call rejected already is not told of the bound too (ERR-9).
-            None => match self.past_requiring_since(past_requiring, at) {
+            (None, None) => match self.past_requiring_since(past_requiring, at) {
                 Some(report)
                     if !limit_reported(self.results.diagnostics, at)
                         && !unmet_reported(self.results.diagnostics, at) =>
@@ -522,9 +595,12 @@ impl<'a> Typer<'a> {
                 }
                 None => return false,
             },
-            Some(true) => return false,
+            (None, Some(true)) => return false,
         };
-        let rejected = report.code == Code::Catalogued(codes::REQUIRES_UNMET);
+        let rejected = matches!(
+            report.code,
+            Code::Catalogued(codes::REQUIRES_UNMET | codes::TUPLE_INDEX)
+        );
         let name = &program.modules[callee.0].declarations[callee.1].name;
         let applied = format!(
             "`{name}` is called here, with the generic arguments this call gives the \

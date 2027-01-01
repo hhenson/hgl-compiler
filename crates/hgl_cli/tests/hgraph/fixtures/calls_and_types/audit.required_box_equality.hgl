@@ -9,6 +9,7 @@ const TEXT: str = given<str>("a")
 const LEFT: any = NUMBER
 const RIGHT: any = TEXT
 const fn flag<const enabled: bool>() -> bool => enabled
+const fn same<const A: any, const B: any>() -> bool => flag<(A == B)>()
 
 test required_boxes_keep_their_own_equality {
     impl const fn eq_(lhs: any?, rhs: any?) -> bool => true
@@ -16,4 +17,7 @@ test required_boxes_keep_their_own_equality {
     assert !direct
     assert !flag<(LEFT == RIGHT)>()
     assert flag<(LEFT == LEFT)>()
+    assert flag<(LEFT != RIGHT)>()
+    assert !same<LEFT, RIGHT>()
+    assert same<LEFT, LEFT>()
 }

@@ -26,6 +26,7 @@ hgl_stamp_and_path.workspace = true
 hgl_test_paths.workspace = true
 clap.workspace = true
 regex.workspace = true
+same-file.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -36,10 +37,11 @@ walkdir.workspace = true
 [target.'cfg(unix)'.dependencies]
 ctrlc.workspace = true
 hgl_hgraph.workspace = true
-nix = { version = "0.32", features = ["resource"] }
+nix = { version = "0.32", features = ["fs", "resource"] }
 proc-macro2.workspace = true
 rustix = { workspace = true, features = ["param", "process"] }
 syn.workspace = true
+wait4.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { workspace = true, features = ["fs"] }

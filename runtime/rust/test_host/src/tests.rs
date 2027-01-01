@@ -2,8 +2,12 @@
 //! a test ends the process is checked with a built program, in
 //! `crates/hgl_rust_driver`.
 
+use std::sync::atomic::{AtomicI64, Ordering};
+
 use hgl_engine::types::{Member, Str};
-use hgl_engine::{Cx, Fault, NodeDesc, Out, Piece, Place, Wakes, implements, stored};
+use hgl_engine::{
+    Cx, Fault, HostClock, NodeDesc, Out, Piece, Place, Wakes, Wire, implements, stored,
+};
 use hgl_value_rules::compare::CmpResult;
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
 use hgl_value_rules::tenors::Tenor;
@@ -167,6 +171,71 @@ fn only_the_tick_before_latest_end_runs() {
     assert_eq!(cycles, [(end - 1, Some("1".to_owned()))]);
 }
 
+/// FN-3, RUN-4. The host runs graphs nested 100 deep, on a thread as `main` makes it. A
+/// generated program does in `crates/hgl_rust_driver`, where Cargo is at hand.
+#[test]
+fn graphs_nested_100_deep_run() {
+    fn nest(wiring: &mut Wiring, calls: u32, x: Wire<i64>) -> Wire<i64> {
+        if calls == 0 {
+            return x;
+        }
+        let Some(_graph) = wiring.enter_graph(at(1)) else {
+            return wiring.replay::<i64>(vec![]);
+        };
+        nest(wiring, calls - 1, x)
+    }
+    const NESTED: &[Test] = &[Test {
+        name: "demo::nested",
+        body: |test| {
+            test.eval::<i64>(1, |wiring| {
+                let x = wiring.replay::<i64>(vec![(0, 7)]);
+                let made = nest(wiring, 100, x);
+                wiring.result(made);
+            })
+        },
+    }];
+    let thread = std::thread::Builder::new().stack_size(Settings::default().host_stack_bytes);
+    let ran = thread.spawn(|| results_of("nested", Some("--record"), &["demo::nested"], NESTED));
+    assert_eq!(
+        ran.unwrap().join().unwrap(),
+        "start 0\neval 0 1\ncell 0 0 7\nended 0\npassed 0\n"
+    );
+}
+
+/// FN-3, RUN-4. What the body of a test holds on the stack counts: with 10 MiB of the 16 in
+/// use the first graph fails, and with 2 MiB it is wired.
+#[test]
+fn the_stack_that_a_test_body_holds_counts() {
+    fn holding<const BYTES: usize>(test: &mut Running<'_>) -> TestResult {
+        let held = [0_u8; BYTES];
+        std::hint::black_box(&held);
+        let ended = test.eval::<()>(1, |wiring| {
+            wiring.node::<Counts>(0, ());
+            drop(wiring.enter_graph(at(8)));
+        });
+        // The body holds it until here.
+        std::hint::black_box(&held);
+        ended
+    }
+    const HOLDING: &[Test] = &[
+        Test {
+            name: "demo::much",
+            body: holding::<{ 10 * 1024 * 1024 }>,
+        },
+        Test {
+            name: "demo::little",
+            body: holding::<{ 2 * 1024 * 1024 }>,
+        },
+    ];
+    let thread = std::thread::Builder::new().stack_size(Settings::default().host_stack_bytes);
+    let ran = thread.spawn(|| results_of("held", None, &["demo::much", "demo::little"], HOLDING));
+    assert_eq!(
+        ran.unwrap().join().unwrap(),
+        "start 0\nfailed 0 1 demo.hgl:8: graph.depth_limit, in build of `graph`\n\
+         start 1\npassed 1\n"
+    );
+}
+
 #[test]
 fn a_record_has_the_runs_of_each_test() {
     let all: Vec<_> = TESTS.iter().map(|test| test.name).collect();
@@ -281,9 +350,10 @@ fn the_first_missing_publication_is_named() {
     let mut trace = Expected {
         cells: &[(1_003_000, false)],
         left: false,
+        within: None,
         negated: false,
     };
-    let mismatch = trace.compare(2_000_000, &true);
+    let mismatch = trace.compare(2_000_000, &true, &mut Tolerance::default());
     assert_eq!(
         trace.finish(mismatch).unwrap_err().to_string(),
         "the traces differ at 1s3ms from the start: the eval has nothing, and the trace written out has false"
@@ -291,12 +361,101 @@ fn the_first_missing_publication_is_named() {
     let trace = Expected {
         cells: &[(0, 0_i64)],
         left: true,
+        within: None,
         negated: false,
     };
     assert_eq!(
         trace.finish(None).unwrap_err().to_string(),
         "the traces differ at 0s from the start: the trace written out has 0, and the eval has nothing"
     );
+}
+
+/// TST-4, NUM-4. A mismatch of two numbers gives both, in the order of the operands, and
+/// the tolerance. A bad option ends the test, after the run.
+#[test]
+fn a_tolerance_holds_the_numbers_of_a_trace() {
+    let seen = Recording {
+        start: START,
+        cells: vec![(0, Some(1.0))],
+    };
+    let compared = |expected: f64, left, (abs, rel)| {
+        let trace = Expected {
+            cells: &[(0, Some(expected))],
+            negated: false,
+            left,
+            within: Some(Within {
+                abs,
+                rel,
+                at: at(7),
+            }),
+        };
+        seen.expect(trace).map_err(|failure| failure.to_string())
+    };
+    assert_eq!(compared(1.5, false, (0.5, 0.0)), Ok(()));
+    assert_eq!(compared(1.25, true, (0.0, 0.5)), Ok(()));
+    assert_eq!(
+        compared(2.0, false, (0.5, 0.0)).unwrap_err(),
+        "the traces differ at 0s from the start: the eval has 1.0, and the trace written out has 2.0: \
+         1.0 and 2.0 are not within abs: 0.5, rel: 0.0"
+    );
+    assert!(
+        compared(2.0, true, (0.5, 0.0))
+            .unwrap_err()
+            .ends_with("and the eval has 1.0: 2.0 and 1.0 are not within abs: 0.5, rel: 0.0")
+    );
+    for given in [(-1.0, 0.0), (0.0, f64::NAN)] {
+        let said = compared(1.0, false, given).unwrap_err();
+        assert_eq!(said, "demo.hgl:7: numeric.invalid_tolerance");
+    }
+}
+
+/// TST-4, TST-16. Two recordings are compared by their instants, each number within the
+/// tolerance, and the first difference is named.
+#[test]
+fn two_recordings_compare_by_their_instants() {
+    fn of(start: Time, cells: &[(Time, f64)]) -> Recording<f64> {
+        let cells = cells.to_vec();
+        Recording { start, cells }
+    }
+    let half = Some(Within {
+        abs: 0.5,
+        rel: 0.0,
+        at: at(7),
+    });
+    let said = |left: &Recording<f64>, right: &Recording<f64>, within| {
+        let compared = left.compare(right, false, within);
+        // What `!=` says is the opposite.
+        assert_eq!(compared.is_ok(), left.compare(right, true, within).is_err());
+        compared.map_err(|failure| failure.to_string())
+    };
+    let seen = of(1, &[(0, 1.0), (2, 2.0)]);
+    assert_eq!(said(&seen, &of(1, &[(0, 1.0), (2, 2.0)]), None), Ok(()));
+    assert_eq!(said(&seen, &of(1, &[(0, 1.5), (2, 2.5)]), half), Ok(()));
+    // The same instants, from another start.
+    assert_eq!(said(&seen, &of(0, &[(1, 1.0), (3, 2.0)]), None), Ok(()));
+    assert_eq!(
+        said(&seen, &of(1, &[(0, 1.5), (2, 3.0)]), half).unwrap_err(),
+        "the traces differ at 2us from the start: the left one has 2.0, and the right one has 3.0: \
+         2.0 and 3.0 are not within abs: 0.5, rel: 0.0"
+    );
+    assert_eq!(
+        said(&seen, &of(2, &[(0, 1.0), (2, 2.0)]), half).unwrap_err(),
+        "the traces differ at @1970-01-01T00:00:00.000001Z: the left one has 1.0, and the right one has nothing"
+    );
+    assert_eq!(
+        said(&seen, &of(1, &[(0, 1.0), (1, 2.0)]), None).unwrap_err(),
+        "the traces differ at 1us from the start: the left one has nothing, and the right one has 2.0"
+    );
+    assert!(said(&of(1, &[(0, 1.0)]), &seen, None).is_err());
+    let bad = Some(Within {
+        abs: -1.0,
+        rel: 0.0,
+        at: at(7),
+    });
+    for negated in [false, true] {
+        let said = of(1, &[]).compare(&of(1, &[]), negated, bad).unwrap_err();
+        assert_eq!(said.to_string(), "demo.hgl:7: numeric.invalid_tolerance");
+    }
 }
 
 /// FN-20. An ordinary assertion reports the condition as well as its code.
@@ -370,6 +529,7 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
             cells: &cells,
             negated: false,
             left: false,
+            within: None,
         };
         test.evaluate::<DictRecord<i64, i64>>(1, None, Some(expected), |wiring| {
             let trace = vec![(0, whole), (1, updated(&[(2, 20)]))];
@@ -410,6 +570,56 @@ fn a_collection_is_held_to_whole_cells_and_changes() {
     );
 }
 
+/// TST-16. A run that is kept for another eval has the changes of a collection alone, also
+/// where the run is written out with what it holds: that is a copy of the whole for each
+/// publication. For a trace written out it is kept.
+#[test]
+fn a_kept_run_has_what_its_comparison_reads() {
+    use hgl_engine::Dict;
+    use hgl_engine::collections::{DictDelta, DictEdit, DictRecord};
+
+    fn texts(test: &mut Running<'_>, kept: Kept) -> Result<Vec<String>, TestFailure> {
+        let run = test.keep::<DictRecord<i64, i64>>(1, None, kept, |wiring, _| {
+            let added = |key: i64| DictDelta {
+                updated: vec![(key, 10 * key)],
+                removed: vec![],
+            };
+            let trace = (1..=3).map(|key| (key - 1, DictEdit::Delta(added(key))));
+            let made = wiring.replay_edits::<Dict<i64, i64>>(trace.collect());
+            wiring.result(made);
+        })?;
+        Ok(run.cells.iter().map(|(_, value)| value.text()).collect())
+    }
+    let changes = [
+        "delta<dict<i64, i64>>(updated: {1: 10})",
+        "delta<dict<i64, i64>>(updated: {2: 20})",
+        "delta<dict<i64, i64>>(updated: {3: 30})",
+    ];
+    let tests = [Test {
+        name: "kept",
+        body: |test| {
+            let (alone, whole) = (texts(test, Kept::Change)?, texts(test, Kept::Whole)?);
+            Err(TestFailure::Assertion([alone, whole].concat().join("; ")))
+        },
+    }];
+    let said = [
+        &changes.join("; "),
+        &format!("{}, holding {{1: 10}}", changes[0]),
+        &format!("{}, holding {{1: 10, 2: 20}}", changes[1]),
+        &format!("{}, holding {{1: 10, 2: 20, 3: 30}}", changes[2]),
+    ]
+    .map(String::as_str)
+    .join("; ");
+    for option in [None, Some("--record")] {
+        let text = results_of("kept_changes", option, &["kept"], &tests);
+        assert!(text.contains(&format!("failed 0 1 {said}\n")), "{text}");
+        // The record has what is held in both runs.
+        let written = format!("cell 0 2 {}, holding {{1: 10, 2: 20, 3: 30}}\n", changes[2]);
+        let runs = if option.is_some() { 2 } else { 0 };
+        assert_eq!(text.matches(&written).count(), runs, "{text}");
+    }
+}
+
 /// TST-5, TST-8, TYPE-14, TYPE-16. One publication for a null and one for
 /// each change of a list, including before the list has a whole value.
 #[test]
@@ -448,6 +658,7 @@ fn nullable_and_fixed_results_keep_their_publications() {
                 cells: &cells,
                 negated: false,
                 left: false,
+                within: None,
             };
             test.evaluate::<List>(2, None, Some(expected), |wiring| {
                 let first = wiring.replay(vec![(0, 1)]);
@@ -493,32 +704,89 @@ fn temporal_values_are_recorded_as_literals() {
     assert_eq!(at(morning).cell_text(), "@1970-01-02T09:30Z");
 }
 
+/// The clock of a test, which only the test moves.
+struct Scripted(Arc<AtomicI64>);
+
+impl HostClock for Scripted {
+    fn utc(&self) -> Time {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn steady(&self) -> Time {
+        self.utc()
+    }
+}
+
 /// RUN-3, CRUN-2, CRUN-5: a run in real time waits for each wake, which then has its own
-/// time, and ends at its bound by the clock.
+/// time, and ends at its bound by the clock. Only its waits move the clock.
 #[test]
 fn a_run_in_real_time_waits() {
+    const PRESENT: Time = 1_000_000;
+    let clock = Arc::new(AtomicI64::new(PRESENT));
+    let given = Given::real_time().clock(Scripted(Arc::clone(&clock)));
+    let config = RunConfig {
+        length: Some(70_000),
+        ..RunConfig::default()
+    };
+    let bounds = config.bounds(&given).expect("the bounds are valid");
+    assert_eq!(bounds.start, PRESENT);
+    let mut wiring = Wiring::new();
+    let input = wiring.replay(vec![(0, 1_i64), (10_000, 2), (80_000, 3)]);
+    wiring.result(input);
+    let mut waits = Vec::new();
+    let mut cycles = Vec::new();
+    let wait = |left: std::time::Duration| {
+        waits.push(left.as_millis());
+        let passed = i64::try_from(left.as_micros()).expect("a short wait");
+        clock.fetch_add(passed, Ordering::Relaxed);
+    };
+    let source = (given, ClockSource::Run);
+    drive(
+        source,
+        wait,
+        &Arc::new(wiring.plan()),
+        bounds,
+        |time, run| {
+            let passed = clock.load(Ordering::Relaxed) - PRESENT;
+            cycles.push((time, passed, published::<i64>(run)));
+        },
+    )
+    .unwrap();
+    let cycle = |time: Time, value: &str| (time, time, Some(value.to_owned()));
+    assert_eq!(cycles, [cycle(0, "1"), cycle(10_000, "2")]);
+    // To the second wake, and then to the end, no nap longer than `NAP`.
+    assert_eq!(waits, [10, 50, 10]);
+}
+
+/// RUN-3, CRUN-1, CRUN-5: a `run` has the clock of the computer. It starts at the present,
+/// so an end in 1970 is before its first cycle, where a simulation has one. A wake that
+/// the clock has passed still runs at its own time.
+#[test]
+fn a_run_statement_is_in_real_time() {
     let tests = [Test {
-        name: "waits",
+        name: "real",
         body: |test| {
-            let config = RunConfig {
-                length: Some(30_000),
+            let ticks = |wiring: &mut Wiring| {
+                let input = wiring.replay(vec![(0, 1_i64), (1, 2), (3, 3)]);
+                wiring.result(input);
+            };
+            let past = RunConfig {
+                end: Some(START + 1),
                 ..RunConfig::default()
             };
-            let at = Place {
-                file: "waits.hgl",
-                line: 1,
+            test.run::<i64>(1, Some((past, at(1))), None, ticks)?;
+            test.evaluate::<i64>(2, Some((past, at(2))), None, ticks)?;
+            let short = RunConfig {
+                length: Some(2),
+                ..RunConfig::default()
             };
-            test.run::<i64>(1, Some((config, at)), None, |wiring| {
-                let input = wiring.replay(vec![(0, 1_i64), (10_000, 2), (40_000, 3)]);
-                wiring.result(input);
-            })
+            test.run::<i64>(3, Some((short, at(3))), None, ticks)
         },
     }];
-    let before = std::time::Instant::now();
-    let text = results_of("waits", Some("--record"), &["waits"], &tests);
-    assert!(before.elapsed() >= std::time::Duration::from_millis(30));
-    let cells = "eval 0 1\ncell 0 0 1\ncell 0 10000 2\nended 0\npassed 0\n";
-    assert!(text.ends_with(cells), "{text}");
+    let text = results_of("real", Some("--record"), &["real"], &tests);
+    let past = "eval 0 1\nended 0\neval 0 2\ncell 0 0 1\nended 0\n";
+    let short = "eval 0 3\ncell 0 0 1\ncell 0 1 2\nended 0\npassed 0\n";
+    assert!(text.ends_with(&format!("{past}{short}")), "{text}");
 }
 
 /// CAP-2, CAP-4: one line a record, whatever its text holds.
@@ -561,6 +829,7 @@ fn a_recording_keeps_its_instants() {
             cells,
             negated,
             left: false,
+            within: None,
         })
     };
     assert!(expect(&[(0, 7), (2, 8)], false).is_ok());
@@ -568,19 +837,19 @@ fn a_recording_keeps_its_instants() {
     assert!(expect(&[(0, 7)], true).is_ok());
 
     assert!(
-        seen.compare(&recording(8, &[(2, 7), (4, 8)]), false)
+        seen.compare(&recording(8, &[(2, 7), (4, 8)]), false, None)
             .is_ok()
     );
     let later = recording(11, &[(0, 7), (2, 8)]);
-    assert!(seen.compare(&later, true).is_ok());
-    let Err(TestFailure::Difference(said)) = seen.compare(&later, false) else {
+    assert!(seen.compare(&later, true, None).is_ok());
+    let Err(TestFailure::Difference(said)) = seen.compare(&later, false, None) else {
         panic!("another start gives other instants");
     };
     assert!(
         said.ends_with("the left one has 7, and the right one has nothing"),
         "{said}"
     );
-    assert!(seen.compare(&seen.clone(), true).is_err());
+    assert!(seen.compare(&seen.clone(), true, None).is_err());
 
     assert_eq!(seen.replayed(9, at(1)), Ok(vec![(1, 7), (3, 8)]));
     let early = seen.replayed(11, at(1)).unwrap_err();
@@ -632,13 +901,13 @@ fn a_kept_run_has_its_record() {
     let tests = [Test {
         name: "kept",
         body: |test| {
-            let seen = test.keep::<i64>(1, None, |wiring, started| {
+            let seen = test.keep::<i64>(1, None, Kept::Whole, |wiring, started| {
                 assert_eq!(started, START);
                 let input = wiring.replay(vec![(0, 1_i64), (2, 2)]);
                 wiring.result(input);
             })?;
             assert_eq!(seen.cells, [(0, 1), (2, 2)]);
-            test.keep::<i64>(2, None, |wiring, _| {
+            test.keep::<i64>(2, None, Kept::Change, |wiring, _| {
                 wiring.fail(Fault::new("demo.cell", at(5)));
             })?;
             Ok(())

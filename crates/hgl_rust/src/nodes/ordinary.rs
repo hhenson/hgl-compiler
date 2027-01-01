@@ -103,7 +103,7 @@ impl Writer<'_> {
     /// The Rust place of a value whose part is read: a local by its name, and a part of
     /// one by the way to it, so that nothing else is copied.
     pub(super) fn held_value(&mut self, value: &Value, depth: usize) -> String {
-        if let Some(of) = &value.member
+        if let Some(of) = value.member()
             && let Step::Member(place) = of.step
             && matches!(self.repr(&of.of.ty), Some(Repr::Parts(parts)) if place < parts.len())
         {
@@ -203,18 +203,24 @@ impl Writer<'_> {
     }
 
     /// TYPE-14, OPS-2. `==` or `!=` where one operand is a `T?` and the other a `T` or a
-    /// `T?`.
+    /// `T?`. Beside a `delta<T?>?` each of these is taken as one: a null is no change, and
+    /// not the change that publishes a null (TYPE-16g).
     pub(super) fn compare(&mut self, of: &Compare, value: &Value, depth: usize) -> String {
         let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
-        let ty = if nullable(&of.left.ty) {
-            &of.left.ty
+        let change = |ty: &Type| matches!(ty, Type::Nullable(of) if matches!(**of, Type::Delta(_)));
+        let (left, right) = (&of.left.ty, &of.right.ty);
+        let ty = if change(left) || (nullable(left) && !change(right)) {
+            left
         } else {
-            &of.right.ty
+            right
         };
         let payload = self.repr(unwidened(ty));
-        let alike = [&of.left, &of.right]
-            .iter()
-            .all(|side| side.null_only || self.repr(unwidened(&side.ty)) == payload);
+        let alike = [&of.left, &of.right].iter().all(|side| {
+            let held = self.repr(unwidened(&side.ty));
+            side.null_only
+                || held == payload
+                || matches!((&payload, &held), (Some(Repr::Published(of)), Some(held)) if **of == *held)
+        });
         let repr = self.repr(ty).filter(|_| nullable(ty) && alike);
         let Some(repr) = repr else {
             let what = format!(
@@ -315,7 +321,6 @@ impl Writer<'_> {
         });
         let (path, function) = match selected {
             Ok(selected) => selected,
-            Err(Uncalled::Declined) => return String::new(),
             Err(Uncalled::Unlowered) => {
                 return self.missing(at, format!("the `{name}` of a part"));
             }

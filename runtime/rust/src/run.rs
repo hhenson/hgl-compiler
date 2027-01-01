@@ -67,10 +67,10 @@ impl Run {
     /// clock. As in a cycle, a clock panic ends the run (CRUN-6).
     pub fn wall_clock(&mut self, source: ClockSource) -> Result<Option<Time>, Failures> {
         use crate::failure::caught;
-        if source == ClockSource::System && !self.sched.given().uses_system_clock() {
+        if source == ClockSource::System && !self.sched.given().given.uses_system_clock() {
             return Ok(None);
         }
-        caught(|| self.sched.given().wall_clock()).map_err(|said| {
+        caught(|| self.sched.given().given.wall_clock()).map_err(|said| {
             let first = Failure::panicked(said, CLOCK, Phase::Run);
             Failures::new(first, self.end())
         })
@@ -115,11 +115,18 @@ impl Run {
     fn failures(&self, first: Failure, ended: Result<(), Failure>) -> Failures {
         let mut failures = Failures::new(first, ended);
         if failures.first.phase == Phase::Stop
-            && let Some(later) = self.sched.given().later_stop()
+            && let Some(later) = self.sched.given().state.later_stop()
         {
             failures.stop = Some(later);
         }
         failures
+    }
+
+    /// How much work the run did since it was made, its end included. Only with the
+    /// feature `work-counts`.
+    #[cfg(any(test, feature = "work-counts"))]
+    pub fn work(&self) -> crate::Work {
+        self.sched.given().state.work.get()
     }
 
     /// The graph, to read its result.

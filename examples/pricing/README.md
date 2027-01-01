@@ -52,6 +52,22 @@ struct Quote {
 }
 ```
 
+A read of a field that the struct has not is rejected ([EXPR-7][expressions]).
+With this line at the end of `pricing.hgl`,
+
+```hgl no-run
+const fn half_bid(quote: Quote) -> f64 => quote.bdi / 2.0
+```
+
+`hgl check .` names the field that was probably meant:
+
+```text
+error[name/member.unknown]: `Quote` has no field `bdi`
+    ...
+    = rule EXPR-7
+    = `Quote` has a field `bid`
+```
+
 The arithmetic is in value functions. A `const fn` takes ordinary values
 and gives one ([FN-1][functions]); it knows nothing of time:
 
@@ -675,6 +691,19 @@ export fn affordable_shares(cash: i64, price: i64) -> i64 {
 # ERR-7, ERR-8: the division by zero ends the count, and the run goes on.
 test a_zero_price_gives_no_count {
     assert eval affordable_shares(cash: [1000, _, _], price: [10, 0, 20]) == [100, _, 50]
+}
+```
+
+A venue can quote in units that are each half the size of the one before. The
+number of halvings is a `const` parameter, so the graph can work out the factor
+in ordinary code: the loop runs once, as the graph is built, and each price is
+then one multiplication ([FN-3][functions], [CTRL-15][sources]):
+
+```hgl
+export fn scaled(price: f64, const halvings: i64) -> f64 {
+    var factor = 1.0
+    for step in 0..<halvings { factor = factor * 2.0 }
+    return price * factor
 }
 ```
 

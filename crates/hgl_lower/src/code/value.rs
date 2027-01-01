@@ -146,6 +146,48 @@ pub enum ValueKind {
     Typed(Box<Expr>),
 }
 
+/// What a value does, for a target that reads no typed tree. A target asks these first,
+/// whatever the kind of the value, and not where lowering keeps the answer.
+impl Value {
+    /// TIME-1, TIME-9. The part of an input, of the result or of a local that it reads,
+    /// asks or changes.
+    pub fn part(&self) -> Option<&Part> {
+        self.part.as_deref()
+    }
+
+    /// EXPR-7, EXPR-8. The part of an ordinary value that it reads. A part of a local can
+    /// be a [`part`](Self::part) too.
+    pub fn member(&self) -> Option<&Member> {
+        self.member.as_deref()
+    }
+
+    /// OPS-2, TYPE-14. The `==` or `!=` of nullable values that it is.
+    pub fn compare(&self) -> Option<&Compare> {
+        self.compare.as_deref()
+    }
+
+    /// TYPE-5, EXPR-8. What it is put together from.
+    pub fn make(&self) -> Option<&Make> {
+        self.make.as_deref()
+    }
+
+    /// EXPR-9, TYPE-16. The set, the dictionary or the change of one that it is.
+    pub fn collection(&self) -> Option<&Collection> {
+        self.collection.as_deref()
+    }
+
+    /// ERR-2 to ERR-4, ERR-14. What it does with a result or an error, or reads of this
+    /// cycle's window change.
+    pub fn result_op(&self) -> Option<&ResultOp> {
+        self.result_op.as_ref()
+    }
+
+    /// TIME-9, END-5. What it asks or changes of what wakes its node.
+    pub fn waking(&self) -> Option<&Waking> {
+        self.waking.as_ref()
+    }
+}
+
 impl Value {
     /// A local named directly, before or after refinement (ERR-12).
     pub fn local(&self) -> Option<LocalId> {
@@ -231,7 +273,7 @@ impl Value {
     /// program is at hand (`hgl_analyser::omission_removed`).
     pub(crate) fn tested_as<'a>(&self, declared: impl Fn(LocalId) -> &'a Type) -> Tested {
         if self.null_only
-            || (self.ty == Type::Unknown
+            || (self.ty.is_untold()
                 && matches!(
                     self.kind,
                     ValueKind::If(_, Flow::Returning(_)) | ValueKind::Do(_, _, Flow::Returning(_))
@@ -557,7 +599,7 @@ impl Values<'_> {
         }
     }
 
-    /// CTRL-10. `expr`, a block that stands as a statement of a test.
+    /// CTRL-10. `expr`, a block that stands as a statement, whose value is dropped.
     pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
         let block = self.discarded(expr);
         self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
@@ -638,7 +680,10 @@ impl Values<'_> {
                     K::Ask(*operation, inputs.clone())
                 }
             }
-            ExprKind::Widen(value) => K::Convert(part(value)),
+            ExprKind::Widen(value) => {
+                crate::check::debug_widening(self.program, &value.ty, &expr.ty);
+                K::Convert(part(value))
+            }
             ExprKind::OrNull { result, .. } => K::OrNull(part(result)),
             ExprKind::Raised { result, .. } => K::Take(Taken::Result, part(result)),
             ExprKind::NullRead { value, .. } => K::Take(Taken::Nullable, part(value)),

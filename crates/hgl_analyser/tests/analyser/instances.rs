@@ -307,7 +307,7 @@ fn a_concrete_request_requires_an_admissible_target() {
 fn a_request_distinguishes_open_inference_from_incompatible_signatures() {
     let checked = module(concat!(
         "operator inspect_any<R>(value: any) -> i64\n",
-        "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
+        "impl const fn inspect_any<R, T>(value: any) -> i64 => 7\n",
         "operator nested<T, const N: i64>(values: list<list<T, N>>) -> i64\n",
         "impl const fn nested<U>(values: list<list<U, 3>>) -> i64 => 0\n",
         "operator nullable<T, R>(value: T) -> R\n",
@@ -2598,4 +2598,35 @@ const fn run_bad() -> i64 => through(1, "x")
         "{}",
         checked.report
     );
+}
+
+/// UNIT-13, GEN-8: a struct constant and its fields written out are one
+/// argument, so a request with each asks for one instance (#5750).
+#[test]
+fn standalone_instantiation_reads_a_struct_constant_as_its_fields() {
+    for (definition, requests, count) in [
+        (
+            "const fn amount<const s: S>() -> i64 => s.a\n",
+            "amount<C>, amount<S(a: 1)>",
+            1,
+        ),
+        (
+            "const fn amount<const s: S>() -> i64 => s.a\n",
+            "amount<C>, amount<S(a: 2)>",
+            2,
+        ),
+        (
+            "const fn amount<T, const s: T>() -> i64 => 1\n",
+            "amount<S, C>, amount<S, S(a: 1)>",
+            1,
+        ),
+    ] {
+        let source = format!(
+            "struct S {{ a: i64 }}\nconst C: S = S(a: 1)\n{definition}instantiate {requests}\n"
+        );
+        let checked = module(&source);
+        assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+        let made = &checked.modules()[0].instantiation_requests;
+        assert_eq!(made.len(), count, "{source}{made:?}");
+    }
 }

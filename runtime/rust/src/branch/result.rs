@@ -14,12 +14,12 @@ use std::any::Any;
 
 use super::*;
 use crate::beyond::{self, Beyond, Reach, Seen};
-use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
+use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Side, Touched};
 use crate::memory::Spot;
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
 use crate::whole::Gave;
-use crate::wiring::{Connection, Sources};
+use crate::wiring::{Connection, Signal, Sources};
 use crate::{CapturedError, Dict, In, Outcome};
 
 /// What one walk changed in the host's output. It is `pub` only because
@@ -279,8 +279,9 @@ mod scalars {
     }
     crate::roles!(role);
 }
-// TYPE-9. The last two are the value of an `atomic` composite.
+// TYPE-12, TYPE-9. The last two are the value of an `atomic` composite.
 wholes!(
+    [] Signal,
     [] CapturedError,
     [T: Stored + Clone] Outcome<T>,
     [A: Stored + Default + Clone, B: Stored + Default + Clone] Both<A, B>,
@@ -574,10 +575,9 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
     }
 
     fn give((first, rest): &Self::Held, at: Spot<Self>, output: u32, into: &mut dyn Any) {
-        if at.first().holds(output) {
-            A::give(first, at.first(), output, into);
-        } else {
-            B::give(rest, at.rest(), output, into);
+        match at.side(output) {
+            Side::First(at) => A::give(first, at, output, into),
+            Side::Rest(at) => B::give(rest, at, output, into),
         }
     }
 
@@ -588,10 +588,9 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
         output: u32,
         into: &mut dyn Any,
     ) {
-        if at.first().holds(output) {
-            A::seek(&links.first, from, at.first(), output, into);
-        } else {
-            B::seek(&links.rest, from, at.rest(), output, into);
+        match at.side(output) {
+            Side::First(at) => A::seek(&links.first, from, at, output, into),
+            Side::Rest(at) => B::seek(&links.rest, from, at, output, into),
         }
     }
 
@@ -630,8 +629,8 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
     }
 
     fn give(held: &Self::Held, at: Spot<Self>, output: u32, into: &mut dyn Any) {
-        if let Some(nth) = at.element(output) {
-            P::give(&held[nth], at.nth(nth), output, into);
+        if let Some((nth, at)) = at.element(output) {
+            P::give(&held[nth], at, output, into);
         }
     }
 
@@ -642,8 +641,8 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
         output: u32,
         into: &mut dyn Any,
     ) {
-        if let Some(nth) = at.element(output) {
-            P::seek(&links[nth], from, at.nth(nth), output, into);
+        if let Some((nth, at)) = at.element(output) {
+            P::seek(&links[nth], from, at, output, into);
         }
     }
 
@@ -674,15 +673,23 @@ pub trait BranchWires: Connection + Copy {
     /// What the host has for them.
     #[doc(hidden)]
     type Out: BranchResult;
-    /// Those of the host.
+    /// Those of a host that wakes only the readers of the parts that changed.
     #[doc(hidden)]
     fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self;
+    /// Those of a host that wakes the readers of every part: a node for each part keeps
+    /// from them what another one did (TIME-3).
+    #[doc(hidden)]
+    fn followed(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self;
 }
 
 impl<V: Single> BranchWires for Wire<V> {
     type Out = V;
 
     fn of(whole: Self, _: &mut Wiring) -> Self {
+        whole
+    }
+
+    fn followed(whole: Self, _: &mut Wiring) -> Self {
         whole
     }
 }
@@ -694,6 +701,10 @@ macro_rules! composites {
             type Out = InPlace<<Self as Apart>::Places>;
 
             fn of(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
+                wiring.parts(whole)
+            }
+
+            fn followed(whole: Wire<Self::Out>, wiring: &mut Wiring) -> Self {
                 wiring.parts(whole).follow(wiring)
             }
         }

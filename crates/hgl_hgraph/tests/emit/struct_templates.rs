@@ -1,6 +1,7 @@
 //! The C++ template of a generic struct: a type pack (GEN-10) and what it
-//! works out from a value parameter (TYPE-10); and an instance whose value
-//! parameter is a struct (GEN-2).
+//! works out from a value parameter (TYPE-10); one whose value parameter is a
+//! struct or has the type of another parameter (GEN-8, GEN-13a); and an
+//! instance whose value parameter is a struct (GEN-2).
 
 use super::{emit, emit_with, module};
 
@@ -104,7 +105,8 @@ fn an_instance_of_a_named_constant_is_written() {
 }
 
 /// TYPE-14, GEN-8, UNIT-13: a named constant supplies a nullable value
-/// parameter from either a nullable declaration or its payload type.
+/// parameter from either a nullable declaration or its payload type, and so
+/// does an instance's own constant (#5630).
 #[test]
 fn named_constants_supply_nullable_generic_values() {
     let source = |given: &str| {
@@ -119,6 +121,7 @@ fn named_constants_supply_nullable_generic_values() {
                 "const perhaps: i64? = three()\n",
                 "const fn present<const s: Settings?>() -> bool => s != null\n",
                 "const fn counts<const n: i64?>() -> bool => n != null\n",
+                "const fn relayed<const n: i64>() -> bool => counts<n>()\n",
                 "test t {{ assert {given}() }}\n",
             ),
             given = given
@@ -129,6 +132,7 @@ fn named_constants_supply_nullable_generic_values() {
         "counts<perhaps>",
         "present<settings>",
         "counts<number>",
+        "relayed<number>",
     ] {
         let emitted = emit(&[("m.hgl", &source(given))]);
         assert_eq!(emitted.reported, Vec::<String>::new(), "{given}");
@@ -369,5 +373,100 @@ fn a_window_the_template_does_not_say_is_reported() {
             "m.hgl:7:17 the hgraph target does not write the type `Listed<rolling_window<i64, 3>>?` yet",
             "m.hgl:10:4 the hgraph target does not write a temporal value of `Slot<rolling_window<i64, 3>>` yet",
         ]
+    );
+}
+
+/// GEN-8, GEN-13, UNIT-13 (#5353): a struct given to a struct's value
+/// parameter is a tag of its type and fields. A constant's name and the fields
+/// written out give one C++ type, another value gives another, and a template
+/// passes its own on.
+#[test]
+fn a_struct_value_names_one_type_however_it_is_written() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Pair {\n    a: i64\n    b: f64\n}\n",
+                "struct Kept<const s: Pair> { q: i64 }\n",
+                "struct Maybe<const s: Pair?> { q: i64 }\n",
+                "struct Around<const s: Pair> { inner: Kept<s> }\n",
+                "const C: Pair = Pair(a: 1, b: 2.0)\n",
+                "const fn named(x: Kept<C>) -> Kept<Pair(a: 1, b: 2.0)> => x\n",
+                "test t {\n",
+                "    assert named(Kept<C>(q: 3)).q == 3\n",
+                "    assert Kept<Pair(a: 2, b: 2.0)>(q: 4).q == 4\n",
+                "    assert Maybe<null>(q: 5).q == 5\n",
+                "    assert Around<C>(inner: Kept<C>(q: 6)).inner.q == 6\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    emitted.writes(&[
+        "template <auto s_p_>\nstruct Kept_hgl",
+        "template <auto s_p_>\nstruct Maybe_hgl",
+        "Kept_hgl<s_p_> inner_hgl;",
+        "Kept_hgl<::hglrt::type_tag{\"m::Pair(a: 2, b: 2.0)\", \"Pair(a: 2, b: 2.0)\"}>",
+        "Maybe_hgl<::hglrt::type_tag{\"null\", \"null\"}>",
+    ]);
+    // Each place that names the type of `C` has the tag of its fields.
+    let tag = "Kept_hgl<::hglrt::type_tag{\"m::Pair(a: 1, b: 2.0)\", \"Pair(a: 1, b: 2.0)\"}>";
+    let unit = emitted.module_cpp("m");
+    assert!(unit.matches(tag).count() > 1, "{unit}");
+    assert!(!unit.contains("type_tag{\"m::C\""), "{unit}");
+}
+
+/// GEN-2, GEN-13a, EXPR-5 (#5835): a value whose type is another parameter is
+/// taken as it comes, so the argument has that type: the `1` of a `Rated<f64,
+/// 1>` is `1.0`. A literal in a template that leaves the type open is reported.
+#[test]
+fn a_value_typed_by_another_parameter_has_the_type_it_is_given() {
+    let emitted = emit_with(
+        &[(
+            "m.hgl",
+            concat!(
+                "module m\n",
+                "struct Rated<T, const rate: T> { lots: T }\n",
+                "struct Around<T, const rate: T> { inner: Rated<T, rate> }\n",
+                "operator rated<N>(lots: f64) -> Rated<f64, N>\n",
+                "impl const fn rated<N>(lots: f64) -> Rated<f64, N> => Rated<f64, N>(lots: lots)\n",
+                "test t {\n",
+                "    assert rated<1>(2.5) == Rated<f64, 1.0>(lots: 2.5)\n",
+                "    assert Rated<f64, 1>(lots: 2.5).lots == 2.5\n",
+                "    assert Rated<i64, 1>(lots: 2).lots == 2\n",
+                "    assert Around<str, \"x\">(inner: Rated<str, \"x\">(lots: \"y\")).inner.lots == \"y\"\n",
+                "}\n",
+            ),
+        )],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert_eq!(emitted.reported, Vec::<String>::new());
+    emitted.writes(&[
+        "template <class T_p_, auto rate_p_>\nstruct Rated_hgl",
+        "Rated_hgl<T_p_, rate_p_> inner_hgl;",
+        "Rated_hgl<::hgraph::Float, (1.0)>",
+        "Rated_hgl<::hgraph::Int, static_cast<::hgraph::Int>(1)>",
+        "Rated_hgl<::hgraph::Str, ::hglrt::type_tag{\"\\\"x\\\"\", \"\\\"x\\\"\"}>",
+    ]);
+    let unit = emitted.module_cpp("m");
+    assert!(
+        !unit.contains("Rated_hgl<::hgraph::Float, static_cast<::hgraph::Int>"),
+        "{unit}"
+    );
+
+    let refused = emit(&[(
+        "m.hgl",
+        concat!(
+            "module m\n",
+            "struct Rated<T, const rate: T> { lots: T }\n",
+            "struct One<T> requires T in {i64, f64} { inner: Rated<T, 1> }\n",
+            "test t { assert One<i64>(inner: Rated<i64, 1>(lots: 2)).inner.lots == 2 }\n",
+        ),
+    )]);
+    assert_eq!(
+        refused.reported.first().map(String::as_str),
+        Some("m.hgl:3:42 the hgraph target does not write the type `Rated<T, 1>` yet")
     );
 }

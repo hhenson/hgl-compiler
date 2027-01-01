@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use hgl_diagnostics::{Category, Code, Diagnostics, Location};
 
 use super::modes::Modes;
-use super::read_state::BoundPack;
+use super::read_state::{BoundPack, ExpressionFit};
 use super::{Typer, Written};
 use crate::constant::Fault;
 use crate::declared::{names_parameter, substitute_within};
@@ -324,7 +324,7 @@ impl<'a> Typer<'a> {
             let rejected = program.rejected_instances.borrow().len();
             let allowance = (self.rereads, self.spent);
             let read = self.with_position(Modes::JUDGING_NOTHING, true, |typer| {
-                typer.trial_expression(&value, &Type::Unknown)
+                typer.trial_reading(&value, &Type::Unknown, ExpressionFit::Value)
             });
             let connects = read.is_some_and(|(read, _)| {
                 self.constant_place_category(&read) == ValueCategory::Connection
@@ -787,7 +787,10 @@ impl<'a> Typer<'a> {
         let key_valid = match self.typed_value(key.view(), None) {
             Ok(read)
                 if read.ty().map_or(is_pass_key, |ty| {
-                    matches!(ty, Type::Unknown | Type::Scalar(Scalar::I64 | Scalar::Str))
+                    matches!(
+                        ty,
+                        Type::Unknown | Type::Hole | Type::Scalar(Scalar::I64 | Scalar::Str)
+                    )
                 }) =>
             {
                 true
@@ -947,6 +950,7 @@ impl crate::Program {
                         matches!(
                             part,
                             Type::Unknown
+                                | Type::Hole
                                 | Type::Parameter { .. }
                                 | Type::PackMember { .. }
                                 | Type::Trace { .. }

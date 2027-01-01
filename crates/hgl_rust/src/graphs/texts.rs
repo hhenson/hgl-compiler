@@ -12,15 +12,16 @@
 
 use std::fmt::Write as _;
 
-use hgl_analyser::{NamedKind, Scalar, Type};
+use hgl_analyser::instance_set::TypeKey;
+use hgl_analyser::{NamedKind, Program, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::simple::{enum_member, scalar_literal};
+use hgl_lower::simple::enum_member;
 use hgl_lower::wire::{Admits, Lifted, Operand};
 
-use super::{MEMBER, STR, Writer, given_apart, scalar_type};
+use super::{MEMBER, Writer, given_apart, scalar_type};
 use crate::composites::{PATH, Shape};
 use crate::natives;
-use crate::nodes::{self, Cycle};
+use crate::nodes;
 
 /// How a piece takes an input that is no scalar.
 pub(super) struct Whole {
@@ -137,49 +138,12 @@ impl Writer<'_> {
             }
         }
     }
-
-    /// FN-3, FMT-3. A text that is worked out as the graph is built: the pattern of a
-    /// `debug_print` with its line end, say. `None` for any other operand. It can fail and
-    /// it can write a line, so the caller binds it in the order written (EXPR-2).
-    pub(super) fn built_text(&mut self, operand: &Operand) -> Option<String> {
-        let Operand::Value { value, .. } = operand else {
-            return None;
-        };
-        if value.value.ty != Type::Scalar(Scalar::Str)
-            || operand.simple().is_some()
-            || scalar_literal(&value.value).is_some()
-        {
-            return None;
-        }
-        let (locals, value) = value.lowered(self.lowered, &self.bindings)?;
-        let made = nodes::expression(
-            self.lowered,
-            self.names,
-            self.module,
-            (&locals, &value),
-            Cycle::None,
-        );
-        let made = self.piece.expression(made);
-        // ERR-17. Stop this graph where working it out fails.
-        Some(format!(
-            "{{ #[allow(unused_braces, unused_parens)] let made = \
-             || -> ::std::result::Result<{STR}, ::hgl_engine::Fault> {{ Ok({made}) }}; \
-             match made() {{ Ok(value) => value, Err(fault) => {{ wiring.fail(fault); {} }} }} }}",
-            self.abort
-        ))
-    }
 }
 
-/// The name of `ty` in the key of a shared node: two modules can each have a struct of one
-/// name.
-pub(super) fn named(ty: &Type) -> String {
-    match ty {
-        Type::Named {
-            module,
-            declaration,
-            ..
-        } => format!("{ty}@{module}.{declaration}"),
-        Type::Dict { key, value } => format!("dict<{key}, {}>", named(value)),
-        _ => ty.to_string(),
-    }
+/// The name of `ty` in the key of a shared node (FN-3): two modules can each have a struct
+/// of one name, which a list, a tuple or a generic argument can hold too.
+pub(super) fn named(program: &Program, ty: &Type) -> String {
+    let key = TypeKey::of(program, ty);
+    key.whole()
+        .map_or_else(|| format!("{key:?}"), str::to_owned)
 }

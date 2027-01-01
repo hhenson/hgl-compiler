@@ -1,7 +1,7 @@
 //! Calls of `format` as text (`nodes::format`). The driver's
 //! `generated::format` compiles and runs a program of them.
 
-use crate::tests::module;
+use crate::tests::{module, written};
 
 /// FMT-3, FMT-4: a specifier is a constant of the generated code, with the
 /// fields it gives, and the text beside its place is written as it is.
@@ -84,6 +84,11 @@ fn both(day: date) -> str => format(\"{:%m}\", day) + format(\"{:%Y}\", day)
 fn keys(source: &str) -> Vec<String> {
     let (text, said) = module(source);
     assert_eq!(said, [""; 0]);
+    keys_in(&text)
+}
+
+/// The same of the generated `text`.
+fn keys_in(text: &str) -> Vec<String> {
     text.split("\"format:")
         .skip(1)
         .map(|rest| rest.split_once("\", ").unwrap().0.to_string())
@@ -216,6 +221,8 @@ const fn listed(x: list<Lot>) -> str => convert<str>(x)
         assert!(text.contains(&expected), "{expected}\n{text}");
     }
     assert_eq!(text.matches("called_at").count(), 2, "{text}");
+    // UNIT-11: nor is an instance of core here that nothing calls.
+    assert!(!text.contains("fn core_"), "{text}");
 }
 
 /// OPS-7, OPS-8, ERR-5, ERR-17: a conversion that fails does so where its result is read.
@@ -253,6 +260,39 @@ fn two(x: Two) -> str => format(\"{}\", x)
     );
     assert_eq!(keys.len(), 2, "{keys:?}");
     assert_ne!(keys[0], keys[1]);
+}
+
+/// Two structs of one name, lists and tuples of them, and a node with a late argument. The
+/// driver's `generated` builds and runs the same files.
+const A: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/a.hgl");
+const B: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/b.hgl");
+const M: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/m.hgl");
+const LATE: &str = include_str!("../../../hgl_rust_driver/tests/goldens/shared_names/late.hgl");
+
+/// FN-3, FMT-6: nor do two structs of one name share a node where a list or a tuple
+/// holds them, as the key has the module of each.
+#[test]
+fn the_modules_of_held_types_tell_two_lifted_calls_apart() {
+    let (output, said) = written(&[("a.hgl", A), ("b.hgl", B), ("m.hgl", M)]);
+    assert_eq!(said, [""; 0]);
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    let keys = keys_in(&text);
+    assert_eq!(keys.len(), 4, "{keys:?}");
+    for pair in keys.chunks(2) {
+        assert!(pair[0].contains("a::Item"), "{pair:?}");
+        assert_eq!(pair[0].replace("a::Item", "b::Item"), pair[1]);
+    }
+}
+
+/// END-4, EXPR-2: the arguments of a call take a `temp` each, and the last of six can still
+/// ask whether the result was invalidated.
+#[test]
+fn a_late_argument_asks_whether_the_result_is_cleared() {
+    let (text, said) = module(LATE);
+    assert_eq!(said, [""; 0]);
+    let (_, last) = text.split_once("let temp7: i64 = ").unwrap();
+    assert!(last.contains("if _cleared.get()"), "{text}");
+    assert!(!text.contains("temp7.get()"), "{text}");
 }
 
 /// OUT-1, OUT-2, DBG-2: `write` in value code, and as a node where a graph calls it. A
@@ -394,11 +434,11 @@ const fn two(x: tuple<i64, bool>) -> str => format("{}", x)
     }
 }
 
-/// DBG-2, DBG-3, UNIT-11: core's `debug_print` cannot call a `convert` of the program's, so
-/// it is refused at its call. A `write` of the text is not.
+/// DBG-2, DBG-3, GEN-16: a `debug_print` of core that calls a `convert` of the program's
+/// stands in the program's crate. So does a `write` of the text, which is of the graph.
 #[test]
-fn a_line_of_a_type_of_the_programs_is_refused_at_its_call() {
-    let (_, said) = module(
+fn a_line_of_a_type_of_the_programs_is_written_in_its_crate() {
+    let (text, said) = module(
         r#"module m
 struct Lot { size: i64 }
 impl const fn convert(value: Lot) -> str => "lot"
@@ -407,6 +447,12 @@ fn graph(book: dict<str, Lot>) { debug_print("{}", book) }
 fn written(book: dict<str, Lot>) { write(format("{}", book)) }
 "#,
     );
-    let refused = "a core specialization that calls back into the program";
-    assert_eq!(said, [format!("4: {refused}"), format!("5: {refused}")]);
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "fn core_debug_print_",
+        "crate::core_debug_print_",
+        "crate::convert(",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
 }

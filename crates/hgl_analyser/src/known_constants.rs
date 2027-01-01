@@ -6,7 +6,9 @@
 
 mod evaluation;
 
-pub(crate) use evaluation::{Evaluated, INPUT_BUDGET, INPUT_DEPTH, Reader, ValueCalls};
+pub(crate) use evaluation::{
+    Counter, INPUT_BUDGET, INPUT_DEPTH, Limits, Outcome, Reader, ValueCalls,
+};
 
 use crate::constant::ConstantLiterals;
 use easy_ext::ext;
@@ -181,12 +183,9 @@ pub(crate) fn constant_argument(
     calls: &dyn ValueCalls,
     argument: &Expr,
     defaults: Option<&ResolveDefaults<'_>>,
-) -> Evaluated<Expr> {
-    match written_constant(program, argument) {
-        Evaluated::Value(()) => {}
-        Evaluated::None => return Evaluated::None,
-        Evaluated::Unsupported => return Evaluated::Unsupported,
-        Evaluated::ReaderLimit => return Evaluated::ReaderLimit,
+) -> Outcome {
+    if let Err(stopped) = written_constant(program, argument) {
+        return stopped;
     }
     let mut reader = Reader::new(program);
     reader.defaults = defaults;
@@ -198,11 +197,13 @@ pub(crate) fn constant_argument(
 /// value functions and operators, and an `if`, on those". One is none that
 /// names a parameter, a local, a generic value parameter (GEN-7) or a
 /// connection, in a part that its evaluation skips among them.
-fn written_constant(program: &Program, value: &Expr) -> Evaluated<()> {
-    let mut constant = true;
-    let mut supported = true;
+fn written_constant(program: &Program, value: &Expr) -> Result<(), Outcome> {
+    // The first part of each kind that the walk meets.
+    let mut runtime = None;
+    let mut unsupported = None;
     value.walk(&mut |part| {
-        constant &= part.category != ValueCategory::Connection;
+        let mut constant = part.category != ValueCategory::Connection;
+        let mut supported = true;
         match &part.kind {
             ExprKind::Literal(_)
             | ExprKind::EnumMember { .. }
@@ -276,11 +277,17 @@ fn written_constant(program: &Program, value: &Expr) -> Evaluated<()> {
             | ExprKind::Trace(_) => constant = false,
             _ => supported = false,
         }
+        if !constant {
+            runtime.get_or_insert(part.at);
+        }
+        if !supported {
+            unsupported.get_or_insert(part.at);
+        }
     });
-    match (constant, supported) {
-        (false, _) => Evaluated::None,
-        (true, true) => Evaluated::Value(()),
-        (true, false) => Evaluated::Unsupported,
+    match (runtime, unsupported) {
+        (Some(at), _) => Err(Outcome::RuntimeInput(at)),
+        (None, Some(at)) => Err(Outcome::Unsupported(at)),
+        (None, None) => Ok(()),
     }
 }
 
@@ -291,7 +298,7 @@ pub(crate) fn immediate_value(
     expression: &Expr,
     generics: &[(Location, GenericArgument)],
     locals: &[(LocalId, Rc<Expr>)],
-) -> Result<Expr, ConstInputFault> {
+) -> Result<Expr, Outcome> {
     let generics: Vec<_> = generics
         .iter()
         .map(|(at, argument)| (*at, argument))
@@ -403,7 +410,7 @@ impl<'a> Reader<'a> {
             roots.sort_unstable();
             roots.dedup();
             for root in roots {
-                self.helper_dependencies(root)?;
+                self.helper_dependencies(root, expression.at)?;
             }
         }
         Ok(value)
@@ -412,16 +419,18 @@ impl<'a> Reader<'a> {
     /// The constant that `declaration` comes down to where each only names
     /// the next (UNIT-13), and its expression. Such a name is a step of the
     /// read, and no expression inside another, so a chain of any length that
-    /// the steps allow is read.
+    /// the steps allow is read. `at` is what names the first.
     fn named_last(
         &mut self,
         mut declaration: Declaration,
-    ) -> Result<(Declaration, &'a Expr), ConstInputFault> {
+        at: Location,
+    ) -> Result<(Declaration, &'a Expr), Outcome> {
+        let unread = || Outcome::Unsupported(at);
         let mut seen = HashSet::new();
         loop {
             // UNIT-13 reports a constant that comes back to itself.
             if !seen.insert(declaration) {
-                return Err(ConstInputFault::Unread);
+                return Err(unread());
             }
             let (module, position) = declaration;
             let program: &'a Program = self.program;
@@ -429,7 +438,7 @@ impl<'a> Reader<'a> {
                 .constants
                 .get(position)
                 .and_then(Option::as_ref)
-                .ok_or(ConstInputFault::Unread)?
+                .ok_or_else(unread)?
                 .value;
             let ExprKind::Constant {
                 module,
@@ -438,7 +447,7 @@ impl<'a> Reader<'a> {
             else {
                 return Ok((declaration, value));
             };
-            self.step()?;
+            self.step(value.at)?;
             declaration = (*module, *next);
         }
     }
@@ -450,11 +459,12 @@ impl<'a> Reader<'a> {
         value: &Expr,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
+    ) -> Result<Expr, Outcome> {
+        let unread = || Outcome::Unsupported(value.at);
         let dependency = (declaration, field);
         if self.reading.contains(&dependency) {
             // UNIT-8 and UNIT-13 report these dependency cycles themselves.
-            return Err(ConstInputFault::Unread);
+            return Err(unread());
         }
         self.reading.push(dependency);
         // A followed declaration has its own lexical local IDs (UNIT-7,
@@ -464,7 +474,9 @@ impl<'a> Reader<'a> {
         let frame = self.frame.take();
         self.frame = frame.as_ref().map(|_| Vec::new());
         let functions = std::mem::take(&mut self.functions);
+        let declared = std::mem::take(&mut self.declared);
         let read = self.read(value, depth, generics);
+        self.declared = declared;
         self.functions = functions;
         self.frame = frame;
         self.locals = locals;
@@ -478,11 +490,11 @@ impl<'a> Reader<'a> {
         expression: &Expr,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        use ConstInputFault::{ReaderLimit, TextLimit, Unread};
-
-        let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
-        self.step()?;
+    ) -> Result<Expr, Outcome> {
+        let unread = || Outcome::Unsupported(expression.at);
+        self.root.get_or_insert(expression.at);
+        let next = self.inside(depth, expression.at)?;
+        self.step(expression.at)?;
         // Node identity distinguishes equal-span expressions in this walk.
         // No pointer is dereferenced or retained after the read.
         let expression = self
@@ -493,14 +505,14 @@ impl<'a> Reader<'a> {
             && let Some((id, arguments)) = configured_call(expression)
         {
             label.configured = true;
-            return self.configured_result(id, arguments, next, generics);
+            return self.configured_result((id, expression.at), arguments, next, generics);
         }
         if let Some(frame) = &self.frame {
             match &expression.kind {
                 // LEX-12: the run's provider checks the zone a literal
                 // names, and finds the offset one leaves out.
                 ExprKind::Literal(Value::Temporal(literal)) if literal.zone.is_some() => {
-                    return Err(self.fails());
+                    return Err(Outcome::Provider(expression.at));
                 }
                 ExprKind::Call { .. } => return self.call_value(expression, next, generics),
                 // FN-17: a supplied function is fixed.
@@ -509,19 +521,22 @@ impl<'a> Reader<'a> {
                         return self
                             .supplied(*parameter)
                             .map(|supplied| (*supplied.function).clone())
-                            .ok_or(Unread);
+                            .ok_or_else(unread);
                     }
                     return Ok(expression.clone());
                 }
                 ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                    let (_, value) = frame.iter().find(|(id, _)| id == local).ok_or(Unread)?;
+                    let (_, value) = frame
+                        .iter()
+                        .find(|(id, _)| id == local)
+                        .ok_or_else(unread)?;
                     // CTRL-11: only a nullable declaration starts with null.
                     let Some(value) = value else {
                         return match expression.ty {
                             Type::Nullable(_) => {
                                 Ok(null_value(expression.ty.clone(), expression.at))
                             }
-                            _ => Err(Unread),
+                            _ => Err(unread()),
                         };
                     };
                     let value = Rc::clone(value);
@@ -534,8 +549,11 @@ impl<'a> Reader<'a> {
                 } => {
                     // A `return` here would leave the function from inside
                     // an operand, which this reader does not follow.
-                    if self.run(statements, next, generics)?.is_some() {
-                        return Err(Unread);
+                    if self
+                        .run(statements, expression.at, next, generics)?
+                        .is_some()
+                    {
+                        return Err(unread());
                     }
                     return self.read(value, next, generics);
                 }
@@ -545,7 +563,7 @@ impl<'a> Reader<'a> {
         let kind = match &expression.kind {
             ExprKind::Literal(value) => {
                 if let Value::Str(text) = value {
-                    self.text_left = self.text_left.checked_sub(text.len()).ok_or(TextLimit)?;
+                    self.copy(text, expression.at)?;
                 }
                 ExprKind::Literal(value.clone())
             }
@@ -559,21 +577,24 @@ impl<'a> Reader<'a> {
                 member: *member,
             },
             ExprKind::Local(local) | ExprKind::Narrowed(local) => {
-                let locals = self.locals.ok_or(Unread)?;
-                let (_, value) = locals.iter().find(|(id, _)| id == local).ok_or(Unread)?;
+                let locals = self.locals.ok_or_else(unread)?;
+                let (_, value) = locals
+                    .iter()
+                    .find(|(id, _)| id == local)
+                    .ok_or_else(unread)?;
                 return self.read(value, next, generics);
             }
             ExprKind::GenericValue { at, .. } => {
                 let (_, GenericArgument::Constant(given)) = generics
                     .iter()
                     .find(|(parameter, _)| parameter == at)
-                    .ok_or(Unread)?
+                    .ok_or_else(unread)?
                 else {
-                    return Err(Unread);
+                    return Err(unread());
                 };
-                let value = given.value.literal().ok_or(Unread)?;
+                let value = given.value.literal().ok_or_else(unread)?;
                 if let Value::Str(text) = &value {
-                    self.text_left = self.text_left.checked_sub(text.len()).ok_or(TextLimit)?;
+                    self.copy(text, expression.at)?;
                 }
                 ExprKind::Literal(value)
             }
@@ -581,7 +602,7 @@ impl<'a> Reader<'a> {
                 module,
                 declaration,
             } => {
-                let (named, value) = self.named_last((*module, *declaration))?;
+                let (named, value) = self.named_last((*module, *declaration), expression.at)?;
                 return self.read_declaration(named, None, value, next, &[]);
             }
             ExprKind::Call {
@@ -599,31 +620,31 @@ impl<'a> Reader<'a> {
                 });
                 if !arguments.is_empty() {
                     return if module_helper {
-                        self.string_helper(callee, arguments, next, generics)
+                        self.string_helper((callee, expression.at), arguments, next, generics)
                     } else {
-                        Err(Unread)
+                        Err(unread())
                     };
                 }
                 // Match the existing format reader's single-return string
                 // helpers. A general compile-time call is tracked separately.
-                let (module, declaration) = callee.declaration().ok_or(Unread)?;
+                let (module, declaration) = callee.declaration().ok_or_else(unread)?;
                 let owner = &self.program.modules[module];
                 if owner.declarations[declaration].kind
                     != crate::DeclarationKind::Function(Role::Value)
                 {
-                    return Err(Unread);
+                    return Err(unread());
                 }
                 let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
-                    return Err(Unread);
+                    return Err(unread());
                 };
                 if !signature.generics.is_empty() || !signature.parameters.is_empty() {
-                    return Err(Unread);
+                    return Err(unread());
                 }
                 let body = owner
                     .bodies
                     .get(declaration)
                     .and_then(Option::as_ref)
-                    .ok_or(Unread)?;
+                    .ok_or_else(unread)?;
                 let [
                     Stmt::Return {
                         value: Some(returned),
@@ -632,9 +653,9 @@ impl<'a> Reader<'a> {
                 ] = body.statements.as_slice()
                 else {
                     return if module_helper {
-                        self.string_helper(callee, arguments, next, generics)
+                        self.string_helper((callee, expression.at), arguments, next, generics)
                     } else {
-                        Err(Unread)
+                        Err(unread())
                     };
                 };
                 return self.read_declaration((module, declaration), None, returned, next, &[]);
@@ -652,7 +673,7 @@ impl<'a> Reader<'a> {
                         }
                         Ok(value)
                     })
-                    .collect::<Result<Vec<_>, ConstInputFault>>()?;
+                    .collect::<Result<Vec<_>, Outcome>>()?;
                 if matches!(expression.kind, ExprKind::Tuple(_)) {
                     ExprKind::Tuple(parts)
                 } else {
@@ -671,7 +692,7 @@ impl<'a> Reader<'a> {
                         }
                         Ok((key, self.collection_part(value, next, generics)?))
                     })
-                    .collect::<Result<_, ConstInputFault>>()?;
+                    .collect::<Result<_, Outcome>>()?;
                 ExprKind::Pairs(entries)
             }
             ExprKind::Construct {
@@ -683,7 +704,7 @@ impl<'a> Reader<'a> {
                 let Some(Detail::Struct(structure)) =
                     self.program.modules[*module].details.get(*declaration)
                 else {
-                    return Err(Unread);
+                    return Err(unread());
                 };
                 // EXPR-2: what is written is evaluated in the order written,
                 // and then what is left out.
@@ -702,25 +723,25 @@ impl<'a> Reader<'a> {
                     {
                         written.swap_remove(index).1
                     } else {
-                        let default = member.default.ok_or(Unread)?;
+                        let default = member.default.ok_or_else(unread)?;
                         let owner = &self.program.modules[default.module];
                         let early;
                         let value = if let Some(fields) = owner.defaults.get(default.declaration) {
                             fields
                                 .get(default.field)
                                 .and_then(Option::as_ref)
-                                .ok_or(Unread)?
+                                .ok_or_else(unread)?
                         } else {
                             // CTRL-6, TYPE-5: the module publishes defaults after
                             // its bodies. Read a fixed field in its defining scope.
-                            let read_default = self.label.ok_or(Unread)?.read_default;
+                            let read_default = self.label.ok_or_else(unread)?.read_default;
                             if !matches!(owner.details.get(default.declaration),
                                     Some(Detail::Struct(read)) if read.generics.is_empty())
                             {
-                                return Err(Unread);
+                                return Err(unread());
                             }
-                            early =
-                                read_default(self.program, default, &member.ty).ok_or(Unread)?;
+                            early = read_default(self.program, default, &member.ty)
+                                .ok_or_else(unread)?;
                             &early
                         };
                         self.read_declaration(
@@ -749,50 +770,62 @@ impl<'a> Reader<'a> {
             // TYPE-2: a date or clock property of a known value.
             ExprKind::Field { base, member } if !base.ty.scalar_properties().is_empty() => {
                 let ConstantValue::Temporal(parts) = self.scalar(base, next, generics)? else {
-                    return Err(Unread);
+                    return Err(unread());
                 };
-                let property = base.ty.scalar_properties().get(*member).ok_or(Unread)?;
-                ExprKind::Literal(Value::Int(parts.property(*property).ok_or(Unread)?))
+                let property = base
+                    .ty
+                    .scalar_properties()
+                    .get(*member)
+                    .ok_or_else(unread)?;
+                ExprKind::Literal(Value::Int(parts.property(*property).ok_or_else(unread)?))
             }
             ExprKind::Field { base, member } => {
-                let ExprKind::Construct { arguments, .. } = self.read(base, next, generics)?.kind
+                let ExprKind::Construct {
+                    module,
+                    declaration,
+                    arguments,
+                    ..
+                } = self.read(base, next, generics)?.kind
                 else {
-                    return Err(Unread);
+                    return Err(unread());
                 };
+                let slot = held_member(self.program, &base.ty, (module, declaration), *member)
+                    .ok_or_else(unread)?;
                 arguments
                     .into_iter()
-                    .find(|argument| argument.parameter == Some(*member))
-                    .ok_or(Unread)?
+                    .find(|argument| argument.parameter == Some(slot))
+                    .ok_or_else(unread)?
                     .value
                     .kind
             }
             ExprKind::Index { base, index } => {
                 // The bounded const-input reader normalizes tuples, lists and dictionaries.
                 if matches!(base.ty, Type::Dict { .. }) {
-                    self.dictionary_entry(base, index, next, generics)?.kind
+                    self.dictionary_entry((base, index), expression.at, next, generics)?
+                        .kind
                 } else if base.ty == Type::Scalar(Scalar::Str) {
                     // EXPR-7: an element of a `str` is a `str` of one character.
                     let ConstantValue::Str(text) = self.scalar(base, next, generics)? else {
-                        return Err(Unread);
+                        return Err(unread());
                     };
                     let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
-                        return Err(Unread);
+                        return Err(unread());
                     };
-                    let character =
-                        crate::hir::character_at(&text, position).ok_or_else(|| self.fails())?;
+                    let character = crate::hir::character_at(&text, position)
+                        .ok_or(Outcome::Failed(expression.at))?;
                     ExprKind::Literal(Value::Str(character))
                 } else {
                     let (ExprKind::Tuple(entries) | ExprKind::Sequence(entries)) =
                         self.read(base, next, generics)?.kind
                     else {
-                        return Err(Unread);
+                        return Err(unread());
                     };
                     let ConstantValue::Int(position) = self.scalar(index, next, generics)? else {
-                        return Err(Unread);
+                        return Err(unread());
                     };
                     let position = crate::hir::resolve_index(position, entries.len())
-                        .ok_or_else(|| self.fails())?;
-                    entries.into_iter().nth(position).ok_or(Unread)?.kind
+                        .ok_or(Outcome::Failed(expression.at))?;
+                    entries.into_iter().nth(position).ok_or_else(unread)?.kind
                 }
             }
             ExprKind::NullableValue(inner) => self.read(inner, next, generics)?.kind,
@@ -803,15 +836,19 @@ impl<'a> Reader<'a> {
             // Keep the box around even a null payload for FN-20 comparisons.
             ExprKind::Widen(inner) if expression.ty == Type::Scalar(Scalar::Any) => {
                 if self.frame.is_none() {
-                    return Err(Unread);
+                    return Err(unread());
                 }
                 let mut payload = self.read(inner, next, generics)?;
                 payload.ty = inner.ty.clone();
                 ExprKind::Widen(Box::new(payload))
             }
+            // TYPE-3: a child in the place of its parent is still itself.
+            ExprKind::Widen(inner) if matches!(expression.ty, Type::Named { .. }) => {
+                return self.read(inner, next, generics);
+            }
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
-                _ => return Err(Unread),
+                _ => return Err(unread()),
             },
             ExprKind::Block {
                 statements,
@@ -837,15 +874,15 @@ impl<'a> Reader<'a> {
             } => {
                 let branch = match self.scalar(condition, next, generics)? {
                     ConstantValue::Bool(true) => then,
-                    ConstantValue::Bool(false) => otherwise.as_ref().ok_or(Unread)?,
-                    _ => return Err(Unread),
+                    ConstantValue::Bool(false) => otherwise.as_ref().ok_or_else(unread)?,
+                    _ => return Err(unread()),
                 };
                 return self.read(branch, next, generics);
             }
             _ => return self.operation(expression, next, generics),
         };
         if matches!(kind, ExprKind::Unread) {
-            return Err(Unread);
+            return Err(unread());
         }
         Ok(Expr {
             kind,
@@ -865,10 +902,10 @@ impl<'a> Reader<'a> {
         value: &Expr,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
+    ) -> Result<Expr, Outcome> {
         let mut held = self.read(value, depth, generics)?;
         if matches!(held.kind, ExprKind::Literal(Value::Null)) {
-            return Err(self.fails());
+            return Err(Outcome::Failed(expression.at));
         }
         held.at = expression.at;
         held.ty = expression.ty.clone();
@@ -878,15 +915,16 @@ impl<'a> Reader<'a> {
     /// TYPE-1, TYPE-8: insertion can fail even when nothing reads the
     /// collection. Make implicit boxes explicit so a key keeps the type of
     /// every payload, including an empty collection inside another value.
-    fn prepare_key(&mut self, expected: &Type, value: &mut Expr) -> Result<(), ConstInputFault> {
+    fn prepare_key(&mut self, expected: &Type, value: &mut Expr) -> Result<(), Outcome> {
         use crate::constant::non_null;
-        use ConstInputFault::Unread;
 
-        let calls = self.value_calls.ok_or(Unread)?;
+        let at = value.at;
+        let unread = || Outcome::Unsupported(at);
+        let calls = self.value_calls.ok_or_else(unread)?;
         // TYPE-25: a projected collection can also be a struct field.
         // Comparing all fields would distinguish equal keys.
         if expected.any_part(&|ty| matches!(ty, Type::Keyed(..)), &|_| false) {
-            return Err(Unread);
+            return Err(unread());
         }
         if expected.is_any_box() {
             if matches!(expected, Type::Nullable(_))
@@ -896,7 +934,7 @@ impl<'a> Reader<'a> {
             }
             if !matches!(value.kind, ExprKind::Widen(_)) {
                 let ty = if value.ty.is_any_box() {
-                    self.box_type(value, value)?.ok_or(Unread)?
+                    self.box_type(value, value)?.ok_or_else(unread)?
                 } else if matches!(expected, Type::Nullable(_)) {
                     non_null(&value.ty).clone()
                 } else {
@@ -909,14 +947,14 @@ impl<'a> Reader<'a> {
                 value.kind = ExprKind::Widen(Box::new(payload));
             }
             let ExprKind::Widen(payload) = &mut value.kind else {
-                return Err(Unread);
+                return Err(unread());
             };
             let ty = payload.ty.clone();
             if ty.is_any_box() || ty.identity().is_none() {
-                return Err(Unread);
+                return Err(unread());
             }
-            if !calls.stable_key(&ty).ok_or(Unread)? {
-                return Err(self.fails());
+            if !calls.stable_key(&ty).ok_or_else(unread)? {
+                return Err(Outcome::Failed(at));
             }
             return self.prepare_key(&ty, payload);
         }
@@ -940,16 +978,18 @@ impl<'a> Reader<'a> {
             }
             (_, ExprKind::Construct { arguments, .. }) => {
                 // TYPE-1: an abstract field can hold a concrete descendant.
-                if !calls.stable_key(&value.ty).ok_or(Unread)? {
-                    return Err(self.fails());
+                if !calls.stable_key(&value.ty).ok_or_else(unread)? {
+                    return Err(Outcome::Failed(at));
                 }
-                let fields = calls.key_fields(non_null(&value.ty)).ok_or(Unread)?;
+                let fields = calls.key_fields(non_null(&value.ty)).ok_or_else(unread)?;
                 for field in arguments {
-                    let ty = fields.get(field.parameter.ok_or(Unread)?).ok_or(Unread)?;
+                    let ty = fields
+                        .get(field.parameter.ok_or_else(unread)?)
+                        .ok_or_else(unread)?;
                     self.prepare_key(ty, &mut field.value)?;
                 }
             }
-            _ => return Err(Unread),
+            _ => return Err(unread()),
         }
         Ok(())
     }
@@ -961,15 +1001,19 @@ impl<'a> Reader<'a> {
         part: &Expr,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
+    ) -> Result<Expr, Outcome> {
         match self.read(part, depth, generics) {
-            Err(ConstInputFault::Unread) if self.composed.is_some() => Ok(Expr {
-                kind: ExprKind::Unread,
-                at: part.at,
-                ty: part.ty.clone(),
-                category: ValueCategory::Value,
-                widened: false,
-            }),
+            Err(stopped)
+                if self.composed.is_some() && !matches!(stopped, Outcome::Limit { .. }) =>
+            {
+                Ok(Expr {
+                    kind: ExprKind::Unread,
+                    at: part.at,
+                    ty: part.ty.clone(),
+                    category: ValueCategory::Value,
+                    widened: false,
+                })
+            }
             result => result,
         }
     }
@@ -978,20 +1022,20 @@ impl<'a> Reader<'a> {
     /// A single return sees only the implementation's own parameters.
     fn configured_result(
         &mut self,
-        id: Declaration,
+        (id, at): (Declaration, Location),
         arguments: &[Argument],
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        use ConstInputFault::Unread;
+    ) -> Result<Expr, Outcome> {
+        let unread = || Outcome::Unsupported(at);
         if !matches!(
             self.program.modules[id.0].declarations[id.1].kind,
             crate::DeclarationKind::Implementation(Role::Value, _)
         ) || self.reading.contains(&(id, None))
         {
-            return Err(Unread);
+            return Err(unread());
         }
-        let body = self.callable_body(id, arguments.len())?;
+        let body = self.callable_body(id, arguments.len(), at)?;
         let [
             Stmt::Return {
                 value: Some(result),
@@ -999,7 +1043,7 @@ impl<'a> Reader<'a> {
             },
         ] = body.statements.as_slice()
         else {
-            return Err(Unread);
+            return Err(unread());
         };
         let locals = self.bind_arguments(arguments, depth, generics)?;
         self.reading.push((id, None));
@@ -1014,11 +1058,12 @@ impl<'a> Reader<'a> {
         &self,
         (module, declaration): Declaration,
         arity: usize,
-    ) -> Result<&'a Body, ConstInputFault> {
-        use ConstInputFault::Unread;
+        at: Location,
+    ) -> Result<&'a Body, Outcome> {
+        let unread = || Outcome::Unsupported(at);
         let owner = &self.program.modules[module];
         let Some(Detail::Callable(signature)) = owner.details.get(declaration) else {
-            return Err(Unread);
+            return Err(unread());
         };
         if !signature.generics.is_empty()
             || signature.parameters.len() != arity
@@ -1027,13 +1072,13 @@ impl<'a> Reader<'a> {
                 .iter()
                 .any(|p| p.var || p.reference || p.pack.is_some())
         {
-            return Err(Unread);
+            return Err(unread());
         }
         owner
             .bodies
             .get(declaration)
             .and_then(Option::as_ref)
-            .ok_or(Unread)
+            .ok_or_else(unread)
     }
 
     /// UNIT-7: read arguments in the caller before binding them to the
@@ -1043,19 +1088,19 @@ impl<'a> Reader<'a> {
         arguments: &[Argument],
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Vec<(LocalId, Rc<Expr>)>, ConstInputFault> {
-        use ConstInputFault::{ReaderLimit, Unread};
-        if arguments.len() > self.steps_left {
-            return Err(ReaderLimit);
+    ) -> Result<Vec<(LocalId, Rc<Expr>)>, Outcome> {
+        if let Some(past) = arguments.get(self.steps_left) {
+            return Err(self.limit(Counter::Steps, past.value.at));
         }
         let mut locals = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            let slot = argument.parameter.ok_or(Unread)?;
+            let unread = || Outcome::Unsupported(argument.value.at);
+            let slot = argument.parameter.ok_or_else(unread)?;
             if argument.pack.is_some()
                 || slot >= arguments.len()
                 || locals.iter().any(|(id, _)| *id == slot)
             {
-                return Err(Unread);
+                return Err(unread());
             }
             locals.push((slot, Rc::new(self.read(&argument.value, depth, generics)?)));
         }
@@ -1066,21 +1111,20 @@ impl<'a> Reader<'a> {
     /// Calls with effects, mutation, packs or generic bodies stay unread.
     fn string_helper(
         &mut self,
-        callee: &Callee,
+        (callee, at): (&Callee, Location),
         arguments: &[Argument],
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        use ConstInputFault::{ReaderLimit, Unread};
-
-        let (module, declaration) = callee.declaration().ok_or(Unread)?;
+    ) -> Result<Expr, Outcome> {
+        let unread = || Outcome::Unsupported(at);
+        let (module, declaration) = callee.declaration().ok_or_else(unread)?;
         let owner = &self.program.modules[module];
         if owner.declarations[declaration].kind != crate::DeclarationKind::Function(Role::Value)
             || self.reading.contains(&((module, declaration), None))
         {
-            return Err(Unread);
+            return Err(unread());
         }
-        let body = self.callable_body((module, declaration), arguments.len())?;
+        let body = self.callable_body((module, declaration), arguments.len(), at)?;
         let Some((
             Stmt::Return {
                 value: Some(returned),
@@ -1089,13 +1133,13 @@ impl<'a> Reader<'a> {
             statements,
         )) = body.statements.split_last()
         else {
-            return Err(Unread);
+            return Err(unread());
         };
         if statements.iter().any(|statement| {
             !matches!(statement, Stmt::Declare { local, value: Some(_) }
                 if body.locals.get(*local).is_some_and(|l| l.kind == crate::LocalKind::Let))
         }) {
-            return Err(Unread);
+            return Err(unread());
         }
         let root = self
             .reading
@@ -1106,23 +1150,23 @@ impl<'a> Reader<'a> {
                         == crate::DeclarationKind::Constant)
                     .then_some((unit, member))
             })
-            .ok_or(Unread)?;
-        self.helper_dependencies(root)?;
+            .ok_or_else(unread)?;
+        self.helper_dependencies(root, at)?;
         let bindings = arguments.len().saturating_add(statements.len());
         if bindings > self.steps_left {
-            return Err(ReaderLimit);
+            return Err(self.limit(Counter::Steps, at));
         }
         let mut locals = self.bind_arguments(arguments, depth, generics)?;
         self.reading.push(((module, declaration), None));
         let read = (|| {
             for statement in statements {
-                self.step()?;
+                self.step(at)?;
                 let Stmt::Declare {
                     local,
                     value: Some(value),
                 } = statement
                 else {
-                    return Err(Unread);
+                    return Err(unread());
                 };
                 let value = self.in_local_scope(value, depth, &locals)?;
                 locals.push((*local, Rc::new(value)));
@@ -1140,8 +1184,8 @@ impl<'a> Reader<'a> {
     /// UNIT-13 follows written dependencies, including an unselected branch.
     /// Prove only this reader's fixed helper subset; the final cycle pass
     /// still reports failures and handles the rest of the language.
-    fn helper_dependencies(&mut self, root: Declaration) -> Result<(), ConstInputFault> {
-        use ConstInputFault::{ReaderLimit, Unread};
+    fn helper_dependencies(&mut self, root: Declaration, at: Location) -> Result<(), Outcome> {
+        let unread = || Outcome::Unsupported(at);
         if self.proven_helpers.contains(&root) {
             return Ok(());
         }
@@ -1158,11 +1202,11 @@ impl<'a> Reader<'a> {
                 continue;
             }
             if !active.insert(declaration) {
-                return Err(Unread);
+                return Err(unread());
             }
-            let next = depth.checked_sub(1).ok_or(ReaderLimit)?;
-            self.step()?;
-            let dependencies = self.helper_edges(declaration)?;
+            let next = self.inside(depth, at)?;
+            self.step(at)?;
+            let dependencies = self.helper_edges(declaration, at)?;
             pending.push((declaration, depth, true));
             pending.extend(dependencies.into_iter().map(|dep| (dep, next, false)));
         }
@@ -1174,8 +1218,9 @@ impl<'a> Reader<'a> {
     fn helper_edges(
         &mut self,
         (module, declaration): Declaration,
-    ) -> Result<Vec<Declaration>, ConstInputFault> {
-        use ConstInputFault::Unread;
+        at: Location,
+    ) -> Result<Vec<Declaration>, Outcome> {
+        let unread = || Outcome::Unsupported(at);
         let program = self.program;
         let owner = &program.modules[module];
         let declared = &owner.declarations[declaration];
@@ -1191,6 +1236,7 @@ impl<'a> Reader<'a> {
                             | Type::PackMember { .. }
                             | Type::Function(_)
                             | Type::Unknown
+                            | Type::Hole
                     )
                 },
                 &|_| false,
@@ -1202,7 +1248,7 @@ impl<'a> Reader<'a> {
                     .constants
                     .get(declaration)
                     .and_then(Option::as_ref)
-                    .ok_or(Unread)?;
+                    .ok_or_else(unread)?;
                 (None, Some(&value.value), value.locals.as_slice())
             }
             Detail::Callable(signature)
@@ -1220,23 +1266,29 @@ impl<'a> Reader<'a> {
                     .bodies
                     .get(declaration)
                     .and_then(Option::as_ref)
-                    .ok_or(Unread)?;
+                    .ok_or_else(unread)?;
                 (Some(body), None, body.locals.as_slice())
             }
-            _ => return Err(Unread),
+            _ => return Err(unread()),
         };
         if locals.iter().any(|local| opaque_type(&local.ty)) {
-            return Err(Unread);
+            return Err(unread());
         }
         let mut dependencies = Vec::new();
         let mut fault = None;
         let mut visit = |value: &Expr| {
-            if let Err(limit) = self.step() {
+            // The first limit is where the walk stopped. It wins over a part
+            // that is not read, as how much of that is left is not known.
+            if matches!(fault, Some(Outcome::Limit { .. })) {
+                return;
+            }
+            let unsupported = Outcome::Unsupported(value.at);
+            if let Err(limit) = self.step(value.at) {
                 fault = Some(limit);
                 return;
             }
             if opaque_type(&value.ty) {
-                fault = Some(Unread);
+                fault.get_or_insert(unsupported.clone());
             }
             match &value.kind {
                 ExprKind::Constant {
@@ -1254,9 +1306,13 @@ impl<'a> Reader<'a> {
                     {
                         dependencies.push(called)
                     }
-                    _ => fault = Some(Unread),
+                    _ => {
+                        fault.get_or_insert(unsupported);
+                    }
                 },
-                ExprKind::Call { .. } if !builtin_operation(program, value) => fault = Some(Unread),
+                ExprKind::Call { .. } if !builtin_operation(program, value) => {
+                    fault.get_or_insert(unsupported);
+                }
                 _ => {}
             }
         };
@@ -1275,7 +1331,7 @@ impl<'a> Reader<'a> {
             if id != declared.typing_owner() {
                 continue;
             }
-            self.step()?;
+            self.step(at)?;
             if let Binding::Declarations {
                 module,
                 declarations,
@@ -1298,26 +1354,27 @@ impl<'a> Reader<'a> {
         value: &Expr,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<ConstantValue, ConstInputFault> {
+    ) -> Result<ConstantValue, Outcome> {
+        let unread = || Outcome::Unsupported(value.at);
         match self.read(value, depth, generics)?.kind {
             ExprKind::Literal(literal) => Ok(literal.into()),
-            _ => Err(ConstInputFault::Unread),
+            _ => Err(unread()),
         }
     }
 
     /// An ordinary dictionary supplies its last entry for a key (EXPR-7,
     /// EXPR-9). An unread key could replace earlier entries.
+    /// `at` is the whole lookup.
     fn dictionary_entry(
         &mut self,
-        base: &Expr,
-        index: &Expr,
+        (base, index): (&Expr, &Expr),
+        at: Location,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        use ConstInputFault::Unread;
-
+    ) -> Result<Expr, Outcome> {
+        let unread = || Outcome::Unsupported(at);
         let ExprKind::Pairs(entries) = self.read(base, depth, generics)?.kind else {
-            return Err(Unread);
+            return Err(unread());
         };
         let mut index = self.read(index, depth, generics)?;
         // EXPR-7, TYPE-8: a lookup boxes the same parts as insertion.
@@ -1325,44 +1382,42 @@ impl<'a> Reader<'a> {
         let prepared = self.value_calls.is_some();
         if prepared {
             let Type::Dict { key, .. } = &base.ty else {
-                return Err(Unread);
+                return Err(unread());
             };
             self.prepare_key(key, &mut index)?;
         } else if index.ty == Type::Scalar(Scalar::Any) {
-            return Err(Unread);
+            return Err(unread());
         }
         let mut wanted = String::new();
-        key_value(&index, &mut wanted)?;
+        key_value(&index, &mut wanted).map_err(|_| unread())?;
         let mut read = String::new();
         let mut compared = true;
         for (key, value) in entries.into_iter().rev() {
             if matches!(key.kind, ExprKind::Unread) {
-                return Err(Unread);
+                return Err(unread());
             }
             if !prepared && key.ty != index.ty {
                 compared = false;
                 continue;
             }
             read.clear();
-            key_value(&key, &mut read)?;
+            key_value(&key, &mut read).map_err(|_| unread())?;
             if read == wanted {
                 return Ok(value);
             }
         }
         // EXPR-7: a key the dictionary does not hold fails.
-        Err(if compared { self.fails() } else { Unread })
-    }
-
-    /// Records that what is read has no value, and gives the fault that ends
-    /// the read.
-    fn fails(&mut self) -> ConstInputFault {
-        self.no_value = true;
-        ConstInputFault::Unread
+        Err(if compared {
+            Outcome::Failed(at)
+        } else {
+            unread()
+        })
     }
 
     /// TYPE-8, GEN-8: a generic value can retain the slot type `any`
     /// after its literal is known. The literal then identifies the payload.
-    fn box_type(&self, operand: &Expr, read: &Expr) -> Result<Option<Type>, ConstInputFault> {
+    fn box_type(&self, operand: &Expr, read: &Expr) -> Result<Option<Type>, Outcome> {
+        let unread = || Outcome::Unsupported(read.at);
         if let ExprKind::Widen(payload) = &read.kind {
             return Ok(Some(payload.ty.clone()));
         }
@@ -1377,11 +1432,11 @@ impl<'a> Reader<'a> {
         };
         if *ty == Type::Scalar(Scalar::Any) {
             let ExprKind::Literal(value) = &read.kind else {
-                return Err(ConstInputFault::Unread);
+                return Err(unread());
             };
             return crate::constant::given_type(self.program, &value.clone().into())
                 .map(Some)
-                .ok_or(ConstInputFault::Unread);
+                .ok_or_else(unread);
         }
         Ok(Some(ty.clone()))
     }
@@ -1391,11 +1446,11 @@ impl<'a> Reader<'a> {
         value: &Expr,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<Expr, ConstInputFault> {
-        use ConstInputFault::Unread;
-
+    ) -> Result<Expr, Outcome> {
+        let at = value.at;
+        let unread = || Outcome::Unsupported(at);
         if !builtin_operation(self.program, value) {
-            return Err(Unread);
+            return Err(unread());
         }
         let calculated = if value.ty == Type::Scalar(Scalar::Str)
             && matches!(value.kind.binary(), Some((BinaryOperator::Add, _, _)))
@@ -1416,16 +1471,16 @@ impl<'a> Reader<'a> {
             let equal = if boxed && self.box_type(left, &a)? != self.box_type(right, &b)? {
                 ConstantValue::Bool(false)
             } else {
-                equal_values(&a, &b).ok_or(Unread)?
+                equal_values(&a, &b).ok_or_else(unread)?
             };
             match equal {
                 ConstantValue::Bool(equal) => {
                     ConstantValue::Bool(equal == (operator == BinaryOperator::Equal))
                 }
-                _ => return Err(Unread),
+                _ => return Err(unread()),
             }
         } else if let Some(binary) = value.kind.binary() {
-            self.scalar_chain(binary, depth, generics)?
+            self.scalar_chain(binary, value.at, depth, generics)?
         } else if let Some((operator, operand)) = value.kind.unary() {
             let operand = self.scalar(operand, depth, generics)?;
             let value = crate::constant::negated_or_not(operator, &operand);
@@ -1433,14 +1488,14 @@ impl<'a> Reader<'a> {
             if matches!(value, ConstantValue::Unevaluated)
                 && matches!(operand, ConstantValue::Int(_) | ConstantValue::Duration(_))
             {
-                return Err(self.fails());
+                return Err(Outcome::Failed(at));
             }
             value
         } else {
-            return Err(Unread);
+            return Err(unread());
         };
         Ok(Expr {
-            kind: ExprKind::Literal(calculated.literal().ok_or(Unread)?),
+            kind: ExprKind::Literal(calculated.literal().ok_or_else(unread)?),
             at: value.at,
             ty: value.ty.clone(),
             category: ValueCategory::Value,
@@ -1449,13 +1504,15 @@ impl<'a> Reader<'a> {
     }
 
     /// EXPR-1, UNIT-13: fold left-associated builtin operations in source
-    /// order. Each inner link spends a step without nesting another read.
+    /// order, the outermost at `at`. Each inner link spends a step without
+    /// nesting another read.
     fn scalar_chain(
         &mut self,
         (operator, mut left, right): (BinaryOperator, &Expr, &Expr),
+        at: Location,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<ConstantValue, ConstInputFault> {
+    ) -> Result<ConstantValue, Outcome> {
         let mut links = Vec::new();
         // Only value-call frames use this shortcut. Other reads can replace
         // an inner expression with a composed result or a configured label.
@@ -1466,12 +1523,12 @@ impl<'a> Reader<'a> {
             && left.ty != Type::Scalar(Scalar::Str)
             && !matches!(op, BinaryOperator::Equal | BinaryOperator::NotEqual)
         {
-            self.step()?;
-            links.push((op, second));
+            self.step(left.at)?;
+            links.push((op, second, left.at));
             left = first;
         }
         let mut result = self.scalar(left, depth, generics)?;
-        for (op, operand) in links.into_iter().rev().chain([(operator, right)]) {
+        for (op, operand, at) in links.into_iter().rev().chain([(operator, right, at)]) {
             // EXPR-6: skip the right operand only for this link.
             if matches!(
                 (&result, op),
@@ -1484,9 +1541,9 @@ impl<'a> Reader<'a> {
             let value = crate::constant::combined(op, &result, &right);
             if matches!(value, ConstantValue::Unevaluated) {
                 return Err(if crate::constant::fails(op, &result, &right) {
-                    self.fails()
+                    Outcome::Failed(at)
                 } else {
-                    ConstInputFault::Unread
+                    Outcome::Unsupported(at)
                 });
             }
             result = value;
@@ -1500,7 +1557,7 @@ impl<'a> Reader<'a> {
         value: &Expr,
         depth: usize,
         generics: &[(Location, &GenericArgument)],
-    ) -> Result<String, ConstInputFault> {
+    ) -> Result<String, Outcome> {
         let mut text = String::new();
         let mut pending = vec![value];
         while let Some(piece) = pending.pop() {
@@ -1508,16 +1565,40 @@ impl<'a> Reader<'a> {
                 && builtin_operation(self.program, piece)
                 && let Some((BinaryOperator::Add, left, right)) = piece.kind.binary()
             {
-                self.step()?;
+                self.step(piece.at)?;
                 pending.extend([right, left]);
             } else {
-                let ConstantValue::Str(piece) = self.scalar(piece, depth, generics)? else {
-                    return Err(ConstInputFault::Unread);
+                let ConstantValue::Str(read) = self.scalar(piece, depth, generics)? else {
+                    return Err(Outcome::Unsupported(piece.at));
                 };
-                text.push_str(&piece);
+                text.push_str(&read);
             }
         }
         Ok(text)
+    }
+}
+
+/// TYPE-3: the position, in the struct `held` that a value of type `ty` holds,
+/// of the field that is `member` of `ty`. A child of several parents may have
+/// it at another.
+fn held_member(program: &Program, ty: &Type, held: (usize, usize), member: usize) -> Option<usize> {
+    let members = |(module, declaration): (usize, usize)| match program.modules[module]
+        .details
+        .get(declaration)?
+    {
+        Detail::Struct(read) => Some(&read.members),
+        _ => None,
+    };
+    match ty {
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } if (*module, *declaration) != held => {
+            let name = &members((*module, *declaration))?.get(member)?.name;
+            members(held)?.iter().position(|field| field.name == *name)
+        }
+        _ => Some(member),
     }
 }
 
@@ -2154,7 +2235,7 @@ mod tests {
             argument(Some(2), None),
             argument(Some(1), Some(crate::hir::PackKey::Position(0))),
         ] {
-            assert_eq!(bind(invalid), Err(ConstInputFault::Unread));
+            assert!(matches!(bind(invalid), Err(Outcome::Unsupported(_))));
         }
     }
 
@@ -2192,6 +2273,47 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(read(spent - 1).0, Err(ConstInputFault::ReaderLimit));
             assert!(read(spent).0.is_ok());
+        }
+    }
+
+    /// UNIT-13: a helper that is not admitted stops at the part of its body
+    /// that this reader does not follow, and not at the call.
+    #[test]
+    fn a_rejected_helper_names_the_part_that_is_not_read() {
+        let mut sources = SourceMap::new();
+        let mut diagnostics = Diagnostics::new();
+        let file = sources
+            .add(
+                "m.hgl",
+                "module m\nstruct Held { text: str }\n\
+                 const fn pattern(s: str) -> str => Held(text: s).text\n",
+            )
+            .unwrap();
+        let program = analyse_files(&sources, &[file], &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let unit = &program.modules[0];
+        let pattern = unit.scope["pattern"][0];
+        let call = unit.declarations[pattern].at;
+        let Err(Outcome::Unsupported(at)) = Reader::new(&program).helper_edges((0, pattern), call)
+        else {
+            panic!("a struct is no part of a helper");
+        };
+        let written = |at: Location| sources.file(file).slice(at.span).to_string();
+        assert_eq!(written(at), "Held(text: s)");
+
+        // The walk reads the field, the struct and then `s`. The first step
+        // that is not left is the place, and it wins over the struct.
+        for (steps, place) in [(1, "Held(text: s)"), (2, "s")] {
+            let limits = Limits {
+                steps,
+                ..Limits::default()
+            };
+            let Err(Outcome::Limit { counter, at, .. }) =
+                Reader::with_limits(&program, limits).helper_edges((0, pattern), call)
+            else {
+                panic!("{steps} steps are too few");
+            };
+            assert_eq!((counter, written(at).as_str()), (Counter::Steps, place));
         }
     }
 
@@ -2330,7 +2452,7 @@ const D: dict<i64, i64> = {3: 4, 1: 2}
             widened: false,
         };
         let found = Reader::new(&program)
-            .dictionary_entry(&outer, &normalized, INPUT_DEPTH, &[])
+            .dictionary_entry((&outer, &normalized), at, INPUT_DEPTH, &[])
             .unwrap();
         assert!(matches!(found.kind, ExprKind::Literal(Value::Str(text)) if text == "{}"));
     }

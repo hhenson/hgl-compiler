@@ -464,6 +464,9 @@ pub enum TestStatement {
     Compare {
         /// The trace evaluated first.
         left: Side,
+        /// `abs` and `rel`, each an `f64` evaluated once, in the order
+        /// written, between the two traces (EXPR-13). One left out is zero.
+        within: Vec<(Tolerance, Value)>,
         /// The trace evaluated second.
         right: Side,
         /// True for `!=`.
@@ -496,6 +499,34 @@ pub enum TestStatement {
     Code(Block),
     /// What the run plan leaves to another part of lowering.
     Other(Other),
+}
+
+/// An option of a comparison of traces (TST-4, NUM-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tolerance {
+    /// `abs`: how far apart two numbers may be.
+    Absolute,
+    /// `rel`: the same, as a part of the greater magnitude.
+    Relative,
+}
+
+impl Tolerance {
+    /// The option of the name `name`. The analyser refuses any other.
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "abs" => Some(Self::Absolute),
+            "rel" => Some(Self::Relative),
+            _ => None,
+        }
+    }
+
+    /// As it is written.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Absolute => "abs",
+            Self::Relative => "rel",
+        }
+    }
 }
 
 /// Why a statement has no action in the run plan.
@@ -590,13 +621,18 @@ impl TestStatement {
             Stmt::Assert { condition, .. }
                 if let ExprKind::TraceCompare {
                     left,
+                    within,
                     right,
                     negated,
                 } = &condition.kind
                     && let (Some(left), Some(right)) = (Side::of(left), Side::of(right)) =>
             {
+                let within = within.iter().filter_map(|entry| {
+                    Some((Tolerance::named(&entry.field)?, values.value(&entry.value)))
+                });
                 Self::Compare {
                     left,
+                    within: within.collect(),
                     right,
                     negated: *negated,
                 }
@@ -653,9 +689,8 @@ impl Reads for Asserted<'_> {
             let source = std::slice::from_ref(statement);
             let made = self.0.block(source).statements.into_iter();
             made.map(|action| Action {
-                at: action.at,
-                kind: StatementKind::Typed(Box::new(statement.clone())),
                 plan: action.plan.or(Some(Box::new(action.kind))),
+                ..Action::new(action.at, StatementKind::Typed(Box::new(statement.clone())))
             })
         });
         Block {
@@ -1335,7 +1370,7 @@ fn planned(site: &Site, part: Part) -> Result<RunPlan, Unwritten> {
             }
             let ty = default.ty.clone();
             given.push(Given::Held {
-                value: wire::default_operand(index, default),
+                value: wire::default_operand(index, default, 0),
                 ty,
                 constant,
             });
@@ -1391,6 +1426,7 @@ fn held(value: &Expr) -> Box<Ordinary> {
     Box::new(Ordinary {
         value: value.clone(),
         inside: Vec::new(),
+        after: 0,
     })
 }
 

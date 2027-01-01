@@ -18,7 +18,7 @@
 //! Every call is written with a path, `crate::f` or `::other_crate::f`, so a
 //! local never hides the function (UNIT-12).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::Local;
@@ -26,14 +26,13 @@ use hgl_analyser::{DeclarationKind, Detail, LocalKind, Phase, Role, Scalar, Sign
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::body::GraphBody;
-use hgl_lower::each::{Each, Over};
 use hgl_lower::instances::Instance;
 use hgl_lower::operations::{Form as OperationForm, OperationId};
 use hgl_lower::pieces::{Reach, Used};
 use hgl_lower::reasons::Reason;
 use hgl_lower::selection::{Form, Output, Step};
 use hgl_lower::simple::Simple;
-use hgl_lower::statement::{Ordinary, Statement};
+use hgl_lower::statement::Statement;
 use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 
 use crate::collections::nested;
@@ -47,14 +46,17 @@ use crate::{TARGET, codes, reasons};
 mod branches;
 mod captures;
 mod comprehensions;
+mod constants;
 mod fixed_maps;
 mod lifted;
 mod list_traces;
+mod loops;
 mod map_forms;
 mod maps;
+mod ordinary;
+mod reads;
 mod reductions;
 mod results;
-mod store;
 mod structs;
 mod test_body;
 mod texts;
@@ -68,8 +70,8 @@ pub(crate) struct Piece {
     pub(crate) text: String,
     /// The first form in it that is not written, and the functions it calls.
     pub(crate) reach: Reach,
-    /// UNIT-11. The first call of each core dependency, for a refusal there.
-    pub(crate) core_calls: Vec<(Used, Location)>,
+    /// The first call of each function that it calls, for a refusal there (UNIT-11).
+    pub(crate) calls: Vec<(Used, Location)>,
     /// UNIT-11. Whether it is a function of core, and not one that a test of core declares.
     /// What is not written of it is reported only where a program or a test calls it.
     pub(crate) of_core: bool,
@@ -79,48 +81,14 @@ pub(crate) struct Piece {
     pub(crate) rules: bool,
     /// Whether it calls the crate's `failed`, which names that crate too.
     pub(crate) fails: bool,
-    /// The modules that its calls of selected functions are of and its own does not import,
-    /// each with the place of the call.
-    pub(crate) unimported: Vec<(usize, Location)>,
 }
 
 impl Piece {
-    /// Record a dependency and keep the user location for core calls.
-    pub(crate) fn uses(&mut self, used: Used, at: Location, core: Option<usize>) {
-        if Some(used.0) == core {
-            if self.reach.uses.insert(used.clone()) {
-                self.core_calls.push((used, at));
-            }
-        } else {
-            self.reach.uses.insert(used);
+    /// Records that it calls `used`, first at `at`.
+    pub(crate) fn uses(&mut self, used: Used, at: Location) {
+        if self.reach.uses.insert(used.clone()) {
+            self.calls.push((used, at));
         }
-    }
-
-    /// Notes a call at `at` of a function of `module` from the crate of `own`. It can stand
-    /// in a crate that uses this one: an instance of a generic function stands in the crate
-    /// of its own module and can call a candidate of a module that it does not import (GEN-2,
-    /// GEN-16). Whether the crates would then use each other is known once all are written
-    /// (`program::decline_cycles`). Gives what is not written where core would call the
-    /// program: nearly every crate uses that of core.
-    pub(crate) fn calls(
-        &mut self,
-        lowered: &Lowered,
-        core: Option<usize>,
-        own: usize,
-        (module, at): (usize, Location),
-    ) -> Result<(), &'static Reason> {
-        if module == own || core == Some(module) {
-            return Ok(());
-        }
-        if core == Some(own) {
-            return Err(&reasons::CORE_CALLS_BACK);
-        }
-        let mut files = lowered.program.modules[own].files.iter();
-        let imported = files.any(|file| file.imports.iter().any(|of| of.module == Some(module)));
-        if !imported {
-            self.unimported.push((module, at));
-        }
-        Ok(())
     }
 
     /// Include a lowered expression, keeping the earliest refusal.
@@ -129,8 +97,7 @@ impl Piece {
         self.rules |= value.rules;
         self.fails |= value.fails;
         self.reach.uses.extend(value.reach.uses);
-        self.core_calls.extend(value.core_calls);
-        self.unimported.extend(value.unimported);
+        self.calls.extend(value.calls);
         if self.reach.broken.is_none() {
             self.reach.broken = value.reach.broken;
         }
@@ -272,10 +239,12 @@ fn composite_result(output: Option<&Output>) -> Option<u32> {
     }
 }
 
-/// Writes one piece of module `module`.
+/// Writes one piece.
 pub(crate) struct Writer<'a> {
     lowered: &'a Lowered<'a>,
     names: &'a ProgramNames,
+    /// The module in whose crate the text stands. An instance can be of another
+    /// ([`crate::homes`]).
     module: usize,
     /// The Rust name of each local of the body, by its place there.
     locals: Vec<String>,
@@ -290,7 +259,8 @@ pub(crate) struct Writer<'a> {
     vars: Vec<bool>,
     /// Which of them are connections of a struct, whose Rust is no `Copy`.
     structs: Vec<bool>,
-    text_locals: Vec<bool>,
+    /// Which of them, as ordinary values, a second read has to clone.
+    owned: Vec<bool>,
     /// The type of each of them.
     types: Vec<Type>,
     /// The locals themselves, for a value that is worked out as the graph is built.
@@ -307,6 +277,11 @@ pub(crate) struct Writer<'a> {
     captured: BTreeSet<usize>,
     /// The Rust of each input of an `eval`, in the order of the plan.
     inputs: Vec<String>,
+    /// EXPR-2. The ordinary arguments that have a `let` before the producers of those after
+    /// them: its name, by the place of the operand in lowering's steps.
+    ahead: HashMap<*const Operand, String>,
+    /// How many such names there are.
+    ahead_count: usize,
     /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
     unknown_start: bool,
     /// What the trace at hand needs that the test works out (TST-5, TST-7).
@@ -319,6 +294,8 @@ pub(crate) struct Writer<'a> {
     anonymous_count: usize,
     /// The types of a test that stand for the names of a dictionary's entries.
     described: String,
+    /// The Rust type that a result of each type is recorded as in a test.
+    records: Vec<(Type, String)>,
     /// Return immediately on construction failure. A failed plan never runs.
     abort: String,
     piece: Piece,
@@ -336,7 +313,7 @@ impl<'a> Writer<'a> {
             boxed: BTreeSet::new(),
             vars: Vec::new(),
             structs: Vec::new(),
-            text_locals: Vec::new(),
+            owned: Vec::new(),
             types: Vec::new(),
             bindings: Vec::new(),
             around: Vec::new(),
@@ -345,6 +322,8 @@ impl<'a> Writer<'a> {
             apart: None,
             captured: BTreeSet::new(),
             inputs: Vec::new(),
+            ahead: HashMap::new(),
+            ahead_count: 0,
             unknown_start: false,
             computed: test_body::Computed::default(),
             nodes: String::new(),
@@ -352,20 +331,21 @@ impl<'a> Writer<'a> {
             member_count: 0,
             anonymous_count: 0,
             described: String::new(),
+            records: Vec::new(),
             abort: "return;".into(),
             piece: Piece::default(),
         }
     }
 
-    /// The function of the graph at `declaration` of the module, whose body
-    /// lowering gives as `graph` (FN-3).
+    /// The function of the graph at `declaration` of `module`, or of its `instance`, whose
+    /// body lowering gives as `graph` (FN-3).
     pub(crate) fn graph(
         mut self,
-        declaration: usize,
+        (module, declaration): (usize, usize),
         instance: Option<&Instance>,
         graph: &GraphBody,
     ) -> Piece {
-        let unit = &self.lowered.program.modules[self.module];
+        let unit = &self.lowered.program.modules[module];
         let declared = &unit.declarations[declaration];
         // FN-20: they are checked where the graph is built.
         if let Some(line) = unit.expectations[declaration].lines.first() {
@@ -381,8 +361,10 @@ impl<'a> Writer<'a> {
         if let Some(written) = written {
             self.name_locals(&graph.body(written).locals);
         }
-        let name = self.names.function((self.module, declaration), instance);
-        let public = names::is_public(self.lowered.program, (self.module, declaration));
+        let id = (module, declaration);
+        let name = self.names.function(id, instance);
+        let public =
+            names::is_public(self.lowered.program, id) || self.names.is_opened(id, instance);
         let name = format!("{}fn {name}", if public { "pub " } else { "" });
         self.function(&name, signature, declared.at, graph)
     }
@@ -394,7 +376,7 @@ impl<'a> Writer<'a> {
             .iter()
             .map(|local| local.kind == LocalKind::Var)
             .collect();
-        self.text_locals = locals.iter().map(|l| text_payload(&l.ty)).collect();
+        self.owned = locals.iter().map(|local| self.owned(&local.ty)).collect();
         self.structs = locals
             .iter()
             .map(|local| structs::struct_of(&local.ty).is_some())
@@ -427,7 +409,7 @@ impl<'a> Writer<'a> {
         let mut parameters = String::from("wiring: &mut Wiring");
         for (local, parameter) in signature.parameters.iter().enumerate() {
             let ty = if parameter.constant {
-                self.scalar(&parameter.ty, parameter.at).to_string()
+                self.setting_type(&parameter.ty, parameter.at)
             } else {
                 self.wire_type(&parameter.ty, parameter.at)
             };
@@ -539,10 +521,7 @@ impl<'a> Writer<'a> {
         let mut text = String::new();
         for (index, statement) in statements.iter().enumerate() {
             let ends = ends && index + 1 == statements.len();
-            for (step_index, step) in statement.steps.iter().enumerate() {
-                let ends = ends && step_index + 1 == statement.steps.len();
-                text.push_str(&self.step(step, statement.at, depth, ends));
-            }
+            text.push_str(&self.steps(&statement.steps, statement.at, depth, ends));
         }
         text
     }
@@ -665,8 +644,10 @@ impl<'a> Writer<'a> {
             depth,
             ends,
         ));
-        // ERR-17. A tail call already returns directly to its caller.
-        if matches!(wire.what, Wired::Call { .. })
+        // ERR-17. A tail call already returns directly to its caller. A value that is worked
+        // out in the closure of a stored connection leaves only that.
+        let within = made.contains("::stored(") && made.contains("wiring.fail(");
+        if (matches!(wire.what, Wired::Call { .. }) || within)
             && !matches!(wire.gives, Some(Output::Returned(_)))
         {
             text.push_str(&self.checked(depth));
@@ -765,7 +746,7 @@ impl<'a> Writer<'a> {
             Some(Output::Returned(_)) if ends => format!("{indent}{made}\n"),
             Some(Output::Returned(_)) => format!("{indent}return {made};\n"),
             // The call of a target with no result has no type (TST-8).
-            Some(Output::Value { ty, .. }) if *ty == Type::Unknown => {
+            Some(Output::Value { ty, .. }) if ty.is_untold() => {
                 format!("{indent}{made};\n")
             }
             Some(Output::Value { name, .. }) => {
@@ -796,6 +777,12 @@ impl<'a> Writer<'a> {
                 other: None,
                 ..
             } if captures::reads_failure(reads) => return self.read_failure(of, reads, wire.at),
+            Wired::Read {
+                of, reads, other, ..
+            } => match self.read_value(of, reads, other.as_ref(), wire.at) {
+                Ok(made) => return made,
+                Err(what) => what,
+            },
             Wired::Capture { .. } => {
                 self.decline_for(wire.at, &reasons::CAPTURE_PLACE, None);
                 return String::new();
@@ -842,11 +829,7 @@ impl<'a> Writer<'a> {
         }
         // The piece of any other declaration says what is not written.
         if !names::is_called(program, (module, declaration)) {
-            self.piece
-                .uses((module, declaration, None), at, self.names.core);
-            return String::new();
-        }
-        if !self.may_call(module, at) {
+            self.piece.uses((module, declaration, None), at);
             return String::new();
         }
         // GEN-2: the call and emitted body share the same lowered instance.
@@ -863,7 +846,6 @@ impl<'a> Writer<'a> {
                 instance.map(|instance| instance.suffix.clone()),
             ),
             at,
-            self.names.core,
         );
         let path = self
             .names
@@ -881,16 +863,6 @@ impl<'a> Writer<'a> {
         let written = self.lowered.nodes.declared((module, declaration), suffix);
         let placed = written.first().is_some_and(crate::nodes::takes_its_call);
         self.invoked(&path, call, at, graph, placed)
-    }
-
-    /// GEN-16: see [`Piece::calls`]. `false` where the call is declined here.
-    fn may_call(&mut self, module: usize, at: Location) -> bool {
-        let noted = self
-            .piece
-            .calls(self.lowered, self.names.core, self.module, (module, at));
-        noted
-            .map_err(|reason| self.decline_for(at, reason, None))
-            .is_ok()
     }
 
     /// SET-1, MAP-10: the connection of the keys that the one dictionary of `call` has.
@@ -929,6 +901,8 @@ impl<'a> Writer<'a> {
         let mut before = String::new();
         let mut arguments = vec![String::new(); call.inputs.len()];
         for (slot, input) in call.evaluation_order() {
+            let wanted = input.constant.as_ref().map(|(ty, _)| ty);
+            let optional = matches!(wanted, Some(Type::Nullable(_)));
             let borrow = graph.is_some_and(|signature| borrows(signature, slot));
             // A forwarded parameter or composite temporary is already a reference.
             if borrow
@@ -939,20 +913,35 @@ impl<'a> Writer<'a> {
                 continue;
             }
             arguments[slot] = match &input.from {
+                // EXPR-2. It was taken before the producers of an argument after it.
+                Ok(from) if let Some(name) = self.taken_ahead(from) => name,
+                // UNIT-8, TYPE-14. The null of a setting, given or left out.
+                Ok(from)
+                    if optional
+                        && (matches!(from, Operand::Null { .. })
+                            || from.simple() == Some(Simple::Null)) =>
+                {
+                    "::std::option::Option::None".to_owned()
+                }
+                // TYPE-14. The value of a default is fitted to such a type.
+                Ok(from @ Operand::Default { .. })
+                    if let Some(ty) = wanted.filter(|ty| scalar_type(ty).is_none())
+                        && let Some(value) = self.ordinary(from, ty) =>
+                {
+                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
                 Ok(from @ Operand::Default { .. }) if from.simple().is_none() => {
                     let value = self.operand(from, at);
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
                     format!("default_arg_{slot}")
                 }
-                // FN-9. The store is the wiring's, which the call borrows.
-                Ok(from) if let Some(value) = self.stored_argument(from) => {
-                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
-                    format!("default_arg_{slot}")
-                }
                 // EXPR-2. What is worked out keeps its turn, whatever its parameter is.
-                Ok(from) if let Some(value) = self.built_text(from) => {
-                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
-                    format!("default_arg_{slot}")
+                Ok(from)
+                    if let Some(name) =
+                        self.in_turn((slot, from), wanted, &call.inputs, &mut before) =>
+                {
+                    name
                 }
                 Ok(from) => self.operand(from, at),
                 Err(unwritten) => {
@@ -971,6 +960,16 @@ impl<'a> Writer<'a> {
                 && scalar_type(wanted) == Some("f64")
             {
                 arguments[slot] = format!("({} as f64)", arguments[slot]);
+            }
+            // TYPE-14. So has a `T` that is held for a `T?`.
+            if let (Ok(Operand::Input { .. }), Some(Type::Nullable(payload))) =
+                (&input.from, wanted)
+                && let Some((given, false, _)) = input.configuration_source()
+                && !matches!(given, Type::Nullable(_))
+            {
+                let wide = scalar_type(given) == Some("i64") && scalar_type(payload) == Some("f64");
+                let cast = if wide { " as f64" } else { "" };
+                arguments[slot] = format!("Some({}{cast})", arguments[slot]);
             }
         }
         arguments.insert(0, "wiring".to_string());
@@ -1031,7 +1030,8 @@ impl<'a> Writer<'a> {
                 return made;
             }
             if selected.is_some_and(|id| {
-                id.get().form == OperationForm::Candidate || id.get().name == "cmp_outcome_number"
+                id.get().form == OperationForm::Candidate
+                    || matches!(id.get().name, "cmp_outcome_number" | "time_after_midnight")
             }) || natives::native_boolean_equality(
                 self.lowered,
                 self.names.core == Some(module),
@@ -1099,6 +1099,7 @@ impl<'a> Writer<'a> {
         // EXPR-2, ERR-9: the first refusal follows the written arguments.
         // Keep the connections in parameter order for the native body.
         let mut node = Node::default();
+        let mut before = String::new();
         let mut connections = Vec::with_capacity(call.inputs.len());
         for (slot, input) in order {
             let Some(parameter) = signature.parameters.get(slot) else {
@@ -1115,14 +1116,14 @@ impl<'a> Writer<'a> {
             if name == "eq_" && parameter.configuration && natives::is_tolerance(&parameter.name) {
                 continue;
             }
-            let from = self.operand(from, at);
-            let ty = if matches!(name, "compare_" | "eq_")
-                && let [hgl_analyser::Argument::Type(ty)] = call.callee.generics()
-            {
-                self.scalar(ty, at)
-            } else {
-                self.scalar(&parameter.ty, at)
+            let of = match (name, call.callee.generics()) {
+                ("compare_" | "eq_", [hgl_analyser::Argument::Type(ty)]) => ty,
+                _ => &parameter.ty,
             };
+            // EXPR-2. The method that wires the call borrows the wiring, and so does this.
+            let turn = self.in_turn((slot, from), Some(of), &call.inputs, &mut before);
+            let from = turn.unwrap_or_else(|| self.operand(from, at));
+            let ty = self.scalar(of, at);
             // The entries of `admits` are in the order of the arguments written.
             let admits = input.written.and_then(|written| lifted.admits.get(written));
             let input = || format!("`{}` of the lifted call of `{name}`", parameter.name);
@@ -1140,7 +1141,7 @@ impl<'a> Writer<'a> {
                     connections.push((
                         slot,
                         natives::Given {
-                            name: &parameter.name,
+                            name: native.operand(slot, &parameter.name),
                             ty,
                             from,
                         },
@@ -1149,7 +1150,7 @@ impl<'a> Writer<'a> {
                 // One operand at least is a connection, and no entry has a third.
                 Some(None) if node.constant.is_none() => {
                     node.constant = Some(natives::Given {
-                        name: &parameter.name,
+                        name: native.operand(slot, &parameter.name),
                         ty,
                         from,
                     });
@@ -1172,7 +1173,12 @@ impl<'a> Writer<'a> {
         // ERR-17.3, ERR-17.5: the native node fails at the lifted operation.
         let place = place(self.lowered, self.module, lifted.at);
         self.nodes.push_str(&node.text(native, result, &ty, &place));
-        node.wired(&ty, row)
+        let wired = node.wired(&ty, row);
+        if before.is_empty() {
+            wired
+        } else {
+            format!("{{ {before}{wired} }}")
+        }
     }
 
     /// UNIT-7, FN-11. Lower the default in its own scope. A missing input
@@ -1262,7 +1268,11 @@ impl<'a> Writer<'a> {
             }
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value)
                 .and_then(scalar_literal)
-                .unwrap_or_else(|| self.value(operand.simple(), value.value.at)),
+                .unwrap_or_else(|| {
+                    // EXPR-5. An integer literal is written as the `f64` that it is given as.
+                    let simple = operand.simple().or_else(|| operand.fitted_literal());
+                    self.value(simple, value.value.at)
+                }),
             Operand::Default { value, .. } => {
                 if let Some(literal) = operand.simple() {
                     return self.value(Some(literal), value.value.at);
@@ -1302,7 +1312,7 @@ impl<'a> Writer<'a> {
             // `f64`, never one that would be an integer.
             Some(Simple::Float(value)) => format!("{value:?}"),
             Some(Simple::Bool(value)) => value.to_string(),
-            Some(Simple::Local(local)) if self.text_locals[local] => {
+            Some(Simple::Local(local)) if self.owned[local] => {
                 format!("{}.clone()", self.locals[local])
             }
             Some(Simple::Local(local)) => self.locals[local].clone(),
@@ -1315,62 +1325,6 @@ impl<'a> Writer<'a> {
                 String::new()
             }
         }
-    }
-
-    /// `for k in a..<b` over an ordinary range (CTRL-15, EXPR-16): each pass
-    /// wires in this graph, as the graph is built. `ends` is true where the
-    /// loop ends a value-returning function's body (FN-3, CTRL-5), so a
-    /// trailing `;` keeps Rust from taking the loop's `()` as the result.
-    fn each(&mut self, each: &Each, depth: usize, ends: bool) -> String {
-        let reason = match (&each.over, each.names.as_slice(), &each.entry) {
-            // EXPR-17: a comprehension collects connections even over a range.
-            (Over::Range { lower, upper }, [name], Some(entry)) => {
-                return self.comprehension(each, (lower, upper), *name, entry, depth);
-            }
-            (_, _, Some(_)) => &reasons::COMPREHENSION_COLLECTION,
-            (Over::While(_), _, _) => &reasons::WHILE_LOOP,
-            (Over::Positions { .. } | Over::Children { .. }, _, _) => &reasons::FOR_CONNECTION,
-            (Over::Values(_), _, _) => &reasons::FOR_COLLECTION,
-            (Over::Range { lower, upper }, [name], _) => {
-                return self.range((lower, upper), *name, &each.pass, depth, ends);
-            }
-            (Over::Range { .. }, _, _) => &reasons::RANGE_BINDING,
-        };
-        self.decline_for(each.at, reason, None);
-        String::new()
-    }
-
-    /// The Rust of the two ends of a range (EXPR-16).
-    fn bounds(&mut self, lower: &Ordinary, upper: &Ordinary) -> (String, String) {
-        let mut bound = |bound: &Ordinary| {
-            let simple = bound.simple();
-            let written = self.value(simple, bound.value.at);
-            (simple, written)
-        };
-        let (first, mut lower) = bound(lower);
-        let (_, upper) = bound(upper);
-        // Two literals alone would be of Rust's `i32`.
-        if let Some(Simple::Int(_)) = first {
-            lower.push_str("_i64");
-        }
-        (lower, upper)
-    }
-
-    /// The single binding and body of a half-open range loop (CTRL-15).
-    fn range(
-        &mut self,
-        (lower, upper): (&Ordinary, &Ordinary),
-        name: usize,
-        pass: &[Statement],
-        depth: usize,
-        ends: bool,
-    ) -> String {
-        let (lower, upper) = self.bounds(lower, upper);
-        let name = self.locals[name].clone();
-        let pass = self.statements(pass, depth + 1, false);
-        let indent = indent(depth);
-        let end = if ends { ";" } else { "" };
-        format!("{indent}for {name} in {lower}..{upper} {{\n{pass}{indent}}}{end}\n")
     }
 }
 

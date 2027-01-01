@@ -7,6 +7,7 @@ use crate::instance::InstanceReads;
 use crate::instance::{DefaultInputs, InstanceDefaults};
 use crate::known_constants::KnownBindings;
 use crate::layout_queries::LayoutChecks;
+use crate::program::{Home, Typed};
 use crate::program_tables::{
     ChangingSlots, ConstInputFault, Demand, Demands, InstanceSlot, ReadInputs, SelectedDemand,
     StoreRoute,
@@ -32,7 +33,7 @@ use crate::hir::{
 };
 pub use crate::instance_set::ConstInput;
 use crate::known_constants::{
-    Declaration, INPUT_BUDGET, INPUT_DEPTH, Reader, immediate_value, input_key, key_value,
+    Declaration, INPUT_BUDGET, INPUT_DEPTH, Limits, Reader, immediate_value, input_key, key_value,
     known_store_key_in,
 };
 use crate::{
@@ -1543,8 +1544,11 @@ fn same_known_store_entry(
     depth: usize,
     remaining: &mut usize,
 ) -> Option<bool> {
-    let mut reader = Reader::new(program);
-    reader.steps_left = *remaining;
+    let limits = Limits {
+        steps: *remaining,
+        ..Limits::default()
+    };
+    let mut reader = Reader::with_limits(program, limits);
     reader.read_string_helpers = false;
     let left = reader.read(first, depth - 1, &[]);
     let right = reader.read(second, depth - 1, &[]);
@@ -1705,25 +1709,27 @@ fn resolved_store_changes(
             // Borrowed-store helpers get their input aliases from actual
             // callers. Nodes, tests and applications provide entry routes.
             for (module, unit) in program.modules.iter().enumerate() {
-                for (declaration, body) in unit.bodies.iter().enumerate() {
-                    let (Some(body), Some(Detail::Callable(signature))) =
-                        (body, unit.details.get(declaration))
-                    else {
-                        continue;
-                    };
-                    if signature.generics.is_empty() && !borrows_store(signature) {
-                        read.root(Some((module, declaration)), signature, body)?;
+                for (home, typed) in unit.typed() {
+                    match (home, typed) {
+                        (Home::Declaration(declaration), Typed::Body(body)) => {
+                            let Some(Detail::Callable(signature)) = unit.details.get(declaration)
+                            else {
+                                continue;
+                            };
+                            if signature.generics.is_empty() && !borrows_store(signature) {
+                                read.root(Some((module, declaration)), signature, body)?;
+                            }
+                        }
+                        (_, Typed::Body(body)) => read.root(None, &empty, body)?,
+                        (_, Typed::Run(run)) => {
+                            let body = crate::hir::Body {
+                                locals: run.locals.clone(),
+                                statements: vec![Stmt::Expr(run.call.clone())],
+                            };
+                            read.root(None, &empty, &body)?;
+                        }
+                        (_, Typed::Value(_) | Typed::Expectations(_)) => {}
                     }
-                }
-                for body in unit.statement_bodies() {
-                    read.root(None, &empty, body)?;
-                }
-                if let Some(run) = &unit.run_body {
-                    let body = crate::hir::Body {
-                        locals: run.locals.clone(),
-                        statements: vec![Stmt::Expr(run.call.clone())],
-                    };
-                    read.root(None, &empty, &body)?;
                 }
             }
             while let Some((node, body)) = read.pending.pop_front() {

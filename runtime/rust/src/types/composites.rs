@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::hash::{DefaultHasher, Hasher};
 
 use super::{Compare, ListView, Part, Reader, Value, Writer, write_nested};
+use crate::Tolerance;
 
 // TYPE-14: a null is a value. OPS-2 gives nullable equality but no
 // compare_ candidate. TYPE-1 allows hashing a nullable part of a key.
@@ -29,6 +30,13 @@ impl<T: Value> Value for Option<T> {
         match (self, other) {
             (None, None) => true,
             (Some(a), Some(b)) => a.equal(b),
+            _ => false,
+        }
+    }
+    fn close(&self, expected: &Self, within: &mut Tolerance) -> bool {
+        match (self, expected) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.close(b, within),
             _ => false,
         }
     }
@@ -120,6 +128,10 @@ impl<T: Value> Value for Vec<T> {
             return order(self, other) == Some(Ordering::Equal);
         }
         self.len() == other.len() && self.iter().zip(other).all(|(x, y)| x.equal(y))
+    }
+    fn close(&self, expected: &Self, within: &mut Tolerance) -> bool {
+        let mut pairs = self.iter().zip(expected);
+        self.len() == expected.len() && pairs.all(|(x, y)| x.close(y, within))
     }
     fn write_text(&self, out: &mut String, _: bool) {
         write_list(self, out, write_nested);
@@ -233,6 +245,10 @@ macro_rules! value_struct {
                 return order(self, other) == Some(::std::cmp::Ordering::Equal);
             }
             true $(&& <$ty as $crate::types::Value>::equal(&self.$field, &other.$field))*
+        }
+        fn close(&self, expected: &Self, within: &mut $crate::Tolerance) -> bool {
+            let _ = (expected, &within);
+            true $(&& <$ty as $crate::types::Value>::close(&self.$field, &expected.$field, within))*
         }
         fn write_text(&self, out: &mut String, _: bool) {
             $crate::value_struct!(@parts self, out, $tuple, $crate::types::write_nested,

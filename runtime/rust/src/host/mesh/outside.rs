@@ -61,13 +61,13 @@ impl<K: Key> Host<K> {
         own.before(now);
         let mut out = Out::new(out, now);
         let joined = &mut *out.inside().0;
-        let given = cx.given();
-        if let Some(book) = given.services.borrow_mut().of::<Address<K>>(self.book) {
+        cx.state().in_books(|books| {
+            let book = books.of::<Address<K>>(self.book);
             book.deliver(now, |address, join| joined.request(address, join));
-        }
+        });
         let around = Around {
             host,
-            given,
+            shared: cx.shared(),
             walk: cx.walk,
             report: cx.report(),
         };
@@ -104,15 +104,17 @@ impl<K: Key> Called for Host<K> {
             }
             // Its members start in its turns.
             Job::Start(..) => {}
-            Job::Run(frame, cx) => return self.run(frame, readers, cx),
+            // It is in the root, and gives no member's result.
+            Job::Run(frame, cx) | Job::Keep(frame, cx, _) => {
+                return self.run(frame, readers, cx);
+            }
             Job::Stop(frame, cx) => {
                 let (host, Node { out, own }) = frame.split(self.at);
                 *own = Wakes::new();
-                let given = cx.given();
                 let joined = &mut *out.inside_mut().0;
                 let around = Around {
                     host,
-                    given,
+                    shared: cx.shared(),
                     walk: cx.walk,
                     report: None,
                 };
@@ -214,7 +216,10 @@ impl<K: Key, V: Stored, T: Stored + Default> Called for Ask<K, V, T> {
                     },
                 },
             ),
-            Job::Run(frame, cx) => return self.run(frame, readers, cx),
+            // It is in no member of a mesh.
+            Job::Run(frame, cx) | Job::Keep(frame, cx, _) => {
+                return self.run(frame, readers, cx);
+            }
             Job::Stop(frame, cx) => send(self.book, &mut frame.split(self.at).1.own.held, None, cx),
             Job::Describe(node) => *node = Some(DESC),
             Job::Start(..) | Job::Find(..) | Job::Mesh(..) | Job::Beyond(..) => {}

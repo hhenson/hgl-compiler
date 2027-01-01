@@ -351,6 +351,242 @@ fn each_application_in_an_annotation_reports_its_own_index() {
     }
 }
 
+/// The codes that checking `source` reports, in order, and the report.
+fn reported(source: &str) -> (Vec<String>, String) {
+    let checked = module(source);
+    let codes = checked.findings.iter().map(|finding| finding.code.clone());
+    (codes.collect(), checked.report)
+}
+
+/// EXPR-7, GEN-3: a tuple's index selects a type also in an operand that
+/// evaluation skips. An application of a struct, with a pack or without,
+/// reports it as a call does, whatever the condition comes to (#5578).
+#[test]
+fn a_skipped_operand_still_reports_an_index_outside_its_tuple() {
+    let index = "type/tuple.index";
+    for condition in ["m == 2 || (4, 5)[m] == 5", "m != 2 && (4, 5)[m] == 5"] {
+        let declared = format!(
+            "struct Plain<const m: i64> requires {condition} {{ v: i64 }}\n\
+             struct Packed<const m: i64, ...Ps> requires {condition} {{ p: tuple<...Ps> }}\n\
+             struct Flag<const b: bool> requires b == true {{ v: i64 }}\n\
+             const fn called<const m: i64>() -> i64 requires {condition} => 1\n"
+        );
+        for (used, expected) in [
+            ("const fn e(x: Plain<1>) -> i64 => x.v", vec![]),
+            ("const fn e(x: Plain<2>) -> i64 => x.v", vec![index]),
+            ("const fn e(x: Packed<1, i64, bool>) -> i64 => 1", vec![]),
+            (
+                "const fn e(x: Packed<2, i64, bool>) -> i64 => 1",
+                vec![index],
+            ),
+            ("const fn e() -> i64 => called<2>()", vec![index]),
+            (
+                "const fn e(x: tuple<Flag<false>, Plain<2>>) -> i64 => 1",
+                vec!["constraint/requires.unmet", index],
+            ),
+        ] {
+            let source = format!("{declared}{used}\n");
+            let (mut codes, report) = reported(&source);
+            codes.sort_unstable();
+            assert_eq!(codes, expected, "{source}: {report}");
+        }
+    }
+}
+
+/// GEN-10b, GEN-17, EXPR-7: the key of a positional pack entry is an `i64`,
+/// so it reads an entry of a list or a tuple in an equality (#5578).
+#[test]
+fn a_positional_pack_key_reads_an_entry_of_a_written_literal() {
+    for (literal, arguments, expected) in [
+        ("[7, 9]", "42", vec![]),
+        ("(7, 9)", "42", vec![]),
+        ("[9, 7]", "42, 43", vec![]),
+        ("[9, 7]", "42", vec!["constraint/requires.unmet"]),
+    ] {
+        let source = format!(
+            "const fn f<...Ts>(xs: ...Ts) -> i64 requires any p in arg_keys(Ts) {{ {literal}[p] == 7 }} => 1\n\
+             const fn e() -> i64 => f({arguments})\n"
+        );
+        let (codes, report) = reported(&source);
+        assert_eq!(codes, expected, "{source}: {report}");
+    }
+}
+
+/// EXPR-7, GEN-7p: a struct that a field applies with its own struct's
+/// parameter reports an index outside the tuple, with the tuple's bounds, at
+/// the application that gives it, also behind a true alternative (#5578).
+#[test]
+fn a_nested_application_reports_an_index_outside_a_written_tuple() {
+    for condition in ["(4, 5)[m] == 5", "m == 2 || (4, 5)[m] == 5"] {
+        let declared = format!(
+            "struct Indexed<const m: i64> requires {condition} {{ v: i64 }}\n\
+             struct Outer<const n: i64> {{ held: Indexed<n>? }}\n"
+        );
+        let (codes, report) = reported(&format!("{declared}const fn e(x: Outer<1>) -> i64 => 1\n"));
+        assert!(codes.is_empty(), "{condition}: {report}");
+        let (codes, report) = reported(&format!("{declared}const fn e(x: Outer<2>) -> i64 => 1\n"));
+        assert_eq!(codes, ["type/tuple.index"], "{condition}: {report}");
+        for part in ["one of -2 to 1", "the index is 2 with"] {
+            assert!(report.contains(part), "{condition}: {report}");
+        }
+    }
+}
+
+/// EXPR-7, GEN-7p, ERR-9: two applications in one field, given indices with
+/// different values, are two faults of the outer application, and one where
+/// the values are the same (#5578).
+#[test]
+fn nested_applications_in_one_field_each_report_their_own_index() {
+    let declared = "struct Indexed<const m: i64> requires (4, 5)[m] == 5 { v: i64 }\n\
+        struct Outer<const n: i64, const m: i64> { held: tuple<Indexed<n>, Indexed<m>>? }\n";
+    for (given, values) in [("2, 3", vec![2, 3]), ("1, 3", vec![3]), ("2, 2", vec![2])] {
+        let (codes, report) = reported(&format!(
+            "{declared}const fn e(x: Outer<{given}>) -> i64 => 1\n"
+        ));
+        assert_eq!(
+            codes,
+            vec!["type/tuple.index"; values.len()],
+            "{given}: {report}"
+        );
+        for value in values {
+            let part = format!("the index is {value} with");
+            assert_eq!(report.matches(&part).count(), 1, "{given}: {report}");
+        }
+    }
+}
+
+/// EXPR-7, ERR-9: an index that names no parameter is reported where it is
+/// written. An application whose condition does not hold adds nothing (#5578).
+#[test]
+fn an_application_adds_nothing_to_an_index_rejected_where_it_is_written() {
+    let declared = "struct Fixed<const m: i64> requires m != 2 && (4, 5)[2] == 5 { v: i64 }\n\
+        struct Outer<const n: i64> { held: Fixed<n>? }\n";
+    for used in ["Fixed<2>", "Outer<2>"] {
+        let (codes, report) = reported(&format!("{declared}const fn e(x: {used}) -> i64 => 1\n"));
+        assert_eq!(codes, ["type/tuple.index"], "{used}: {report}");
+    }
+}
+
+/// A struct that refuses 2, which the declarations below apply in a field.
+const REFUSES_TWO: &str = "struct Inner<const m: i64> requires m != 2 { x: i64 }\n";
+
+/// A function that calls the one it is given.
+const CALLS_GIVEN: &str = "const fn via(f: const fn() -> i64) -> i64 => f()\n";
+
+/// Checks that each use of a declaration that requires `condition`, whose
+/// index is outside its tuple, adds no error of a field or a body, and is
+/// recorded as rejected by the error in the declaration (#5814).
+fn nothing_follows_from_the_written_index(condition: &str) {
+    let declared = format!(
+        "{REFUSES_TWO}{CALLS_GIVEN}\
+         struct Fixed<const m: i64> requires {condition} {{ bad: Inner<m>? }}\n\
+         struct Packed<const m: i64, ...Ps> requires {condition} {{\n\
+         bad: Inner<m>?\n\
+         p: tuple<...Ps>\n\
+         }}\n\
+         struct Flag<const b: bool> requires b == true {{ v: i64 }}\n\
+         const fn called<const m: i64>() -> i64 requires {condition} => (7, 8)[m]\n\
+         const fn plain() -> i64 requires {} => 1\n",
+        condition.replace('m', "2")
+    );
+    let flag = "the `requires` of `Flag` does not hold for this application";
+    for (used, rejected, beside) in [
+        ("const fn e(x: Fixed<2>) -> i64 => 1", vec!["Fixed"], vec![]),
+        (
+            "const fn e(x: Packed<2, i64, bool>) -> i64 => 1",
+            vec!["Packed"],
+            vec![],
+        ),
+        // The index leaves this call unread, before its `requires` is judged.
+        ("const fn e() -> i64 => called<2>()", vec![], vec![]),
+        (
+            "const fn e() -> i64 => via(called<2>)",
+            vec!["called"],
+            vec![],
+        ),
+        ("const fn e() -> i64 => plain()", vec!["plain"], vec![]),
+        (
+            "const fn e(x: tuple<Flag<false>, Fixed<2>>) -> i64 => 1",
+            vec!["Fixed"],
+            vec![flag],
+        ),
+        (
+            "const fn e(x: tuple<Flag<false>, Packed<2, i64>>) -> i64 => 1",
+            vec!["Packed"],
+            vec![flag],
+        ),
+    ] {
+        let source = format!("{declared}{used}\n");
+        let checked = module(&source);
+        let (index, others): (Vec<_>, Vec<_>) =
+            (checked.findings.iter()).partition(|finding| finding.code == "type/tuple.index");
+        // One where each declaration writes it, and none where it is used.
+        // `module` puts a line before the source.
+        let written: Vec<_> = (source.lines().enumerate())
+            .filter(|(_, line)| line.contains("(4, 5)[2]"))
+            .map(|(line, _)| (line + 2).to_string())
+            .collect();
+        assert_eq!(written.len(), 4, "{source}");
+        let lines: Vec<_> = (index.iter())
+            .filter_map(|finding| finding.at.split(':').nth(1))
+            .collect();
+        assert_eq!(lines, written, "{source}: {}", checked.report);
+        let messages: Vec<_> = (others.iter())
+            .map(|finding| finding.message.as_str())
+            .collect();
+        assert_eq!(messages, beside, "{source}: {}", checked.report);
+        let program = &checked.program;
+        let mut recorded: Vec<_> = (program.rejected_instances().iter())
+            .filter(|instance| instance.reported_in_callee)
+            .map(|instance| {
+                let (module, declaration) = instance.callee;
+                program.modules[module].declarations[declaration]
+                    .name
+                    .clone()
+            })
+            .collect();
+        recorded.dedup();
+        assert_eq!(recorded, rejected, "{source}: {}", checked.report);
+    }
+}
+
+/// EXPR-7, GEN-3, ERR-9: an index that names no parameter is reported where it
+/// is written and rejects each use whose condition is false, so the fields or
+/// the body are not checked with what it gives (#5814).
+#[test]
+fn a_written_index_and_a_false_condition_leave_nothing_to_check() {
+    nothing_follows_from_the_written_index("m != 2 && (4, 5)[2] == 5");
+}
+
+/// EXPR-7, GEN-3, ERR-9: the same where only the index keeps the condition from
+/// being told (#5814).
+#[test]
+fn a_written_index_and_an_untold_condition_leave_nothing_to_check() {
+    nothing_follows_from_the_written_index("m != 3 && (4, 5)[2] == 5");
+}
+
+/// GEN-3, GEN-7p: the field is checked where nothing rejects the application
+/// (#5814).
+#[test]
+fn a_field_is_checked_where_its_struct_is_not_rejected() {
+    let (codes, report) = reported(&format!(
+        "{REFUSES_TWO}struct Open<const m: i64> {{ bad: Inner<m>? }}\n\
+         const fn e(x: Open<2>) -> i64 => 1\n"
+    ));
+    assert_eq!(codes, ["constraint/requires.unmet"], "{report}");
+}
+
+/// GEN-7p, FN-17: the body of a function given as an argument is checked where
+/// nothing rejects the reference (#5814).
+#[test]
+fn a_body_is_checked_where_its_reference_is_not_rejected() {
+    let (codes, report) = reported(&format!(
+        "{CALLS_GIVEN}const fn called<const m: i64>() -> i64 => (7, 8)[m]\n\
+         const fn e() -> i64 => via(called<2>)\n"
+    ));
+    assert_eq!(codes, ["type/tuple.index"], "{report}");
+}
+
 /// ERR-9: an index whose evaluation fails is no position outside the tuple.
 /// The read fails as one of a list does (#3891).
 #[test]

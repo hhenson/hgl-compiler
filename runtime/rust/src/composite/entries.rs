@@ -20,6 +20,7 @@ use crate::collections::{changed, dict_literal, set_literal};
 use crate::memory::{Link, Stamped, Stored};
 use crate::piece::Reader;
 use crate::table::endpoint::{Dict, Key};
+use crate::tolerance::Tolerance;
 use crate::views::{In, NEVER, Stamp, Time};
 use crate::wiring::{Wire, Wiring};
 
@@ -209,6 +210,17 @@ pub trait EntryParts: super::SnapshotParts<Value: Told + Stored> {
     /// What a reader of the parts finds in this cycle: which were published, and
     /// which lost the value that they had before it.
     fn moved(views: &Self::Views<'_>) -> Self::Change;
+    /// TYPE-16i, END-3. The same of a part of something larger. One that lost its last value
+    /// is removed whole, with what it never held: who applies the change may hold that.
+    #[doc(hidden)]
+    fn moved_part(views: &Self::Views<'_>) -> Self::Change {
+        let change = Self::moved(views);
+        let mut lost = false;
+        if !views.valid() {
+            Self::visit(&change, 0, &mut |_, given| lost |= !given);
+        }
+        if lost { Self::removed() } else { change }
+    }
     /// TIME-3, END-4. The same for this walk alone: what each part of an input published or
     /// lost in it, or in the cycle where that has had no other walk.
     #[doc(hidden)]
@@ -270,6 +282,25 @@ pub trait EntryParts: super::SnapshotParts<Value: Told + Stored> {
     #[doc(hidden)]
     fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32);
 
+    /// TST-4. Whether a change is the one expected, each number `within` the tolerance.
+    /// Which parts it gives and takes away is exact.
+    #[doc(hidden)]
+    fn close_change(
+        seen: &Self::Change,
+        expected: &Self::Change,
+        names: &Names,
+        within: &mut Tolerance,
+    ) -> bool;
+    /// The same of the members of a struct or a tuple, this one's and those after it.
+    #[doc(hidden)]
+    fn close_members(
+        _: &Self::Change,
+        _: &Self::Change,
+        _: &[(&'static str, Names)],
+        _: &mut Tolerance,
+    ) -> bool {
+        true
+    }
     /// The text of a change of it, where that gives any part a value.
     #[doc(hidden)]
     fn change_text(change: &Self::Change, names: &Names) -> Moved<String> {
@@ -469,6 +500,18 @@ impl<T: Stored + Default + Told + PartialEq> EntryParts for Stamped<T> {
         *nth += 1;
     }
 
+    fn close_change(
+        seen: &Moved<T>,
+        expected: &Moved<T>,
+        names: &Names,
+        within: &mut Tolerance,
+    ) -> bool {
+        match (seen, expected) {
+            (Moved::Given(seen), Moved::Given(expected)) => seen.near(expected, names, within),
+            _ => seen == expected,
+        }
+    }
+
     fn describe_change(change: &Moved<T>, names: &Names, _: bool, _: &[bool]) -> Moved<String> {
         match change {
             Moved::Kept => Moved::Kept,
@@ -530,6 +573,10 @@ impl EntryParts for () {
 
     fn follow<W: EntryParts>(_: &mut Wiring, _: Wire<InPlace<W>>, _: &mut u32) {}
 
+    fn close_change((): &(), (): &(), _: &Names, _: &mut Tolerance) -> bool {
+        true
+    }
+
     fn describe_change((): &(), _: &Names, _: bool, _: &[bool]) -> Moved<String> {
         Moved::Kept
     }
@@ -572,7 +619,7 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
 
     fn moved(views: &Self::Views<'_>) -> Self::Change {
         Both {
-            first: A::moved(&views.first),
+            first: A::moved_part(&views.first),
             rest: B::moved(&views.rest),
         }
     }
@@ -651,6 +698,27 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
     fn follow<W: EntryParts>(wiring: &mut Wiring, entry: Wire<InPlace<W>>, nth: &mut u32) {
         A::follow(wiring, entry, nth);
         B::follow(wiring, entry, nth);
+    }
+
+    fn close_change(
+        seen: &Self::Change,
+        expected: &Self::Change,
+        names: &Names,
+        within: &mut Tolerance,
+    ) -> bool {
+        Self::close_members(seen, expected, names.parts, within)
+    }
+
+    fn close_members(
+        seen: &Self::Change,
+        expected: &Self::Change,
+        names: &[(&'static str, Names)],
+        within: &mut Tolerance,
+    ) -> bool {
+        names.split_first().is_none_or(|((_, first), rest)| {
+            A::close_change(&seen.first, &expected.first, first, within)
+                && B::close_members(&seen.rest, &expected.rest, rest, within)
+        })
     }
 
     fn describe_change(
@@ -741,7 +809,7 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
     }
 
     fn moved(views: &Self::Views<'_>) -> Self::Change {
-        Row(std::array::from_fn(|nth| P::moved(&views[nth])))
+        Row(std::array::from_fn(|nth| P::moved_part(&views[nth])))
     }
 
     fn published(
@@ -808,6 +876,16 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         for _ in 0..N {
             P::follow(wiring, entry, nth);
         }
+    }
+
+    fn close_change(
+        seen: &Self::Change,
+        expected: &Self::Change,
+        names: &Names,
+        within: &mut Tolerance,
+    ) -> bool {
+        let mut pairs = seen.0.iter().zip(&expected.0);
+        pairs.all(|(seen, expected)| P::close_change(seen, expected, element(names), within))
     }
 
     fn describe_change(

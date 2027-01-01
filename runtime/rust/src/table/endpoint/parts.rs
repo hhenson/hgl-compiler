@@ -8,6 +8,7 @@
 use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
 use crate::composite::{EntryParts, InPlace, Seen, Taken};
+use crate::memory::Stamped;
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
@@ -28,7 +29,7 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
 
     /// Whether the last walk that edited this entry edited the leaf `nth` of it, as far as
     /// a stamp does not say so.
-    pub(crate) fn edited_leaf(&self, entry: EntryId, nth: u32) -> bool {
+    fn edited_leaf(&self, entry: EntryId, nth: u32) -> bool {
         let leaves = self.edited(entry.slot);
         leaves.is_none_or(|leaves| leaves.get(nth as usize).is_some_and(Option::is_some))
     }
@@ -171,6 +172,15 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
         let parts = dict.value(at).map(|entry| &entry.0);
         Some((dict.slots().entry_id(at), parts))
     }
+
+    /// TIME-3, CTRL-13. [`Dict::ticked`] of the leaf `nth` of this entry, which is there.
+    /// Where the walk was the first one of the cycle to edit the dictionary it says so of
+    /// each leaf of a published entry: there the stamp of the leaf tells.
+    pub(crate) fn leaf_ticked(self, told: Option<News>, entry: EntryId, nth: u32) -> bool {
+        self.place().map(Stamped::inside).is_some_and(|dict| {
+            dict.ticked(told, entry) && (told.is_none() || dict.edited_leaf(entry, nth))
+        })
+    }
 }
 
 /// The laws of an entry that is written by its parts.
@@ -179,7 +189,6 @@ mod tests {
     use super::*;
     use crate::common::composites::{Quote, quote};
     use crate::composite::{Both, Moved};
-    use crate::memory::Stamped;
     use crate::views::{Evaluation, Time};
 
     const AT: Place = Place {

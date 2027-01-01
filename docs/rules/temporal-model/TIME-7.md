@@ -77,6 +77,8 @@ hgraph: partial
   sets the position does (TYPE-16). Left: a compound assignment to a part of `out`.
   A removal-only delta on a never-published or wholly invalidated dictionary
   establishes a valid empty value; later ignored removals are silent (TYPE-16).
+  An entry's delta that sets no part, as `delta<Quote>()`, adds no absent key in a dictionary's delta, and makes an
+  unset dictionary valid and empty (TIME-7g, #4380). Tests: `structs_nullable_tests.cpp`.
   Whole-output invalidation notifies readers of supported collections. A source
   yields whole values or deltas. A window result exposes its latest
   staged arrival to reads in the handler body, and publishes the last arrival once.
@@ -93,8 +95,8 @@ hgraph: partial
   `out = value` and `out[key] = value` each count one, and so does an `invalidate` of `out` or of a part of it. Runtime condition
   conjuncts count in short-circuit order before the body. Actions already taken still count along paths that
   continue into later handlers after a conjunct fails. A `return` ends its path, so two handlers that each only
-  return count one. A read of `out` counts nothing, by a native that borrows it too (TIME-9): no `endpoint<T>`
-  parameter is `var` (FN-15).
+  return count one. A read of `out` counts nothing, by a native that borrows it too (TIME-9). A call that gives `out`
+  or a part of it to a `var` `endpoint<T>` parameter counts as one write of that place (FN-15, #5581).
 - A node with fewer than two publishes at the write, but for one that asks `last_modified` of a part of `out` (TIME-9, #4602).
 - An entry that is a struct, a tuple or a list holds the writes of each part. Removed
   and set again with fewer fields, its key is in `updated` alone, and the entry's delta has the lost fields in

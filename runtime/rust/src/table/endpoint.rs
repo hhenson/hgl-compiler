@@ -16,6 +16,7 @@ use std::hash::Hash;
 
 use super::slots::Slots;
 use super::{EntryId, HELD, Table, VALID, WAS_VALID, dict};
+use crate::keep::After;
 use crate::memory::{Link, Slab, Stamped, Stored};
 use crate::mesh::SnapshotField;
 use crate::outer::Divided;
@@ -108,6 +109,15 @@ impl<K: Key, V: Stored> Dict<K, V> {
     /// MAP-10. A child that has yet to publish still holds its key.
     pub(crate) fn has_keys(&self) -> bool {
         each!(self, table => table.held != 0)
+    }
+
+    /// TIME-2, TIME-3. Whether this walk published the entry, which is there. `told` is
+    /// what the walk says of the whole dictionary. Without it, as on a first walk, the
+    /// stamps alone tell, and this leaves it to them.
+    pub(crate) fn ticked(&self, told: Option<News>, entry: EntryId) -> bool {
+        told.is_none_or(|news| {
+            news == News::Value && self.slots().look(entry.slot).news == News::Value
+        })
     }
 
     // Capture and mesh snapshots share the distinction between an
@@ -273,10 +283,11 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     /// with the [`Evaluation`](crate::views::Evaluation), on every way out of the
     /// body (ERR-5).
     fn edit(&mut self) -> &mut dict::Dict<K, V> {
-        if self.finish.is_none() {
+        if !self.edits() {
             let now = self.now();
             self.inside().own().begin(now);
-            self.finish = Some(|dict| dict.own().finish());
+            self.after =
+                Some(const { &After::Finish(|dict: &mut Dict<K, V>| dict.own().finish()) });
         }
         self.inside().own()
     }

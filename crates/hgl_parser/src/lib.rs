@@ -1,7 +1,9 @@
 //! Stage 2 of the compiler: parsing.
 //!
 //! ```text
-//! (lexer) --> tokens --[parse_file]--> syntax tree --> (analyser, formatter)
+//! source file --[parse_file]--> syntax tree --> (analyser, formatter)
+//!
+//! in parse_file:  file --[hgl_lexer::lex]--> tokens --[parser]--> syntax tree
 //! ```
 //!
 //! [`parse_file`] runs the lexer on a source file and hands its tokens to the
@@ -50,9 +52,8 @@
 //!   when `Ps` is a type pack. A required type, such as the second type
 //!   in `dict<K, Ps[arg]>`, uses [`SyntaxKind::PackMemberType`].
 //!
-//! It keeps one more second reading, for a warning. `return case default:`
-//! returns `case` (CTRL-6), and [`Parse::comparisons`] has the label that
-//! `case` begins where the `return` has no value ([`with_return_ended`]).
+//! `return case default:` returns `case` and begins the default (CTRL-6).
+//! [`name_before_label`] finds each such `return`, for a warning.
 //!
 //! In brackets, `xs[a::b]` is an element named through an import alias or
 //! a slice (EXPR-35). The parser decides, since an alias stands at the
@@ -84,7 +85,7 @@ use hgl_source::{FileId, SourceFile, SourceMap};
 pub use grammar::allows_last_comma;
 pub use grammar::expressions::binary_tier;
 pub use kind::SyntaxKind;
-pub use return_labels::with_return_ended;
+pub use return_labels::name_before_label;
 pub use tree::{
     HasSpan, HglLanguage, Parse, SyntaxElement, SyntaxNode, SyntaxToken, dump, outline,
 };
@@ -238,7 +239,7 @@ fn parse_tokens(
         Entry::Declarations => parser.declarations(),
         Entry::Statements => parser.statements(),
     }
-    let (events, mut reports, trials, labels) = parser.finish_parse();
+    let (events, mut reports, trials) = parser.finish_parse();
     let green = event::build(&input, &events, file, limits.tree_depth, &mut reports);
     // LEX-16: retain the prefix tree, but its artificial EOF cannot
     // establish a syntax error. The lexer reports the encoding failure.
@@ -251,6 +252,6 @@ fn parse_tokens(
     for report in reports {
         diagnostics.emit(report);
     }
-    let comparisons = Comparisons::build(&input, file, limits, trials, labels, &green);
+    let comparisons = Comparisons::build(&input, file, limits, trials);
     Parse::new(green, comparisons, has_errors)
 }

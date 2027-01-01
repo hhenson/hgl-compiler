@@ -36,6 +36,7 @@ use super::Emitter;
 use super::forms::Family;
 use super::names;
 use super::nodes::{Context, Kind, Role, uses};
+use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -327,16 +328,13 @@ impl Emitter<'_> {
                 }
                 // SOURCE-1: a source "injects `clock`, `logger`, and
                 // `global_state`, and not `out`, `scheduler`, or `alarm`",
-                // which the analyser rejects.
+                // which the analyser rejects, as it does `buffer_pool`
+                // (TIME-13).
                 Stmt::Inject { local, at, .. } => {
                     let name = &body.locals[*local].name;
                     let kind = body.locals[*local].kind.injected();
-                    // TIME-13: no source uses the pool it may name.
-                    if kind == Some(Injectable::BufferPool) {
-                        continue;
-                    }
                     if kind.and_then(super::endpoints::capability).is_none() {
-                        self.unsupported(*at, &format!("an injected `{name}` in a source"));
+                        self.refuse(*at, reasons::with(&reasons::SOURCE_INJECTION, &[name]));
                         return None;
                     }
                     injected.push(*local);

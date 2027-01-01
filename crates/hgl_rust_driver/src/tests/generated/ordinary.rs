@@ -84,15 +84,15 @@ fn an_instance_calls_a_crate_that_its_module_does_not_import() {
     let files = [
         (
             "lower.hgl",
-            include_str!("../../../tests/goldens/callbacks/lower.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/lower.hgl"),
         ),
         (
             "grades.hgl",
-            include_str!("../../../tests/goldens/callbacks/grades.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/grades.hgl"),
         ),
         (
             "client.hgl",
-            include_str!("../../../tests/goldens/callbacks/client.hgl"),
+            hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/callbacks/client.hgl"),
         ),
     ];
     assert_eq!(
@@ -186,12 +186,182 @@ test nested_sets {
     assert_eq!(made, "target hgl-rust\ntest m::nested_sets\npassed\n");
 }
 
-/// IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9: core's natives for slices, dictionary reads, the
-/// numbers of an enum and tenors, with their failures. A node keeps a tenor.
+/// CTRL-5, CTRL-10, CTRL-16, CTRL-17, FN-7: blocks that stand as statements of a value
+/// function, and loops over a pack and over the fields of a struct.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn blocks_and_unrolled_loops_of_value_functions_run() {
+    let source = r#"module m
+struct Point {
+    x: i64
+    y: i64
+}
+struct Nothing {}
+const fn count<...Ts>(items: ...Ts) -> i64 {
+    var n = 0
+    for k in arg_keys(Ts) { n += 1 }
+    return n
+}
+const fn first_key<...Ts>(items: ...Ts) -> i64 {
+    for k in arg_keys(Ts) { return 5 }
+    return -1
+}
+const fn total(p: Point) -> i64 {
+    var n = 0
+    for name, v in p { n = n * 10 + v }
+    return n
+}
+const fn until_y(p: Point) -> i64 {
+    for name, v in p {
+        if name == "y" { return v }
+    }
+    return 0
+}
+const fn held(x: i64) -> i64 {
+    var p = Point(x: x, y: 2)
+    var n = 0
+    for name, v in p {
+        p = Point(x: 50, y: 60)
+        n += v
+    }
+    return n
+}
+const fn none(e: Nothing) -> i64 {
+    var n = 3
+    for name in e { n = 0 }
+    return n
+}
+const fn inner_names(x: i64) -> i64 {
+    var n = x
+    {
+        n += 1
+        {
+            let y = 40
+            n += y
+        }
+    }
+    {
+        let y = 3
+        n = n * 10 + y
+    }
+    return n
+}
+fn hooked(p: Point) -> i64 {
+    when all_valid(p) {
+        var n = 0
+        for name, v in p {
+            if name == "y" { n += v * 10 } else { n += v }
+        }
+        return n
+    }
+}
+const fn leaves(x: i64) -> i64 {
+    {
+        { if x > 0 { return 1 } }
+    }
+    { return 2 }
+}
+const fn built(x: str) -> str {
+    var text = x
+    { text += "b" }
+    return text
+}
+test blocks {
+    assert count() == 0
+    assert count(1, true, "a") == 3
+    assert first_key() == -1
+    assert first_key(true) == 5
+    assert total(Point(x: 1, y: 2)) == 12
+    assert until_y(Point(x: 1, y: 2)) == 2
+    assert held(1) == 3
+    assert none(Nothing()) == 3
+    assert inner_names(1) == 423
+    assert eval hooked([Point(x: 1, y: 2)]) == [21]
+    assert leaves(1) == 1
+    assert leaves(0) == 2
+    assert built("a") == "ab"
+}
+"#;
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    // The test's one `eval` is on line 86 of its source (docs/architecture/runner.md).
+    assert_eq!(
+        made,
+        "target hgl-rust\ntest m::blocks\neval 86\ncell 0 21\nended\npassed\n"
+    );
+}
+
+/// CTRL-15, CTRL-16: the part of the audit records example that loops over the fields of a
+/// trade and the names of a row.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn the_audit_records_example_writes_its_fields() {
+    let source = include_str!("../../../../../examples/audit-records/audit_fields.hgl");
+    record(scratch().path(), &[("audit_fields.hgl", source)]);
+}
+
+/// IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9, TST-4: core's natives for slices, dictionary reads,
+/// the numbers of an enum and tenors, with their failures. A node keeps a tenor, and the
+/// record has each date as its literal.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn natives_of_core_compile_and_run() {
-    let source = r#"module m
+    let expected = r#"target hgl-rust
+test m::enums
+passed
+test m::dictionaries
+passed
+test m::tenors
+passed
+test m::slices
+passed
+test m::cells
+eval 62
+cell 0 @2026-03-01
+cell 2 @2026-03-02
+ended
+passed
+test m::numbers
+eval 63
+cell 0 -4
+cell 1 7
+ended
+passed
+test m::names
+eval 64
+cell 0 "sell"
+ended
+passed
+test m::members
+eval 65
+cell 0 Side.last
+ended
+passed
+test m::heads
+eval 66
+cell 0 "n"
+cell 1 "x"
+cell 2 ""
+ended
+passed
+"#;
+    let directory = scratch();
+    assert_eq!(record(directory.path(), &[("m.hgl", NATIVES)]), expected);
+}
+
+/// TST-14, UNIT-8, IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9. The program of the test before
+/// this one checks, and the target writes it. `step` of `cut` follows parameters that may be
+/// omitted, so it has a default.
+#[test]
+fn natives_of_core_are_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, NATIVES).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
+}
+
+/// What `natives_of_core_compile_and_run` runs.
+const NATIVES: &str = r#"module m
 enum Side { buy = -4, sell, last = 7 }
 const fn read(n: i64) -> result<Side, error> => convert<Side>(n)
 const fn code_of(n: i64) -> str? {
@@ -207,7 +377,7 @@ const fn rows(book: dict<str, list<i64>>, id: str) -> list<i64> => get(book, id)
 const fn held(book: dict<str, i64?>, id: str) -> bool => is_ok(get(book, id))
 const fn above(a: set<i64>, b: set<i64>) -> bool => a > b
 const fn sum(a: tenor, b: tenor) -> tenor => a + b
-const fn cut(text: str, begin: i64?, end: i64?, step: i64) -> str => text[begin:end:step]
+const fn cut(text: str, begin: i64?, end: i64?, step: i64 = 1) -> str => text[begin:end:step]
 fn kept(x: date) -> date {
     state by: tenor = 1M
     when {
@@ -258,45 +428,38 @@ test names { assert eval name([Side.sell]) == ["sell"] }
 test members { assert eval forced([7]) == [Side.last] }
 test heads { assert eval head(["née", "x", ""]) == ["n", "x", ""] }
 "#;
-    let expected = r#"target hgl-rust
-test m::enums
-passed
-test m::dictionaries
-passed
-test m::tenors
-passed
-test m::slices
-passed
-test m::cells
-eval 62
-cell 0 2026-03-01
-cell 2 2026-03-02
-ended
-passed
-test m::numbers
-eval 63
-cell 0 -4
-cell 1 7
-ended
-passed
-test m::names
-eval 64
-cell 0 "sell"
-ended
-passed
-test m::members
-eval 65
-cell 0 Side.last
-ended
-passed
-test m::heads
-eval 66
-cell 0 "n"
-cell 1 "x"
-cell 2 ""
-ended
-passed
+
+/// TYPE-2, NATIVE-7 (#5738): `time_after_midnight`, which the pinned core does not declare
+/// yet, in value code and for a connection. A duration of a day or more, or below zero, fails.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_time_after_midnight_compiles_and_runs() {
+    let times = "module core part times
+native const fn time_after_midnight(since: duration) -> time
+
+export const fn day_time(since: duration) -> time => time_after_midnight(since)
+export fn day_times(since: duration) -> time => time_after_midnight(since)
+";
+    let source = r#"module m
+test times {
+    assert day_time(0us) == @00:00 && day_time(9h + 30m) == @09:30
+    assert day_time(24h - 1us) == @23:59:59.999999
+    assert raises("numeric.out_of_range") { day_time(24h) }
+    assert raises("numeric.out_of_range") { day_time(-1us) }
+}
+test clocks { assert eval day_times([0us, 9h + 30m]) == [@00:00, @09:30] }
 "#;
+    let expected = "target hgl-rust
+test m::times
+passed
+test m::clocks
+eval 8
+cell 0 @00:00
+cell 1 @09:30
+ended
+passed
+";
     let directory = scratch();
-    assert_eq!(record(directory.path(), &[("m.hgl", source)]), expected);
+    let files = [("m.hgl", source), ("times.hgl", times)];
+    assert_eq!(record(directory.path(), &files), expected);
 }

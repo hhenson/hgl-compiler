@@ -20,6 +20,17 @@ use super::{Tree, parent, resolve};
 /// The macros that read a file when the crate is compiled.
 const EMBEDS: [&str; 3] = ["include", "include_bytes", "include_str"];
 
+/// `hgl_test_paths::fixture!`, which embeds a file named from the root.
+const FIXTURE: &str = "fixture";
+
+/// The file that defines [`FIXTURE`].
+const FIXTURE_SOURCE: &str = "crates/hgl_test_paths/src/lib.rs";
+
+/// Whether a macro of this name reads a file when the crate is compiled.
+fn embeds(name: &str) -> bool {
+    name == FIXTURE || EMBEDS.contains(&name)
+}
+
 /// The functions that read what their first argument names, or ask about it.
 const READS: [&str; 13] = [
     "canonicalize",
@@ -317,6 +328,9 @@ impl File<'_, '_> {
     }
 
     fn embed(&mut self, kind: &str, tokens: TokenStream) {
+        if kind == FIXTURE {
+            return self.fixture(tokens);
+        }
         let shown = tokens.to_string();
         let arguments = List::<Expr>::parse_terminated.parse2(tokens.clone()).ok();
         let first = arguments.as_ref().and_then(List::first);
@@ -333,6 +347,28 @@ impl File<'_, '_> {
                 self.path
             ),
         }
+    }
+
+    /// Take the file that `fixture!` names, which is one literal. A macro of a
+    /// crate's own can have the same name and take more, in a syntax of its
+    /// own, so what follows the literal is read token by token.
+    fn fixture(&mut self, tokens: TokenStream) {
+        let shown = tokens.to_string();
+        let mut rest = tokens.into_iter();
+        let file = match rest.next() {
+            Some(TokenTree::Literal(name)) => syn::parse_str::<syn::LitStr>(&name.to_string())
+                .ok()
+                .and_then(|name| resolve("", &name.value())),
+            _ => None,
+        };
+        let Some(file) = file else {
+            panic!(
+                "{}: cannot tell what {FIXTURE}!({shown}) reads. Give it a literal.",
+                self.path
+            );
+        };
+        self.walk.inputs.insert(file);
+        self.tokens(rest.collect());
     }
 
     /// A macro may supply the filename after a fixed directory in concat!.
@@ -650,6 +686,16 @@ impl File<'_, '_> {
                     self.visit_path_parts(argument);
                 }
             }
+            // `env!` takes a message after the variable, which a macro can make.
+            Expr::Macro(read) => {
+                let tokens = read.mac.tokens.clone();
+                let arguments = List::<Expr>::parse_terminated.parse2(tokens);
+                for argument in arguments.iter().flatten() {
+                    if text_of(argument).is_none() {
+                        self.visit_expr(argument);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -671,7 +717,7 @@ impl File<'_, '_> {
                         _ => None,
                     };
                     if let Some(given) = called
-                        && EMBEDS.contains(&name.as_str())
+                        && embeds(&name)
                     {
                         self.embed(&name, given);
                         i += 2;
@@ -737,9 +783,22 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
         }
     }
 
+    /// The rules of `hgl_test_paths::fixture!` name no file: each call does.
+    /// Its attributes are read, and any other macro of that name whole.
+    fn visit_item_macro(&mut self, item: &'ast syn::ItemMacro) {
+        let named = item.ident.as_ref().is_some_and(|name| name == FIXTURE);
+        if named && self.path == FIXTURE_SOURCE {
+            for attribute in &item.attrs {
+                self.visit_attribute(attribute);
+            }
+        } else {
+            visit::visit_item_macro(self, item);
+        }
+    }
+
     fn visit_macro(&mut self, called: &'ast syn::Macro) {
         let name = last_name(&called.path);
-        if EMBEDS.contains(&name.as_str()) {
+        if embeds(&name) {
             self.embed(&name, called.tokens.clone());
         } else {
             self.tokens(called.tokens.clone());
@@ -750,7 +809,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
     fn visit_use_rename(&mut self, renamed: &'ast syn::UseRename) {
         let name = plain(&renamed.ident);
         assert!(
-            !EMBEDS.contains(&name.as_str()),
+            !embeds(&name),
             "{}: this check does not follow {name}! under another name",
             self.path
         );
@@ -774,9 +833,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             _ => None,
         };
         if let (Some(name), Some(place)) = (&name, place) {
-            if self.walk.reads_from.is_some()
-                && let Some(init) = &local.init
-            {
+            if let Some(init) = &local.init {
                 self.visit_path_parts(&init.expr);
             }
             self.places.insert(name.clone(), place);
@@ -804,12 +861,7 @@ impl<'ast> Visit<'ast> for File<'_, '_> {
             && let Some(place) = self.place(expression)
         {
             self.open(&place);
-            if self.walk.reads_from.is_some() {
-                self.visit_path_parts(expression);
-            } else if let Expr::MethodCall(call) = expression {
-                let made = call.args.iter().filter(|given| text_of(given).is_none());
-                made.for_each(|given| self.visit_expr(given));
-            }
+            self.visit_path_parts(expression);
             return;
         }
         visit::visit_expr(self, expression);

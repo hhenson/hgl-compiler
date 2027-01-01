@@ -331,12 +331,14 @@ fn nullable_fixed_list_reductions() {
     write(
         root.path(),
         "mapping.hgl",
-        include_str!("../../../../spec/hgl_core/tests/core_conformance/mapping.hgl"),
+        hgl_test_paths::fixture!("spec/hgl_core/tests/core_conformance/mapping.hgl"),
     );
     let trace = write(
         root.path(),
         "nullable_rows.hgl",
-        include_str!("../fixtures/core_conformance.nullable_rows.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/core_conformance.nullable_rows.hgl"
+        ),
     );
     run_file(root.path(), false, Path::new(&trace));
 }
@@ -348,9 +350,10 @@ macro_rules! suite {
         #[test]
         #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
         fn $name() {
-            let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
-                .join("tests/hgraph/fixtures")
-                .join($folder);
+            // The generated C++ names its sources as they are given. A path
+            // from the crate, where Cargo and the pack both start a test
+            // program, is the same in each run, so objects can be reused (#5595).
+            let root = Path::new("tests/hgraph/fixtures").join($folder);
             run_suite(&root, $folder == "integration");
         }
     };

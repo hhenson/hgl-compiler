@@ -42,7 +42,7 @@
 mod assertions;
 mod recordings;
 
-pub use assertions::{Expected, TestFailure, TestResult};
+pub use assertions::{Expected, TestFailure, TestResult, Within};
 pub use recordings::{Publication, Recording, input_times, ordered_times};
 
 use std::any::Any;
@@ -55,7 +55,7 @@ use std::sync::Arc;
 
 use hgl_engine::{
     Bounds, ClockSource, Driver, FOREVER, Failure, Failures, Given, Level, LogRecord, NEVER, Next,
-    Place, Plan, Run, RunConfig, Said, Stored, Time, Wiring,
+    Place, Plan, Run, RunConfig, Said, Settings, StackStart, Stored, Time, Tolerance, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
@@ -75,6 +75,19 @@ pub trait Recorded: Stored {
     /// The value as the language writes it.
     fn text(&self) -> String;
 
+    /// Whether `other`, a publication of another recording, is the same change, each
+    /// number of it `within` the tolerance (TST-4, TST-16).
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool;
+
+    /// A copy for a comparison with another recording: of a collection or a composite, its
+    /// change without what it holds.
+    fn change_alone(&self) -> Self
+    where
+        Self: Clone,
+    {
+        self.clone()
+    }
+
     /// Puts the node after the result that observes it. `held` says in which cycles
     /// the test needs what a collection holds, and not its change alone.
     fn observe(wiring: &mut Wiring, held: Held)
@@ -91,8 +104,9 @@ pub trait Cell {
     /// The type of a result that it is held to.
     type Of: Recorded;
 
-    /// Whether the publication `seen` is what the cell says.
-    fn met_by(&self, seen: &Self::Of) -> bool;
+    /// Whether the publication `seen` is what the cell says, each number of it `within`
+    /// the tolerance (TST-4).
+    fn met_by(&self, seen: &Self::Of, within: &mut Tolerance) -> bool;
 
     /// The cell as the language writes it.
     fn cell_text(&self) -> String;
@@ -109,8 +123,8 @@ macro_rules! own_cell {
         impl Cell for $ty {
             type Of = Self;
 
-            fn met_by(&self, seen: &Self) -> bool {
-                self == seen
+            fn met_by(&self, seen: &Self, within: &mut Tolerance) -> bool {
+                Recorded::agrees(seen, self, within)
             }
 
             fn cell_text(&self) -> String {
@@ -126,6 +140,7 @@ use hgl_engine::collections::{
     SetRecord,
 };
 use hgl_engine::composite::{AtomicRecord, Described, EntryParts, PartsRecord, Told};
+use hgl_engine::types::Value;
 
 /// The scalars that a test records: each `record` and `null` of the engine's `roles!`.
 mod scalars {
@@ -133,7 +148,25 @@ mod scalars {
     use hgl_value_rules::compare::CmpResult;
     use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 
-    use super::{Cell, Recorded};
+    use super::{Cell, Recorded, Tolerance};
+
+    /// Whether a value that is no [`Value`], and so holds no number, is the one expected.
+    fn same<T: PartialEq>(seen: &T, expected: &T, _: &mut Tolerance) -> bool {
+        seen == expected
+    }
+
+    /// The function for [`Recorded::agrees`] of the type.
+    macro_rules! close {
+        (CmpResult) => {
+            same
+        };
+        (Member) => {
+            same
+        };
+        ($other:tt) => {
+            Value::close
+        };
+    }
 
     /// The [`Recorded::text`] of a value of the type.
     macro_rules! text {
@@ -171,6 +204,10 @@ mod scalars {
                 fn text(&self) -> String {
                     text!($ty, self)
                 }
+
+                fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+                    close!($ty)(self, other, within)
+                }
             }
         };
         // TYPE-14, TST-5. The publication stamp distinguishes None from silence.
@@ -182,6 +219,14 @@ mod scalars {
                 fn text(&self) -> String {
                     self.as_ref()
                         .map_or_else(|| "null".to_owned(), Recorded::text)
+                }
+
+                fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+                    match (self, other) {
+                        (None, None) => true,
+                        (Some(one), Some(other)) => one.agrees(other, within),
+                        _ => false,
+                    }
                 }
             }
         };
@@ -197,6 +242,15 @@ impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
         self.to_text()
     }
 
+    // The change of a publication is a cell that expects it.
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.meets(other, within)
+    }
+
+    fn change_alone(&self) -> Self {
+        PartsRecord::change_alone(self)
+    }
+
     // The group of wires already feeds a single recorder (CEVAL-4).
     fn observe(_: &mut Wiring, _: Held) {}
 }
@@ -204,8 +258,8 @@ impl<P: EntryParts, D: Described> Recorded for PartsRecord<P, D> {
 impl<P: EntryParts, D: Described> Cell for PartsRecord<P, D> {
     type Of = Self;
 
-    fn met_by(&self, seen: &Self) -> bool {
-        seen.meets(self)
+    fn met_by(&self, seen: &Self, within: &mut Tolerance) -> bool {
+        seen.meets(self, within)
     }
 
     fn cell_text(&self) -> String {
@@ -221,6 +275,10 @@ impl<V: Stored + Told + Default, D: Described> Recorded for AtomicRecord<V, D> {
         self.to_text()
     }
 
+    fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.meets(other, within)
+    }
+
     fn observe(wiring: &mut Wiring, _: Held) {
         wiring.record_atomic::<V, D>();
     }
@@ -229,8 +287,8 @@ impl<V: Stored + Told + Default, D: Described> Recorded for AtomicRecord<V, D> {
 impl<V: Stored + Told + Default, D: Described> Cell for AtomicRecord<V, D> {
     type Of = Self;
 
-    fn met_by(&self, seen: &Self) -> bool {
-        seen.meets(self)
+    fn met_by(&self, seen: &Self, within: &mut Tolerance) -> bool {
+        seen.meets(self, within)
     }
 
     fn cell_text(&self) -> String {
@@ -250,6 +308,15 @@ macro_rules! recorded_collection {
                 self.to_text()
             }
 
+            fn agrees(&self, other: &Self, within: &mut Tolerance) -> bool {
+                self.same_change(other, within)
+            }
+
+            fn change_alone(&self) -> Self {
+                // The method of the record itself.
+                <$record>::change_alone(self)
+            }
+
             fn observe(wiring: &mut Wiring, held: Held) {
                 wiring.$($observe)+(held);
             }
@@ -258,8 +325,8 @@ macro_rules! recorded_collection {
         impl<$($of)*> Cell for $edit {
             type Of = $record;
 
-            fn met_by(&self, seen: &Self::Of) -> bool {
-                seen.meets(self)
+            fn met_by(&self, seen: &Self::Of, within: &mut Tolerance) -> bool {
+                seen.meets(self, within)
             }
 
             fn cell_text(&self) -> String {
@@ -274,12 +341,12 @@ macro_rules! recorded_collection {
 }
 recorded_collection!([K: Key] SetRecord<K>, SetEdit<K>, record_changes::<hgl_engine::Set<K>>);
 recorded_collection!(
-    [K: Key, V: hgl_engine::types::Value + Stored + PartialEq]
+    [K: Key, V: Value + Stored + PartialEq]
     DictRecord<K, V>, DictEdit<K, V>, record_changes::<hgl_engine::Dict<K, V>>
 );
 
 recorded_collection!(
-    [V: hgl_engine::types::Value + Stored + PartialEq]
+    [V: Value + Stored + PartialEq]
     ListRecord<V>, ListEdit<V>, record_list::<V>
 );
 
@@ -288,6 +355,17 @@ recorded_collection!(
     [K: Key, P: EntryParts, D: Described]
     EntriesRecord<K, P, D>, EntriesCell<K, P, D>, record_entries::<K, P, D>
 );
+
+/// What a [`Recording`] keeps of each publication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// Its change alone, for a comparison with another recording (TST-16). What a
+    /// collection holds would be a copy of the whole for each publication.
+    Change,
+    /// What it holds too, for a trace written out, whose cells can be whole (TST-5), and
+    /// for a recording that a `let` keeps.
+    Whole,
+}
 
 /// A test of the program.
 pub struct Test {
@@ -306,6 +384,8 @@ pub struct Running<'h> {
     /// The statement under way, 0 before the first.
     statement: usize,
     recording: bool,
+    /// Taken as the thread's work began. The stack of graph calls is counted from it (FN-3).
+    stack: StackStart,
 }
 
 /// The results file.
@@ -323,7 +403,7 @@ pub fn main(tests: &[Test]) -> ExitCode {
     // A scoped thread can borrow the test table until it joins.
     let result = std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
-            .stack_size(Wiring::HOST_STACK_BYTES)
+            .stack_size(Settings::default().host_stack_bytes)
             .spawn_scoped(scope, || run(std::env::args_os().skip(1), tests))
             .map_err(|error| format!("cannot start the test thread: {error}"))?;
         worker.join().unwrap_or_else(|panic| resume_unwind(panic))
@@ -339,6 +419,8 @@ pub fn main(tests: &[Test]) -> ExitCode {
 
 /// Runs the tests that `arguments` name, those after the executable's own.
 fn run(mut arguments: impl Iterator<Item = OsString>, tests: &[Test]) -> Result<(), String> {
+    // FN-3, RUN-4. Before a test's body takes any of the stack.
+    let stack = StackStart::here();
     let mut path = arguments.next();
     let recording = path.as_ref().is_some_and(|first| first == "--record");
     if recording {
@@ -362,6 +444,7 @@ fn run(mut arguments: impl Iterator<Item = OsString>, tests: &[Test]) -> Result<
             number,
             statement: 0,
             recording,
+            stack,
         };
         // The engine reports a panic of a node as a failure. This is for one
         // in the test's own code or its wiring: the tests after it still run.
@@ -434,18 +517,52 @@ impl Running<'_> {
         self.evaluate_in::<T>(Mode::Real, statement, config, expected, wire)
     }
 
-    /// TST-16, CEVAL-5. The same for an `eval` whose recording the test reads later, or
-    /// compares with cells that it works out after the run (EXPR-2). `wire` is told when
-    /// the run starts, for the instants of its traces (TST-7).
+    /// TST-16, CEVAL-5. Makes the run of an `eval` whose recording the test reads later, or
+    /// compares with what it works out after the run (EXPR-2, EXPR-13). `kept` says how much
+    /// of each publication is needed. `wire` is told when the run starts, for the instants
+    /// of its traces (TST-7).
     pub fn keep<T: Recorded + Clone + Default>(
         &mut self,
         statement: usize,
         config: Option<(RunConfig, Place)>,
+        kept: Kept,
+        wire: impl FnOnce(&mut Wiring, Time),
+    ) -> Result<Recording<T>, TestFailure> {
+        self.keep_in(Mode::Simulated, (statement, config), kept, wire)
+    }
+
+    /// The same in real time, as [`run`](Self::run) has it.
+    pub fn keep_run<T: Recorded + Clone + Default>(
+        &mut self,
+        statement: usize,
+        config: Option<(RunConfig, Place)>,
+        kept: Kept,
+        wire: impl FnOnce(&mut Wiring, Time),
+    ) -> Result<Recording<T>, TestFailure> {
+        self.keep_in(Mode::Real, (statement, config), kept, wire)
+    }
+
+    fn keep_in<T: Recorded + Clone + Default>(
+        &mut self,
+        mode: Mode,
+        run: (usize, Option<(RunConfig, Place)>),
+        kept: Kept,
         wire: impl FnOnce(&mut Wiring, Time),
     ) -> Result<Recording<T>, TestFailure> {
         let mut cells = Vec::new();
-        let keep = |time: Time, value: &T| cells.push((time, value.clone()));
-        let start = self.observe::<T>(Mode::Simulated, (statement, config), None, wire, keep)?;
+        // A run that is written out observes what is held, whatever is kept of it.
+        let keep = |time: Time, value: &T| {
+            let value = match kept {
+                Kept::Change => value.change_alone(),
+                Kept::Whole => value.clone(),
+            };
+            cells.push((time, value));
+        };
+        let whole = match kept {
+            Kept::Change => Some(Vec::new()),
+            Kept::Whole => None,
+        };
+        let start = self.observe::<T>(mode, run, whole, wire, keep)?;
         Ok(Recording { start, cells })
     }
 
@@ -460,12 +577,15 @@ impl Running<'_> {
         let cells = expected.as_ref().map_or(&[][..], |trace| trace.cells);
         let whole = cells.iter().filter(|(_, cell)| cell.holds());
         let whole: Vec<Time> = whole.map(|(time, _)| *time).collect();
+        let mut tolerance = expected
+            .as_ref()
+            .map_or_else(Tolerance::default, Expected::tolerance);
         let mut mismatch = None;
         let compare = |time: Time, value: &T| {
             if mismatch.is_none()
                 && let Some(trace) = &mut expected
             {
-                mismatch = trace.compare(time, value);
+                mismatch = trace.compare(time, value, &mut tolerance);
             }
         };
         let wire = |wiring: &mut Wiring, _: Time| wire(wiring);
@@ -490,7 +610,9 @@ impl Running<'_> {
         self.statement = statement;
         self.record("eval", &statement.to_string());
         let simulate = |bounds: Bounds| {
-            let mut wiring = Wiring::new();
+            // FN-3, RUN-4. `main` gives its thread the stack that these say, and the
+            // test's body may already use some of it.
+            let mut wiring = Wiring::on_stack(Settings::default(), self.stack);
             wire(&mut wiring, bounds.start);
             // TIME-9a.2: a graph whose construction failed has no cycle.
             if let Some(failure) = wiring.failure() {
@@ -611,15 +733,29 @@ fn log_line(record: &LogRecord<'_>) -> String {
 /// The longest sleep of a run in real time. Its clock can be set while it waits (CRUN-5).
 const NAP: std::time::Duration = std::time::Duration::from_millis(50);
 
+/// Runs `plan` by the clock of the computer, and sleeps until each wake in real time.
 fn run_with(
     mode: Mode,
     plan: &Arc<Plan>,
     bounds: Bounds,
+    cycled: impl FnMut(Time, &Run),
+) -> Result<(), Failures> {
+    let given = (mode.given(), ClockSource::System);
+    drive(given, std::thread::sleep, plan, bounds, cycled)
+}
+
+/// Makes the cycles of a run, by the clock that `source` takes from what it is `given`.
+/// `wait` lets at most so much time pass: a test gives one that moves its own clock.
+fn drive(
+    (given, source): (Given, ClockSource),
+    mut wait: impl FnMut(std::time::Duration),
+    plan: &Arc<Plan>,
+    bounds: Bounds,
     mut cycled: impl FnMut(Time, &Run),
 ) -> Result<(), Failures> {
-    let mut run = Run::start_with(plan, bounds, mode.given())?;
+    let mut run = Run::start_with(plan, bounds, given)?;
     loop {
-        let clock = run.wall_clock(ClockSource::System)?;
+        let clock = run.wall_clock(source)?;
         let driver = clock.map_or(Driver::Simulation, |clock| Driver::RealTime {
             clock,
             arrival: false,
@@ -633,7 +769,7 @@ fn run_with(
             Next::Wait(until) => {
                 let left = until.saturating_sub(clock.unwrap_or(until));
                 let left = std::time::Duration::from_micros(u64::try_from(left).unwrap_or(0));
-                std::thread::sleep(left.min(NAP));
+                wait(left.min(NAP));
             }
             Next::End | Next::Refused(_) => break,
         }

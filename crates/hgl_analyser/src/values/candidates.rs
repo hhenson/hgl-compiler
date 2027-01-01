@@ -6,6 +6,7 @@
 
 use super::call_terms::{CallbackRequest, Place, Wanted};
 use super::law_calls::given_for;
+use super::modes::Modes;
 use super::operands::{constant_text, default_at, generic_default, takes_its_type, written_null};
 use crate::declared::{
     MemberTypes, agree, bind_result, names_parameter, substitute_within, weight,
@@ -14,6 +15,7 @@ use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, OperatorRef, Program, Role};
 pub(crate) use crate::program_tables::Selecting;
 pub(super) use crate::program_tables::{DependentCallback, Given, InstanceResultRead, Key};
+use crate::services::callable_value_pattern;
 use crate::substitution::Specialization;
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
@@ -48,8 +50,11 @@ use exact::callback_input_from_arguments;
 mod inferred_bindings;
 use inferred_bindings::{candidate_bindings, instance};
 mod comparison_order;
+mod core_comparison;
 mod listed;
-pub(super) use listed::written_bindings;
+pub(super) use listed::{
+    bind_written_types, missing_type_parameter, named_alone, taken_by_name, written_bindings,
+};
 mod literals;
 mod pack_literals;
 use pack_literals::AmbiguousLiteral;
@@ -65,7 +70,7 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    Input, ParameterTypes, Unpaired, callback_result, guarantees_success,
+    Input, ParameterTypes, StatedValue, Unpaired, callback_result, guarantees_success,
     homogeneous_candidate_pack, operator_types, parameter_types, payload_fits, success_pattern,
 };
 pub(super) use tag_tests::record_tag_tests;
@@ -900,7 +905,7 @@ impl<'a> Typer<'a> {
             // would ask of it, solely to report a mismatch (FN-17).
             let mut operands = given.to_vec();
             for operand in operands.iter_mut().filter(|given| given.by_function) {
-                operand.value.ty = Type::Unknown;
+                operand.value.ty = Type::Hole;
             }
             trials.failed = self
                 .function_trials(
@@ -911,6 +916,16 @@ impl<'a> Typer<'a> {
                     options.pending_default,
                 )
                 .failed;
+        }
+        // ERR-9: the candidates that give an anonymous function the same
+        // input types find the same fault in its body, which is the report.
+        if given.iter().any(|argument| {
+            argument.dependent_callback.is_some()
+                && (argument.node.as_ref()).is_some_and(|node| node.ungrouped().lambda())
+        }) && let Some((first, rest)) = trials.failed.split_first()
+            && rest.iter().all(|failure| failure == first)
+        {
+            trials.failed.truncate(1);
         }
         let errors = if trials.failed.len() == 1 {
             trials.failed.pop().unwrap_or_default()
@@ -966,9 +981,8 @@ impl<'a> Typer<'a> {
             lifted: None,
             callback: None,
         };
-        let mark = self.mark();
-        let (mut selected, untold) = self.admitted(operator, &candidates, given, &plain, None);
-        self.take_back(mark, false);
+        let tried = self.trial(|typer| typer.admitted(operator, &candidates, given, &plain, None));
+        let (mut selected, untold) = tried.value;
         if untold || selected.len() != 1 {
             return None;
         }
@@ -1017,18 +1031,14 @@ impl<'a> Typer<'a> {
                         .cloned();
                     let request = match call {
                         Some(call) => {
-                            let mark = self.mark();
-                            let before = self.results.diagnostics.len();
-                            let result =
-                                self.trial_reflected_call(operator, public, &call, &mut arguments);
-                            let diagnostics =
-                                self.results.diagnostics.as_slice()[before..].to_vec();
-                            self.take_back(mark, false);
-                            match result {
+                            let tried = self.trial(|typer| {
+                                typer.trial_reflected_call(operator, public, &call, &mut arguments)
+                            });
+                            match tried.value {
                                 Ok(request) => Some(request),
                                 Err(()) => {
-                                    if !diagnostics.is_empty() {
-                                        trials.public_failures.push(diagnostics);
+                                    if !tried.reports.is_empty() {
+                                        trials.public_failures.push(tried.reports);
                                     }
                                     continue;
                                 }
@@ -1381,6 +1391,8 @@ impl<'a> Typer<'a> {
             .map(|whole| whole.generics);
         if reflects(tried.declared_in, tried.signature) {
             self.take_reflected_packs(reading, tried, &mut taken)?;
+        } else {
+            taken.bound = packs::keyed_places(tried.signature, &taken.type_packs, given, bound);
         }
         // Context may leave a pack entry open during inference, but
         // only a complete reading can admit the candidate.
@@ -1631,10 +1643,10 @@ impl<'a> Typer<'a> {
             let counts = !public_type_refusal && typer.counts_for_literals(&trial, &admits);
             (admits, counts)
         });
-        // GEN-44a (A6): no type that fails the order test participates
-        // in literal precision or ranking.
+        // GEN-44a (A6), OPS-18: no type that fails the order test, or core's
+        // test of `compare_`, participates in literal precision or ranking.
         if public_holds == Some(true) && admits == Admits::Yes {
-            match self.order_holds(reading, tried, taken) {
+            match self.comparison_tests_hold(reading, tried, taken) {
                 Some(true) => {}
                 Some(false) => return None,
                 None => admits = Admits::Unknown(None),
@@ -1734,7 +1746,10 @@ impl<'a> Typer<'a> {
             let Type::Function(mut template) = substitute_within(&parameter.ty, &map) else {
                 return None;
             };
-            if given.dependent_callback.is_none()
+            // An anonymous function that an instance selects with again has
+            // the body its own types were read with (GEN-7).
+            let anonymous = (given.node.as_ref()).is_some_and(|node| node.ungrouped().lambda());
+            if (given.dependent_callback.is_none() || anonymous)
                 && keeps_function_read(self.env.program, &given.value, &template)
             {
                 checking[position].value = given.value.clone();
@@ -1744,128 +1759,156 @@ impl<'a> Typer<'a> {
             // spends none of the construct's allowance (EXPR-5, #1039).
             let source = given.node.as_ref()?;
             let kept = given.dependent_callback.is_none() && self.keeps_callback(source, &template);
-            if !kept && !self.may_reread() {
+            // One whose inputs the call resolves is counted below, once its
+            // template is complete and the candidate is not refused.
+            let completes = anonymous && given.dependent_callback.is_some();
+            if !completes && !kept && !self.may_reread() {
                 return None;
             }
-            let mark = self.mark();
-            let reported = self.results.diagnostics.len();
-            let value = if let Some(reading) = &given.dependent_callback {
-                let unit = &program.modules[operator.module];
-                let Detail::Callable(public) = &unit.details[operator.declaration] else {
-                    return None;
-                };
-                let public_bindings: Vec<_> = reading
-                    .substitutions
-                    .iter()
-                    .map(|(at, value)| (*at, value))
-                    .collect();
-                let evidence = CallbackEvidence::from_callables(
-                    program,
-                    [
-                        (
-                            (operator.module, operator.declaration, public),
-                            public_bindings.as_slice(),
-                            reading.defaulted.as_slice(),
-                        ),
-                        (
+            let tried = self.trial(|typer| {
+                let observed = typer.results.mark().reports;
+                let reported_parts = program.reported_parts.borrow().len();
+                let value = if let Some(reading) = &given.dependent_callback {
+                    let unit = &program.modules[operator.module];
+                    let Detail::Callable(public) = &unit.details[operator.declaration] else {
+                        return None;
+                    };
+                    let public_bindings: Vec<_> = reading
+                        .substitutions
+                        .iter()
+                        .map(|(at, value)| (*at, value))
+                        .collect();
+                    let evidence = CallbackEvidence::from_callables(
+                        program,
+                        [
+                            (
+                                (operator.module, operator.declaration, public),
+                                public_bindings.as_slice(),
+                                reading.defaulted.as_slice(),
+                            ),
+                            (
+                                (module, declaration, signature),
+                                map.as_slice(),
+                                defaulted.as_slice(),
+                            ),
+                        ],
+                    );
+                    let supplied: Vec<_> = reading
+                        .supplied
+                        .iter()
+                        .map(|&index| (checking[index].key.name(), &checking[index].value))
+                        .collect();
+                    let anonymous_entries: Vec<_> = reading
+                        .supplied
+                        .iter()
+                        .map(|&index| &checking[index])
+                        .filter(|argument| typer.forwarded_function(argument))
+                        .filter_map(|argument| argument.node.as_ref())
+                        .filter(|node| node.ungrouped().lambda())
+                        .collect();
+                    let excluded: Vec<_> = reading.excluded.iter().map(String::as_str).collect();
+                    let Type::Function(written) = &parameter.ty else {
+                        return None;
+                    };
+                    let result_shapes = typer.sibling_result_shapes(
+                        signature,
+                        written.result.as_ref(),
+                        &map,
+                        checking.iter().zip(bound).filter_map(|(argument, slot)| {
+                            Some((
+                                &signature.parameters[slot.parameter()?].ty,
+                                argument.node.as_ref()?,
+                            ))
+                        }),
+                    );
+                    if template.result.as_ref().is_some_and(Type::is_untold) {
+                        template.result.clone_from(&reading.template.result);
+                    }
+                    let mut law_inputs = Vec::new();
+                    if source.ungrouped().reference() {
+                        if let Some(public_slot) = given.key.public_parameter(public) {
+                            law_inputs.extend(typer.callback_law_inputs(
+                                (operator.module, operator.declaration, public),
+                                &reading.defaulted,
+                                public_slot,
+                                checking.iter().filter_map(|argument| {
+                                    Some((
+                                        argument.key.public_parameter(public)?,
+                                        argument.node.as_ref()?,
+                                        Some(&argument.value),
+                                    ))
+                                }),
+                            ));
+                        }
+                        law_inputs.extend(typer.callback_law_inputs(
                             (module, declaration, signature),
-                            map.as_slice(),
-                            defaulted.as_slice(),
-                        ),
-                    ],
-                );
-                let supplied: Vec<_> = reading
-                    .supplied
-                    .iter()
-                    .map(|&index| (checking[index].key.name(), &checking[index].value))
-                    .collect();
-                let anonymous_entries: Vec<_> = reading
-                    .supplied
-                    .iter()
-                    .map(|&index| &checking[index])
-                    .filter(|argument| self.forwarded_function(argument))
-                    .filter_map(|argument| argument.node.as_ref())
-                    .filter(|node| node.ungrouped().lambda())
-                    .collect();
-                let excluded: Vec<_> = reading.excluded.iter().map(String::as_str).collect();
-                let Type::Function(written) = &parameter.ty else {
-                    return None;
-                };
-                let result_shapes = self.sibling_result_shapes(
-                    signature,
-                    written.result.as_ref(),
-                    &map,
-                    checking.iter().zip(bound).filter_map(|(argument, slot)| {
-                        Some((
-                            &signature.parameters[slot.parameter()?].ty,
-                            argument.node.as_ref()?,
-                        ))
-                    }),
-                );
-                if template.result.as_ref() == Some(&Type::Unknown) {
-                    template.result.clone_from(&reading.template.result);
-                }
-                let mut law_inputs = Vec::new();
-                if source.ungrouped().reference() {
-                    if let Some(public_slot) = given.key.public_parameter(public) {
-                        law_inputs.extend(self.callback_law_inputs(
-                            (operator.module, operator.declaration, public),
-                            &reading.defaulted,
-                            public_slot,
-                            checking.iter().filter_map(|argument| {
+                            &defaulted,
+                            slot.parameter()?,
+                            checking.iter().zip(bound).filter_map(|(argument, slot)| {
                                 Some((
-                                    argument.key.public_parameter(public)?,
+                                    slot.parameter()?,
                                     argument.node.as_ref()?,
                                     Some(&argument.value),
                                 ))
                             }),
                         ));
                     }
-                    law_inputs.extend(self.callback_law_inputs(
-                        (module, declaration, signature),
-                        &defaulted,
-                        slot.parameter()?,
-                        checking.iter().zip(bound).filter_map(|(argument, slot)| {
-                            Some((
-                                slot.parameter()?,
-                                argument.node.as_ref()?,
-                                Some(&argument.value),
-                            ))
-                        }),
-                    ));
-                }
-                // The trial records its single chosen reading through the shared inputs.
-                let inferred = std::cell::Cell::default();
-                let inputs = CallbackInputs {
-                    supplied: Some(&supplied),
-                    anonymous_entries: &anonymous_entries,
-                    excluded: &excluded,
-                    evidence: Some(&evidence),
-                    inferred: Some(&inferred),
-                    result_shapes: &result_shapes,
-                    law_inputs: &law_inputs,
+                    // The trial records its single chosen reading through the shared inputs.
+                    let inferred = std::cell::Cell::default();
+                    let inputs = CallbackInputs {
+                        supplied: Some(&supplied),
+                        anonymous_entries: &anonymous_entries,
+                        excluded: &excluded,
+                        evidence: Some(&evidence),
+                        inferred: Some(&inferred),
+                        result_shapes: &result_shapes,
+                        law_inputs: &law_inputs,
+                    };
+                    let value = if anonymous {
+                        // GEN-34.7: a candidate whose alternatives are ambiguous
+                        // is no candidate of the call. GEN-3, GEN-34.3: nor is one
+                        // whose `requires` is false of the types resolved. Its body
+                        // is not read: a dictionary form would type `x` as the
+                        // whole list, and the calls inside would be read again for
+                        // that type.
+                        let Some((completed, false)) =
+                            typer.reflected_template(&source.ungrouped(), &template, &inputs)
+                        else {
+                            return None;
+                        };
+                        // EXPR-5: as for a callback with its types written, a
+                        // reading that is kept spends nothing. It is looked for
+                        // as `ranking_callback` reads it.
+                        let kept = typer.with_position(Modes::DEFER_PARTS, true, |typer| {
+                            typer.keeps_callback(source, &completed)
+                        });
+                        if !kept && !typer.may_reread() {
+                            return None;
+                        }
+                        typer.ranking_callback(source, &completed, &inputs)
+                    } else {
+                        typer.ranking_callback(source, &template, &inputs)
+                    };
+                    checking[position].dependent_callback.as_mut()?.inferred =
+                        inferred.into_inner();
+                    value
+                } else {
+                    typer.ranking_callback(source, &template, &CallbackInputs::default())
                 };
-                let value = self.ranking_callback(source, &template, &inputs);
-                checking[position].dependent_callback.as_mut()?.inferred = inferred.into_inner();
-                value
-            } else {
-                self.ranking_callback(source, &template, &CallbackInputs::default())
-            };
-            // FN-17: only dependent callbacks reuse this trial's HIR.
-            // Other callbacks are typed again after selection.
-            if given.dependent_callback.is_some()
-                && let Some(sink) = self.results.reports()
-            {
-                reports.extend(sink.since(mark.results.reports));
-            }
-            let mut errors = self.results.diagnostics.as_slice()[reported..].to_vec();
-            let parts = self
-                .env
-                .program
-                .reported_parts
-                .borrow()
-                .since(mark.reported_parts);
-            if !self.take_back(mark, false) {
+                // FN-17: only a dependent callback that is named reuses this
+                // trial's HIR. Others are typed again after selection.
+                if given.dependent_callback.is_some()
+                    && !anonymous
+                    && let Some(sink) = typer.results.reports()
+                {
+                    reports.extend(sink.since(observed));
+                }
+                let parts = program.reported_parts.borrow().since(reported_parts);
+                Some((value, parts))
+            });
+            let (value, parts) = tried.value?;
+            let mut errors = tried.reports;
+            if !errors.is_empty() {
                 let partial = in_instance(signature, &map);
                 let value_candidate = candidate.kind.role() == Some(Role::Value);
                 let places = packs::keyed_places(signature, &type_packs, &checking, bound);
@@ -2018,7 +2061,7 @@ impl Given {
         if self.type_evidence {
             self.explicit.as_ref().unwrap_or(self.ty())
         } else {
-            &Type::Unknown
+            &Type::Hole
         }
     }
 }

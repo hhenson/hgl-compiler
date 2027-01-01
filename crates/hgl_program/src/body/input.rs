@@ -4,11 +4,13 @@
 
 use std::sync::{Arc, OnceLock};
 
+use hgl_diagnostics::{Diagnostics, Location};
 use hgl_parser::SyntaxNode;
 use hgl_parser::documentation::RunnableExample;
 use hgl_source::{FileId, Span};
 
 use crate::body;
+use crate::limits::Tuning;
 
 /// One parsed file: what the analyser is given for each source file.
 #[derive(Debug, Clone)]
@@ -170,12 +172,13 @@ impl ParsedFile {
 /// costs about 12 KiB and a level of tree depth about 6 KiB. This
 /// allows near three times that, on top of 1 MiB.
 pub fn stack_size(limits: hgl_parser::Limits) -> usize {
-    const KIB: usize = 1024;
+    let tuning = Tuning::DEFAULT;
     // `saturating_*` stops at the largest number instead of wrapping
     // round to a small one when the limits are absurdly large.
-    (1024 * KIB)
-        .saturating_add(limits.nesting.saturating_mul(32 * KIB))
-        .saturating_add(limits.tree_depth.saturating_mul(16 * KIB))
+    tuning
+        .stack_base
+        .saturating_add(limits.nesting.saturating_mul(tuning.stack_per_nesting))
+        .saturating_add(limits.tree_depth.saturating_mul(tuning.stack_per_depth))
 }
 
 impl body::BodyStore {
@@ -223,6 +226,24 @@ impl body::BodyStore {
         }
         store
     }
+}
+
+/// The tests that `files` declare, documentation examples among them (SDOC-9):
+/// the path of each one's module, its name and its place. Names alone are
+/// read, so a program with errors gives its tests too.
+pub fn declared_tests(files: &[ParsedFile]) -> Vec<(String, String, Location)> {
+    let store = body::build(files);
+    let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
+    // What is wrong with the program is for its analysis to report.
+    let mut unreported = Diagnostics::new();
+    let program = crate::assemble::assemble(&store, &[], &mut unreported);
+    let mut found = Vec::new();
+    for mut module in program.modules {
+        crate::declare::declare(&mut module, &store, &omitted, &mut unreported);
+        let tests = module.tests.iter();
+        found.extend(tests.map(|test| (module.path.clone(), test.name.clone(), test.at)));
+    }
+    found
 }
 
 /// Test instrumentation: the body tree of `files` as text (#1437). The
