@@ -306,7 +306,7 @@ pub fn unit_path(module: &str) -> String {
 }
 
 /// The file stem shared by a module's test entry unit, executable and results.
-fn test_stem(module: &str) -> String {
+pub fn test_stem(module: &str) -> String {
     path_stem("test-", module)
 }
 
