@@ -1453,21 +1453,27 @@ mod tests {
             panic!("`held` returns one value");
         };
         for (root, locals) in [(&flag, &[][..]), (operand, body.locals.as_slice())] {
+            // Either root takes fewer steps than this.
             let mut stops = Vec::new();
-            for steps in 0.. {
+            let read = (0..64).find_map(|steps| {
                 let limits = Limits {
                     steps,
                     ..Limits::default()
                 };
                 let reader = Reader::with_limits(&program, limits).among(locals);
                 match reader.condition_value(&Calls(&program), root, &[], vec![]) {
-                    Err(Outcome::Limit { at, .. }) => stops.push(at),
-                    read => {
-                        assert_eq!(read, Ok(true));
-                        break;
+                    Err(Outcome::Limit {
+                        counter: Counter::Steps,
+                        at,
+                        ..
+                    }) => {
+                        stops.push(at);
+                        None
                     }
+                    read => Some(read),
                 }
-            }
+            });
+            assert_eq!(read, Some(Ok(true)), "{stops:?}");
             assert!(stops.contains(&first), "{stops:?}");
         }
     }
