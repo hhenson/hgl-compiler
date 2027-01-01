@@ -336,7 +336,9 @@ pub(super) fn operator_packs(
 ///
 /// A callback that forwards a pack of the caller's, `const fn(a: f64, ...{Us})`,
 /// has the name `a` whatever `Us` is, so an ordinary named pack that shares its
-/// type pack has to give `a`. Only the first callback names the pack (GEN-17a).
+/// type pack has to give `a`. This is the rule of hgl_spec#748, which a ruling on
+/// #5830 puts in force before its pin. Only the first callback names the pack
+/// (GEN-17a).
 /// The pack at `dependent` is matched to its callback by [`bind`], and the names
 /// of a callback with no tail wait for #5669.
 fn missing_fixed_input<'n>(
