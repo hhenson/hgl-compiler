@@ -255,6 +255,14 @@ test a_null_block_in_a_list_of_tuples {
     assert rows[0][1] == null
 }
 
+# EXPR-9, TYPE-14, GEN-7: a sibling that waits for the instance places no null.
+const fn takes_rows<...Ps>(rows: list<tuple<...Ps>>) -> bool => true
+fn unplaced_null<T>(const input: T) -> bool {
+    let lots = if picks_shape(input) { 1 }
+    # expect-error(type, "null.context_type")
+    return takes_rows([(lots, null), (lots, 1)])
+}
+
 # GEN-1a, TYPE-16: a window publishes a single arrival as its delta.
 const fn arrival<T>(change: delta<T>) -> delta<T> => change
 
@@ -1108,7 +1116,13 @@ fn tagged_trio<T>(const input: T) -> ShapeTrio<Shape> {
         first: Tagged(area: 1.0, tag: 0.5),
         second: {
             let side = 3.0
-            Tagged(area: side * side, tag: 1)
+            Tagged(
+                area: {
+                    let half = side * side / 2.0
+                    half + half
+                },
+                tag: 1,
+            )
         },
         third: later,
     )

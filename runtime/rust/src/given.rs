@@ -111,7 +111,7 @@ pub struct Given {
     pub(crate) store: Store,
     /// The root currently walking lends its books to every nested graph.
     pub(crate) services: RefCell<crate::services::Books>,
-    /// The failure of each `stop` that failed, in their order.
+    /// Each failure as a graph stopped, in their order: see [`stop_failed`](Self::stop_failed).
     stops: RefCell<Vec<Failure>>,
     /// Which of these the run reports, where it reports one of them first.
     leading: Cell<usize>,
@@ -138,13 +138,14 @@ impl Given {
         }
     }
 
-    /// How many nodes of the run failed in their `stop` so far.
+    /// How many failures [`stop_failed`](Self::stop_failed) noted so far.
     pub(crate) fn failed_stops(&self) -> usize {
         self.stops.borrow().len()
     }
 
-    /// ERR-17.6. Notes that the `stop` of a node failed. The graphs around it let only
-    /// the first such failure out.
+    /// ERR-17.6. Notes a failure as a graph stops: of the `stop` of a node, of the key
+    /// lookup of a map whose members stop, or of the cleanup of a member of a mesh. The
+    /// graphs around it let only the first such failure out.
     pub(crate) fn stop_failed(&self, failure: &Failure) {
         self.stops.borrow_mut().push(failure.clone());
     }
