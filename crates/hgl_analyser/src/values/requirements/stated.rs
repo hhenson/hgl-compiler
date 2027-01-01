@@ -1024,7 +1024,9 @@ impl Typer<'_> {
         let program = self.env.program;
         let written = |node: &SourceUse| Some(&program.written_of(node.owner, node.used)?.ty);
         let read = |call: &SourceUse, type_at: &dyn Fn(&Type) -> Option<Type>| {
-            self.requirement_read(call, &|node| {
+            // GEN-16b.5: compare both statements without regard to phase.
+            // Each instance selects the candidate allowed at its use.
+            self.requirement_read(call, false, &|node| {
                 type_at(written(node)?).map(strip_null_where_resolved)
             })
         };
