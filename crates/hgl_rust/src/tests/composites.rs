@@ -684,25 +684,8 @@ test records { eval same([Quote(bid: 1.0, ask: 2.0), null, delta<Quote?>(value: 
 /// has none (TIME-9).
 #[test]
 fn a_nullable_struct_can_hold_a_list_and_a_nullable() {
-    let (text, said) = module(
-        "module m
-struct Book {
-    levels: list<i64, 2>
-    note: str?
-}
-fn made(x: i64) -> Book? {
-    when {
-        if x < 0 { return null }
-        return Book(levels: [x, x + 1], note: null)
-    }
-}
-const fn second(book: Book) -> i64 => book.levels[1]
-fn depth(book: Book?) -> i64 {
-    when all_valid(book) { if book == null { return -1 } else { return second(book) } }
-}
-fn bare(book: Book?) -> bool { when all_valid(book) { if book != null { return book.note == null } } }
-",
-    );
+    let source = include_str!("../../../hgl_rust_driver/tests/goldens/book.hgl");
+    let (text, said) = module(source);
     assert_eq!(said, [""; 0]);
     let parts = [
         "::hgl_engine::composite::engine::<::std::option::Option<::hgl_engine::composite::Both<\

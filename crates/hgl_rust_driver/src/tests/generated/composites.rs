@@ -71,29 +71,7 @@ test a_position { assert eval published([[1], null, [2]]) == [true, false, true]
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_nullable_struct_holds_a_list_and_a_nullable() {
-    let source = "module m
-struct Book {
-    levels: list<i64, 2>
-    note: str?
-}
-fn made(x: i64) -> Book? {
-    when {
-        if x < 0 { return null }
-        return Book(levels: [x, x + 1], note: null)
-    }
-}
-const fn second(book: Book) -> i64 => book.levels[1]
-fn depth(book: Book?) -> i64 {
-    when all_valid(book) { if book == null { return -1 } else { return second(book) } }
-}
-fn bare(book: Book?) -> bool { when all_valid(book) { if book != null { return book.note == null } } }
-fn deep(x: i64) -> i64 => depth(made(x))
-fn noted(x: i64) -> bool => bare(made(x))
-test a_book {
-    assert eval deep([1, -1, 3]) == [2, -1, 4]
-    assert eval noted([1, -1, 3]) == [true, _, true]
-}
-";
+    let source = include_str!("../../../tests/goldens/book.hgl");
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);
 }

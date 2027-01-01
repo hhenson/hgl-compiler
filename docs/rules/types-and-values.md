@@ -667,26 +667,21 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A fixed list of scalars, tuples or fixed lists is a connection for each element,
+  up to 1024 values (#4543).
+  In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
+- Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
 - A list of scalars that grows is the engine's dictionary of its positions, with its size and a
   stamp for each (`table::endpoint::positions`). It is an input and a result of a node, a result of a
   source, an argument and a result of a lifted call, and the result of a branch or a `capture`
   (`lists.hgl`, #5215).
 - A gap in one read whole is NaN for an `f64` and fails the read for any other (TIME-1). A write
   past the end extends the list (IDX-7).
-- Left: one of anything but scalars, one as an entry of a dictionary, a position of one in a
-  graph, one among several results, and one as a setting.
-
-hgl-rust: partial
-
-- A fixed list of scalars, tuples or fixed lists is a connection for each element,
-  up to 1024 values (#4543).
-  In a hook's local it is an ordinary list, and so is the whole of an `atomic` one that is read.
-- Value code makes, reads and compares a list of any length, of any ordinary value (#4683).
-- A list of scalars that grows is a connection of a graph, which has it as the dictionary of
-  its positions (MAP-6, #5192). A test gives and expects one (`collections::listed`), and
-  `map` splits and gives one.
-- Left: `append` and `extend`, and as a connection an empty fixed list, a growing one in a
-  node or of anything but scalars, and one of structs, `len` of a fixed list, and a list held in a local as a node's result.
+- A graph passes a growing one on, a test gives and expects one (`collections::listed`), and
+  `map` splits and gives one (MAP-6, #5192).
+- Left, as a connection: an empty fixed list, `len` of a fixed list, and a list held in a local
+  as a node's result; and a growing one of anything but scalars, as an entry of a dictionary,
+  among several results or as a setting, and a position of it in a graph.
 
 ## TYPE-11
 
@@ -858,7 +853,8 @@ analyser: partial
 
 lowering: partial
 
-- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark.
+- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark. That mark is for the same T. A connection of a struct that inherits from T has none, and `Builder::connection` finds it by the struct's parents: a `Round` given for a `Shape?` is the same view (TYPE-3, #5369). Tests: `a_composite_connection_is_widened_to_its_nullable` of `emit/nullable_structs.rs`, `given.nullables`.
+- Left: a `Round` that a `map` gives to a child's `Shape?` is not tested.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
