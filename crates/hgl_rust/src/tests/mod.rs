@@ -1568,6 +1568,39 @@ fn a_failed_default_returns_from_construction() {
     assert_eq!(text.matches(exit).count(), 2, "{text}");
 }
 
+/// GEN-2, FN-3: a generic sink has an instance for a set and for a struct, as the
+/// cheat sheet's row says. The code is that of the row's tested source.
+#[test]
+fn the_cheat_sheets_generic_sink_keeps_a_set_and_a_struct() {
+    let page = include_str!("../../../../docs/cheat-sheet/nodes.md");
+    let source = include_str!("../../../../docs/cheat-sheet/nodes.hgl").replace("\r\n", "\n");
+    let row = page
+        .lines()
+        .find(|line| line.starts_with("| `fn retain<T>"))
+        .expect("the row of the sink");
+    for call in ["`retain(ids)`", "`retain(quote)`"] {
+        assert!(row.contains(call), "no {call} in\n{row}");
+    }
+
+    // Each declaration, from its first words to the `}` that ends it.
+    let declaration = |start: &str, end: &str| {
+        let (_, rest) = source.split_once(start).expect(start);
+        let (body, _) = rest.split_once(end).expect(start);
+        format!("{start}{body}{end}")
+    };
+    let (text, said) = module(&format!(
+        "module m\n{}{}{}",
+        declaration("struct Level {", "\n}\n"),
+        declaration(
+            "@suppress_warning(\"node.no_activation\")\nfn retain<T>",
+            "}\n"
+        ),
+        declaration("fn kept_inputs(", "\n}\n"),
+    ));
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("struct Node_retain_").count(), 2, "{text}");
+}
+
 /// FN-3, UNIT-11. A refused core instance must explain the omission at its
 /// user call, once even if another graph and a test reach it.
 #[test]
