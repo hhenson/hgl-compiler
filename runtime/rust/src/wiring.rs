@@ -17,18 +17,23 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
+use std::rc::Rc;
 use std::slice;
 
-use crate::collections::{Collection, Held};
+use crate::branch::{BranchResult, BranchWires};
+use crate::collections::{Collection, EntriesRecord, Held};
+use crate::composite::{Described, EntryParts, InPlace};
 use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stored};
 use crate::piece::{Inputs, Piece};
 use crate::plan::{self, Followed, Plan, Record};
 use crate::replay::Of;
 use crate::store::Store;
 use crate::stored::registered;
+use crate::table::endpoint::{Dict, Key};
 
 mod branch;
 mod capture;
+mod connection;
 mod lifted;
 mod map;
 mod mesh;
@@ -36,10 +41,12 @@ mod parts;
 mod reduce;
 mod refs;
 
-pub use branch::{BranchScalar, Cases};
+pub use branch::{Cases, Selector};
 pub use capture::Captured;
+pub use connection::{Bring, Connection};
 use map::Outer;
 pub use map::Splits;
+pub use mesh::{Asks, Implementations};
 pub use parts::PartWires;
 pub use reduce::{ReduceStep, Reduction};
 use refs::{Candidate, References};
@@ -170,7 +177,7 @@ pub(crate) struct Wired {
     edges: u32,
     /// Which leaf of a composite output it is, from 1 (TYPE-5). It then has the
     /// `kind` and `of_kind` of the node that gives the output, its one input.
-    part: Option<NonZeroU32>,
+    pub(crate) part: Option<NonZeroU32>,
 }
 
 /// The nodes and connections, without their types.
@@ -355,6 +362,18 @@ impl Kinds {
         found.expect("a wire has the type of its node's output")
     }
 
+    /// Finds where the result of the graph lies. All its nodes were placed.
+    pub(crate) fn result(&self, graph: &Graph, result: &RunResult) -> AnyLink {
+        let edges = result.nodes.iter().map(|&node| Edge::new(node, 0));
+        let edges: Vec<_> = edges.collect();
+        (result.link)(&mut Sources {
+            kinds: self,
+            graph,
+            node: 0,
+            edges: edges.iter(),
+        })
+    }
+
     /// Makes the record of a node. All that it reads was placed.
     pub(crate) fn record(&self, graph: &Graph, node: u32, readers: Heard<'_>, to: &mut Records) {
         let Wired { kind, of_kind, .. } = graph.nodes[node as usize];
@@ -394,7 +413,7 @@ pub(crate) struct Heard<'a> {
 pub struct Sources<'w> {
     kinds: &'w Kinds,
     graph: &'w Graph,
-    /// The node itself.
+    /// The node itself. Nothing asks for it where these are of a graph's result.
     node: u32,
     edges: slice::Iter<'w, Edge>,
 }
@@ -493,6 +512,11 @@ impl<H: PendingHost> Kind for Hosts<H> {
     fn link(&self, node: u32, into: &mut dyn Any) {
         self.0[node as usize].placed().link(into);
     }
+    fn parts(&self, node: u32, show: &mut dyn FnMut(u32, &dyn Any)) {
+        if let Some(at) = self.0[node as usize].placed().at {
+            H::Output::parts(at.link(), show);
+        }
+    }
     fn record(&self, node: u32, from: &mut Sources<'_>, readers: Heard<'_>, to: &mut Records) {
         self.0[node as usize].record(from, readers, to);
     }
@@ -583,11 +607,14 @@ impl<P: Piece> Kind for KindOf<P> {
 pub(crate) type AnyLink = Box<dyn Any + Send + Sync>;
 
 /// The output that is the result of the run: its node, and what finds its
-/// place.
+/// place. That of a branch can have parts, each of a node of its own (CTRL-13).
 pub(crate) struct RunResult {
-    pub(crate) node: u32,
+    pub(crate) nodes: Vec<u32>,
     pub(crate) ty: TypeId,
-    pub(crate) link: fn(&Kinds, &Wired) -> AnyLink,
+    /// Gives a `Link<T>`, or the links of the parts.
+    link: fn(&mut Sources<'_>) -> AnyLink,
+    /// The host of the graph passes on keys that come or go without a value (MAP-10).
+    pub(crate) keys: bool,
 }
 
 /// A graph being wired.
@@ -638,6 +665,8 @@ pub(crate) struct RunResult {
 /// }
 /// ```
 pub struct Wiring {
+    /// FN-3. Active graph calls, shared with child wiring.
+    depth: Rc<GraphDepth>,
     /// The layout of the graph's frames. It is empty until the plan is made.
     pub(crate) layout: Layout,
     pub(crate) graph: Graph,
@@ -670,6 +699,35 @@ pub struct Wiring {
     pub(crate) services: Vec<Option<crate::services::Service>>,
     /// The first failure of its construction (TIME-9a).
     pub(crate) fault: Option<crate::Fault>,
+    /// How many of the selections around it what is wired now follows (CTRL-5).
+    pub(crate) follows: u32,
+    /// CTRL-5. The nearest enclosing selection whose continuation already
+    /// failed in another branch, in the same units as `follows`.
+    skip_from: u32,
+    /// How many selections the first failure follows (CTRL-5).
+    pub(crate) late: u32,
+}
+
+/// FN-3. Leave room for unoptimised frames and branch closures.
+const GRAPH_DEPTH_LIMIT: usize = 64;
+/// FN-3. Limit growth between entry checks independently of the call count.
+const GRAPH_STACK_LIMIT: usize = 1024 * 1024;
+
+/// FN-3. Large fixed lists can use the stack long before the count runs out.
+/// Measure from the first active call, including any intervening branch frames.
+#[derive(Default)]
+struct GraphDepth {
+    active: Cell<usize>,
+    base: Cell<usize>,
+}
+
+/// FN-3. Leaving the call block releases its slot on every exit.
+struct GraphCall(Rc<GraphDepth>);
+
+impl Drop for GraphCall {
+    fn drop(&mut self) {
+        self.0.active.set(self.0.active.get() - 1);
+    }
 }
 
 impl Default for Wiring {
@@ -682,6 +740,7 @@ impl Wiring {
     /// A graph with no node.
     pub fn new() -> Self {
         Wiring {
+            depth: Rc::default(),
             layout: Layout::new(),
             graph: Graph::default(),
             kinds: Kinds::default(),
@@ -699,7 +758,36 @@ impl Wiring {
             globals: Store::default(),
             services: Vec::new(),
             fault: None,
+            follows: 0,
+            skip_from: u32::MAX,
+            late: 0,
         }
+    }
+
+    /// FN-3. Reserve space in the generated test host for the test itself,
+    /// the next graph frame and cleanup beyond the wiring stack budget.
+    pub const HOST_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+    /// FN-3, RUN-4. Check before taking the next graph's stack frame.
+    /// Keep the returned guard until the call finishes.
+    #[inline(never)]
+    pub fn enter_graph(&mut self, at: crate::Place) -> Option<impl Drop + use<>> {
+        // Keep the probe in its own frame so each call measures the same
+        // point, whichever direction the stack grows. No pointer is dereferenced.
+        let marker = 0_u8;
+        let here = std::ptr::from_ref(&marker).addr();
+        let active = self.depth.active.get();
+        if active == 0 {
+            self.depth.base.set(here);
+        }
+        let used = self.depth.base.get().abs_diff(here);
+        if active >= GRAPH_DEPTH_LIMIT || used >= GRAPH_STACK_LIMIT {
+            self.fail(crate::Fault::new("graph.depth_limit", at));
+            return None;
+        }
+        self.depth.active.set(active + 1);
+        // The guard owns a share of the counter so the call can borrow wiring.
+        Some(GraphCall(self.depth.clone()))
     }
 
     /// Adds a node with its `const` arguments and what it reads. Panics if a
@@ -832,9 +920,23 @@ impl Wiring {
         let node = wire.node.of(self.layout.id());
         assert!(self.result.is_none(), "a run has one result");
         self.result = Some(RunResult {
-            node,
+            nodes: vec![node],
             ty: TypeId::of::<T>(),
-            link: |kinds, node| Box::new(kinds.links::<Link<T>>(node)),
+            link: |from| Box::new(from.next::<T>()),
+            keys: false,
+        });
+    }
+
+    /// The same for a branch, whose result is that of one node or has parts.
+    fn branch_result<W: BranchWires>(&mut self, wires: W) {
+        assert!(self.result.is_none(), "a branch has one result");
+        let mut nodes = Vec::new();
+        wires.nodes(&mut |node| nodes.push(node.of(self.layout.id())));
+        self.result = Some(RunResult {
+            nodes,
+            ty: TypeId::of::<W::Out>(),
+            link: |from| Box::new(W::Out::link(from)),
+            keys: W::Out::KEYS,
         });
     }
 
@@ -856,6 +958,16 @@ impl Wiring {
         }
     }
 
+    /// The same for a dictionary whose entries have parts, with the names `D` of these.
+    pub fn record_entries<K: Key, P: EntryParts, D: Described>(&mut self, held: Held) {
+        if let Some(input) = self.observed::<Dict<K, InPlace<P>>>() {
+            let held = HeldParts::<D>(held, PhantomData);
+            type Recorder<K, P, D> = RecordResult<Dict<K, InPlace<P>>, HeldParts<D>>;
+            let recorded = self.node::<Recorder<K, P, D>>(held, (input,));
+            self.result(recorded);
+        }
+    }
+
     /// Takes the result, for a node that records it.
     fn observed<T: Stored>(&mut self) -> Option<Wire<T>> {
         let result = self.result.take()?;
@@ -863,7 +975,7 @@ impl Wiring {
             result.ty == TypeId::of::<T>(),
             "the result has another type"
         );
-        Some(self.wire(result.node))
+        Some(self.wire(result.nodes[0]))
     }
 
     /// Sets the order of the nodes in memory. It is for a comparison: nothing
@@ -920,6 +1032,25 @@ impl<T: Collection> Observes<T> for Held {
     }
 }
 
+/// [`Held`], for a dictionary whose entries have the names `D`.
+struct HeldParts<D>(Held, PhantomData<fn(D) -> D>);
+
+registered! {
+    [D: 'static] HeldParts<D> { Self(held, of) }
+}
+
+impl<K: Key, P: EntryParts, D: Described> Observes<Dict<K, InPlace<P>>> for HeldParts<D> {
+    type Record = EntriesRecord<K, P, D>;
+
+    fn observe(
+        &self,
+        input: crate::In<'_, Dict<K, InPlace<P>>>,
+        now: crate::Time,
+    ) -> Option<Self::Record> {
+        EntriesRecord::observe(input, self.0.at(now))
+    }
+}
+
 /// The result observed at recorder rank, even if a later node fails.
 struct RecordResult<T, O> {
     of: PhantomData<Of<T, O>>,
@@ -958,3 +1089,62 @@ impl<T: Stored, O: Observes<T>> Piece for RecordResult<T, O> {
         Ok(())
     }
 }
+
+/// FN-3, RUN-4. A branch inherits the calls that are still being wired.
+#[test]
+fn a_child_shares_the_graph_call_bound() {
+    let at = crate::Place {
+        file: "m.hgl",
+        line: 3,
+    };
+    let mut root = Wiring::new();
+    let calls: Vec<_> = (0..GRAPH_DEPTH_LIMIT)
+        .map(|_| root.enter_graph(at).unwrap())
+        .collect();
+    let mut child = root.child(None);
+    assert!(child.enter_graph(at).is_none());
+    root.finish_child(&mut child);
+    let failure = root.failure().unwrap();
+    assert_eq!(failure.code, "graph.depth_limit");
+    assert_eq!(failure.phase, crate::Phase::Build);
+    assert_eq!(failure.at, at);
+    drop(calls);
+    assert_eq!(root.depth.active.get(), 0);
+}
+
+// TST-16. A trace records only an arrival, even when the window also loses a value.
+struct Arrival<T>(PhantomData<fn(T) -> T>);
+registered! { [T: Stored] Arrival<T> { Self(of) } }
+
+macro_rules! arrivals {
+    ($method:ident, $window:ident, $size:ty) => {
+        impl<T: Stored + Clone + Default, const MAX: $size, const MIN: $size>
+            Observes<crate::window::$window<T, MAX, MIN>> for Arrival<T>
+        {
+            type Record = T;
+
+            fn observe(
+                &self,
+                input: crate::In<'_, crate::window::$window<T, MAX, MIN>>,
+                _: crate::Time,
+            ) -> Option<T> {
+                input.arrival().cloned()
+            }
+        }
+
+        impl Wiring {
+            /// TST-16. Project a window onto the trace of its arrivals.
+            pub fn $method<T: Stored + Clone + Default, const MAX: $size, const MIN: $size>(
+                &mut self,
+                window: Wire<crate::window::$window<T, MAX, MIN>>,
+            ) -> Wire<T> {
+                self.node::<RecordResult<crate::window::$window<T, MAX, MIN>, Arrival<T>>>(
+                    Arrival(PhantomData),
+                    (window,),
+                )
+            }
+        }
+    };
+}
+arrivals!(count_arrivals, CountWindow, usize);
+arrivals!(time_arrivals, TimeWindow, crate::Time);

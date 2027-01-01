@@ -382,6 +382,10 @@ impl Reads for Settled {
     fn checked(&self, _: LocalId) -> bool {
         false
     }
+
+    fn plans_parts(&self) -> bool {
+        true
+    }
 }
 
 impl Pending {
@@ -432,6 +436,11 @@ impl<'a> Values<'a> {
 /// entries that the parameter takes. A generic native declaration can name
 /// its type parameter in `parameter`; the argument has its concrete element.
 pub fn entries_list(parameter: &Type, argument: &Type) -> Option<Type> {
+    // GEN-5d: keep the null when both sides are nullable. Only the
+    // payload of a present list supplies entries (TYPE-10).
+    if let (Type::Nullable(target), Type::Nullable(source)) = (parameter, argument) {
+        return entries_list(target, source).map(|list| Type::Nullable(Box::new(list)));
+    }
     match (unwidened(parameter), argument) {
         (
             Type::List { size: None, .. },
@@ -534,17 +543,8 @@ impl Binding<'_> {
 }
 
 impl Values<'_> {
-    /// A call with its arguments bound (EXPR-2, FN-15, UNIT-8). `None` for a
-    /// call of formatted text, which keeps its form (FMT-3).
-    pub(super) fn call(
-        &self,
-        whole: &Expr,
-        callee: &Callee,
-        arguments: &[Written],
-    ) -> Option<Call> {
-        if hgl_analyser::formatting::renderer(self.program, callee).is_some() {
-            return None;
-        }
+    /// An ordinary call with its arguments bound (EXPR-2, FN-15, UNIT-8).
+    pub(super) fn call(&self, whole: &Expr, callee: &Callee, arguments: &[Written]) -> Call {
         let program = self.program;
         let pending = self.calls.pending;
         // The first call lowered takes both: those inside it look their
@@ -604,7 +604,7 @@ impl Values<'_> {
                 else {
                     call.target = Err(Open::Unread);
                     call.exits = leaves();
-                    return Some(call);
+                    return call;
                 };
                 let instances = self.calls.instances;
                 let mut instance = None;
@@ -618,7 +618,7 @@ impl Values<'_> {
                         let limit = instances.callable_limit(program, callee, arguments);
                         call.instance = Instance::Missing(limit);
                         call.exits = leaves();
-                        return Some(call);
+                        return call;
                     };
                     call.instance = Instance::Made(position);
                 }
@@ -655,7 +655,7 @@ impl Values<'_> {
                 self.bind(&mut call, whole, callee, arguments, &binding, updating);
             }
         }
-        Some(call)
+        call
     }
 
     /// Gives `call` the arguments written and then those left out.
@@ -769,7 +769,7 @@ impl Values<'_> {
                 Pass::Copy
             } else if parameter.constant && constant_argument(program, expr) {
                 Pass::Constant
-            } else if self.reads.refers(expr) {
+            } else if self.reads.refers(program, locals, expr) {
                 Pass::Refer
             } else {
                 Pass::Value
@@ -854,14 +854,19 @@ impl Values<'_> {
                     // EXPR-5, TYPE-14, UNIT-8: null takes the selected
                     // nullable parameter's type. Its generic source type
                     // need not be concrete here.
-                    let held = if matches!(default.kind, ExprKind::Literal(Literal::Null))
+                    let mut held = if matches!(default.kind, ExprKind::Literal(Literal::Null))
                         && matches!(parameter.ty, Type::Nullable(_))
                     {
                         parameter.ty.clone()
                     } else {
                         default.ty.clone()
                     };
-                    let pass = if parameter.constant && constant_argument(program, &default) {
+                    // UNIT-8, TYPE-10: a nullable fixed default supplies
+                    // entries under the same conditions as a written argument.
+                    let pass = if let Some(list) = entries_list(&parameter.ty, &held) {
+                        held = list;
+                        Pass::Entries
+                    } else if parameter.constant && constant_argument(program, &default) {
                         Pass::Constant
                     } else {
                         Pass::Value
@@ -887,11 +892,12 @@ impl Values<'_> {
                         changes: false,
                         null_only: true,
                         kind: ValueKind::Literal(super::Constant::Written(Literal::Null)),
-                        format: None,
-                        element: None,
                         part: None,
+                        member: None,
+                        compare: None,
                         make: None,
                         collection: None,
+                        result_op: None,
                     };
                     let held = parameter.ty.clone();
                     argument(

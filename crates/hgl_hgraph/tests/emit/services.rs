@@ -560,6 +560,26 @@ test t {{
     }
 }
 
+/// SVC-16 items 2 to 4: check an option at startup even without a server.
+/// An empty loop selects no receiving form.
+#[test]
+fn an_empty_loop_checks_the_limit_without_receiving() {
+    let text = written(&format!(
+        "{CHANNELS}channel spare(send: i64) -> i64
+adaptor calls{{most: i64}} serves market::heard {{
+    for i in 0..<0 {{ let skipped = burst{{max_burst: most}}(spare(i)) }}
+    market::heard = 5
+}}
+test t {{
+    bind calls{{most: 1}}
+    assert eval read() == [5]
+}}
+"
+    ));
+    assert!(text.contains("::hglrt::channels::check_burst("));
+    assert!(!text.contains("::hglrt::channels::receives(spare_called_hgl"));
+}
+
 /// SVC-14 to SVC-16, SVC-47: an absent end has no schema. Only the
 /// call given a reset has a reset input.
 #[test]
@@ -760,6 +780,38 @@ test t {{
     );
 }
 
+/// SVC-13, SVC-40: a skipped site occupies a slot. A read requires a
+/// composed call, checked after the conditional call has been wired.
+#[test]
+fn a_conditional_site_is_checked_after_the_member_read() {
+    let text = written(&format!(
+        r#"{CHANNELS}fn sees(status: channel_status) -> i64 {{ when {{ return 1 }} }}
+adaptor optional{{on: bool}} serves market::heard {{
+    while false {{ let unused = market::wire{{path: "a"}}(1) }}
+    if on {{ let possible = market::wire{{path: "b"}}(2) }}
+    market::heard = sees(market::wire.status)
+}}
+test t {{
+    bind optional{{on: false}}
+    bind echo at "a"
+    bind echo at "b"
+    assert eval read() == [1]
+}}
+"#
+    ));
+    in_order(
+        &text,
+        &[
+            "const ::hglrt::channels::CallSites sites_",
+            ".member_only = true",
+            ".member(wiring_, ",
+            ".read(",
+            ".check_members();",
+        ],
+    );
+    assert!(text.contains("true, false>{1}(wiring_, "));
+}
+
 /// SVC-50 to SVC-53: a call of a `publish` is a client that gives nothing. The
 /// run opens the instance, told whether its dictionary crosses a feedback, the
 /// adaptor is given it and assigns nothing for it, and a call or a function
@@ -902,12 +954,28 @@ fn a_native_adaptor_serves_the_channel_a_graph_calls() {
             " = 5;",
             "const ::hglrt::services::Composing services_;",
             "::hglrt::channels::serve<::hgl_native::market_hgl::n_::socket_hgl, ::hgraph::TS<::hgraph::Int>, ::hgraph::TS<::hgraph::Int>>(wiring_, adaptors_, \"market::wire\", ",
-            "{.names = {\"socket\", \"wire\", \"\", [] {",
+            "{.names = {\"socket\", \"wire\", ::std::nullopt, [] {",
             "return ::std::source_location::current();",
             "}()}, .max_pending = ",
             ".max_status_pending = ",
             "::linked_hgl(wiring_, \"market::heard\", \"market::wire\", channel_",
             ".wake, [] {",
+        ],
+    );
+}
+
+/// SVC-3, CSVC-30: the runtime can distinguish these two failure contexts.
+#[test]
+fn native_names_preserve_an_explicit_empty_path() {
+    let (told, text) = application("bind market::socket\nbind market::socket at \"\"", &|_| {
+        Ok("native/hgraph".to_string())
+    });
+    assert_eq!(told, [""; 0]);
+    in_order(
+        &text,
+        &[
+            r#"{.names = {"socket", "wire", ::std::nullopt,"#,
+            r#"{.names = {"socket", "wire", "","#,
         ],
     );
 }
@@ -1069,7 +1137,11 @@ fn a_nullable_struct_holds_a_required_service_key_or_id() {
     ] {
         let text = written(&seen(key));
         assert!(
-            text.contains("::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Asked_hgl>>"),
+            // A pair is a tuple, whose field the plain bundle cannot hold.
+            text.contains("::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Asked_hgl>>")
+                || text.contains(
+                    "::hglrt::null_or<::hgraph::NominalTSB<::hgl::m_hgl::m_::Asked_hgl, "
+                ),
             "{key}"
         );
     }
@@ -1118,7 +1190,10 @@ fn a_nullable_request_key_round_trip_is_emitted() {
         ),
         "{unit}"
     );
-    assert!(unit.contains("::hglrt::nullable_payload("), "{unit}");
+    assert!(
+        unit.contains("::hglrt::child<0>(::hglrt::held_view(one_hgl))"),
+        "{unit}"
+    );
 }
 
 /// GEN-39e, SVC-13: the switch holds the selected client's service.

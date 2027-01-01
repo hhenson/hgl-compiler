@@ -783,8 +783,13 @@ impl<'a> Typer<'a> {
             return;
         };
         let read = |generics: &[Argument]| {
-            self.instance_default_value(default, &timeout.ty, (&signature.generics, generics))
-                .ok()
+            self.instance_default_value(
+                crate::values::part_equalities::compare_constants,
+                default,
+                &timeout.ty,
+                (&signature.generics, generics),
+            )
+            .ok()
         };
         if read(&[]).is_some_and(|value| services::short_timeout(&value, at).is_some()) {
             return;

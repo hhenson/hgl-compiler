@@ -314,6 +314,9 @@ pub struct AdaptorBody {
     pub serves: Vec<ServedBody>,
     /// Each channel it calls, in the order of [`Sites::channels`].
     pub calls: Vec<CalledBody>,
+    /// SVC-16: the instance name parameter and limit of each skipped
+    /// burst, in the order of the graph's burst checks.
+    pub burst_checks: Vec<(LocalId, Expr)>,
     /// Each member it reads of a channel that it calls at several places.
     pub chosen: Vec<ChosenMember>,
 }
@@ -420,6 +423,15 @@ impl AdaptorBody {
                 received: call.received.clone(),
             });
         }
+        // SVC-16: a skipped call needs only a name for the bound check.
+        // No wake, status or receiving form is attached to it.
+        let mut burst_checks = Vec::new();
+        for call in &sites.skipped_bursts {
+            if let Received::Burst(Some(limit)) = &call.received {
+                burst_checks.push((options + given.len(), (**limit).clone()));
+                given.push(("burst_instance".into(), Type::Scalar(Scalar::Str), true));
+            }
+        }
         let mut signature = signature.clone();
         let mut body = body.clone();
         super::ordinary::select(program, &mut body);
@@ -446,6 +458,7 @@ impl AdaptorBody {
                 kind: LocalKind::Parameter,
                 ty,
                 category,
+                holds: None,
             });
         }
         // In one go, so that each local after them moves once.
@@ -463,11 +476,13 @@ impl AdaptorBody {
                     kind: LocalKind::Parameter,
                     ty: ty.clone(),
                     category: ValueCategory::Connection,
+                    holds: None,
                 });
                 members.push((member, local));
                 ChosenMember { local, of }
             })
             .collect();
+        bind_channel_captures(&mut body, &members);
         read_parameters(&mut body.statements, &members);
         let mut named = HashMap::new();
         let mut sending = Vec::new();
@@ -522,6 +537,7 @@ impl AdaptorBody {
             body,
             serves,
             calls,
+            burst_checks,
             chosen,
         })
     }
@@ -589,6 +605,7 @@ fn bind(body: &mut Body, name: String, ty: Type, statement: usize) -> Option<Loc
         kind: LocalKind::Let,
         ty,
         category: ValueCategory::Connection,
+        holds: None,
     });
     Some(bound)
 }
@@ -614,6 +631,30 @@ fn bind_status(
     };
     let named = &program.modules[interface.0].declarations[interface.1].name;
     bind(body, format!("{named}_set_status"), ty, statement)
+}
+
+/// SVC-13, FN-17: capture the member port directly. Evaluating the
+/// synthetic declaration would read it even on a path without the callback.
+fn bind_channel_captures(body: &mut Body, members: &[Member]) {
+    let mut slots = None;
+    body.statements.retain(|statement| {
+        if let Some((local, value)) = statement.channel_capture(&body.locals)
+            && let ExprKind::ServiceMember {
+                interface, member, ..
+            } = value.kind
+            && let Some((_, port)) = members
+                .iter()
+                .find(|(read, _)| *read == (interface, member))
+        {
+            let map = slots.get_or_insert_with(|| (0..body.locals.len()).collect::<Vec<_>>());
+            map[local] = *port;
+            return false;
+        }
+        true
+    });
+    if let Some(slots) = slots {
+        remap_locals(&mut body.statements, &slots);
+    }
 }
 
 /// Has each read of one of `members` in `statements` read its parameter. An

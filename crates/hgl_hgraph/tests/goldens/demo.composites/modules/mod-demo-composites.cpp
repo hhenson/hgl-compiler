@@ -1,5 +1,6 @@
 // Written by the hgl compiler for hgraph's C++ API. Do not edit.
 #include "mod-demo-composites.h"
+#include <hglrt/testing.h>
 #include "mod-core.h"
 
 namespace hgl::demo_hgl::composites_hgl::m_
@@ -436,7 +437,7 @@ void generic_and_abstract_structs_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_str_hgl((::hglrt::item(::hgl::demo_hgl::composites_hgl::m_::as_shapes_hgl(::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Round_hgl>{round_hgl}), 0)).name_hgl(), ::hgraph::Str{"shape"}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::std::array<::hgraph::Int, 2>>(::hgl::demo_hgl::composites_hgl::m_::held_hgl(::hgl::demo_hgl::composites_hgl::m_::Pair_hgl{::std::array<::hgraph::Int, 2>{1, 2}}), ::std::array<::hgraph::Int, 2>{1, 2}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1L_1R_1hgl_d112_::of_1list_1i64_1_12_1_1list_1i64_1_1hgl(::hgl::demo_hgl::composites_hgl::m_::held_hgl(::hgl::demo_hgl::composites_hgl::m_::Pair_hgl{::std::array<::hgraph::Int, 2>{1, 2}}), ::hglrt::list<::hgraph::Int>{1, 2}));
 }
 
 void arguments_are_evaluated_in_the_order_written_hgl()
@@ -452,13 +453,13 @@ void sets_have_no_order_hgl()
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::set<::hgraph::Int> made_hgl = ::hglrt::set<::hgraph::Int>{3, 1, 2};
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Int>>(made_hgl, ::hglrt::set<::hgraph::Int>{1, 2, 3}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1set_1i64_1_1hgl(made_hgl, ::hglrt::set<::hgraph::Int>{1, 2, 3}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::ne_1_1T_1T_1hgl_d121_::of_1set_1i64_1_1hgl(made_hgl, ::hglrt::set<::hgraph::Int>{1, 2}));
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::set<::hgraph::Str> empty_hgl = ::hglrt::set<::hgraph::Str>{};
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Str>>(empty_hgl, ::hglrt::set<::hgraph::Str>{}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1set_1str_1_1hgl(empty_hgl, ::hglrt::set<::hgraph::Str>{}));
     ::hglrt::testing::statement();
     [[maybe_unused]] ::hgraph::Int one_hgl = 1;
     ::hglrt::testing::statement();
@@ -468,7 +469,7 @@ void sets_have_no_order_hgl()
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::set<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl> tags_hgl = ::hglrt::set<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>{::hgl::demo_hgl::composites_hgl::m_::Tag_hgl{::hgraph::Str{"a"}, 0}, ::hgl::demo_hgl::composites_hgl::m_::Tag_hgl{::hgraph::Str{"a"}, zero_hgl}};
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>>(tags_hgl, ::hglrt::set<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>{::hgl::demo_hgl::composites_hgl::m_::Tag_hgl{::hgraph::Str{"a"}, 0}}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1set_1demo_1composites_1_1Tag_1_1hgl(tags_hgl, ::hglrt::set<::hgl::demo_hgl::composites_hgl::m_::Tag_hgl>{::hgl::demo_hgl::composites_hgl::m_::Tag_hgl{::hgraph::Str{"a"}, 0}}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check((::hgl::demo_hgl::composites_hgl::m_::holds_hgl(::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}, ::hgraph::Str{"b"}}, ::hgraph::Str{"b"}) && (!::hgl::demo_hgl::composites_hgl::m_::holds_hgl(::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}}, ::hgraph::Str{"b"}))));
     ::hglrt::testing::statement();
@@ -482,7 +483,7 @@ void dictionaries_read_add_and_loop_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hglrt::entry_at(book_hgl, ::hgraph::Str{"a"}), 1, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(book_hgl, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"b"}, 2}, {::hgraph::Str{"a"}, 1}})));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1str_1_1i64_1_1hgl(book_hgl, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"b"}, 2}, {::hgraph::Str{"a"}, 1}})));
     ::hglrt::testing::statement();
     ::hglrt::testing::check((!(::hglrt::result_or_null(::hglrt::get_dict_result<::hgraph::Str, ::hgraph::Int>(book_hgl, ::hgraph::Str{"c"}))).has_value()));
     ::hglrt::testing::statement();
@@ -500,11 +501,11 @@ void dictionaries_read_add_and_loop_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::composites_hgl::m_::total_hgl(book_hgl), 3, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(::hgl::demo_hgl::composites_hgl::m_::counted_hgl(::hglrt::list<::hgraph::Str>{::hgraph::Str{"x"}, ::hgraph::Str{"y"}, ::hgraph::Str{"x"}}), ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"x"}, 2}, {::hgraph::Str{"y"}, 1}})));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1str_1_1i64_1_1hgl(::hgl::demo_hgl::composites_hgl::m_::counted_hgl(::hglrt::list<::hgraph::Str>{::hgraph::Str{"x"}, ::hgraph::Str{"y"}, ::hgraph::Str{"x"}}), ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"x"}, 2}, {::hgraph::Str{"y"}, 1}})));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(::hgl::demo_hgl::composites_hgl::m_::bumped_hgl(book_hgl, ::hgraph::Str{"b"}), ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}, {::hgraph::Str{"b"}, 3}})));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1str_1_1i64_1_1hgl(::hgl::demo_hgl::composites_hgl::m_::bumped_hgl(book_hgl, ::hgraph::Str{"b"}), ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}, {::hgraph::Str{"b"}, 3}})));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(::hgl::demo_hgl::composites_hgl::m_::doubled_all_hgl(::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})), ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 2}, {::hgraph::Str{"extra"}, 0}})));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1str_1_1i64_1_1hgl(::hgl::demo_hgl::composites_hgl::m_::doubled_all_hgl(::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})), ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 2}, {::hgraph::Str{"extra"}, 0}})));
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hgl::demo_hgl::composites_hgl::m_::Book_hgl shelf_hgl = ::hgl::demo_hgl::composites_hgl::m_::Book_hgl{::hgraph::Str{"o"}, ::hglrt::set<::hgraph::Str>{}, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 5}}), ::std::nullopt, ::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Point_hgl>{}};
     ::hglrt::testing::statement();
@@ -512,7 +513,7 @@ void dictionaries_read_add_and_loop_hgl()
     ::hglrt::testing::statement();
     ::hglrt::testing::check(::hglrt::eq__i64_i64_f64_f64(::hgl::demo_hgl::composites_hgl::m_::first_price_hgl(::hglrt::list<::hgl::demo_hgl::composites_hgl::m_::Book_hgl>{shelf_hgl}), 5, 0.0, 0.0));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check([&] { const ::hglrt::dict<::hgraph::Str, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl> argument_00_ = ::hgl::demo_hgl::composites_hgl::m_::moved_in_hgl(::hglrt::dict_of<::hgraph::Str, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl>({{::hgraph::Str{"a"}, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl{1.0, 0.0}}})); const ::hglrt::dict<::hgraph::Str, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl> argument_01_ = ::hglrt::dict_of<::hgraph::Str, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl>({{::hgraph::Str{"a"}, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl{9.0, 0.0}}}); return ::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl>>(argument_00_, argument_01_); }());
+    ::hglrt::testing::check([&] { const ::hglrt::dict<::hgraph::Str, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl> argument_00_ = ::hgl::demo_hgl::composites_hgl::m_::moved_in_hgl(::hglrt::dict_of<::hgraph::Str, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl>({{::hgraph::Str{"a"}, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl{1.0, 0.0}}})); const ::hglrt::dict<::hgraph::Str, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl> argument_01_ = ::hglrt::dict_of<::hgraph::Str, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl>({{::hgraph::Str{"a"}, ::hgl::demo_hgl::composites_hgl::m_::Point_hgl{9.0, 0.0}}}); return ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1str_1_1demo_1composites_1_1Point_1_1hgl(argument_00_, argument_01_); }());
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::dict<::hgraph::Str, ::hgraph::Float> odd_hgl = ::hglrt::dict_of<::hgraph::Str, ::hgraph::Float>({{::hgraph::Str{"n"}, ::hglrt::div__f64_f64<::hglrt::ZeroPolicy::ieee>(0.0, 0.0)}});
     ::hglrt::testing::statement();
@@ -542,7 +543,7 @@ void a_failing_value_adds_no_key_hgl()
         ::hglrt::entry(book_hgl, ::hgraph::Str{"b"}) = ::hgl::demo_hgl::composites_hgl::m_::failing_hgl();
     });
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(book_hgl, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1str_1_1i64_1_1hgl(book_hgl, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})));
     ::hglrt::testing::statement();
     [[maybe_unused]] ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>> rows_hgl = ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})};
     ::hglrt::testing::statement();
@@ -553,7 +554,7 @@ void a_failing_value_adds_no_key_hgl()
 }();
     });
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>>(rows_hgl, ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1dict_1str_1_1i64_1_1_1hgl(rows_hgl, ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})}));
 }
 
 void a_dictionarys_place_comes_after_its_key_hgl()
@@ -583,7 +584,7 @@ void a_dictionarys_place_comes_after_its_key_hgl()
     const ::hgraph::Str key_02_ = ::hglrt::entry_at(names_hgl, ::hgraph::Str{"a"});
     ::hglrt::entry(::hglrt::item(rows_hgl, 0), key_02_) = 2;
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>>(rows_hgl, ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}, {::hgraph::Str{"b"}, 2}})}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1dict_1str_1_1i64_1_1_1hgl(rows_hgl, ::hglrt::list<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>{::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}, {::hgraph::Str{"b"}, 2}})}));
     ::hglrt::testing::statement();
     [[maybe_unused]] ::hglrt::dict<::hgraph::Str, ::hglrt::list<::hgraph::Int>> shelves_hgl = ::hglrt::dict<::hgraph::Str, ::hglrt::list<::hgraph::Int>>{};
     ::hglrt::testing::statement();
@@ -592,7 +593,7 @@ void a_dictionarys_place_comes_after_its_key_hgl()
     return 5;
 }();
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hglrt::list<::hgraph::Int>>>(shelves_hgl, ::hglrt::dict_of<::hgraph::Str, ::hglrt::list<::hgraph::Int>>({{::hgraph::Str{"q"}, ::hglrt::list<::hgraph::Int>{5, 2}}})));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1str_1_1list_1i64_1_1_1hgl(shelves_hgl, ::hglrt::dict_of<::hgraph::Str, ::hglrt::list<::hgraph::Int>>({{::hgraph::Str{"q"}, ::hglrt::list<::hgraph::Int>{5, 2}}})));
 }
 
 void an_entry_is_read_after_the_right_operand_hgl()
@@ -615,31 +616,31 @@ void an_entry_is_read_after_the_right_operand_hgl()
     return 4;
 }(); const ::hgraph::Int& argument_04_ = ::hglrt::entry_at(book_hgl, ::hgraph::Str{"b"}); return ::hglrt::add__i64_i64(argument_04_, argument_05_); }();
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>(book_hgl, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}, {::hgraph::Str{"b"}, 7}})));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1str_1_1i64_1_1hgl(book_hgl, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}, {::hgraph::Str{"b"}, 7}})));
 }
 
 void deltas_are_values_hgl()
 {
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Str>>(::hgl::demo_hgl::composites_hgl::m_::arrived_hgl(::hgl::demo_hgl::composites_hgl::m_::joined_hgl(::hgraph::Str{"a"})), ::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1set_1str_1_1hgl(::hgl::demo_hgl::composites_hgl::m_::arrived_hgl(::hgl::demo_hgl::composites_hgl::m_::joined_hgl(::hgraph::Str{"a"})), ::hglrt::set<::hgraph::Str>{::hgraph::Str{"a"}}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Str>>((::hgl::demo_hgl::composites_hgl::m_::joined_hgl(::hgraph::Str{"a"})).removed, ::hglrt::set<::hgraph::Str>{}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1set_1str_1_1hgl((::hgl::demo_hgl::composites_hgl::m_::joined_hgl(::hgraph::Str{"a"})).removed, ::hglrt::set<::hgraph::Str>{}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check((!((::hgl::demo_hgl::composites_hgl::m_::cleared_hgl()).value).has_value()));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(((::hgl::demo_hgl::composites_hgl::m_::seven_hgl()).value == 7));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Str, ::hgraph::Int>>((::hgl::demo_hgl::composites_hgl::m_::booked_hgl()).updated, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1str_1_1i64_1_1hgl((::hgl::demo_hgl::composites_hgl::m_::booked_hgl()).updated, ::hglrt::dict_of<::hgraph::Str, ::hgraph::Int>({{::hgraph::Str{"a"}, 1}})));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Str>>((::hgl::demo_hgl::composites_hgl::m_::booked_hgl()).removed, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"b"}}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1set_1str_1_1hgl((::hgl::demo_hgl::composites_hgl::m_::booked_hgl()).removed, ::hglrt::set<::hgraph::Str>{::hgraph::Str{"b"}}));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::dict<::hgraph::Int, ::hgraph::Int>>(::hglrt::updated_of(::hgl::demo_hgl::composites_hgl::m_::listed_hgl()), ::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{0, 4}})));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1i64_1_1i64_1_1hgl(::hglrt::updated_of(::hgl::demo_hgl::composites_hgl::m_::listed_hgl()), ::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{0, 4}})));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Int>>(::hglrt::removed_of(::hgl::demo_hgl::composites_hgl::m_::listed_hgl()), ::hglrt::set<::hgraph::Int>{1}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1set_1i64_1_1hgl(::hglrt::removed_of(::hgl::demo_hgl::composites_hgl::m_::listed_hgl()), ::hglrt::set<::hgraph::Int>{1}));
     ::hglrt::testing::statement();
     ::hglrt::testing::check((!((::hgl::demo_hgl::composites_hgl::m_::listed_hgl()).size_modified).has_value()));
     ::hglrt::testing::statement();
-    ::hglrt::testing::check((::hglrt::eq__T_T<::hglrt::set<::hgraph::Int>>(::hglrt::removed_of(::hgl::demo_hgl::composites_hgl::m_::listed_in_order_hgl()), ::hglrt::set<::hgraph::Int>{0}) && ::hglrt::eq__T_T<::hglrt::dict<::hgraph::Int, ::hgraph::Int>>(::hglrt::updated_of(::hgl::demo_hgl::composites_hgl::m_::listed_in_order_hgl()), ::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{2, 9}}))));
+    ::hglrt::testing::check((::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1set_1i64_1_1hgl(::hglrt::removed_of(::hgl::demo_hgl::composites_hgl::m_::listed_in_order_hgl()), ::hglrt::set<::hgraph::Int>{0}) && ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1dict_1i64_1_1i64_1_1hgl(::hglrt::updated_of(::hgl::demo_hgl::composites_hgl::m_::listed_in_order_hgl()), ::hglrt::dict_of<::hgraph::Int, ::hgraph::Int>({{2, 9}}))));
     ::hglrt::testing::statement();
     ::hglrt::testing::check(((::hgl::demo_hgl::composites_hgl::m_::nudged_hgl()).x_hgl == 1.0));
     ::hglrt::testing::statement();
@@ -685,17 +686,17 @@ void bits_are_held_as_they_were_read_hgl()
     return on_hgl;
 }(); return ::hgl::demo_hgl::composites_hgl::m_::Flags_hgl{field_01_, field_00_}; }();
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(((!(made_hgl).first_hgl) && ::hglrt::eq__T_T<::hglrt::list<::hgraph::Bool>>((made_hgl).on_hgl, ::hglrt::list<::hgraph::Bool>{true, true})));
+    ::hglrt::testing::check(((!(made_hgl).first_hgl) && ::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1bool_1_1hgl((made_hgl).on_hgl, ::hglrt::list<::hgraph::Bool>{true, true})));
     ::hglrt::testing::statement();
     [[maybe_unused]] const ::hglrt::set<::hgraph::Bool> members_hgl = ::hglrt::set<::hgraph::Bool>{true, false, ::hglrt::item(on_hgl, 0)};
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::set<::hgraph::Bool>>(members_hgl, ::hglrt::set<::hgraph::Bool>{false, true}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1set_1bool_1_1hgl(members_hgl, ::hglrt::set<::hgraph::Bool>{false, true}));
 }
 
 void a_var_place_is_taken_where_the_call_is_made_hgl()
 {
     ::hglrt::testing::statement();
-    ::hglrt::testing::check(::hglrt::eq__T_T<::hglrt::list<::hgraph::Int>>(::hgl::demo_hgl::composites_hgl::m_::bump_after_growth_hgl(), ::hglrt::list<::hgraph::Int>{1, 30}));
+    ::hglrt::testing::check(::hgl::core_hgl::m_::c_::i_::eq_1_1T_1T_1hgl_d111_::of_1list_1i64_1_1hgl(::hgl::demo_hgl::composites_hgl::m_::bump_after_growth_hgl(), ::hglrt::list<::hgraph::Int>{1, 30}));
     ::hglrt::testing::statement();
     [[maybe_unused]] ::hglrt::list<::hglrt::list<::hgraph::Int>> rows_hgl = ::hglrt::list<::hglrt::list<::hgraph::Int>>{::hglrt::list<::hgraph::Int>{1}};
     ::hglrt::testing::statement();

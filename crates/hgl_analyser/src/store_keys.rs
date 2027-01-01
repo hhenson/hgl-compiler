@@ -22,7 +22,9 @@ use hgl_diagnostics::{Category, Diagnostics, Location};
 use crate::body::OwnerId;
 use crate::declared::substitute_within;
 use crate::hir::{Argument as CallArgument, Body, Callee, Expr, ExprKind};
-use crate::instance_set::{CheckedInstance, visit_anonymous_bodies, walk_body_calls};
+use crate::instance_set::{
+    CheckedInstance, visit_anonymous_bodies, walk_body_calls, walk_nested_calls,
+};
 use crate::program::Program;
 use crate::type_facts::{mentions_any, type_has_instance_query};
 use crate::types::{Argument, Detail, Type};
@@ -42,7 +44,11 @@ struct KeyUse {
 
 /// Store uses made concrete while reading a callable instance.
 #[derive(Default)]
-pub(crate) struct KeyUses(Vec<KeyUse>);
+pub(crate) struct KeyUses {
+    key_uses: Vec<KeyUse>,
+    /// FN-7: reuse the module's call-site index across its instances.
+    direct: HashMap<usize, HashMap<Location, Vec<usize>>>,
+}
 
 impl KeyUses {
     /// The uses in an instance of `callee`, in its body and in its
@@ -72,11 +78,34 @@ impl KeyUses {
             }
             None => {}
         }
+        // TIME-12, CAP-6: a direct anonymous body keeps the declaration's
+        // types even when the enclosing body has been read again (GEN-7).
+        let module = &program.modules[callee.0];
+        if (checked.is_some() || declared_uses)
+            && program.generic_payload_bodies.contains(&callee)
+            && !module.direct_anonymous.is_empty()
+        {
+            let source = match checked {
+                Some(instance) => Some((&instance.body, instance.expectations.as_ref())),
+                None => module.bodies[callee.1]
+                    .as_ref()
+                    .map(|body| (body, module.expectations.get(callee.1))),
+            };
+            if let Some((body, lines)) = source {
+                let index = self
+                    .direct
+                    .entry(callee.0)
+                    .or_insert_with(|| crate::values::direct_index(module));
+                crate::values::walk_direct_calls(module, index, body, lines, &mut |expression| {
+                    found.extend(key_use(program, None, expression, given));
+                });
+            }
+        }
         if found.is_empty() {
             return false;
         }
         for made_by in paths() {
-            self.0.extend(found.iter().map(|used| KeyUse {
+            self.key_uses.extend(found.iter().map(|used| KeyUse {
                 key: used.key.clone(),
                 ty: used.ty.clone(),
                 at: used.at,
@@ -91,7 +120,10 @@ impl KeyUses {
 /// Uses in the original bodies and concrete instances are compared together.
 pub(crate) fn key_types(
     program: &Program,
-    KeyUses(instances): KeyUses,
+    KeyUses {
+        key_uses: instances,
+        ..
+    }: KeyUses,
     diagnostics: &mut Diagnostics,
 ) {
     let mut uses = Vec::new();
@@ -134,6 +166,13 @@ pub(crate) fn key_types(
             if !lines.lines.is_empty() {
                 read(declaration.owner, &lines.as_body());
             }
+        }
+        // FN-7: a call of an anonymous function on the spot has no callee to
+        // hold the body, which is kept beside the module's own.
+        for direct in &module.direct_anonymous {
+            walk_nested_calls(&direct.statements, &mut |expression| {
+                uses.extend(key_use(program, None, expression, &[]));
+            });
         }
         if let Some(run) = &module.run_body {
             run.call.walk(&mut |value| {

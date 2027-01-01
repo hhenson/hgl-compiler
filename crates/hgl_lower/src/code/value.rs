@@ -1,8 +1,11 @@
 //! Ordinary expressions in concrete bodies. A typed container can lower
 //! one value here, using the same decisions as a written hook (#3556).
 
-use super::{Block, Call, Calls, Collection, Element, Format, Lower, Make, Part, Reads, Source};
-use crate::copies::{call_assigns, changes_in};
+use super::{
+    Block, Call, Calls, Collection, Compare, Element, Format, Lower, Make, Member, Part, Reads,
+    Source,
+};
+use crate::copies::changes_in;
 use crate::graphs::{plain, returning};
 use hgl_analyser::hir::{
     BinaryOperator, EndpointOperation, Expr, ExprKind, Local, LocalId, Node, Raise, Stmt,
@@ -38,26 +41,39 @@ pub struct Value {
     pub null_only: bool,
     /// The operation and its operands.
     pub kind: ValueKind,
-    /// FMT-2. What a typed call of `format` evaluates and writes.
-    pub format: Option<Box<Format>>,
-    /// EXPR-7. What a typed read of an element of a list evaluates.
-    pub element: Option<Box<Element>>,
     /// TIME-1, TIME-9. The part of an input, or the entry of the result, that a
     /// typed value reads or asks.
     pub part: Option<Box<Part>>,
+    /// EXPR-7, EXPR-8. The part of an ordinary value that a typed value reads.
+    pub member: Option<Box<Member>>,
+    /// OPS-2, TYPE-14. The two operands of a typed `==` or `!=` of nullable values.
+    pub compare: Option<Box<Compare>>,
     /// TYPE-5, EXPR-8. What a typed construction is made of.
     pub make: Option<Box<Make>>,
     /// EXPR-9, TYPE-16. What a typed set, dictionary or change of one is.
     pub collection: Option<Box<Collection>>,
+    /// ERR-3, ERR-14. A result test or a read of this cycle's window change.
+    pub result_op: Option<ResultOp>,
+}
+
+/// ERR-3, END-9. A result test, or what a window published or lost.
+#[derive(Debug, Clone)]
+pub enum ResultOp {
+    /// Test success when true, failure otherwise.
+    Test(bool, Box<Value>),
+    /// END-3. The value arriving in the input window.
+    Arrival(LocalId),
+    /// END-9. The value leaving the input window.
+    Departure(LocalId),
 }
 
 impl Value {
-    /// FMT-3, FMT-5. The typed leaf carries a checked formatter plan.
-    pub fn has_call_text(&self) -> bool {
-        matches!(
-            &self.kind,
-            ValueKind::Typed(expr) if matches!(expr.kind, ExprKind::Call { text: Some(_), .. })
-        )
+    /// FMT-2. The checked plan, if this is a resolved renderer.
+    pub fn format(&self) -> Option<&Format> {
+        match &self.kind {
+            ValueKind::Format(Ok(plan)) => Some(plan),
+            _ => None,
+        }
     }
 }
 
@@ -92,6 +108,10 @@ pub enum ValueKind {
     Do(Block, Option<Box<Value>>, Flow),
     /// EXPR-2, EXPR-13, UNIT-8. An operator, a function or a candidate.
     Call(Box<Call>),
+    /// FMT-2. A renderer or the reason its pattern could not be bound.
+    Format(Result<Box<Format>, super::FormatFailure>),
+    /// EXPR-7, TYPE-11. Read one element of a list or window.
+    Element(Box<Element>),
     /// A construction, path or another form awaiting its slice.
     Typed(Box<Expr>),
 }
@@ -164,16 +184,11 @@ impl Value {
             }
             // EXPR-2: a call of `format` evaluates each, as any call does, and
             // a read of an element both its list and its index.
-            K::Typed(_) => {
-                let format = self.format.as_ref().is_some_and(|format| {
-                    let mut arguments = format.arguments.iter();
-                    arguments.any(|argument| argument.value.leaves())
-                });
-                let element = self.element.as_ref();
-                // The plans of a part, a construction and a collection are left out: the C++
-                // target asks this too, and its text does not depend on them.
-                format || element.is_some_and(|of| of.list.leaves() || of.index.leaves())
-            }
+            K::Format(Ok(plan)) => plan
+                .arguments
+                .iter()
+                .any(|argument| argument.value.leaves()),
+            K::Element(of) => of.list.leaves() || of.index.leaves(),
             _ => false,
         }
     }
@@ -192,7 +207,7 @@ impl Value {
         {
             Tested::Null
         } else if let Some(id) = self.local()
-            && matches!(declared(id).omission_removed(), Type::Nullable(_))
+            && matches!(super::declared_read(declared(id)), Type::Nullable(_))
         {
             Tested::Binding(id)
         } else if matches!(self.ty, Type::Nullable(_)) {
@@ -362,24 +377,60 @@ impl Values<'_> {
     /// Lower a value, retaining one typed leaf where lowering stops.
     pub fn value(&self, expr: &Expr) -> Value {
         self.lower(expr).unwrap_or_else(|| {
-            // Not in `typed`, which ends a default that calls itself (UNIT-8).
-            let format = self.format(expr).map(Box::new);
-            let element = self.element(expr).map(Box::new);
-            // An element of a window has its plan, and needs no second one.
-            let (part, make, collection) = if self.reads.plans_parts() && element.is_none() {
-                (self.part(expr), self.make(expr), self.collection(expr))
-            } else {
-                (None, None, None)
-            };
-            Value {
-                format,
-                element,
-                part: part.map(Box::new),
-                make: make.map(Box::new),
-                collection: collection.map(Box::new),
+            let mut value = Value {
+                result_op: self.result_op(expr),
                 ..self.typed(expr)
+            };
+            if self.reads.plans_parts() {
+                value.part = self.part(expr).map(Box::new);
+                value.member = self.member(expr).map(Box::new);
+                value.compare = self.compare(expr).map(Box::new);
+                value.make = self.make(expr).map(Box::new);
+                value.collection = self.collection(expr).map(Box::new);
             }
+            value
         })
+    }
+
+    /// ERR-14. Keep the distinction between a checked delta and a bare
+    /// read in the type of the enclosing value.
+    fn result_op(&self, expr: &Expr) -> Option<ResultOp> {
+        let read = match &expr.kind {
+            ExprKind::TagTest { success, value } => {
+                return Some(ResultOp::Test(*success, Box::new(self.apart(value))));
+            }
+            ExprKind::CheckedDelta(read) => read.as_ref(),
+            _ => expr,
+        };
+        if let ExprKind::Call {
+            callee, arguments, ..
+        } = &read.kind
+        {
+            let (module, declaration) = callee.declaration()?;
+            let operation = self.calls.operations.get(module, declaration)?;
+            let [argument] = arguments.as_slice() else {
+                return None;
+            };
+            let ExprKind::EndpointOf(local) = argument.value.kind else {
+                return None;
+            };
+            return (operation.get().name == "removed_value"
+                && self.reads.input(local)
+                && matches!(self.locals[local].ty, Type::RollingWindow { .. }))
+            .then_some(ResultOp::Departure(local));
+        }
+        let ExprKind::Endpoint {
+            operation: EndpointOperation::DeltaValue,
+            inputs: Some(inputs),
+        } = &read.kind
+        else {
+            return None;
+        };
+        let [local] = inputs.as_slice() else {
+            return None;
+        };
+        (self.reads.input(*local) && matches!(self.locals[*local].ty, Type::RollingWindow { .. }))
+            .then_some(ResultOp::Arrival(*local))
     }
 
     /// `expr` as a typed leaf.
@@ -391,17 +442,14 @@ impl Values<'_> {
         use ValueKind as K;
         // EXPR-2, FN-15. A call may assign, or hold a typed leaf that does.
         let changes = match &kind {
-            K::Typed(_) | K::Call(_) => {
-                let mut assigns = false;
-                expr.walk(&mut |part| {
-                    assigns |= call_assigns(self.program, self.locals, part, |_| true);
-                });
-                assigns || crate::calls::changes(expr)
+            K::Typed(_) | K::Call(_) | K::Format(_) => {
+                crate::calls::changes_in_scope(self.program, self.locals, expr)
             }
             K::Literal(_) | K::Read(_) | K::Proved(_) | K::Ask(..) => false,
             K::Not(of) | K::Convert(of) | K::OrNull(of) | K::TestNull(of, ..) | K::Take(_, of) => {
                 of.changes
             }
+            K::Element(of) => of.list.changes || of.index.changes,
             K::And(a, b) | K::Or(a, b) => a.changes || b.changes,
             K::If(arms, _) => {
                 arms.cond.changes
@@ -424,12 +472,19 @@ impl Values<'_> {
             fails: self.reads.may_fail_here(expr),
             changes,
             kind,
-            format: None,
-            element: None,
             part: None,
+            member: None,
+            compare: None,
             make: None,
             collection: None,
+            result_op: None,
         }
+    }
+
+    /// CTRL-10. `expr`, a block that stands as a statement of a test.
+    pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
+        let block = self.discarded(expr);
+        self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
     }
 
     fn flow(&self, expr: &Expr, simple: bool) -> Flow {
@@ -454,10 +509,21 @@ impl Values<'_> {
             ExprKind::Call {
                 callee, arguments, ..
             } => {
+                if let Some(renderer) = hgl_analyser::formatting::renderer(self.program, callee) {
+                    // CTRL-10. Keep the same return information as the enclosing
+                    // choice's flow even when the renderer drops its arguments.
+                    let plan = self
+                        .format(expr, renderer)
+                        .map_err(|reason| super::FormatFailure {
+                            reason,
+                            exits: returning(Some(expr)),
+                        });
+                    return Some(self.finish(expr, K::Format(plan)));
+                }
                 // GEN-6d, FN-17: only the inner call has the candidate's type.
                 // This also covers the value call inside a lifted node (FN-6).
                 let (actual, steps) = crate::calls::result_steps(self.program, callee, &expr.ty);
-                let call = self.call(expr, callee, arguments)?;
+                let call = self.call(expr, callee, arguments);
                 let mut value = self.finish(expr, K::Call(Box::new(call)));
                 if !steps.is_empty() {
                     value.ty = actual.clone();
@@ -483,6 +549,7 @@ impl Values<'_> {
                 declaration,
                 member,
             } => K::Literal(Constant::Member(*module, *declaration, *member)),
+            ExprKind::Index { .. } => K::Element(Box::new(self.element(expr)?)),
             ExprKind::Local(local) => K::Read(*local),
             ExprKind::Narrowed(local) => K::Proved(*local),
             ExprKind::Endpoint { operation, inputs } if question(*operation) => {
@@ -548,7 +615,9 @@ impl Values<'_> {
                 }),
                 self.flow(expr, plain(then) && otherwise.as_deref().is_none_or(plain)),
             ),
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 let block = self.reads.value_block(statements, self.locals);
                 K::Do(
                     block,

@@ -12,8 +12,7 @@ use crate::memory::{Frame, In, Stored, Time};
 use crate::piece::Cx;
 use crate::plan::Plan;
 use crate::publications::Publications;
-use crate::sched::{FOREVER, InstanceId, Sched};
-use crate::views::NEVER;
+use crate::sched::{InstanceId, Sched};
 use crate::wakes::Found;
 use crate::wiring::NodeId;
 
@@ -64,8 +63,10 @@ impl Instance {
     /// Panics if `now` is no time of a run (CRUN-3), and in the middle of a cycle also if
     /// a node reads how long that takes and [`Sched::may_hold`] did not say so before.
     pub fn start(plan: &Arc<Plan>, now: Time, sched: &mut Sched) -> Result<Self, Failures> {
-        assert!(now > NEVER, "a graph starts at a time above 0");
-        assert!(now < FOREVER, "a graph starts before `forever`");
+        assert!(
+            crate::config::valid_start(now),
+            "a graph starts at a time above 0"
+        );
         let timed = sched.starts(plan);
         timed.map_err(|first| Failures::new(first, Ok(())))?;
         // TIME-10. An ordinary wire gives its reference on the first possible
@@ -110,7 +111,7 @@ impl Instance {
             walk: 0,
             completed: false,
             publications: Publications::default(),
-            services: crate::services::Books::new(plan.services.len()),
+            services: crate::services::Books::new(&plan.services),
             begins,
             ended: false,
             #[cfg(test)]

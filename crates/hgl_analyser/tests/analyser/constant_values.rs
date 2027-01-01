@@ -42,7 +42,7 @@ fn found(checked: &Checked) -> Vec<String> {
 /// rejected for: each finding as `line code`.
 fn expect(text: &str, findings: &[&str]) {
     let checked = module(text);
-    assert_eq!(found(&checked), findings, "{text}\n{}", checked.report);
+    assert_eq!(found(&checked), findings, "{}\n{text}", checked.report);
 }
 
 /// [`expect`] of `text`, whose list has its size on `line`: `body`, what the
@@ -612,6 +612,14 @@ fn every_spelling_of_one_value_is_one_constant() {
 #[test]
 fn a_composite_constant_is_its_elements_in_an_instance() {
     let checked = module(concat!(
+        "struct Amount<const C: str> { minor: i64 }\n",
+        "const FEE: Amount<\"GBP\"> = Amount<\"GBP\">(minor: 25)\n",
+        "const fn fee<const X: Amount<\"GBP\">>() -> Amount<\"GBP\"> => X\n",
+        "const fn inline_fee() -> Amount<\"GBP\"> => fee<Amount<\"GBP\">(minor: 25)>()\n",
+        "const fn named_fee() -> Amount<\"GBP\"> => fee<FEE>()\n",
+        "struct Bill { fee: Amount<\"GBP\"> }\n",
+        "const fn take<const B: Bill>() -> Bill => B\n",
+        "const fn billed() -> Bill => take<Bill(fee: FEE)>()\n",
         "const fn values<const X: list<i64>>() -> list<i64> => X\n",
         "const fn pair<const P: tuple<f64, str>>() -> tuple<f64, str> => P\n",
         "const fn listed() -> list<i64> => values<[1, 0x2]>()\n",
@@ -655,6 +663,11 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
             }
         });
         let (module, declaration, generics, requirements) = called.expect("a call");
+        // GEN-13, UNIT-13: a named field leaves the call key whole.
+        if name == "billed" {
+            let key = hgl_analyser::instance_set::GenericArg::of(&checked.program, &generics[0]);
+            assert_eq!(key.text().as_deref(), Some("m::Bill(fee: m::FEE)"));
+        }
         let (_, instance) = crate::common::instance(
             &checked.program,
             (module, declaration),
@@ -671,6 +684,18 @@ fn a_composite_constant_is_its_elements_in_an_instance() {
         };
         value.kind.clone()
     };
+    // GEN-13, TYPE-5: both arguments materialize in the instance.
+    let ExprKind::Construct { arguments, .. } = returned("inline_fee") else {
+        panic!("the inline fee must construct an amount");
+    };
+    assert_eq!(arguments.len(), 1);
+    assert_eq!(arguments[0].parameter, Some(0));
+    assert_eq!(arguments[0].value.kind, ExprKind::Literal(Value::Int(25)));
+    assert!(matches!(returned("named_fee"), ExprKind::Constant { .. }));
+    let ExprKind::Construct { arguments, .. } = returned("billed") else {
+        panic!("the bill must construct its named fee");
+    };
+    assert!(matches!(arguments[0].value.kind, ExprKind::Constant { .. }));
     let literals = |kind: ExprKind| -> Vec<ExprKind> {
         match kind {
             ExprKind::Sequence(entries) | ExprKind::Tuple(entries) => {
@@ -807,6 +832,192 @@ fn a_constructed_member_and_a_sized_list_are_held_to_their_types() {
              const fn c(x: Sized<[1, 2, 3]>) -> i64 => 1\n"
         ),
         &["6 type.mismatch", "7 type.mismatch"],
+    );
+}
+
+/// NUM-1, NUM-2: a typed i64 keeps its low bits through mixed arithmetic.
+#[test]
+fn mixed_arithmetic_rounds_only_the_result() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const N: i64 = 9007199254740993\n",
+            "const fn diff(n: i64) -> f64 => n - 9007199254740992.0\n",
+            "const RAW: f64 = 9007199254740993 - 9007199254740992.0\n",
+            "const fn raw(x: FBox<RAW>) -> FBox<1.0> => x\n",
+            "const fn a(x: FBox<diff(N)>) -> FBox<1.0> => x\n",
+            "const fn b(x: FBox<9007199254740992.0 - N>) -> FBox<-1.0> => x\n",
+            "const fn c(x: FBox<N + 1.0>) -> FBox<9007199254740994.0> => x\n",
+            "const fn d(x: FBox<1.0 + N>) -> FBox<9007199254740994.0> => x\n",
+            "const fn e(x: FBox<N * 3.0>) -> FBox<27021597764222980.0> => x\n",
+            "const fn f(x: FBox<3.0 * N>) -> FBox<27021597764222980.0> => x\n",
+            "const fn g(x: FBox<N / 3.0>) -> FBox<3002399751580331.0> => x\n",
+            "const fn h(x: FBox<9007199254740992.0 / N>) -> FBox<0.9999999999999999> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// NUM-2, EXPR-1, GEN-5h, CTRL-10: grouping and an if with integer
+/// arms preserve the mixed candidate. A floating arm requires f64.
+#[test]
+fn mixed_arithmetic_keeps_grouped_and_conditional_integers() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const X: f64 = (-9007199254740993) + 9007199254740992.0\n",
+            "const fn grouped(x: FBox<X>) -> FBox<-1.0> => x\n",
+            "const fn d(b: bool) -> f64 => ",
+            "(if b { 9007199254740993 } else { 0 }) - 9007199254740992.0\n",
+            "const fn chosen(x: FBox<d(true)>) -> FBox<1.0> => x\n",
+            "const fn reverse(b: bool) -> f64 => ",
+            "9007199254740992.0 + (if b { 0 } else { (-(9007199254740993)) })\n",
+            "const fn other(x: FBox<reverse(false)>) -> FBox<-1.0> => x\n",
+            "const fn widened(b: bool) -> f64 => ",
+            "(if b { 9007199254740993 } else { 0.0 }) - 9007199254740992.0\n",
+            "const fn floating(x: FBox<widened(true)>) -> FBox<0.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, GEN-5h, NUM-2: a typed arm settles the literal's type even
+/// when the guard selects the literal. Check both choices and both types.
+#[test]
+fn mixed_conditionals_use_the_declared_arm_type() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn d(b: bool, n: i64) -> f64 => ",
+            "(if b { 9007199254740993 } else { n }) - 9007199254740992.0\n",
+            "const fn literal(x: FBox<d(true, 0)>) -> FBox<1.0> => x\n",
+            "const fn named(x: FBox<d(false, 9007199254740995)>) -> FBox<3.0> => x\n",
+            "const fn r(b: bool, n: f64) -> f64 => ",
+            "9007199254740992.0 - (if b { n } else { 9007199254740993 })\n",
+            "const fn real(x: FBox<r(true, 9007199254740994.0)>) -> FBox<-2.0> => x\n",
+            "const fn rounded(x: FBox<r(false, 0.0)>) -> FBox<0.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, EXPR-3, NUM-2: compound expressions and block locals give
+/// the other arm its type even when their branch does not run.
+#[test]
+fn mixed_arithmetic_uses_compound_and_local_arm_types() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn d(b: bool, n: i64) -> f64 => ",
+            "(if b { 9007199254740993 } else { n + n }) - 9007199254740992.0\n",
+            "const fn a(x: FBox<d(true, 0)>) -> FBox<1.0> => x\n",
+            "const fn c(x: FBox<d(false, 4503599627370497)>) -> FBox<2.0> => x\n",
+            "const fn local(b: bool, n: i64) -> f64 => 9007199254740992.0 - (if b {\n",
+            "    let first: i64 = n\n",
+            "    let next = first + first\n",
+            "    next\n",
+            "} else { 9007199254740993 })\n",
+            "const fn e(x: FBox<local(false, 0)>) -> FBox<-1.0> => x\n",
+            "const fn g(x: FBox<local(true, 4503599627370497)>) -> FBox<-2.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// GEN-5h, GEN-7, NUM-2: both literal arms take the floating context
+/// before substitution, while the Boolean guard stays symbolic.
+#[test]
+fn mixed_arithmetic_specializes_a_deferred_choice() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn f(b: bool, n: i64) -> f64 => (if b { 1 } else { 2 }) + (n + n)\n",
+            "const fn make<const B: bool>() -> FBox<f(B, 1)> => FBox<f(B, 1)>(v: 0)\n",
+            "const fn yes() -> FBox<3.0> => make<true>()\n",
+            "const fn no() -> FBox<4.0> => make<false>()\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, NUM-1, NUM-2: a floating arm fixes the numerator's type.
+/// With two integer arms the quotient alone is rounded.
+#[test]
+fn division_respects_the_conditional_operand_type() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn real(b: bool) -> f64 => (if b { 9007199254740993 } else { 0.0 }) / 3.0\n",
+            "const fn whole(b: bool) -> f64 => (if b { 9007199254740993 } else { 0 }) / 3.0\n",
+            "const fn a(x: FBox<real(true)>) -> FBox<3002399751580330.5> => x\n",
+            "const fn c(x: FBox<whole(true)>) -> FBox<3002399751580331.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, OPS-1, NUM-2: duration floor division fixes an integer
+/// arm, while true division fixes a floating arm. Check both selections
+/// and the type retained by an inferred duration local.
+#[test]
+fn duration_quotients_set_the_conditional_operand_type() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn counts(b: bool, a: duration, c: duration) -> f64 => ",
+            "(if b { 9007199254740993 } else { a // c }) - 9007199254740992.0\n",
+            "const fn ratios(b: bool, a: duration, c: duration) -> f64 => ",
+            "(if b { 9007199254740993 } else { a / c }) / 3.0\n",
+            "const fn local(b: bool, a: duration, c: duration) -> f64 => ",
+            "(if b { 9007199254740993 } else {\n",
+            "    let span = a + 1s\n",
+            "    span // c\n",
+            "}) - 9007199254740992.0\n",
+            "const fn first(x: FBox<counts(true, 6s, 2s)>) -> FBox<1.0> => x\n",
+            "const fn second(x: FBox<counts(false, 6s, 2s)>) -> FBox<-9007199254740989.0> => x\n",
+            "const fn third(x: FBox<ratios(true, 6s, 2s)>) -> FBox<3002399751580330.5> => x\n",
+            "const fn fourth(x: FBox<ratios(false, 6s, 2s)>) -> FBox<1.0> => x\n",
+            "const fn fifth(x: FBox<local(true, 5s, 2s)>) -> FBox<1.0> => x\n",
+            "const fn sixth(x: FBox<local(false, 5s, 2s)>) -> FBox<-9007199254740989.0> => x\n",
+        ),
+        &[],
+    );
+}
+
+/// CTRL-10, UNIT-13, NUM-2: replaying each guard would turn 13 calls
+/// into 8191 and exhaust the reader's budget for one required constant.
+#[test]
+fn mixed_conditionals_evaluate_each_guard_once() {
+    use std::fmt::Write;
+    let mut source = String::from("const fn f0() -> f64 => 0.0\n");
+    for level in 1..=12 {
+        writeln!(
+            source,
+            "const fn f{level}() -> f64 => (if f{}() == 0.0 {{ 1 }} else {{ 0 }}) + 0.0",
+            level - 1
+        )
+        .unwrap();
+    }
+    source.push_str(concat!(
+        "struct FBox<const X: f64> { v: i64 }\n",
+        "const fn result_of_calls(x: FBox<f12()>) -> FBox<0.0> => x\n",
+    ));
+    expect(&source, &[]);
+}
+
+/// NUM-2, GEN-5h, GEN-7: specialize the exact mixed expression in a
+/// result type once the floating parameter has a value.
+#[test]
+fn mixed_arithmetic_preserves_the_literal_until_specialization() {
+    expect(
+        concat!(
+            "struct FBox<const X: f64> { v: i64 }\n",
+            "const fn diff<const X: f64>() -> FBox<9007199254740993 - X> => ",
+            "FBox<9007199254740993 - X>(v: 1)\n",
+            "const fn one() -> FBox<1.0> => diff<9007199254740992.0>()\n",
+            "const fn minus_one() -> FBox<-1.0> => diff<9007199254740994.0>()\n",
+        ),
+        &[],
     );
 }
 
@@ -963,7 +1174,7 @@ fn a_local_list_size_checks_immediate_anonymous_captures() {
             "}\n",
             "fn unused(input: i64) -> i64 {\n",
             "    let width = (fn(x: i64) -> i64 {\n",
-            "        let kept = fn(y: i64) => (fn(z: i64) => input + z)(y)\n",
+            "        let kept = (fn(y: i64) => (fn(z: i64) => input + z)(y))(x)\n",
             "        return x + 3\n",
             "    })(3)\n",
             "    var held: list<i64, width>\n",
@@ -1884,6 +2095,7 @@ fn a_constructed_members_enum_and_a_named_lists_size_count() {
         "struct Deep<const X: list<list<i64, 3>>> { v: i64 }\n",
         "struct Pairs<const X: list<tuple<i64, list<i64, 2>>>> { v: i64 }\n",
         "const PAIRS: list<tuple<i64, list<i64>>> = [(1, [1, 2])]\n",
+        "const SHORT: list<i64>? = [1, 2]\n",
     );
     expect(
         &format!(
@@ -1897,9 +2109,33 @@ fn a_constructed_members_enum_and_a_named_lists_size_count() {
         &format!(
             "{shared}const fn f<const N: i64>(b: Box<A(N)>) -> Box<B(N)> => b\n\
              const fn g(s: Sized<TWO>) -> i64 => 1\n\
-             const fn h(s: Deep<NESTED>) -> i64 => 1\n"
+             const fn h(s: Deep<NESTED>) -> i64 => 1\n\
+             const fn short(s: Sized<SHORT>) -> i64 => 1\n"
         ),
-        &["12 type.mismatch", "13 type.mismatch", "14 type.mismatch"],
+        &[
+            "13 type.mismatch",
+            "14 type.mismatch",
+            "15 type.mismatch",
+            "16 type.mismatch",
+        ],
+    );
+    // TYPE-10, UNIT-13: sharing a struct by name keeps list lengths,
+    // including a later row whose length differs from the first.
+    let rows = concat!(
+        "struct S { n: i64 }\n",
+        "const ROWS: list<S> = [S(n: 1)]\n",
+        "const GRID: list<list<S>> = [[S(n: 2), S(n: 3)], ROWS]\n",
+        "struct Sized<const X: list<S, 2>> { v: i64 }\n",
+        "struct Deep<const X: list<list<S, 2>>> { v: i64 }\n",
+        "struct Single<const X: list<S, 1>> { v: i64 }\n",
+    );
+    expect(
+        &format!(
+            "{rows}const fn good(s: Single<ROWS>) -> i64 => 1\n\
+             const fn short(s: Sized<ROWS>) -> i64 => 1\n\
+             const fn uneven(s: Deep<GRID>) -> i64 => 1\n"
+        ),
+        &["9 type.mismatch", "10 type.mismatch"],
     );
 }
 
@@ -2002,6 +2238,37 @@ fn a_boolean_connective_short_circuits() {
             "6 generic.argument_constant",
             "7 generic.argument_constant",
         ],
+    );
+}
+
+/// OPS-10, ERR-9: displacing a date starts at midnight. A known result
+/// outside the civil datetime range fails at the constant declaration.
+#[test]
+fn a_date_displacement_is_checked_at_midnight() {
+    expect(
+        "const FIRST: civil_datetime = @0001-01-01 - 0us\n\
+         const LAST: civil_datetime = 1us + @9999-12-31\n\
+         const fn take<const at: civil_datetime>() -> bool requires at == @0001-01-01T00:00 => true\n\
+         const fn at_midnight() -> bool => take<FIRST>()\n\
+         const fn take_last<const at: civil_datetime>() -> bool \
+         requires at == @9999-12-31T00:00:00.000001 => true\n\
+         const fn one_microsecond_later() -> bool => take_last<LAST>()\n\
+         const BAD: civil_datetime = @0001-01-01 - 1us\n\
+         const LATE: civil_datetime = @9999-12-31 + 1d\n",
+        &["8 constant.failure", "9 constant.failure"],
+    );
+}
+
+/// OPS-5, EXPR-20, ERR-9: a configured Boolean link evaluates both
+/// operands, while EXPR-6 lets the plain link skip its right operand.
+#[test]
+fn a_configured_boolean_link_keeps_operand_failures() {
+    expect(
+        "impl const fn or_{strict: bool}(lhs: bool, rhs: bool) -> bool => lhs\n\
+         const OK: bool = true || (1 // 0 > 0)\n\
+         const BAD: bool = true ||{strict: true} (1 // 0 > 0)\n\
+         const LEFT: bool = (1 // 0 > 0) ||{strict: true} true\n",
+        &["4 constant.failure", "5 constant.failure"],
     );
 }
 
@@ -2465,6 +2732,39 @@ fn a_struct_argument_can_inherit_the_expected_type() {
     );
 }
 
+/// TYPE-3, GEN-8: a value parameter of a child's type can be passed on
+/// where its parent is expected, in a call and in a type. An unrelated
+/// struct, a parent for its child, a nullable for a required value and a
+/// list of children are refused where they are passed on.
+#[test]
+fn a_forwarded_struct_parameter_can_inherit_the_expected_type() {
+    let shared = concat!(
+        "abstract struct Base { id: i64 }\n",
+        "struct Child: Base { x: i64 }\n",
+        "struct Other { x: i64 }\n",
+        "const C: Child = Child(id: 1, x: 2)\n",
+        "struct Hold<const V: Base> { x: i64 }\n",
+        "const fn take<const V: Base>() -> i64 => V.id\n",
+        "const fn maybe<const V: Base?>() -> i64 => 1\n",
+        "const fn narrow<const V: Child>() -> i64 => V.x\n",
+        "const fn many<const VS: list<Base>>() -> i64 => 1\n",
+        "const fn relay<const N: Child>() -> i64 => take<N>() + maybe<N>()\n",
+        "const fn held<const N: Child>(h: Hold<N>) -> i64 => h.x\n",
+        "const fn entry() -> i64 => relay<C>()\n",
+    );
+    expect(shared, &[]);
+    for bad in [
+        "const fn bad<const N: Other>() -> i64 => take<N>()",
+        "const fn bad<const N: Other>() -> i64 => maybe<N>()",
+        "const fn bad<const N: Child?>() -> i64 => take<N>()",
+        "const fn bad<const N: Base>() -> i64 => narrow<N>()",
+        "const fn bad<const NS: list<Child>>() -> i64 => many<NS>()",
+        "const fn bad<const N: Other>(h: Hold<N>) -> i64 => h.x",
+    ] {
+        expect(&format!("{shared}{bad}\n"), &["14 type.mismatch"]);
+    }
+}
+
 /// GEN-8, EXPR-5, TYPE-3: applied struct arguments are invariant even
 /// when both constants name the same declaration.
 #[test]
@@ -2519,6 +2819,115 @@ fn bare_structs_bind_equalities_before_and_after_defaults() {
         ),
         &[],
     );
+}
+
+/// GEN-2d.2, GEN-3c, GEN-10b: a positive `any` over a struct's fields binds
+/// a list size before the defaults are taken. The first field that fits
+/// decides where nothing stands beside the `any`. A negation and a
+/// disjunction bind nothing.
+#[test]
+fn bare_structs_bind_a_list_size_from_a_field_before_defaults() {
+    let shared = concat!(
+        "struct Row {\n    name: str\n    marks: list<i64, 5>\n}\n",
+        "struct Two {\n    long: list<i64, 7>\n    short: list<i64, 5>\n}\n",
+        "struct Box<T> { v: T }\n",
+        "struct Mixed {\n    held: Box<i64>\n    texts: list<str, 3>\n    marks: list<i64, 5>\n}\n",
+    );
+    for (parameters, requires, bound) in [
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Row) { T == list<i64, N> }",
+            "5",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Row) { list<i64, N> == T }",
+            "5",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Mixed) { T == list<i64, N> }",
+            "5",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Two) { T == list<i64, N> }",
+            "7",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Two) { T == list<i64, N> } && N == 5",
+            "5",
+        ),
+        (
+            "const N: i64 = 2, const M: i64 = N + 1",
+            "any T in field_types(Row) { T == list<i64, N> }",
+            "5, 6",
+        ),
+        (
+            "const N: i64 = 2",
+            "!any T in field_types(Row) { T == list<i64, N> }",
+            "2",
+        ),
+        (
+            "const N: i64 = 2",
+            "any T in field_types(Row) { T == list<i64, N> } || N == 2",
+            "2",
+        ),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> W<{bound}> => w\n"
+            ),
+            &[],
+        );
+    }
+}
+
+/// GEN-3c.1, GEN-10b.3: a positive `any` over fields binds one size, once
+/// every other that its type names is resolved. While two are open it binds
+/// neither, and the `requires` is held to the defaults. A size named twice
+/// is one.
+#[test]
+fn a_field_binds_one_unresolved_size_of_a_bare_struct() {
+    let any = |ty: &str, row: &str| format!("any T in field_types({row}) {{ T == {ty} }}");
+    let shared = concat!(
+        "struct Nest { grid: list<list<i64, 5>, 7> }\n",
+        "struct Square { grid: list<list<i64, 5>, 5> }\n",
+    );
+    let two = any("list<list<i64, N>, M>", "Nest");
+    let sizes = "const N: i64 = 2, const M: i64 = 3";
+    for (parameters, requires, bound) in [
+        (sizes, format!("{two} && M == 7"), "5, 7"),
+        (sizes, format!("M == 7 && {two}"), "5, 7"),
+        (sizes, format!("{two} && N == 5"), "5, 7"),
+        (
+            "const N: i64 = 2",
+            any("list<list<i64, N>, N>", "Square"),
+            "5",
+        ),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> W<{bound}> => w\n"
+            ),
+            &[],
+        );
+    }
+    for (parameters, requires) in [
+        (sizes, two),
+        ("const N: i64 = 2", any("list<list<i64, N>, N>", "Nest")),
+    ] {
+        expect(
+            &format!(
+                "{shared}struct W<{parameters}> requires {requires} {{ v: i64 }}\n\
+                 const fn read(w: W) -> i64 => w.v\n"
+            ),
+            &["5 requires.unmet"],
+        );
+    }
 }
 
 /// GEN-2d, GEN-8: defaults depend on bindings in either direction.
@@ -2724,9 +3133,7 @@ fn boxes_in_braces_keep_their_payload_types() {
     );
     let inferred = concat!(
         "members(x, S: {1, \"a\"}) + lists(x, L: [{1,}])",
-        " + members(y, S: {NONE_I,})",
-        // Brackets by name are read as before: #4064 has them.
-        " + members(y, S: [1]) + members(z, S: [\"a\"]) + members(z, S: {\"a\",}) + open(y, D: [\"a\": 1]) + lists(y, L: [{1,}, [2]])",
+        " + members(y, S: {NONE_I,}) + members(z, S: {\"a\",})",
     );
     expect(
         &format!(
@@ -2738,6 +3145,18 @@ fn boxes_in_braces_keep_their_payload_types() {
         ),
         &[],
     );
+    // Brackets by name are read as before, with the warning: #4064 has them.
+    for call in [
+        "members(y, S: [1])",
+        "members(z, S: [\"a\"])",
+        "open(y, D: [\"a\": 1])",
+        "lists(y, L: [{1,}, [2]])",
+    ] {
+        expect(
+            &format!("{shared}const fn a(y: i64, z: str) -> i64 => {call}\n"),
+            &["19 sequence.braces_expected"],
+        );
+    }
     for call in [
         "bag<{NONE_I,}>()",
         "bag<{SOME_I,}>()",
@@ -2753,7 +3172,7 @@ fn boxes_in_braces_keep_their_payload_types() {
         "open(x, D: {\"a\": BOX})",
         "members(x, S: {NONE_I,})",
         "lists(x, L: [{NONE_I,}])",
-        "lists(x, L: [[1], {NONE_I,}])",
+        "lists(x, L: [{1,}, {NONE_I,}])",
         "bag<{SOME_S,}>()",
         "members(x, S: {SOME_S,})",
         "members(x, S: {SOME_S, \"b\"})",
@@ -2899,7 +3318,13 @@ fn brackets_for_a_dictionary_are_held_where_they_are_written() {
                 "const fn c(x: Row<([1], [\"a\": 1])>) -> Row<([1.0], [\"a\": 1])> => x\n",
             )
         ),
-        &[],
+        &[
+            "9 sequence.braces_expected",
+            "9 sequence.braces_expected",
+            "10 sequence.braces_expected",
+            "11 sequence.braces_expected",
+            "11 sequence.braces_expected",
+        ],
     );
     expect(
         &format!(
@@ -2916,12 +3341,17 @@ fn brackets_for_a_dictionary_are_held_where_they_are_written() {
             )
         ),
         &[
+            // What is wrong with the first part ends the reading of the tuple.
             "9 type.mismatch",
             "10 type.mismatch",
             "11 generic.argument_constant",
+            "11 sequence.braces_expected",
             "12 generic.argument_constant",
+            "12 sequence.braces_expected",
             "13 generic.argument_constant",
+            "13 sequence.braces_expected",
             "14 generic.argument_constant",
+            "14 sequence.braces_expected",
         ],
     );
 }
@@ -3267,6 +3697,127 @@ fn parameter_types(checked: &Checked, name: &str) -> Vec<Type> {
     }
 }
 
+/// EXPR-9, UNIT-13: a local or parameter can equal a written constant
+/// during evaluation. Check the resulting values by their type identity.
+#[test]
+fn evaluated_entries_keep_one_member_and_the_last_value() {
+    expect(
+        "const fn members(x: i64) -> set<i64> => {x, 1}
+const fn entries(x: i64) -> dict<i64, i64> {
+    let k = x
+    return {k: 7, 1: 9}
+}
+const S: set<i64> = members(1)
+const D: dict<i64, i64> = entries(1)
+struct Bag<const V: set<i64>> { n: i64 }
+struct Book<const V: dict<i64, i64>> { n: i64 }
+const fn single(v: Bag<S>) -> Bag<{1,}> => v
+const fn last(v: Book<D>) -> Book<{1: 9}> => v
+",
+        &[],
+    );
+}
+
+/// EXPR-9, UNIT-13: the bytes held by DATA are settled even though
+/// their value has no textual key. The dictionary has one entry.
+#[test]
+fn a_repeated_local_key_with_bytes_keeps_one_entry() {
+    expect(
+        r#"const DATA: bytes = convert<bytes>("PING")
+const fn entries(x: i64) -> dict<i64, bytes> => {x: DATA, 1: DATA}
+const D: dict<i64, bytes> = entries(1)
+struct Book<const V: dict<i64, bytes>> { n: i64 }
+const fn single(v: Book<D>) -> Book<{1: DATA}> => v
+"#,
+        &[],
+    );
+}
+
+/// EXPR-9, TYPE-1: the same pairs in opposite write orders produce
+/// different dictionaries. Neither member repeats the other.
+/// UNIT-13, GEN-7a, GEN-8c: make and take agree on the same writes.
+#[test]
+fn a_set_distinguishes_the_last_writes_of_symbolic_dictionaries() {
+    expect(
+        "const fn f(x: i64) -> dict<i64, i64> => {x: 7, x: 9}
+const fn g(x: i64) -> dict<i64, i64> => {x: 9, x: 7}
+struct Book<const V: dict<i64, i64>> { n: i64 }
+const fn make<const V: dict<i64, i64>>() -> Book<V> => Book<V>(n: 1)
+const fn take<const V: dict<i64, i64>>(v: Book<V>) -> i64 => v.n
+const fn keep<const M: i64>() -> i64 => take<f(M)>(make<f(M)>())
+const fn count_books<const S: set<dict<i64, i64>>>() -> i64 => len(S)
+const fn both<const M: i64>() -> i64 => count_books<{f(M), g(M)}>()
+const fn used() -> i64 => both<1>() + keep<1>()
+",
+        &[],
+    );
+}
+
+/// EXPR-9, UNIT-13, GEN-7a, GEN-8c: member order cannot change a set,
+/// whether the instance makes the two members coincide or keeps both.
+#[test]
+fn pending_sets_match_in_either_order() {
+    expect(
+        "const fn a(x: i64) -> set<i64> => {x, 1}
+const fn b(x: i64) -> set<i64> => {1, x}
+struct Bag<const S: set<i64>> { n: i64 }
+const fn make<const S: set<i64>>() -> Bag<S> => Bag<S>(n: 1)
+const fn take<const S: set<i64>>(v: Bag<S>) -> i64 => v.n
+const fn keep<const M: i64>() -> i64 => take<a(M)>(make<b(M)>())
+const fn used() -> i64 => keep<1>() + keep<2>()
+",
+        &[],
+    );
+}
+
+/// EXPR-9, GEN-7l: a parameter is still a parameter when the caller
+/// supplies its value only at instantiation. Both arms can repeat a value.
+#[test]
+fn local_entries_collapse_after_substitution() {
+    expect(
+        "const fn pair(x: i64) -> set<i64> => {x, 1}
+const fn trio(x: i64) -> set<i64> => {x, 2, 3}
+const fn entries(x: i64) -> dict<i64, i64> => {1: 9, x: 7}
+const fn bag<const S: set<i64>>() -> i64 => len(S)
+const fn book<const D: dict<i64, i64>>() -> i64 => len(D)
+const fn called<const M: i64>() -> i64 => bag<pair(M)>()
+const fn either<const N: i64, const M: i64>() -> i64 =>
+    bag<(if N > 0 { pair(M) } else { trio(M) })>()
+const fn half<const N: i64>() -> i64 => either<N, 1>()
+const fn keyed<const M: i64>() -> i64 => book<entries(M)>()
+const fn use_sets() -> i64 => called<1>() + either<1, 1>() + either<0, 3>() + half<1>()
+const fn use_keys() -> i64 => keyed<1>() + keyed<2>()
+",
+        &[],
+    );
+}
+
+/// EXPR-2, EXPR-9, ERR-9, GEN-7l: the second value wins but both
+/// must evaluate. Even before substitution both keys are the same x.
+#[test]
+fn an_overwritten_value_still_evaluates_in_each_instance() {
+    expect(
+        "const fn entries(x: i64) -> dict<i64, i64> => {x: 1 // x, x: 9}
+const fn book<const D: dict<i64, i64>>() -> i64 => len(D)
+const fn keyed<const M: i64>() -> i64 => book<entries(M)>()
+const fn good() -> i64 => keyed<1>()
+const fn bad() -> i64 => keyed<0>()
+",
+        &["6 constant.failure"],
+    );
+    // TYPE-5: the key is already known. Only the field still needs M.
+    expect(
+        "struct Item { n: i64 }
+const fn entries(x: i64, y: i64) -> dict<i64, Item> => {x: Item(n: 1 // y), x: Item(n: 9)}
+const fn book<const D: dict<i64, Item>>() -> i64 => len(D)
+const fn keyed<const M: i64>() -> i64 => book<entries(1, M)>()
+const fn good() -> i64 => keyed<1>()
+const fn bad() -> i64 => keyed<0>()
+",
+        &["7 constant.failure"],
+    );
+}
+
 /// UNIT-13, GEN-8c, EXPR-9: braces hold what a value function computes, and a
 /// function or an `if` gives them. An instance in which two members are then
 /// the same is rejected, also where nothing reads the set (EXPR-2), and one
@@ -3280,52 +3831,80 @@ fn computed_braces_are_checked_in_each_instance() {
          const fn bag<const S: set<i64>>() -> i64 => len(S)\n\
          const fn book<const D: dict<i64, i64>>() -> i64 => len(D)\n\
          const fn size<const N: i64>() -> i64 => N\n\
-         const fn called<const M: i64>() -> i64 => bag<pair(M)>()\n\
+         const fn called<const M: i64>() -> i64 => bag<{M, 1}>()\n\
          const fn inside<const M: i64>() -> i64 => bag<{double(M), 2}>()\n\
          const fn keyed<const M: i64>() -> i64 => book<{double(M): 1, 2: 1}>()\n\
          const fn either<const N: i64, const M: i64>() -> i64 => \
-         bag<(if N > 0 { pair(M) } else { trio(M) })>()\n\
+         bag<(if N > 0 { {M, 1} } else { {M, 2, 3} })>()\n\
          const fn half<const N: i64>() -> i64 => either<N, 1>()\n\
          const fn unread<const M: i64>() -> i64 => size<ignore({M, 1})>()\n";
+    // EXPR-9: pair and trio read ordinary parameters. Their repeated
+    // values collapse even when a constant expression calls them. The
+    // braces in called and either read generic constants instead.
     // The cases start on line 15.
     expect(
         &format!(
             "{shared}const fn a() -> i64 => called<2>() + inside<2>() + keyed<2>() + unread<2>()\n\
              const fn b() -> i64 => either<1, 3>() + either<0, 1>() + half<0>()\n\
-             const fn c() -> i64 => bag<pair(2)>() + bag<{{double(1), 1}}>()\n\
+             const fn c() -> i64 => bag<pair(2)>() + bag<trio(3)>() + bag<{{double(1), 1}}>()\n\
              const fn d() -> i64 => bag<(if true {{ {{1, 2}} }} else {{ {{3,}} }})>()\n"
         ),
         &[],
     );
-    expect(
-        &format!(
-            "{shared}const fn a() -> i64 => called<1>()\n\
-             const fn b() -> i64 => inside<1>()\n\
-             const fn c() -> i64 => keyed<1>()\n\
-             const fn d() -> i64 => either<1, 1>()\n\
-             const fn e() -> i64 => either<0, 3>()\n\
-             const fn f() -> i64 => half<1>()\n\
-             const fn g() -> i64 => unread<1>()\n\
-             const fn h() -> i64 => bag<pair(1)>()\n\
-             const fn i() -> i64 => bag<{{double(1), 2}}>()\n\
-             const fn j() -> i64 => size<ignore(pair(1))>()\n\
-             const P: set<i64> = pair(1)\n\
-             const fn l() -> i64 => size<ignore({{1, 1}})>()\n"
+    // EXPR-9: pair's ordinary parameter can coincide with 1 in each position.
+    for declaration in [
+        "const fn h() -> i64 => bag<pair(1)>()",
+        "const fn j() -> i64 => size<ignore(pair(1))>()",
+        "const P: set<i64> = pair(1)",
+    ] {
+        expect(&format!("{shared}{declaration}\n"), &[]);
+    }
+    // Check each rejection on its own so an error in one declaration cannot
+    // hide the report of another generic instance or constant initializer.
+    let mut mismatches = Vec::new();
+    let mut reports = Vec::new();
+    for (declaration, code) in [
+        ("const fn a() -> i64 => called<1>()", "set.duplicate_member"),
+        ("const fn b() -> i64 => inside<1>()", "set.duplicate_member"),
+        ("const fn c() -> i64 => keyed<1>()", "dict.duplicate_key"),
+        (
+            "const fn d() -> i64 => either<1, 1>()",
+            "set.duplicate_member",
         ),
-        &[
-            "15 set.duplicate_member",
-            "16 set.duplicate_member",
-            "17 dict.duplicate_key",
-            "18 set.duplicate_member",
-            "19 set.duplicate_member",
-            "20 set.duplicate_member",
-            "21 constant.failure",
-            "22 constant.failure",
-            "23 set.duplicate_member",
-            "24 constant.failure",
-            "25 constant.failure",
-            "26 constant.failure",
-        ],
+        (
+            "const fn e() -> i64 => either<0, 3>()",
+            "set.duplicate_member",
+        ),
+        ("const fn f() -> i64 => half<1>()", "set.duplicate_member"),
+        // GEN-7l, EXPR-2, EXPR-9: ignore still evaluates {M, 1}.
+        ("const fn g() -> i64 => unread<1>()", "set.duplicate_member"),
+        (
+            "const fn i() -> i64 => bag<{double(1), 2}>()",
+            "set.duplicate_member",
+        ),
+        // ERR-9: the written constants repeat even though ignore discards the set.
+        (
+            "const fn l() -> i64 => size<ignore({1, 1})>()",
+            "constant.failure",
+        ),
+    ] {
+        let source = format!("module m\n{shared}{declaration}\n");
+        let checked = common::check_broken(&[("m.hgl", &source)]);
+        let actual = found(&checked);
+        let expected = [format!("15 {code}")];
+        if checked.front_end_errors != 0 || actual != expected {
+            mismatches.push(format!(
+                "{declaration}\n  expected {expected:?}, found {actual:?}, {} front-end errors",
+                checked.front_end_errors
+            ));
+            reports.push(format!("{declaration}\n{}", checked.report));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{}\n\n{}",
+        mismatches.join("\n"),
+        reports.join("\n")
     );
 }
 
@@ -3348,18 +3927,22 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
          const fn field<const I: i64>() -> i64 => tags<{HELD[I].text, \"x\"}>()\n\
          const fn sum<const I: i64>() -> i64 => bag<{NUMS[I] + 1, 2}>()\n\
          const fn key<const I: i64>() -> i64 => book<{ROW[I]: 1, \"x\": 2}>()\n\
-         const fn told<const I: i64>() -> i64 => flag<one(ROW[I])>()\n\
-         const fn piece<const I: i64>() -> i64 => flag<one(HELD[I].text)>()\n\
+         const fn told<const I: i64>() -> i64 => flag<({ROW[I], \"x\"} == {\"x\",})>()\n\
+         const fn piece<const I: i64>() -> i64 => flag<({HELD[I].text, \"x\"} == {\"x\",})>()\n\
          const fn skip<const N: i64, const I: i64>() -> i64 => \
-         flag<(if N > 0 { one(ROW[I]) } else { false })>()\n\
+         flag<(if N > 0 { {ROW[I], \"x\"} == {\"x\",} } else { false })>()\n\
          const fn near<const N: i64>() -> i64 => skip<N, 0>()\n\
          const fn far<const N: i64>() -> i64 => near<N>()\n";
+    // EXPR-9: one reads an ordinary parameter. The direct comparisons
+    // above read constants, even where the index is supplied later.
     // The cases start on line 20.
     expect(
         &format!(
             "{shared}const fn a() -> i64 => entry<1>() + field<1>() + sum<1>() + key<1>()\n\
              const fn b() -> i64 => told<1>() + piece<1>() + skip<1, 1>()\n\
-             const fn c() -> i64 => skip<0, 0>() + near<0>() + far<0>()\n"
+             const fn c() -> i64 => skip<0, 0>() + near<0>() + far<0>()\n\
+             const fn via<const I: i64>() -> i64 => flag<one(ROW[I])>() + flag<one(HELD[I].text)>()\n\
+             const fn d() -> i64 => via<0>()\n"
         ),
         &[],
     );
@@ -3385,4 +3968,201 @@ fn late_reads_in_braces_are_checked_in_each_instance() {
             "27 set.duplicate_member",
         ],
     );
+}
+
+/// CTRL-6, FN-14, TYPE-10: a covered default cannot make a width live.
+#[test]
+fn an_unreachable_connection_return_leaves_the_width_ordinary() {
+    expect(
+        "fn measured(input: i64, const fixed: i64) -> i64 {
+    let width = (fn(k: i64) -> i64 {
+        switch fixed > 0 {
+            case true: return 3
+            case false: return 4
+            default: return input
+        }
+    })(2)
+    var held: list<i64, width>
+    return input
+}
+",
+        &[],
+    );
+}
+
+/// GEN-8c, UNIT-13, EXPR-9: compare the fitted results of calls. A
+/// parameter passed to the same function keeps the key dynamic.
+#[test]
+fn calls_in_constant_keys_and_members() {
+    expect(
+        concat!(
+            "const fn one() -> i64 => 1\n",
+            "const fn echo(n: i64) -> i64 => n\n",
+            "const fn book() -> dict<i64, i64> => {one(): 7, 1: 9}\n",
+            "const fn bag() -> set<i64> => {1, echo(1)}\n",
+            "const fn live(n: i64) -> dict<i64, i64> => {echo(n): 7, 1: 9}\n",
+        ),
+        &["4 dict.duplicate_key", "5 set.duplicate_member"],
+    );
+}
+
+/// EXPR-7, GEN-33, EXPR-35, GEN-8c: calls select tuple positions and
+/// slices and expose a fixed list's bad index and a zero step.
+#[test]
+fn calls_in_positions_and_slices() {
+    expect(
+        concat!(
+            "const fn zero() -> i64 => 0\n",
+            "const fn one() -> i64 => 1\n",
+            "const fn past(xs: list<i64, 1>) -> i64 => xs[one()]\n",
+            "const fn first(p: tuple<i64, str>) -> i64 => p[zero()]\n",
+            "const fn bad(s: str) -> str => s[::zero()]\n",
+            "const fn head(p: tuple<i64, str>) -> tuple<i64> => p[:one()]\n",
+            "const fn echo(n: i64) -> i64 => n\n",
+            "const fn live(s: str, n: i64) -> str => s[::echo(n)]\n",
+        ),
+        &["4 list.index", "6 slice.step"],
+    );
+}
+
+/// LEX-12, EXPR-7: even a discarded list argument needs its zone lookup.
+/// A tuple requires a constant position, while the list checks it at runtime.
+#[test]
+fn a_call_cannot_hide_a_nested_zone_lookup() {
+    expect(
+        concat!(
+            "const fn pos(xs: list<zoned_datetime>) -> i64 => 1\n",
+            "const fn pair(t: tuple<i64, i64>) -> i64 => ",
+            "t[pos([@2026-09-03T09:30[Europe/London]])]\n",
+            "const fn single(t: list<i64, 1>) -> i64 => ",
+            "t[pos([@2026-09-03T09:30[Europe/London]])]\n",
+            "const fn explicit(t: list<i64, 1>) -> i64 => ",
+            "t[pos([@2026-09-03T09:30+01:00[Europe/London]])]\n",
+        ),
+        &["3 tuple.index", "5 list.index"],
+    );
+}
+
+/// ERR-9, EXPR-7, EXPR-35: only required positions reject the failed call.
+#[test]
+fn failed_calls_in_required_positions() {
+    // LEX-9 reserves `part`, so name the tuple slice `prefix`.
+    let checked = module(concat!(
+        "const fn div(n: i64) -> i64 => 1 // n\n",
+        "const fn at(t: tuple<i64, str>) -> i64 => t[div(0)]\n",
+        "const fn prefix(t: tuple<i64, str>) -> tuple<i64> => t[:div(0)]\n",
+        "const fn item(xs: list<i64, 1>) -> i64 => xs[div(0)]\n",
+        "const fn step(s: str) -> str => s[::div(0)]\n",
+    ));
+    assert_eq!(
+        found(&checked),
+        ["3 constant.failure", "4 constant.failure"]
+    );
+    for finding in &checked.findings {
+        assert_eq!(finding.rule, "ERR-9");
+        assert_eq!(finding.primary, "div(0)");
+    }
+}
+
+/// GEN-8, TYPE-5, UNIT-13: the field key names no module constant.
+#[test]
+fn struct_values_in_generic_calls() {
+    let shared = concat!(
+        "struct Limits { lot: i64 }\n",
+        "const fn get_lot<const L: Limits>() -> i64 => L.lot\n",
+        "const lot: i64 = get_lot<{lot: 5}>()\n",
+        "struct Boxv<T> { v: T }\n",
+        "const TEXT: Boxv<str> = Boxv<str>(v: \"x\")\n",
+        "const TEXTS: list<Boxv<str>> = [TEXT]\n",
+        "const fn take_box<const V: Boxv<i64>>() -> i64 => V.v\n",
+        "const fn boxes<const V: list<Boxv<i64>>>() -> i64 => 0\n",
+        "const fn ints<const V: list<i64>>() -> i64 => 0\n",
+        "const fn good() -> i64 => take_box<Boxv<i64>(v: 1)>()\n",
+    );
+    expect(shared, &[]);
+    // GEN-8, EXPR-5: retain the applied type through a collection.
+    for call in [
+        "boxes<[3]>()",
+        "boxes<TEXTS>()",
+        "boxes<[TEXT]>()",
+        "ints<[TEXT]>()",
+        "ints<[Boxv<i64>(v: 1)]>()",
+        "take_box<Boxv<i64>(v: \"x\")>()",
+        "take_box<Limits(lot: 1)>()",
+        "take_box<Boxv<str>(v: \"x\")>()",
+    ] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => {call}\n"),
+            &["12 type.mismatch"],
+        );
+    }
+}
+
+/// GEN-8, EXPR-5: the earlier currency supplies the list element's type.
+#[test]
+fn an_applied_element_keeps_a_value_parameter_until_substitution() {
+    let shared = concat!(
+        "struct Amount<const C: str> { minor: i64 }\n",
+        "const fn take<const C: str, const xs: list<Amount<C>>>() -> i64 => 1\n",
+        "const fn good() -> i64 => take<\"GBP\", [Amount<\"GBP\">(minor: 3)]>()\n",
+    );
+    expect(shared, &[]);
+    for item in ["3", "Amount<\"EUR\">(minor: 3)"] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => take<\"GBP\", [{item}]>()\n"),
+            &["5 type.mismatch"],
+        );
+    }
+}
+
+/// ERR-9: a failed field fails the entire required constant.
+#[test]
+fn a_failed_field_is_a_constant_failure() {
+    let shared = concat!(
+        "struct Boxv<T> { v: T }\n",
+        "const fn take<const X: Boxv<i64>>() -> i64 => X.v\n",
+        "const fn read_box(const x: Boxv<i64>) -> i64 => x.v\n",
+    );
+    for call in [
+        "take<Boxv<i64>(v: 4 // 0)>()",
+        "read_box(Boxv<i64>(v: 4 // 0))",
+    ] {
+        expect(
+            &format!("{shared}const fn bad() -> i64 => {call}\n"),
+            &["5 constant.failure"],
+        );
+    }
+}
+
+/// UNIT-13: retaining the shared name keeps the constant graph linear.
+#[test]
+fn repeated_struct_fields_share_a_named_constant() {
+    let mut source = String::from("struct S0 { n: i64 }\nconst V0: S0 = S0(n: 1)\n");
+    for i in 1..=24 {
+        let prior = i - 1;
+        source.push_str(&format!(
+            "struct S{i} {{ left: S{prior}\nright: S{prior} }}\n\
+             const V{i}: S{i} = S{i}(left: V{prior}, right: V{prior})\n"
+        ));
+    }
+    source.push_str(
+        "const fn take<const X: S24>() -> i64 => 1\nconst fn use_tree() -> i64 => take<V24>()\n",
+    );
+    expect(&source, &[]);
+}
+
+/// UNIT-13, TYPE-8: boxing a struct still shares each prior declaration.
+#[test]
+fn boxed_struct_fields_share_a_named_constant() {
+    let mut source = String::from("struct Pair { left: any\nright: any }\nconst V0: any = 1\n");
+    for i in 1..=24 {
+        let prior = i - 1;
+        source.push_str(&format!(
+            "const V{i}: any = Pair(left: V{prior}, right: V{prior})\n"
+        ));
+    }
+    source.push_str(
+        "const fn take<const X: any>() -> any => X\nconst fn use_tree() -> any => take<V24>()\n",
+    );
+    expect(&source, &[]);
 }

@@ -63,14 +63,15 @@ pub(super) struct Modes {
     designating: Option<Location>,
     /// The outer projection of a plain assignment (GEN-20e).
     writing_member: Option<Location>,
+    /// The outer projection of a compound assignment, read and assigned (GEN-20d).
+    changing_member: Option<Location>,
     /// The call read for a parameter of a value function in composition: what
     /// it gives is passed as lifting passes it (FN-12, GEN-5c condition 6).
     lifted_call: Option<Location>,
     /// The inferred initializer holding a child without reading its payload (ERR-14).
     binding_child: Option<Location>,
     /// Where an anonymous function stands that is not reported as a value:
-    /// one a `let` or a `var` with no written type holds, or an operand
-    /// whose place is not known (FN-7, FN-17).
+    /// an operand whose place is not known (FN-7, FN-17).
     holding_function: Option<Location>,
     /// Where a capture may stand whole (ERR-7).
     holding_capture: Option<CapturePlace>,
@@ -99,6 +100,9 @@ pub(super) struct Modes {
     /// reflected template before the call's shared packs settle (GEN-17),
     /// where it is checked once they have, if the call reported nothing.
     defer_parts: bool,
+    /// Reads a function parameter whose type names a pack as the function
+    /// that the instance is given there (FN-17, GEN-17).
+    given_functions: bool,
     /// Reads a branch that is left to the instances for what the types of its
     /// tests of a value name (EXPR-34, GEN-7j).
     naming_tests: bool,
@@ -161,6 +165,9 @@ impl Modes {
     /// The outer projection of a plain assignment (GEN-20e).
     pub(super) const WRITING_MEMBER: Position<Option<Location>> =
         Position(|modes| &mut modes.writing_member);
+    /// The outer projection of a compound assignment (GEN-20d).
+    pub(super) const CHANGING_MEMBER: Position<Option<Location>> =
+        Position(|modes| &mut modes.changing_member);
     /// A call that a lifted value function takes (GEN-5c condition 6).
     pub(super) const LIFTED_CALL: Position<Option<Location>> =
         Position(|modes| &mut modes.lifted_call);
@@ -183,6 +190,8 @@ impl Modes {
     pub(super) const TRYING_MEMBER: Position<bool> = Position(|modes| &mut modes.trying_member);
     /// A callback whose part check waits (OPS-2).
     pub(super) const DEFER_PARTS: Position<bool> = Position(|modes| &mut modes.defer_parts);
+    /// A call that only the functions given to the instance settle (GEN-7).
+    pub(super) const GIVEN_FUNCTIONS: Position<bool> = Position(|modes| &mut modes.given_functions);
     /// A trial of a branch for what its tests name (EXPR-34, GEN-7j).
     pub(super) const NAMING_TESTS: Position<bool> = Position(|modes| &mut modes.naming_tests);
     /// A trial of an argument for its type alone (EXPR-34, CTRL-16).
@@ -250,6 +259,11 @@ impl Modes {
     /// The outer projection of a plain assignment (GEN-20e).
     pub(super) fn writing_member(&self) -> Option<Location> {
         self.writing_member
+    }
+
+    /// The outer projection of a compound assignment (GEN-20d).
+    pub(super) fn changing_member(&self) -> Option<Location> {
+        self.changing_member
     }
 
     /// Whether the call at `at`, its list or the token of its symbol, is read
@@ -322,6 +336,11 @@ impl Modes {
     /// Whether a callback's part check waits (OPS-2).
     pub(super) fn defer_parts(&self) -> bool {
         self.defer_parts
+    }
+
+    /// Whether a function parameter is read as the function given (FN-17).
+    pub(super) fn given_functions(&self) -> bool {
+        self.given_functions
     }
 
     /// Whether a branch is read for what its tests name (EXPR-34, GEN-7j).

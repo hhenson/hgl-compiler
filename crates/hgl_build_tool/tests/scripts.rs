@@ -10,6 +10,8 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 #[path = "support/shell.rs"]
 mod shell;
 
@@ -79,6 +81,133 @@ fn digest(tool: &str, bytes: &[u8]) -> String {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     String::from_utf8(output.stdout).unwrap()[..64].to_string()
+}
+
+/// #4138: what `scripts/pack/keep-runtime` packs is the one library that the
+/// packed `hgl` kept, and nothing of an earlier build.
+#[test]
+fn keep_runtime_packs_the_one_library_that_hgl_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    let at = |path: &str| root.path().join(path);
+    for directory in ["tree/target/debug", "build/kept-runtime/libraries/stale"] {
+        std::fs::create_dir_all(at(directory)).unwrap();
+    }
+    // Stands in for hgl.
+    let hgl = r#"#!/bin/sh
+set -eu
+test "$1" = build
+for source do :; done
+test -f "$source"
+if [ -n "$KEEPS_NOTHING" ]; then exit 0; fi
+mkdir -p "$HGL_NATIVE_LIBRARIES/key/runtime/lib"
+printf '%s' "$HGL_HGRAPH_SDK" > "$HGL_NATIVE_LIBRARIES/key/digest"
+"#;
+    let program = at("tree/target/debug/hgl");
+    executable::publish_executable(
+        &program,
+        hgl.as_bytes(),
+        std::fs::Permissions::from_mode(0o755),
+    );
+    let tar = |arguments: &[&str]| {
+        let status = Command::new("tar")
+            .current_dir(root.path())
+            .args(arguments)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{arguments:?}");
+    };
+    tar(&["-czf", "build/test-programs.tar.gz", "tree"]);
+    let run = |keeps_nothing: &str| {
+        shell()
+            .arg(workspace().join("scripts/pack/keep-runtime"))
+            .current_dir(root.path())
+            .env("HGL_AI_BUILD_DIR", at("build"))
+            .env("HGL_AI_HGRAPH_TAG", "test")
+            .env("HGL_SDK_HGRAPH_SDKS", "sdks")
+            .env("HGL_SDK_HGRAPH_DEPS", "deps")
+            .env("KEEPS_NOTHING", keeps_nothing)
+            .output()
+            .unwrap()
+    };
+    let output = run("");
+    assert!(output.status.success(), "{output:?}");
+    tar(&["-xf", "build/kept-runtime.tar"]);
+    let digest = std::fs::read_to_string(at("libraries/key/digest")).unwrap();
+    assert_eq!(digest, "sdks/hgraph-sdk-test");
+    assert_eq!(std::fs::read_dir(at("libraries")).unwrap().count(), 1);
+
+    assert!(!run("yes").status.success());
+    assert!(!at("build/kept-runtime.tar").exists());
+}
+
+/// #4676: `with-sdk` puts the packed linker first on the `PATH`, and adds
+/// none where the pack has none, as on macOS. The log of a Linux step names
+/// the linker of the host and the version of the packed one. A pack whose
+/// linker is missing or does not run fails, though the host has one.
+#[test]
+fn with_sdk_gives_the_packed_linker_where_there_is_one() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = tempfile::tempdir().unwrap();
+    // The script resolves its own directory.
+    let pack = root.path().canonicalize().unwrap();
+    let script = pack.join("with-sdk");
+    std::fs::copy(workspace().join("scripts/pack/with-sdk"), &script).unwrap();
+    let program = |path: &Path, prints: &str| {
+        executable::publish_executable(
+            path,
+            format!("#!/bin/sh\necho {prints}\n").as_bytes(),
+            std::fs::Permissions::from_mode(0o755),
+        );
+    };
+    // The PATH that the command gets, and the log.
+    let host = pack.join("host");
+    let start = || {
+        shell()
+            .arg(&script)
+            .args(["/bin/sh", "-c", r#"printf "%s" "$PATH""#])
+            .env("HGL_SDK_HGRAPH_DEPS", "/deps")
+            .env("PATH", format!("{}:/usr/bin:/bin", host.display()))
+            .output()
+            .unwrap()
+    };
+    let run = || {
+        let output = start();
+        assert!(output.status.success(), "{output:?}");
+        let text = |bytes| String::from_utf8(bytes).unwrap();
+        (text(output.stdout), text(output.stderr))
+    };
+    program(&host.join("uname"), "Darwin");
+    let (path, log) = run();
+    assert!(path.starts_with("/deps/bin:"));
+    assert_eq!(log, "");
+
+    program(&host.join("uname"), "Linux");
+    program(&host.join("ld.lld"), "LLD 1");
+    let packed = pack.join("lld/bin/gcc-ld");
+    program(&packed.join("ld.lld"), "LLD 2");
+    let (path, log) = run();
+    assert!(path.starts_with(&format!("{}:/deps/bin:", packed.display())));
+    let expected = format!(
+        "with-sdk: ld.lld of the host: {}\nwith-sdk: ld.lld of the pack: LLD 2\n",
+        host.join("ld.lld").display()
+    );
+    assert_eq!(log, expected);
+
+    let linker = packed.join("ld.lld");
+    let fails = || {
+        let output = start();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "the command ran: {output:?}");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(!log.contains("ld.lld of the pack"), "{log}");
+    };
+    std::fs::set_permissions(&linker, std::fs::Permissions::from_mode(0o644)).unwrap();
+    fails();
+    std::fs::remove_file(&linker).unwrap();
+    fails();
 }
 
 const RELEASE: &str = "hgl-9.9.9-linux-x86_64.tar.gz";
@@ -213,4 +342,119 @@ fn the_debug_release_check_binds_checksums_before_unpacking() {
         .expect("both archives are checked");
     let unpacked = script.find("tar -x").expect("the archives are unpacked");
     assert!(checked < unpacked);
+}
+
+// #5103. The operator supplies the pin while its reference script still exists.
+#[test]
+#[ignore = "set RULE_HEAD_ROOT to the pinned checkout with Python 3 available"]
+fn rule_heads_match_python_on_pin_and_hidden_fault() {
+    let root = std::path::PathBuf::from(std::env::var_os("RULE_HEAD_ROOT").unwrap());
+    let seed = tempfile::tempdir().unwrap();
+    let bad = seed.path().join("hidden.md");
+    std::fs::write(&bad, "~~~md\n- **BAD-1. Title.** Hidden.\n~~~\n").unwrap();
+    for (extra, expected) in [(None, 0), (Some(&bad), 1)] {
+        let mut reference = Command::new("python3");
+        reference
+            .arg("-B")
+            .arg(root.join("scripts/check_rule_heads.py"));
+        let mut tool = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        tool.args(["check-rule-heads", "--nested-dir", "spec"]);
+        let run = |command: &mut Command| {
+            let output = command.arg(root.join("spec")).args(extra).output().unwrap();
+            assert_eq!(output.status.code(), Some(expected), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(
+            run(&mut tool),
+            run(&mut reference).replace("check_rule_heads:", "check-rule-heads:")
+        );
+    }
+}
+
+// #5103. Reuse the actual language checkout so both readers verify its HEAD.
+#[test]
+#[ignore = "set CONFORMANCE_ROOT to the pinned checkout with Python 3 and Git available"]
+fn conformance_matches_python_on_pin_and_unknown_rule() {
+    use hgl_test_paths::copy::{Entry, copy_tree};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    let pin = PathBuf::from(std::env::var_os("CONFORMANCE_ROOT").unwrap())
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    symlink(pin.join("spec"), root.join("spec")).unwrap();
+    copy_tree(
+        &pin.join("tests"),
+        &root.join("tests"),
+        &mut |from, to, entry| {
+            match entry {
+                Entry::Directory => fs::create_dir(to)?,
+                Entry::File => {
+                    fs::copy(from, to)?;
+                }
+                Entry::Finished(_) => {}
+                _ => panic!("unexpected fixture {}", from.display()),
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let tool = || {
+        let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        command.arg("check-conformance").arg(root).arg(
+            hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/fixtures/conformance.toml"),
+        );
+        command
+    };
+    let reference = || {
+        let mut command = Command::new("python3");
+        command
+            .arg("-B")
+            .arg(pin.join("scripts/check_conformance.py"))
+            .arg("--repo-root")
+            .arg(root);
+        command
+    };
+    let map = root.join("derived.json");
+    let read = |mut command: Command| {
+        let output = command.arg("--map").arg(&map).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&map).unwrap()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("generated_by")
+            .unwrap();
+        value
+    };
+    assert_eq!(read(reference()), read(tool()));
+    assert!(
+        tool()
+            .arg("--check-map")
+            .arg(&map)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(&map, "{}").unwrap();
+    assert_eq!(
+        tool().arg("--check-map").arg(&map).status().unwrap().code(),
+        Some(1)
+    );
+    fs::remove_file(&map).unwrap();
+    fs::write(root.join("tests/conformance/runtime/seed.hgl"),
+        "module conformance.runtime part seed\n/**\nRules:\n    UNLISTED-999\nStatus:\n    agreed\n*/\ntest seed { assert true }\n").unwrap();
+    for mut command in [reference(), tool()] {
+        let output = command.arg("--map").arg(&map).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("UNLISTED-999"),
+            "{output:?}"
+        );
+        assert!(!map.exists());
+    }
 }

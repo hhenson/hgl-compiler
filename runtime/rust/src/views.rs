@@ -414,7 +414,6 @@ impl<'c, T> Out<'c, T> {
         T: Stored,
     {
         if self.entry.time() > NEVER
-            && self.entry.time() < self.now
             && let Some(mesh) = lower.up.and_then(|up| up.mesh)
             && mesh.retains(link.offset())
         {
@@ -490,6 +489,15 @@ impl<'c, T> Out<'c, T> {
     /// Reads the stored value regardless of validity without starting an edit.
     pub(crate) fn stored(&self) -> &T {
         self.place.inside()
+    }
+
+    /// CTRL-13. An edit that knows how to preserve the old value can do so
+    /// here, even when the output type alone cannot supply a snapshot.
+    pub(crate) fn inside_saving(&mut self, save: impl FnOnce(&mut T) -> T) -> &mut T {
+        if let Some(keep) = self.retain.take() {
+            (keep.save)(keep.mesh, save(&mut self.place.value));
+        }
+        &mut self.place.value
     }
 
     /// What lies there, valid or not. Only the engine sees it.

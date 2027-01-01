@@ -140,6 +140,24 @@ fn a_default_is_taken_where_nothing_binds() {
     );
 }
 
+/// GEN-2d, GEN-3c, GEN-7: either operand can supply a constant. Check
+/// the result argument after a default and after a second equality (#5105).
+#[test]
+fn a_value_equality_copies_the_constant_in_either_direction() {
+    assert_locals(
+        "const fn linked<const N: i64, const M: i64 = 3>() -> Size<N>
+             requires N == M => Size<N>(v: 1)
+         const fn chained<const N: i64 = 2, const K: i64, const M: i64 = N>() -> Size<M>
+             requires K == N && K == 3 => Size<M>(v: 1)
+         const fn f() -> i64 {
+             let a = linked()
+             let b = chained()
+             return 1
+         }",
+        &["a: Size<3>", "b: Size<3>"],
+    );
+}
+
 /// GEN-2d, conditions 3 to 5: a default that names a parameter is of what
 /// that one takes, and the `requires` binds from the defaults last (#1119).
 /// The order of the parameters decides nothing.
@@ -908,7 +926,8 @@ fn operator_candidates_and_instantiate_requests_settle_omitted_generics() {
             // GEN-6d: N == A guarantees Size<A>, including when A overrides its default.
             "operator op_param_eq<T, const A: i64 = 3>(x: T) -> Size<A>\n",
             "impl const fn op_param_eq<T, const A: i64 = 3, const N: i64 = 4>(x: T) -> Size<N> requires N == A => Size<N>(v: 1)\n",
-            "operator op_type_eq<S>(x: S) -> Size<5>\n",
+            // GEN-6d.5: the list determines N, which need not be five.
+            "operator op_type_eq<S, R>(x: S) -> R\n",
             "impl const fn op_type_eq<S, const N: i64 = 4>(x: S) -> Size<N> requires S == list<i64, N> => Size<N>(v: 1)\n",
             "operator op_after<T>(x: T) -> Size<4>\n",
             "impl const fn op_after<T, const N: i64 = 3, const M: i64>(x: T) -> Size<M> requires M == N + 1 => Size<M>(v: 1)\n",
@@ -1213,4 +1232,161 @@ fn keys_and_types_can_rank_witnesses_differently() {
          const fn f(x: list<i64, 2>, y: list<i64, 1>) -> i64 => pick(x, y, 7)",
         &["m.hgl:9:65 type/generic.unresolved GEN-8"],
     );
+}
+
+/// GEN-3c.1–4, GEN-13c, GEN-15a.1. Both signs compare equal, but only
+/// the positive zero offer passes the negated type identity test.
+#[test]
+fn a_filter_can_decide_between_equal_zero_offers_in_either_order() {
+    for (extra, offers) in [
+        ("", "k == 0.0 && k == -0.0"),
+        ("", "k == -0.0 && k == 0.0"),
+        (", const j: f64", "k == -0.0 && j == 1.0 && k == j - 1.0"),
+        (", const j: f64", "j == 1.0 && k == -0.0 && k == j - 1.0"),
+        (", const j: f64", "k == -0.0 && j == 0.0 && k == j"),
+        (", const j: f64", "j == 0.0 && k == -0.0 && k == j"),
+        (", const j: f64", "k == -0.0 && j == 0.0 && j == k"),
+        (", const j: f64", "j == 0.0 && k == -0.0 && j == k"),
+    ] {
+        check_filtered_zero(extra, offers);
+    }
+}
+
+/// GEN-3c.3, GEN-15a.1. A computed offer for k needs j to settle first.
+#[test]
+fn deferred_zero_offers_can_depend_on_an_expression() {
+    for offers in [
+        "k == -0.0 && j == 0.0 && j == -0.0",
+        "j == 0.0 && j == -0.0 && k == -0.0",
+    ] {
+        check_filtered_zero(
+            ", const j: f64",
+            &format!("{offers} && k == j + 0.0 && !(Z<j> == Z<-0.0>)"),
+        );
+    }
+}
+
+/// GEN-3c.3, GEN-15a.1. Permuting identical offers for the nine
+/// leaves of j must not exhaust the search before k can change sign.
+#[test]
+fn linked_identical_zeros_leave_room_for_a_distinct_offer() {
+    let mut extra = String::new();
+    let mut linked = Vec::new();
+    for name in 'a'..='j' {
+        extra.push_str(&format!(", const {name}: f64"));
+        linked.push(format!("{name} == 0.0"));
+    }
+    for name in 'a'..='i' {
+        linked.push(format!("{name} == j"));
+    }
+    let linked = linked.join(" && ");
+    for offers in ["k == -0.0 && k == 0.0", "k == 0.0 && k == -0.0"] {
+        check_filtered_zero(&extra, &format!("{offers} && {linked}"));
+        check_filtered_zero(&extra, &format!("{linked} && {offers}"));
+    }
+}
+
+/// GEN-13c: the negated type test admits only positive zero.
+fn check_filtered_zero(extra: &str, offers: &str) {
+    check_zero_guard(extra, &format!("{offers} && !(Z<k> == Z<-0.0>)"));
+}
+
+/// GEN-3c.3, GEN-15a.1. Binding the leaves in every order before j
+/// would exhaust the search while k still has its first sign.
+#[test]
+fn zero_offers_share_a_pending_input() {
+    for (source, alias) in [
+        ("j", ""),
+        ("j", "m == j && m == j + 0.0"),
+        ("j + 0.0", ""),
+        ("j + 0.0", "m == j"),
+        ("j + 0.0", "m == j && m == j + 0.0"),
+        ("j + 0.0", "m == j + 0.0 && j == m + 0.0"),
+    ] {
+        check_shared_zero_input(source, alias);
+    }
+}
+
+/// GEN-3c.3, GEN-15a.1. Only the bare leaf k can supply negative
+/// zero to j in this cycle. Its offer must remain a starting choice.
+#[test]
+fn a_bare_leaf_can_supply_a_missing_sign_to_a_cycle() {
+    check_zero_guard(
+        ", const j: f64, const m: f64",
+        "k == -0.0 && k == j && j == 0.0 && m == j && m == j + 0.0 && !(Z<j> == Z<0.0>) && !(Z<m> == Z<-0.0>)",
+    );
+}
+
+fn check_shared_zero_input(source: &str, alias: &str) {
+    let mut extra = String::from(", const j: f64");
+    let mut leaves = String::new();
+    for name in 'a'..='i' {
+        extra.push_str(&format!(", const {name}: f64"));
+        leaves.push_str(&format!(" && {name} == 0.0 && {name} == {source}"));
+    }
+    if !alias.is_empty() {
+        extra.push_str(", const m: f64");
+        leaves.push_str(&format!(" && m == 0.0 && {alias}"));
+    }
+    for offers in ["k == 0.0 && k == -0.0", "k == -0.0 && k == 0.0"] {
+        check_zero_guard(
+            &extra,
+            &format!(
+                "{offers}{leaves} && j == 0.0 && j == -0.0 && !(Z<j> == Z<-0.0>) && !(Z<k> == Z<j>)"
+            ),
+        );
+    }
+}
+
+fn check_zero_guard(extra: &str, guard: &str) {
+    let checked = module(&format!(
+        "struct Z<const k: f64> {{ v: i64 }}\n\
+             const fn pick<const k: f64{extra}>() -> i64\n    requires {guard} => 7\n\
+             const fn use_it() -> i64 => pick()\n\
+             test picked {{ assert use_it() == 7 }}\n"
+    ));
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-18: the request supplies no callback. Each call proves its own law.
+#[test]
+fn a_request_does_not_promise_a_law() {
+    let checked = module(
+        "const fn twice<T>(f: const fn(T, T) -> T, x: T) -> T
+    requires associative(f) => f(x, x)
+instantiate twice<i64>
+operator total<T>(a: T, b: T) -> T properties<i64> { associative }
+impl const fn total(a: i64, b: i64) -> i64 => a + b
+const fn plain(a: i64, b: i64) -> i64 => a + b
+const fn good() -> i64 => twice<i64>(total, 2)
+const fn bad() -> i64 => twice<i64>(plain, 2)
+",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:26 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3c, GEN-13c: both signs satisfy both equalities. No filter breaks the tie.
+#[test]
+fn equally_valid_identities_stay_unresolved() {
+    for offers in ["k == 0.0 && k == -0.0", "k == -0.0 && k == 0.0"] {
+        let checked = module(&format!(
+            "const fn reciprocal<const k: f64>() -> f64
+    requires {offers} => 1.0 / k
+const fn f() -> f64 => reciprocal()
+const fn given() -> f64 => reciprocal<-0.0>()
+"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:24 type/generic.unresolved GEN-8"],
+            "{}",
+            checked.report
+        );
+    }
 }

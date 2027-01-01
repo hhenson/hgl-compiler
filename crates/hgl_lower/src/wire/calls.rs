@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use hgl_analyser::hir::{Argument, Callee, DefaultExpr, Expr, ExprKind, ReceivingForm, Value};
 use hgl_analyser::{
-    DeclarationKind, Detail, InterfaceKind, Parameter, Program, REQUEST_TIMEOUT, Type,
+    DeclarationKind, Detail, InterfaceKind, LocalKind, Parameter, Program, REQUEST_TIMEOUT, Type,
     interface_signature, omission_removed,
 };
 use hgl_diagnostics::Location;
@@ -16,16 +16,18 @@ use super::{
     anonymous_arguments, anonymous_signature, reader_operand,
 };
 use crate::body::{GraphBody, Lowering};
-use crate::calls::{DefaultValue, LeftOut, changes, left_out, may_fail, runtime_arguments};
+use crate::calls::{
+    DefaultValue, LeftOut, changes, changes_in_scope, left_out, may_fail, runtime_arguments,
+};
 use crate::instances::Instance;
 use crate::packs::Slot;
 use crate::reasons;
-use crate::selection::bind_expression;
+use crate::selection::{Site, bind_expression};
 use crate::services::ChannelInput;
 use crate::types::unwidened;
 use crate::work::{Work, note};
 
-/// EXPR-2: sequence even one argument that runs statements (EXPR-3).
+/// EXPR-2, FN-15: sequence even one argument that can write a place.
 #[derive(Default)]
 pub(super) struct Order {
     pub(super) failing: usize,
@@ -37,11 +39,18 @@ impl Order {
         self.failing > 1 || self.changing
     }
 
-    pub(super) fn include(&mut self, value: &Expr) -> bool {
+    pub(super) fn include(&mut self, site: &Site, value: &Expr) -> bool {
         self.failing += usize::from(may_fail(value));
-        let changing = changes(value);
+        let changing = changes_in_scope(site.program, site.locals, value);
         self.changing |= changing;
         changing
+    }
+
+    /// UNIT-7: defaults have their own locals. Only a block can introduce
+    /// a mutable place there, and it cannot change a caller's local.
+    pub(super) fn include_default(&mut self, value: &DefaultValue<'_>) {
+        self.failing += usize::from(may_fail(value));
+        self.changing |= changes(value);
     }
 }
 
@@ -88,7 +97,7 @@ impl Builder<'_, '_> {
         let at = held.named.unwrap_or(expr.at);
         let site = self.site;
         let program = site.program;
-        let unknown = || Unwritten::new(at, &reasons::WIRE_CALL);
+        let unknown = || Unwritten::ruled_out(at, "FN-3");
         let ExprKind::Call {
             callee, arguments, ..
         } = &expr.kind
@@ -101,7 +110,7 @@ impl Builder<'_, '_> {
             Callee::Anonymous(function) if !function.template.value => {
                 signature = anonymous_signature(function);
                 captured = anonymous_arguments(site.locals, function, arguments)
-                    .ok_or_else(|| Unwritten::new(function.at, &reasons::WIRE_CAPTURE))?;
+                    .ok_or_else(|| Unwritten::ruled_out(function.at, "FN-17"))?;
                 (&signature.parameters, &captured, None)
             }
             _ => {
@@ -174,7 +183,14 @@ impl Builder<'_, '_> {
                                     || arg.parameter.is_none_or(|i| i >= declared.parameters.len())
                             }))
                 {
-                    return Ok(self.refused(expr, Unwritten::new(at, &reasons::WIRE_NATIVE)));
+                    let refusal = match core_collection(program, callee) {
+                        Some(name) => Unwritten {
+                            parameter: Some(name.to_string()),
+                            ..Unwritten::new(at, &reasons::COLLECTION_CALL)
+                        },
+                        None => Unwritten::new(at, &reasons::WIRE_NATIVE),
+                    };
+                    return Ok(self.refused(expr, refusal));
                 }
                 let instance = if site.instances.instanced_call(program, callee) {
                     Some(
@@ -257,11 +273,17 @@ impl Builder<'_, '_> {
         let mut inputs = vec![None; parameters.len()];
         let mut order = Order::default();
         let mut path = None;
+        let last_change = runtime_arguments(arguments)
+            .filter(|(position, arg)| {
+                !held.given.contains(position) && changes_in_scope(program, site.locals, &arg.value)
+            })
+            .map(|(position, _)| position)
+            .last();
         for (position, argument) in runtime_arguments(arguments) {
             let value = &argument.value;
             let index = parameter_for(argument)
                 .filter(|&i| i < parameters.len())
-                .ok_or_else(|| Unwritten::new(value.at, &reasons::WIRE_PACK))?;
+                .ok_or_else(|| Unwritten::ruled_out(value.at, "GEN-10"))?;
             let parameter = &parameters[index];
             if names_instance(parameter) {
                 path = Some(Box::new(value.clone()));
@@ -308,13 +330,28 @@ impl Builder<'_, '_> {
             } else if parameter.constant {
                 Ok(self.ordinary(value))
             } else if leaves_out(program, &parameter.ty, value) {
-                let ty = parameter.ty.clone();
-                Ok(self.push(value.at, Wired::Silent { ty: ty.clone() }, &ty, false))
+                // UNIT-8, TYPE-14: the caller's instance has settled the
+                // omission mark. Leave the slot for the ordinary default
+                // pass, in declaration order, just as if it were absent.
+                continue;
             } else if reading.is_some() {
                 self.port(reader_operand(value))
             } else {
                 self.connection(value, if signal { &value.ty } else { &parameter.ty })
             };
+            // EXPR-2: take the current connection before a later argument
+            // can rebind the local. The call then reads the temporary.
+            if last_change.is_some_and(|later| position < later)
+                && let Ok(Operand::Local { local }) = from
+                && site.locals[local].kind == LocalKind::Var
+            {
+                from = Ok(self.push(
+                    value.at,
+                    Wired::Alias { of: from },
+                    &site.locals[local].ty,
+                    false,
+                ));
+            }
             // TYPE-12: this also applies to a replay supplied by the harness.
             if signal && let Ok(of) = from {
                 from = Ok(self.push(
@@ -347,7 +384,7 @@ impl Builder<'_, '_> {
                     false,
                 ));
             }
-            let changing = order.include(value);
+            let changing = order.include(self.site, value);
             if changing && given.is_none() && from.is_ok() {
                 bind_expression(&mut self.bound, value);
             }
@@ -398,7 +435,7 @@ impl Builder<'_, '_> {
             {
                 // SVC-3a: a `request` given as a function has its options
                 // with it.
-                order.include(timeout);
+                order.include(self.site, timeout);
                 Ok(self.ordinary(timeout))
             } else {
                 self.omitted(at, callee, declared, parameter, &mut order)
@@ -418,7 +455,7 @@ impl Builder<'_, '_> {
             let key = inputs
                 .iter()
                 .position(|input| !parameters[input.parameter].configuration)
-                .ok_or_else(|| Unwritten::new(at, &reasons::WIRE_CALL))?;
+                .ok_or_else(|| Unwritten::ruled_out(at, "MESH-1"))?;
             let ask = Ask {
                 callee: callee.clone(),
                 site: expr.at,
@@ -512,10 +549,7 @@ impl Builder<'_, '_> {
                     Ok(default_operand(index, default))
                 }
                 Some(LeftOut::Null) => Ok(Operand::Null {}),
-                None => Err(Unwritten {
-                    parameter: Some(parameter.name.clone()),
-                    ..Unwritten::new(at, &reasons::WIRE_ARGUMENT)
-                }),
+                None => Err(Unwritten::ruled_out(at, "UNIT-8")),
             };
         }
         let ty = &parameter.ty;
@@ -524,14 +558,22 @@ impl Builder<'_, '_> {
                 if !matches!(ty.omission_removed(), Type::Signal)
                     && !matches!(default.kind, ExprKind::Literal(Value::Null)) =>
             {
-                order.include(&default);
+                order.include_default(&default);
                 let at = default.at;
+                // UNIT-8: a null makes only an input "whose type is written
+                // `T?`" never valid. That of an `atomic<V?>` is its constant.
+                let silent_null = matches!(default.ty, Type::Nullable(_))
+                    && written_optional(self.site.program, callee, index, parameter);
                 let value = default_operand(index, default);
+                // TYPE-14: a `?` that marks omission is no part of what the
+                // constant publishes.
+                let published = omission_removed(self.site.program, ty);
                 Ok(self.push(
                     at,
                     Wired::Constant {
                         value,
-                        ty: ty.clone(),
+                        ty: published.clone(),
+                        silent_null,
                     },
                     ty,
                     false,
@@ -539,9 +581,26 @@ impl Builder<'_, '_> {
             }
             // UNIT-8: omitted temporal null means silence, never a null tick.
             Some(_) => Ok(self.push(at, Wired::Silent { ty: ty.clone() }, ty, false)),
-            None => Err(Unwritten::new(at, &reasons::WIRE_TEMPORAL)),
+            None => Err(Unwritten::ruled_out(at, "UNIT-8")),
         }
     }
+}
+
+/// UNIT-8, TYPE-14: whether parameter `index` of `callee` is written `T?`. A
+/// parameter written `T` is not, "whatever a call binds that parameter to".
+fn written_optional(
+    program: &Program,
+    callee: &Callee,
+    index: usize,
+    parameter: &Parameter,
+) -> bool {
+    let declared = callee.declaration().and_then(|(module, declaration)| {
+        match program.modules[module].details.get(declaration) {
+            Some(Detail::Callable(signature)) => signature.parameters.get(index),
+            _ => None,
+        }
+    });
+    matches!(declared.unwrap_or(parameter).ty, Type::Nullable(_))
 }
 
 /// True where `value`, written for a temporal parameter of `ty`, is the
@@ -596,6 +655,17 @@ impl Input {
                 .then(|| (parameter.ty.clone(), parameter.at)),
         }
     }
+}
+
+/// The name of core's `map` or `reduce`, where `callee` is a candidate of one,
+/// or the operator itself that the analyser still defers.
+pub(super) fn core_collection<'p>(program: &'p Program, callee: &Callee) -> Option<&'p str> {
+    let (module, declaration) = match callee {
+        Callee::DeferredOperator(call) => (call.identity.module, call.identity.declaration),
+        _ => callee.declaration()?,
+    };
+    let name = &*program.modules[module].declarations[declaration].name;
+    (Some(module) == program.core() && matches!(name, "map" | "reduce")).then_some(name)
 }
 
 /// The place of each held default among `defaults`, by the declared parameter

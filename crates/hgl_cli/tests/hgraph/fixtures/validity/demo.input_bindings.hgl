@@ -1,0 +1,333 @@
+# ERR-14: an inferred `let` of a whole input holds its endpoint. Each use
+# reads it, asks about it or designates it.
+module demo.input_bindings
+
+# eval-run: compiler, 9 tests: a `let` that holds a whole input has no C++ of its own, and each use reads the input (#2380)
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn guarded(a: i64) -> i64 {
+    when valid([]) {
+        let x = a
+        if valid(x) { return x }
+    }
+}
+
+fn by_input(a: i64) -> i64 {
+    when valid([]) {
+        let x = a
+        if valid(a) { return x }
+    }
+}
+
+test guarded_reads {
+    assert eval guarded(a: [_, 2, _, 4]) == [_, 2, _, 4]
+    assert eval by_input(a: [_, 2, _, 4]) == [_, 2, _, 4]
+}
+
+fn designated(a: i64, b: i64, first: bool) -> ref i64 {
+    when {
+        let y = a
+        if first { return y }
+        return b
+    }
+}
+
+# The input ticks in cycles after the one whose `let` was designated.
+fn followed(a: i64, b: i64, first: bool) -> ref i64 {
+    when modified(first) {
+        let y = a
+        if first { return y }
+        return b
+    }
+}
+
+test designated_follows {
+    assert eval designated(a: [1, 2, _, 5, 6], b: [10, _, 11, _, _], first: [true, _, false, _, true]) == [1, 2, 11, _, 6]
+    assert eval followed(a: [1, 2, _, 5, 6], b: [10, _, 11, _, 12], first: [true, _, _, false, _]) == [1, 2, _, 11, 12]
+}
+
+fn moved(a: i64, b: i64) -> bool {
+    when valid([]) {
+        let x = (a)
+        let y = x
+        return modified(y)
+    }
+}
+
+fn whole(q: list<i64, 2>) -> list<i64, 2> {
+    when valid([]) {
+        let x = q
+        if all_valid(x) { return x }
+    }
+}
+
+fn whole_ref(q: list<i64, 2>) -> ref list<i64, 2> {
+    when valid([]) {
+        let x = q
+        return x
+    }
+}
+
+fn windowed(w: rolling_window<i64, 3, 1>) -> i64 {
+    when {
+        let x = w
+        return x[0]
+    }
+}
+
+fn stopped(a: i64) -> i64 {
+    when { return a }
+    stop {
+        let x = a
+        if valid(x) { let y: i64 = x }
+    }
+}
+
+# TIME-5: a `let` in `start` holds the input and reads nothing.
+fn started(a: i64) -> i64 {
+    start { let x = a }
+    when { return a }
+}
+
+test whole_values {
+    assert eval moved(a: [1, _, 3], b: [1, 2, _]) == [true, false, true]
+    assert eval whole(q: [[1, 2], _, [3, 4]]) == [[1, 2], _, [3, 4]]
+    assert eval whole_ref(q: [[1, 2], _, [3, 4]]) == [[1, 2], _, [3, 4]]
+    assert eval windowed(w: [1, 2]) == [1, 1]
+    assert eval stopped(a: [1, 2]) == [1, 2]
+    assert eval started(a: [1, 2]) == [1, 2]
+}
+
+fn portion(q: Quote) -> i64 {
+    when valid([]) {
+        let x = q
+        if valid(x.bid) { return x.bid }
+    }
+}
+
+fn entry(book: dict<str, i64>) -> i64 {
+    when {
+        let held = book
+        if valid(held["a"]) { return held["a"] }
+    }
+}
+
+# ERR-14: at a key known when it runs, the read is that of the child.
+fn at_key(book: dict<str, i64>, key: str) -> i64 {
+    when {
+        let held = book
+        return held[key]
+    }
+}
+
+fn at_key_or_null(book: dict<str, i64>, key: str) -> i64? {
+    when {
+        let held = book
+        return held[key]
+    }
+}
+
+test children_through_the_name {
+    assert eval portion(q: [Quote(bid: 1, ask: 2), _]) == [1, _]
+    assert eval entry(book: [{"b": 1}, {"a": 2}]) == [_, 2]
+    assert eval at_key(book: [{"a": 1}, {"b": 2}], key: ["a", "b"]) == [1, 2]
+    assert raises("value.unset_read") { eval at_key(book: [{"a": 1}], key: ["b"]) }
+    assert eval at_key_or_null(book: [{"a": 1}, _], key: ["a", "b"]) == [1, null]
+}
+
+operator score<T>(value: T) -> i64
+impl const fn score<T>(value: T) -> i64 requires T in {i64} => 7
+impl const fn score<T>(value: T) -> i64 requires T in {i64?} => -1
+
+# ERR-12: a null test makes a T of the name it tests, and not of the other.
+fn input_tested(a: i64?) -> i64 {
+    when {
+        let x = a
+        if a != null { return score(a) * 10 + score(x) }
+        return 0
+    }
+}
+
+fn name_tested(a: i64?) -> i64 {
+    when {
+        let x = a
+        if x != null { return score(a) * 10 + score(x) }
+        return 0
+    }
+}
+
+fn nullable(a: i64?) -> i64 {
+    when {
+        let x = a
+        if x != null { return x }
+        return 0
+    }
+}
+
+fn tagged(r: result<i64, error>) -> i64 {
+    when {
+        let x = r
+        if is_ok(x) { return x.value }
+        return -1
+    }
+}
+
+test facts_are_of_the_name_tested {
+    assert eval input_tested(a: [1, null]) == [69, 0]
+    assert eval name_tested(a: [1, null]) == [-3, 0]
+    assert eval nullable(a: [1, null, 3]) == [1, 0, 3]
+    assert eval tagged(r: [ok(3), err(error(message: "bad"))]) == [3, -1]
+}
+
+const fn apply(f: const fn(i64) -> i64, v: i64) -> i64 => f(v)
+const fn twice(f: const fn(i64) -> i64, v: i64) -> i64 => f(f(v))
+
+fn captured(a: i64, b: i64) -> i64 {
+    when {
+        let x = a
+        let more = apply(fn(v) => v + x, b)
+        return more + x
+    }
+}
+
+fn nested(a: i64, b: i64) -> i64 {
+    when valid([]) {
+        let x = a
+        if valid(x) {
+            return twice(fn(v) => {
+                let y = x
+                y + v
+            }, 1)
+        }
+    }
+}
+
+test captured_by_a_function {
+    assert eval captured(a: [1, 2], b: [10, _]) == [12, 14]
+    assert eval nested(a: [1, _, 5], b: [_, 2, _]) == [3, 3, 11]
+}
+
+operator pick<T>(xs: list<T>, d: T?) -> T
+impl const fn pick<T>(xs: list<T>, d: T?) -> T requires T in {i64, str} => xs[0]
+
+const fn head_of<T>(xs: list<T>, d: T?) -> T => xs[0]
+const fn applied<T>(f: const fn(T) -> T, v: T) -> T => f(v)
+
+fn operated<T>(a: T, b: T) -> T requires T in {i64, str} {
+    when {
+        let x = a
+        let z = pick([x], null)
+        return z
+    }
+}
+
+fn reread<T>(a: T, b: T) -> T requires T in {i64, str} {
+    when {
+        let x = a
+        let z = head_of([if modified(b) { x } else { b }], null)
+        return applied(fn(v) => if v == b { x } else { v }, z)
+    }
+}
+
+fn generic<T>(a: T, b: T) -> T {
+    when valid([]) {
+        let x = a
+        let y = b
+        if valid(x) && valid(y) {
+            let z: T = [x, y][1]
+            return z
+        }
+    }
+}
+
+test read_again_in_an_instance {
+    assert eval operated(a: [1, 2], b: [3, _]) == [1, 2]
+    assert eval reread(a: [1, 2], b: [3, _]) == [1, 2]
+    assert eval generic(a: [1, 2], b: [_, 5]) == [_, 5]
+}
+
+# ERR-14, GEN-7: a `let` that holds a child is that child where an instance
+# reads the operands of the call again.
+fn child_operated<T>(a: list<T, 2>) -> T requires T in {i64, str} {
+    when all_valid(a) {
+        let x = a[0]
+        return pick([x], null)
+    }
+}
+
+# TIME-1: a child at a key known when it runs is checked there, by either form.
+fn key_operated<T>(book: dict<str, T>, key: str) -> T requires T in {i64, str} {
+    when {
+        let x = book[key]
+        return pick([x], null)
+    }
+}
+
+fn key_operated_direct<T>(book: dict<str, T>, key: str) -> T requires T in {i64, str} {
+    when { return pick([book[key]], null) }
+}
+
+# ERR-12: a null test of the name holds where the instance reads it again.
+fn present_operated<T>(a: list<T?, 2>, i: i64) -> T requires T in {i64, str} {
+    when all_valid(a) && valid(i) {
+        let x = a[i]
+        if x != null { return pick([x], null) }
+    }
+}
+
+fn present_number(a: list<i64?, 2>, i: i64) -> i64 => present_operated(a, i)
+
+test a_held_child_read_again_in_an_instance {
+    assert eval child_operated(a: [[1, 2], _, [3, 4]]) == [1, _, 3]
+    assert eval child_operated(a: [["p", "q"]]) == ["p"]
+    assert eval key_operated(book: [{"a": 1}, {"b": 2}], key: ["a", "b"]) == [1, 2]
+    assert eval key_operated_direct(book: [{"a": 1}, {"b": 2}], key: ["a", "b"]) == [1, 2]
+    assert raises("value.unset_read") { eval key_operated(book: [{"a": 1}], key: ["b"]) }
+    assert raises("value.unset_read") { eval key_operated_direct(book: [{"a": 1}], key: ["b"]) }
+    assert eval present_number(a: [[1, null], _, _], i: [0, 1, 0]) == [1, _, 1]
+}
+
+# FN-16: the `return` samples what the `ref` parameter designates, and the
+# `let` samples nothing. `followed` moves the designation, and `guarded` reads
+# the result.
+fn resampled(ref x: i64, b: i64, first: bool) -> ref i64 {
+    when modified(first) {
+        let y = x
+        if first { return y }
+        return b
+    }
+}
+
+fn realiased(low: i64, high: i64, flag: bool, b: i64, first: bool) -> i64 =>
+    guarded(resampled(followed(low, high, flag), b, first))
+
+fn ref_asked(ref x: i64) -> bool {
+    when valid([]) {
+        let y = x
+        return valid(y)
+    }
+}
+
+# TYPE-12: a signal has no payload, and its endpoint is asked.
+fn ticked(tick: signal, a: i64) -> bool {
+    when valid(a) {
+        let s = tick
+        return modified(s)
+    }
+}
+
+test references_and_signals {
+    assert eval realiased(
+        low:   [1, _, 2, _, _, _, _],
+        high:  [10, _, 20, _, 30, _, _],
+        flag:  [true, false, _, _, _, _, _],
+        b:     [100, _, _, _, _, _, 101],
+        first: [true, _, _, true, _, false, _],
+    ) == [1, _, 2, 20, 30, 100, 101]
+    assert eval ref_asked(x: [1]) == [true]
+    assert eval ticked(tick: [true, _], a: [1, 2]) == [true, false]
+}

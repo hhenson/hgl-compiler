@@ -155,22 +155,23 @@ pub fn prepare_program(
     if (!replacements.arguments.is_empty() || !replacements.configuration.is_empty())
         && let Some(chosen) = chosen.as_deref()
     {
-        let written = replace::EntryCall::of(&program, chosen);
+        let original = application_view(&program, chosen);
+        let written = replace::EntryCall::of(original, chosen);
         let written_as = written
             .as_ref()
-            .map_or("no entry".to_string(), |entry| entry.shown(&program));
+            .map_or("no entry".to_string(), |entry| entry.shown(original));
         // The entry's generic arguments, where the application left
         // them to be inferred from the arguments now replaced. They are
         // written out for the second read, so that a replacement is
         // read as the argument was expected: but only where the
         // application, with them written and nothing replaced, still
         // reads as it did. Its file may have no name for one of them.
-        let inferred = replace::inferred_generics(&parsed, &program, chosen);
-        let explicit = inferred.as_ref().filter(|generics| {
+        let inferred = replace::inferred_generics(&parsed, original, chosen);
+        let explicit = inferred.as_deref().filter(|generics| {
             let Ok((file, text, _)) = replace::replaced(
                 &sources,
                 &parsed,
-                &program,
+                original,
                 chosen,
                 &[],
                 &[],
@@ -192,12 +193,13 @@ pub fn prepare_program(
             let mut found = Diagnostics::new();
             let read =
                 surviving_program(&read_sources, &files, &read_front_end, analysis, &mut found);
-            !found.has_errors() && replace::EntryCall::of(&read, chosen) == written
+            !found.has_errors()
+                && replace::EntryCall::of(application_view(&read, chosen), chosen) == written
         });
         let (file, text, edits) = match replace::replaced(
             &sources,
             &parsed,
-            &program,
+            original,
             chosen,
             replacements.arguments,
             replacements.configuration,
@@ -253,7 +255,8 @@ pub fn prepare_program(
         // application calls, with the generic arguments its call comes
         // to. A replacement that makes the call another entry, or the
         // same one with other generic arguments, is of another type.
-        let replaced = replace::EntryCall::of(&program, chosen);
+        let updated = application_view(&program, chosen);
+        let replaced = replace::EntryCall::of(updated, chosen);
         if replaced != written {
             if running && !debug {
                 crate::progress::end();
@@ -261,7 +264,7 @@ pub fn prepare_program(
             }
             let replaced_as = replaced
                 .as_ref()
-                .map_or("no entry".to_string(), |entry| entry.shown(&program));
+                .map_or("no entry".to_string(), |entry| entry.shown(updated));
             // Two types of one name, each of its own module, are
             // written alike.
             let alike = if replaced_as == written_as {
@@ -286,4 +289,14 @@ pub fn prepare_program(
         chosen,
         original_source,
     })
+}
+
+/// UNIT-14, RUN-2: compare entry arguments in the chosen application's
+/// type environment, including sizes inferred from module constants.
+fn application_view<'a>(program: &'a Program, path: &str) -> &'a Program {
+    program
+        .application_views
+        .iter()
+        .find(|view| view.module_index(path).is_some())
+        .unwrap_or(program)
 }

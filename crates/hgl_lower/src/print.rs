@@ -203,12 +203,46 @@ pub fn lowered(lowered: &Lowered) -> String {
     }
     services::services(&mut out, lowered);
     meshes::meshes(&mut out, lowered);
+    for view in &lowered.other_applications {
+        out.push_str(&self::lowered(view));
+    }
     out
 }
 
 /// The body of each graph of `lowered`, whole, as text: by module,
 /// declaration and suffix, or those of the module at `only` (#1657).
 pub fn graphs(lowered: &Lowered, only: Option<usize>) -> String {
+    by_view(lowered, only, graph_dump)
+}
+
+/// UNIT-14: translate the caller's module index through its path before
+/// looking up any graph, node or function in an application's own tables.
+fn by_view(
+    lowered: &Lowered,
+    only: Option<usize>,
+    dump: impl Fn(&Lowered, Option<usize>) -> String,
+) -> String {
+    if lowered.other_applications.is_empty() {
+        return dump(lowered, only);
+    }
+    let path = only.map(|index| &lowered.inventory.modules[index].path);
+    let mut out = String::new();
+    for view in std::iter::once(lowered).chain(&lowered.other_applications) {
+        let selected = match path {
+            Some(path) => {
+                let Some(module) = view.program.module_index(path) else {
+                    continue;
+                };
+                Some(module)
+            }
+            None => None,
+        };
+        out.push_str(&dump(view, selected));
+    }
+    out
+}
+
+fn graph_dump(lowered: &Lowered, only: Option<usize>) -> String {
     let program = lowered.program;
     let mut found = Vec::new();
     for (id, body) in lowered.graphs.bodies() {
@@ -550,7 +584,7 @@ impl<'a> Printer<'a> {
     fn key(&self, line: &mut Line, key: &Key) -> String {
         match key {
             Key::Condition(value) => value.to_string(),
-            Key::Label(label) => format!("case {}", line.payload("label", label)),
+            Key::Label(label, _) => format!("case {}", line.payload("label", label)),
             Key::Default => "default".to_string(),
             Key::Unmatched => "unmatched".to_string(),
         }
@@ -655,9 +689,14 @@ impl<'a> Printer<'a> {
             Wired::Alias { of } => format!("alias {}", self.result(line, of)),
             Wired::Call { call } => format!("call {}", self.call(line, call)),
             Wired::Ask { ask } => self.ask(line, ask),
-            Wired::Constant { value, ty } => {
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+            } => {
                 let value = self.operand(line, value);
-                format!("constant {value}: {}", self.ty(ty))
+                let silent = if *silent_null { " silent if null" } else { "" };
+                format!("constant {value}: {}{silent}", self.ty(ty))
             }
             Wired::Silent { ty } => format!("silent {}", self.ty(ty)),
             Wired::Struct { of, ty, operation } => {
@@ -819,6 +858,7 @@ impl<'a> Printer<'a> {
 
     fn selector(&self, line: &mut Line, selector: &Selector) -> String {
         match selector {
+            Selector::Payload => "payload".to_string(),
             Selector::Member {
                 save_parent,
                 index,

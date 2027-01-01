@@ -61,7 +61,9 @@ mod forms;
 pub(crate) mod lengths;
 mod packs;
 mod scan;
-pub(crate) use scan::{call_entries, generic_entries, generic_location, written_type_range};
+pub(crate) use scan::{
+    call_entries, entry_location, generic_entries, generic_location, written_type_range,
+};
 
 /// Reads the types of every module, filling in [`Module::details`] and
 /// [`Module::written`].
@@ -122,6 +124,7 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<
         // ending its borrow of the program before publication.
         let Reader {
             paired_default_names,
+            constants,
             calls,
             field_name_arguments,
             dependent_packs,
@@ -162,6 +165,7 @@ pub(crate) fn read(program: &mut Program, diagnostics: &mut Diagnostics) -> Vec<
         module.application_keys = keys;
         module.call_arguments = records;
         module.field_name_arguments = field_name_arguments;
+        module.folded_structs = constants.folded_structs.take();
         module.paired_default_names = paired_default_names;
     }
     normalize_read_pack_members(program, None);

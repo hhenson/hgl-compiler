@@ -368,7 +368,7 @@ pub fn walk_nested_calls(statements: &[crate::hir::Stmt], visit: &mut dyn FnMut(
 /// complete canonical arguments. Until the analyser compares types
 /// structurally (hgl-compiler#1041) a whole type is its canonical text
 /// ([`canonical`]). A type that is not whole, one that names a generic
-/// parameter, a function type or an unknown type, is its written-out
+/// parameter or an unknown type, is its written-out
 /// structure with each constant held by its value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TypeKey {
@@ -376,6 +376,11 @@ pub enum TypeKey {
     Whole(String),
     /// The structure of a type that is not whole.
     Open(String),
+    /// FN-17: a pack's entry that is a function given whole: the canonical
+    /// text of its type, and which function it is.
+    Function(String, Box<FunctionKey>),
+    /// MAP-7, FN-1: a pack entry passed as an ordinary callback input.
+    Ordinary(Box<TypeKey>, Option<String>),
 }
 
 impl TypeKey {
@@ -393,11 +398,40 @@ impl TypeKey {
         TypeKey::of(program, ty.trace_payload().as_ref().unwrap_or(ty))
     }
 
+    /// The key of an entry that a call gives a pack parameter (FN-8). A type
+    /// alone does not say which function an entry of function type is.
+    fn of_entry(program: &Program, entry: &PackInput) -> TypeKey {
+        match (TypeKey::of(program, &entry.ty), &entry.function) {
+            (TypeKey::Whole(text), Some(function)) => {
+                TypeKey::Function(text, Box::new(FunctionKey::of(program, function)))
+            }
+            (TypeKey::Whole(text), None) if matches!(entry.ty, Type::Function(_)) => {
+                TypeKey::Open(text)
+            }
+            (key, _) if entry.ordinary => TypeKey::Ordinary(
+                Box::new(key),
+                entry.constant.as_ref().map(|constant| constant.0.clone()),
+            ),
+            (key, _) => key,
+        }
+    }
+
     /// The canonical text of a whole type.
     pub fn whole(&self) -> Option<&str> {
         match self {
-            TypeKey::Whole(text) => Some(text),
+            TypeKey::Whole(text) | TypeKey::Function(text, _) => Some(text),
             TypeKey::Open(_) => None,
+            TypeKey::Ordinary(key, _) => key.whole(),
+        }
+    }
+
+    /// Whether a target can write what it stands for.
+    fn is_whole(&self) -> bool {
+        match self {
+            TypeKey::Whole(_) => true,
+            TypeKey::Open(_) => false,
+            TypeKey::Function(_, function) => function.is_whole(),
+            TypeKey::Ordinary(key, _) => key.is_whole(),
         }
     }
 }
@@ -595,6 +629,19 @@ pub(crate) fn declared_text(program: &Program, value: &ConstantValue) -> Option<
             declared_text(program, of)?,
             declared_text(program, key)?
         )),
+        // GEN-13, UNIT-13: a field can name a module constant, just
+        // like a collection element. Qualify both the type and the names.
+        ConstantValue::Struct(ty, fields) => {
+            let entries = fields
+                .iter()
+                .map(|(name, field)| Some(format!("{name}: {}", declared_text(program, field)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!(
+                "{}({})",
+                canonical(program, ty)?,
+                entries.join(", ")
+            ))
+        }
         // An element is such a constant too. The brackets are `key`'s.
         ConstantValue::List(values) => Some(format!("[{}]", all(values)?)),
         ConstantValue::Tuple(values) => Some(format!("({})", all(values)?)),
@@ -1072,7 +1119,15 @@ fn anonymous_key(
             .specialization
             .pack_inputs
             .iter()
-            .map(|entry| Some((entry.parameter, &entry.key, canonical(program, &entry.ty)?)))
+            .map(|entry| {
+                Some((
+                    entry.parameter,
+                    &entry.key,
+                    canonical(program, &entry.ty)?,
+                    entry.ordinary,
+                    entry.constant.as_ref().map(|constant| &constant.0),
+                ))
+            })
             .collect::<Option<Vec<_>>>()?;
         // The same source lambda may close over different static
         // functions when its enclosing function is specialized.
@@ -1332,7 +1387,7 @@ impl Request<'_> {
                     (
                         entry.parameter,
                         entry.key.clone(),
-                        TypeKey::of(program, &entry.ty),
+                        TypeKey::of_entry(program, entry),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -1366,11 +1421,9 @@ impl Request<'_> {
                         .any(|(given, key)| *given == slot && key.is_whole())
                 })
         });
-        let entries_whole = pack_entries.as_ref().is_none_or(|entries| {
-            entries
-                .iter()
-                .all(|(_, _, ty)| matches!(ty, TypeKey::Whole(_)))
-        });
+        let entries_whole = pack_entries
+            .as_ref()
+            .is_none_or(|entries| entries.iter().all(|(_, _, entry)| entry.is_whole()));
         let whole = arity
             && generics.iter().all(GenericArg::is_whole)
             && functions_given

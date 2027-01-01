@@ -207,6 +207,7 @@ impl Typer<'_> {
             reads: Vec::new(),
         });
         let outer_flow = self.anonymous_flow.replace(AnonymousFlow {
+            direct_only: direct_call.is_some() && !closes,
             immediate_values,
             immediate_calls: Vec::new(),
             lift,
@@ -271,9 +272,9 @@ impl Typer<'_> {
                     .is_some_and(super::forwarded_packs::statements_need_pack_inputs);
             // UNIT-8: a call not closed into a callee keeps none, so keep
             // the body for the cycle check. A dependency in an arm that never runs counts.
-            // FN-7, GEN-13d: an inferred local keeps no callable in
-            // the expression tree. Retain its checked body at the
-            // initializer so the instance walk can follow its calls.
+            // FN-7, GEN-13d: an operand whose place is not known keeps
+            // no callable in the expression tree. Retain its checked body
+            // where it is written so the instance walk can follow its calls.
             if typer.modes.holding_function() == Some(function.at())
                 && direct_call.is_none()
                 && specialization.is_none()
@@ -350,7 +351,7 @@ impl Typer<'_> {
                             stopping: typer.modes.hook() == Some(Hook::Stop),
                         },
                         &|pack, key| typer.packed_input_type(pack, Some(key)).cloned(),
-                        &|read| direct_call.is_some() && typer.takes_nullable_form(read),
+                        &|read| typer.reads_child_alone(read),
                     )
                 })
                 // FN-7: a direct call whose closed body is not typed is
@@ -531,6 +532,7 @@ impl Typer<'_> {
                     pack_pass_keys: self.anonymous_pass_keys(),
                     ..Default::default()
                 },
+                given: false,
             }))
         } else if result.is_none() {
             // FN-7, FN-17c: a graph's call that keeps no callee still
@@ -572,8 +574,8 @@ struct Around {
 }
 
 /// ERR-14, FN-14, TIME-9: a checked read or a child operation needs the
-/// parent's endpoint. A plain whole read in a direct call has no checked
-/// wrapper, but taking its parent by value would read unused fields too.
+/// parent's endpoint. A plain read of a child has no checked wrapper, but
+/// taking its parent by value would read the children not asked for too.
 fn child_capture_root<'a>(
     expression: &'a Expr,
     first: LocalId,
@@ -662,7 +664,7 @@ fn close(
                     endpoints.insert(*local);
                 }
             }
-            ExprKind::PackEntry { pack, key } => capture_entry(*pack, key, &expression.ty),
+            ExprKind::PackEntry { pack, key, .. } => capture_entry(*pack, key, &expression.ty),
             ExprKind::Endpoint {
                 inputs: Some(locals),
                 ..
@@ -683,7 +685,7 @@ fn close(
                         ExprKind::EndpointOf(local) if *local < first && Some(*local) != out => {
                             endpoints.insert(*local);
                         }
-                        ExprKind::PackEntry { pack, key } => {
+                        ExprKind::PackEntry { pack, key, .. } => {
                             asks_entry = true;
                             capture_entry(*pack, key, &Type::Endpoint(Box::new(input.ty.clone())));
                         }
@@ -695,7 +697,7 @@ fn close(
                 Some(ExprKind::Local(local) | ExprKind::Narrowed(local)) if *local < first => {
                     endpoints.insert(*local);
                 }
-                Some(ExprKind::PackEntry { pack, key }) => {
+                Some(ExprKind::PackEntry { pack, key, .. }) => {
                     if let Some(ty) = packed_type(*pack, key) {
                         capture_entry(*pack, key, &Type::Endpoint(Box::new(ty)));
                     }
@@ -764,7 +766,15 @@ fn inputs_first(
         .chain(lifted.iter().map(|child| child.input))
         .chain(captures.iter().copied())
         .chain(ordinary_locals..body.locals.len())
-        .chain((first + parameters..ordinary_locals).filter(|local| !given(local)));
+        .chain((first + parameters..ordinary_locals).filter(|local| !given(local)))
+        // ERR-14: an enclosing `let` that holds a captured input, whose name
+        // an instance may read here again.
+        .chain((0..first).filter(|&local| {
+            let Some(crate::hir::Held::Input(at)) = body.locals[local].holds else {
+                return false;
+            };
+            captures.iter().any(|&held| body.locals[held].at == at)
+        }));
     body.locals = order
         .enumerate()
         .map(|(new, old)| {
@@ -931,7 +941,7 @@ fn materialize_pack_captures(
     };
     walk_statements_mut(&mut body.statements, &mut |expression| {
         let callee = match &mut expression.kind {
-            ExprKind::PackEntry { pack, key } => {
+            ExprKind::PackEntry { pack, key, .. } => {
                 if let Some(local) = entry(*pack, key) {
                     let endpoint = matches!(packed[local - start].2, Type::Endpoint(_));
                     expression.kind = if endpoint {

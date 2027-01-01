@@ -16,7 +16,9 @@ use crate::nodes::{Demand, Guard, Local, Node, Role, Selects, Work};
 /// Print each node, optionally restricted to one module. Only non-default
 /// flags and nonempty lists appear (TIME-3, TIME-4, FN-20).
 pub fn nodes(lowered: &Lowered, only: Option<usize>) -> String {
-    node_dump(lowered, only, true, true)
+    super::by_view(lowered, only, |view, module| {
+        node_dump(view, module, true, true)
+    })
 }
 
 /// The interface-only projection keeps the N1 goldens independent of
@@ -52,6 +54,10 @@ fn node_dump(lowered: &Lowered, only: Option<usize>, code: bool, values: bool) -
 /// Print each value function, optionally restricted to one module, after a
 /// count of the typed statements and values that remain in them (#3782).
 pub fn functions(lowered: &Lowered, only: Option<usize>) -> String {
+    super::by_view(lowered, only, function_dump)
+}
+
+fn function_dump(lowered: &Lowered, only: Option<usize>) -> String {
     let functions: Vec<_> = lowered
         .functions
         .iter()
@@ -287,6 +293,10 @@ impl Printer<'_> {
                     let _ = write!(out, "set #{local} ");
                     self.site(out, value, indent + 2, values);
                 }
+                StatementKind::SetPart { local, value, .. } => {
+                    let _ = write!(out, "set part of #{local} ");
+                    self.site(out, value, indent + 2, values);
+                }
                 StatementKind::Do { effect, value } => {
                     let _ = write!(out, "do {effect:?} ");
                     self.site(out, value, indent + 2, values);
@@ -450,6 +460,22 @@ impl Printer<'_> {
         };
         use ValueKind as K;
         match &value.kind {
+            K::Element(of) => {
+                let order = if of.index_first { " index first" } else { "" };
+                let _ = writeln!(out, "element{order} {:?}", of.hold);
+                child(out, &of.list);
+                child(out, &of.index);
+            }
+            K::Format(Ok(plan)) => {
+                let _ = writeln!(out, "format {:?}", plan.pattern);
+                for argument in &plan.arguments {
+                    child(out, &argument.value);
+                }
+            }
+            K::Format(Err(failure)) => {
+                let exits = if failure.exits { " exits" } else { "" };
+                let _ = writeln!(out, "format {:?}{exits}", failure.reason);
+            }
             K::Typed(_) => {
                 if let Some(typed) = self.typed {
                     typed.values.update(|count| count + 1);

@@ -1,6 +1,7 @@
 //! Core's executable cases through the Rust driver. The builder runs this
 //! with the other tests that need Cargo, in hgl-rust-cargo.
 
+use hgl_driver::launch::select_tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -15,9 +16,16 @@ const LIST: &str = include_str!("../../../../runtime/rust/ci/passing_cases.toml"
 
 /// TST-14, SDOC-9: supply core's source just once, alongside its own pack,
 /// so the documentation examples run there. TST-17 leaves integration out.
-fn run_pack(pack: &str, keep: &Path) -> Vec<(String, CaseOutcome)> {
+///
+/// The pack has a workspace of its own, so that the packs can run at once.
+fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
+    // Not `scratch`: the caller runs `alone`.
+    let directory = tempfile::tempdir().unwrap();
+    let keep = directory.path();
+    shared_runtime::write_to(keep);
     let core = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../spec/hgl_core");
     let mut args = arguments(&core.join("tests").join(pack), keep);
+    args.jobs = Some(jobs);
     if pack == CORE {
         args.roots.push(SourcePath::given(core.join("hgl")));
     }
@@ -87,18 +95,43 @@ fn reasons_group_names_and_types_across_files() {
 fn core_cases_that_pass() {
     // The CLI gives the parser and analyser more stack than a test thread has.
     let limits = Limits::default();
-    let worker = std::thread::Builder::new()
-        .stack_size(limits.stack_size().max(hgl_analyser::stack_size(limits)))
-        .spawn(check_packs)
-        .unwrap();
-    // Keep the original failure and the names it reported.
-    if let Err(failure) = worker.join() {
-        std::panic::resume_unwind(failure);
+    let stack = limits.stack_size().max(hgl_analyser::stack_size(limits));
+    // Without an explicit budget, libtest may have just one thread.
+    let _alone = alone();
+    let budget = test_threads().map_or(1, NonZeroUsize::get);
+    let mut ran = Vec::new();
+    for packs in PACKS.chunks(budget) {
+        // The scope waits for every worker even if a later spawn fails.
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for (index, &pack) in packs.iter().enumerate() {
+                // Each pack builds before it launches tests. Give the first
+                // packs one extra job each for the remainder of the division.
+                let extra = usize::from(index < budget % packs.len());
+                let jobs = NonZeroUsize::new(budget / packs.len() + extra).unwrap();
+                let worker = std::thread::Builder::new()
+                    .stack_size(stack)
+                    .spawn_scoped(scope, move || run_pack(pack, jobs))
+                    .unwrap();
+                workers.push((pack, worker));
+            }
+            ran.extend(
+                workers
+                    .into_iter()
+                    .map(|(pack, worker)| (pack, worker.join())),
+            );
+        });
     }
+    // Keep the original failure and the names it reported.
+    let cases = ran.into_iter().map(|(pack, ran)| {
+        let cases = ran.unwrap_or_else(|failure| std::panic::resume_unwind(failure));
+        (pack, cases)
+    });
+    check_packs(cases.collect());
 }
 
-fn check_packs() {
-    let directory = scratch();
+/// Holds the outcomes of each pack to the list of the cases that pass.
+fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
     let mut passed = BTreeSet::new();
     let mut problems = Vec::new();
     let mut reasons = BTreeMap::<String, usize>::new();
@@ -106,8 +139,7 @@ fn check_packs() {
         "{:32} {:>6} {:>6} {:>7} {:>5}\n",
         "hgl-rust", "passed", "failed", "not run", "total"
     );
-    for pack in PACKS {
-        let cases = run_pack(pack, directory.path());
+    for (pack, cases) in packs {
         let total = cases.len();
         let (mut passes, mut failed, mut skipped) = (0, 0, 0);
         for (name, outcome) in cases {

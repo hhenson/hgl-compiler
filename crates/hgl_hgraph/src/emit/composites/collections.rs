@@ -5,7 +5,7 @@ use hgl_analyser::hir::{Expr, ExprKind, LocalId};
 use hgl_diagnostics::Location;
 
 use crate::emit::Emitter;
-use crate::emit::calls::{changes, may_fail};
+use crate::emit::calls::may_fail;
 use crate::emit::names;
 use crate::emit::reasons;
 use crate::emit::statements::Scope;
@@ -42,8 +42,8 @@ impl Emitter<'_> {
 
     /// `{key: value, ...}`, a dictionary (EXPR-9): each
     /// key and each value evaluated in the order written. Where an entry
-    /// after the first runs statements, which may change what an earlier
-    /// one read, each is first held as a value of its own. Where the
+    /// after the first can change an earlier read, hold each as a value
+    /// of its own (EXPR-2, FN-15). Where the
     /// compiler does not see that two keys are one, the value written last
     /// is the one held (EXPR-9), which `dict_of` keeps. The node of a lifted
     /// `make_dict_` calls a function whose result this is (EXPR-33, COLL-7).
@@ -83,7 +83,10 @@ impl Emitter<'_> {
             .iter()
             .flat_map(|(key, value)| [key, value])
             .collect();
-        let ordered = flattened.iter().skip(1).any(|entry| changes(entry));
+        let ordered = flattened
+            .iter()
+            .skip(1)
+            .any(|entry| self.changes(scope, entry));
         if !ordered {
             let pairs: Vec<String> = entries
                 .iter()
@@ -135,7 +138,7 @@ impl Emitter<'_> {
             return "0".to_string();
         }
         let site = self.index_location(index);
-        if self.held_read(base, index) {
+        if self.held_read(scope, base, index) {
             let Some(ty) = self.written_type(&value.ty, value.at) else {
                 return "0".to_string();
             };
@@ -145,7 +148,7 @@ impl Emitter<'_> {
             ) else {
                 return "0".to_string();
             };
-            let held = if self.refers(base) && !changes(index) {
+            let held = if self.refers(scope, base) && !self.changes(scope, index) {
                 format!("const {book_type}&")
             } else {
                 format!("const {book_type}")
@@ -252,12 +255,13 @@ impl Emitter<'_> {
             ));
         }
         let copied = bound.iter().any(|local| scope.copies.copied(*local));
+        let temporary = !self.refers(scope, sequence);
         self.collection_loop(
             scope,
             &names,
             &sequence.ty,
             copied,
-            !self.refers(sequence),
+            temporary,
             at,
             indent,
             |e, s| e.expression(s, sequence),

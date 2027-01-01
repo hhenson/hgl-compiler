@@ -21,6 +21,7 @@
 
 #include <hglrt/channels.h>
 #include <hglrt/collections.h>
+#include <hglrt/control.h>
 #include <hglrt/service_channels.h>
 #include <hglrt/services.h>
 
@@ -314,6 +315,10 @@ namespace detail {
 [[nodiscard]] bool served_in_hgl(std::string_view name);
 } // namespace detail
 
+/// SVC-16: check a limit without registering a call. An empty name
+/// means no instance is bound, so only positivity needs checking.
+void check_burst(std::string_view name, i64 max_burst);
+
 /// Says how the call of the channel `name` in the graph being composed
 /// receives (SVC-16), whether or not that call is then composed: `max_burst`
 /// is judged before the run wherever the call stands.
@@ -324,6 +329,8 @@ struct CallSite {
     std::string_view name;
     Form form;
     std::optional<i64> max_burst{};
+    /// A skipped member slot occupies a position but never calls the instance.
+    bool member_only = false;
 };
 
 namespace detail {
@@ -359,8 +366,8 @@ class CallSites {
   public:
     CallSites(std::initializer_list<CallSite> sites);
 
-    /// The member of the call's instance, given that of each site's in order:
-    /// that of the first where the graph composes none.
+    /// Wire candidate ports before the body chooses a site. This alone
+    /// does not compose a read, which may be inside an ordinary branch.
     template <class T>
     [[nodiscard]] hgraph::Port<hgraph::TS<T>>
     member(hgraph::Wiring& wiring, std::initializer_list<hgraph::Port<hgraph::TS<T>>> of) const {
@@ -368,13 +375,25 @@ class CallSites {
         if (of_one_instance()) {
             return chosen;
         }
-        sites_->members = true;
         for (std::size_t place = 1; place < of.size(); ++place) {
             const services::detail::Shared<services::detail::Chosen> site{sites_->all.at(place).chosen};
             chosen = hgraph::wire<detail::ChosenMember<T>>(wiring, chosen, of.begin()[place], site);
         }
         return chosen;
     }
+
+    /// SVC-40: a child graph composed a read of this member.
+    void note_read() const { sites_->members = true; }
+
+    /// SVC-13: record only reads reached while building this adaptor.
+    template <class Port>
+    [[nodiscard]] Port read(Port port) const {
+        note_read();
+        return port;
+    }
+
+    /// SVC-40: even a call in a temporal child counts at construction.
+    void check_members() const;
 
   private:
     [[nodiscard]] bool of_one_instance() const;
@@ -397,7 +416,11 @@ struct Call {
         const std::string_view name = std::get<sizeof...(Inputs) - 2>(given);
         const hgraph::Port<hgraph::TS<i64>>& wake = std::get<sizeof...(Inputs) - 1>(given);
         if (detail::served_in_hgl(name)) {
-            // Its `reset` starts nothing again (SVC-47).
+            // SVC-47 item 2, FN-3 item 4: reset starts nothing again,
+            // but the graph that produces it still runs.
+            if constexpr (Resets) {
+                hglrt::keep(wiring, std::get<Sends>(given));
+            }
             const auto& instances = services::detail::composing()->instances;
             const services::detail::CallSite* chosen = services::detail::site_of(name, site);
             const services::Channel<F, S, R, Sends> call{

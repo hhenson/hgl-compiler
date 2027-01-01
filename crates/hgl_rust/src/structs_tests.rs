@@ -39,7 +39,7 @@ fn a_cast_is_asked_as_the_graph_is_built() {
                     name: \"m.Round\", open: false, parents: &[\"m.Shape\"] }, \
                     [(\"name\", wiring.replay::<::hgl_engine::types::Str>(vec![]).into()), \
                     (\"radius\", wiring.replay::<i64>(vec![]).into()), ]));
-        return temp0.field::<i64>(\"radius\");
+        return temp0.field_or_silent::<i64>(\"radius\", wiring);
     }
     wiring.replay::<i64>(vec![(0, 0)])
 }
@@ -134,9 +134,9 @@ fn a_struct_is_made_and_written_by_its_fields() {
     assert_eq!(said, [""; 0]);
     let made = "[(\"radius\", size.into()), (\"name\", temp0.into()), ]);";
     assert!(text.contains(made), "{text}");
-    let name = "title.clone().field::<::hgl_engine::types::Str>(\"name\");";
+    let name = "title.clone().field_or_silent::<::hgl_engine::types::Str>(\"name\", wiring);";
     assert!(text.contains(name), "{text}");
-    let write = "round = round.clone().with(&[\"radius\"], size);";
+    let write = "round = round.clone().with_or_silent(&[\"radius\"], size, || ";
     assert!(text.contains(write), "{text}");
 }
 
@@ -189,10 +189,28 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
             "11: the type `atomic<Shape>`",
             "12: the generic struct `Box`",
             "13: an ordinary value as a connection",
-            "15: an `if` over a connection",
+            "15: an `if` that gives a connection of `Shape`",
             "16: the type `list<Round>`",
             "18: the record of a result of type `Shape`",
             "19: a cell of a trace that is no literal",
         ]
     );
+}
+
+/// CTRL-14, TIME-9, TST-7. A silent result has no fields to unwrap.
+#[test]
+fn a_silent_struct_projects_a_silent_wire() {
+    let (text, said) = module(
+        "module m
+struct Quote { bid: i64 }
+fn quiet(x: i64) -> Quote { return }
+fn price(x: i64) -> i64 {
+    let q = quiet(x)
+    return q.bid
+}
+test t { assert eval price([1]) == [] }
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert!(text.contains("q.clone().field_or_silent"), "{text}");
 }

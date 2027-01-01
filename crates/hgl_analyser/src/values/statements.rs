@@ -20,7 +20,7 @@ use super::Typer;
 use super::candidates::{Given, Selecting};
 use super::control::{Outcome, ValueUse};
 use super::env::{BodyKind, Env, InstanceInputs};
-use super::fit::{NullReturns, may_be_float, null_alone, null_site, widen_tail};
+use super::fit::{NullReturns, may_be_float, null_alone, null_site, only_returns, widen_tail};
 use super::fit::{accepts_float, is_integer_literal, null_context, nullable, whole};
 use super::graph_instance::GraphReturnCheck;
 use super::held::{
@@ -81,8 +81,8 @@ fn null_return(mut value: Expr, ty: &Type) -> Stmt {
 /// GEN-2, FN-17c: gives each `return` of `body` that is written as a tuple
 /// the types its entries have, where its place left them unknown. A tuple
 /// takes the type of its place as it is (EXPR-8), and so keeps its holes.
-fn fill_returned_tuples(body: &mut [Stmt]) {
-    fn filled(value: &mut Expr) {
+fn fill_returned_tuples(typer: &mut Typer<'_>, body: &mut [Stmt]) {
+    fn filled(typer: &mut Typer<'_>, value: &mut Expr) {
         if whole(&value.ty) {
             return;
         }
@@ -90,12 +90,33 @@ fn fill_returned_tuples(body: &mut [Stmt]) {
             ExprKind::Block {
                 value: Some(tail), ..
             } => {
-                filled(tail);
+                filled(typer, tail);
                 tail.ty.clone()
             }
             ExprKind::Tuple(entries) => {
-                entries.iter_mut().for_each(filled);
+                for entry in &mut *entries {
+                    filled(typer, entry);
+                }
                 Type::Tuple(entries.iter().map(|entry| entry.ty.clone()).collect())
+            }
+            // CTRL-10: compare the filled arms before using their type
+            // as evidence for another return. A returning arm has no tail.
+            ExprKind::If {
+                then,
+                otherwise: Some(other),
+                ..
+            } => {
+                filled(typer, then);
+                filled(typer, other);
+                if only_returns(then) {
+                    other.ty.clone()
+                } else if only_returns(other) {
+                    then.ty.clone()
+                } else if matches!(then.ty, Type::Tuple(_)) && matches!(other.ty, Type::Tuple(_)) {
+                    typer.one_type(then, other)
+                } else {
+                    return;
+                }
             }
             _ => return,
         };
@@ -106,7 +127,7 @@ fn fill_returned_tuples(body: &mut [Stmt]) {
             value: Some(value), ..
         }) = node
         {
-            filled(value);
+            filled(typer, value);
         }
     });
 }
@@ -116,8 +137,9 @@ fn fill_returned_tuples(body: &mut [Stmt]) {
 fn widen_returns(program: &Program, body: &mut [Stmt], ty: &Type) {
     fn typed(value: &mut Expr, ty: &Type) {
         match &mut value.kind {
-            // A branch that returns gives no value.
-            ExprKind::Block { value: None, .. } => return,
+            // A branch that returns gives no value, whatever follows the
+            // `return` (CTRL-5).
+            ExprKind::Block { value: None, .. } | ExprKind::Block { returns: true, .. } => return,
             ExprKind::Block {
                 value: Some(tail), ..
             } => typed(tail, ty),
@@ -344,7 +366,7 @@ impl<'a> Typer<'a> {
         result: &Type,
         at: Location,
     ) -> Option<Type> {
-        fill_returned_tuples(body);
+        fill_returned_tuples(self, body);
         let mut given: Option<Expr> = None;
         let mut bare = Vec::new();
         let mut nulls = NullReturns::default();
@@ -490,7 +512,7 @@ impl<'a> Typer<'a> {
 
     /// Read one statement into its containing list.
     pub(super) fn append_statement(&mut self, node: &SourceUse, statements: &mut Vec<Stmt>) {
-        if !self.bind_let_pack(node, statements) {
+        if !self.bind_let_pack(node, statements) && !self.bind_let_input(node) {
             statements.push(self.statement(node));
         }
     }
@@ -689,7 +711,12 @@ impl<'a> Typer<'a> {
                 }
                 // CTRL-5: "Return targets the enclosing HGL function."
                 self.flow.record_return();
-                Stmt::Return { value, at }
+                match value {
+                    // Every path through the value returns before this does, so
+                    // the value stands as a statement, as at a body's end.
+                    Some(value) if only_returns(&value) => Stmt::Expr(value),
+                    value => Stmt::Return { value, at },
+                }
             }
             // A block or an `if` on a line of its own: its value, when
             // it has one, is dropped.
@@ -749,7 +776,8 @@ impl<'a> Typer<'a> {
     /// FN-17c, GEN-2b: an incomplete callback result supplies no type
     /// evidence. Recover the missing context at the expression that needs
     /// it, while the locals of this return are still in scope. A bare null
-    /// can take its type from another return and is checked at the join.
+    /// can take its type from another return and is checked at the join. A
+    /// value whose every path returns gives none (CTRL-5).
     fn check_return_context(
         &mut self,
         node: &SourceUse,
@@ -761,6 +789,7 @@ impl<'a> Typer<'a> {
             && !whole(result)
             && !whole(&value.ty)
             && null_alone(value).is_none()
+            && !only_returns(value)
             && !(self.modes.graph() && super::shared_packs::waiting_for_part(self, value))
         {
             self.report_missing_context(node, result, (&[], &[]), (reported, false));
@@ -768,6 +797,11 @@ impl<'a> Typer<'a> {
     }
 
     fn fit_return(&mut self, value: Expr, result: &Type) -> Expr {
+        // TYPE-12, FN-1: a value function gives a whole value, which a wider
+        // result type does not make of a struct with a window.
+        if self.value_body() && self.reject_window_publication(&value, result) {
+            return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
+        }
         self.fit_result(value, result, "the function's result")
     }
 
@@ -779,30 +813,25 @@ impl<'a> Typer<'a> {
             return Some(Type::Unknown);
         }
         let ty = self.project_pack_pass_type(&ty, part.at());
-        // TYPE-9: outside a graph a local holds an ordinary value.
-        Some(if self.modes.graph() {
+        // TYPE-9, TST-5: locals in trace cells also hold ordinary values.
+        Some(if self.in_composition() {
             ty
         } else {
             ordinary_place(self.env.program, &ty).into_owned()
         })
     }
 
-    /// The type of a local that holds a value, written or read at `at`.
-    /// TYPE-12: a struct with a window in a field is no ordinary value, and
-    /// "a place that requires its value rejects what it is given
-    /// (`type.not_ordinary`): `var held = recent` in a hook". Reported once:
-    /// the local's type is then not known. A `state` and a `cache` stand
-    /// outside the hooks, and hold values too (TIME-5, TIME-6).
-    fn ordinary_local(
-        &mut self,
-        ty: Type,
-        kind: LocalKind,
-        at: Location,
-        initial: Option<&Expr>,
-    ) -> Type {
-        let kept = matches!(kind, LocalKind::State | LocalKind::Cache);
-        // SOURCE-1: ordinary locals in a source hold values too.
-        if !kept && self.modes.hook().is_none() && !self.modes.generating() {
+    /// FN-1: in the body of a `const fn`, whose every local and result is an
+    /// ordinary value.
+    fn value_body(&self) -> bool {
+        !self.modes.graph() && self.env.declaration.kind.role() == Some(crate::program::Role::Value)
+    }
+
+    /// TYPE-12: outside composition a local takes a whole value. This
+    /// includes a test outside the call taken by eval or run (TST-3) and
+    /// locals inside state and cache initializers (TIME-5, TIME-6).
+    fn ordinary_local(&mut self, ty: Type, at: Location, initial: Option<&Expr>) -> Type {
+        if self.modes.graph() {
             return ty;
         }
         // TYPE-12: a written abstract type may hide the initializer's
@@ -869,21 +898,12 @@ impl<'a> Typer<'a> {
             } else {
                 self.modes.binding_child()
             };
-            // FN-7: a local with no written type still takes an anonymous
-            // function (#2445). One with a type takes a value of it.
-            let holding_function = if annotation.is_none() {
-                Some(value.ungrouped().at())
-            } else {
-                self.modes.holding_function()
-            };
             let holding_capture = initializer
                 .filter(|_| binds_capture)
                 .map(CapturePlace::Call);
             let value = self.with_position(Modes::BINDING_CHILD, binding, |typer| {
-                typer.with_position(Modes::HOLDING_FUNCTION, holding_function, |typer| {
-                    typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
-                        typer.expression(value, annotation.as_ref())
-                    })
+                typer.with_position(Modes::HOLDING_CAPTURE, holding_capture, |typer| {
+                    typer.expression(value, annotation.as_ref())
                 })
             });
             self.fit_initializer(value, annotation.as_ref())
@@ -938,7 +958,7 @@ impl<'a> Typer<'a> {
                 .and_then(|written| node.child(written))
                 .map(|written| written.at());
             let at = written.or_else(|| value.as_ref().map(|value| value.at));
-            self.ordinary_local(ty, kind, at.unwrap_or(node.at()), value.as_ref())
+            self.ordinary_local(ty, at.unwrap_or(node.at()), value.as_ref())
         };
         let at = Location::new(self.env.file, name.span);
         if kind == LocalKind::Var && binder.annotation.is_none() {
@@ -1013,10 +1033,11 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// TYPE-12, TIME-9a: a hook assignment reads its right hand side
-    /// whole. TIME-7 publications take their own path.
+    /// TYPE-12, TIME-9a: an assignment outside a graph reads its right hand
+    /// side whole, in each hook, a source and a value function. TIME-7
+    /// publications take their own path.
     fn fit_assignment(&mut self, value: Expr, ty: &Type, place: &str) -> Expr {
-        if self.reads_children() && *ty != Type::Unknown && self.reject_window_value(&value) {
+        if !self.modes.graph() && *ty != Type::Unknown && self.reject_window_value(&value) {
             return Expr::unsettled(ExprKind::Unread, Type::Unknown, value.at);
         }
         self.reject_abstract_read(&value);
@@ -1044,6 +1065,13 @@ impl<'a> Typer<'a> {
             _ => ValueCategory::Value,
         };
         self.flow.settle_category(local, category);
+        // FN-19: the local is what the pack read it is given is.
+        let connects = category == ValueCategory::Unsettled
+            && value.is_some_and(|value| {
+                self.constant_place_category(value) == ValueCategory::Connection
+            });
+        let at = self.flow.locals()[local].at;
+        self.record_pack_connection(at, connects);
     }
 
     /// TST-3: a trace is bound with `let`, even when another statement in
@@ -1154,7 +1182,11 @@ impl<'a> Typer<'a> {
             }
             return self.place_assignment(node, &place, &value, operator, operator_at);
         }
-        let local = place.is_name().then(|| self.source_local(&place)).flatten();
+        // The name written: a `let` that holds an input is no `var` either.
+        let local = place
+            .is_name()
+            .then(|| self.name_use(place.view()))
+            .flatten();
         let Some(local) = local else {
             // SVC-10 item 5: the output of a served interface is no
             // assignment of EXPR-3.
@@ -1283,8 +1315,9 @@ impl<'a> Typer<'a> {
                 // EXPR-18: a value is read after the right operand.
                 // Graph connections, including ones that may settle in
                 // an instance, use the binding selected before it.
+                let assigned = self.flow.assigned()[local];
                 let rebind = self.modes.graph()
-                    && self.flow.assigned()[local]
+                    && assigned
                     && self.flow.locals()[local].category != ValueCategory::Value;
                 let left = rebind.then(|| self.read_local(local, &place));
                 // A brace may need the left type before the right operand
@@ -1309,7 +1342,21 @@ impl<'a> Typer<'a> {
                     &[],
                     Some(expected),
                 );
+                // EXPR-3, EXPR-18: the right operand may have assigned
+                // the local for the first time. Only a value can wait
+                // until then for the read. Remember the source place if
+                // the instance must decide. FN-19 already settles packs.
+                let initialized = !assigned && self.flow.assigned()[local];
                 let left = left.unwrap_or_else(|| self.read_local(local, &place));
+                if initialized && self.modes.graph() && !self.modes.type_query() {
+                    match self.constant_place_category(&left) {
+                        ValueCategory::Connection => self.report_unassigned(local, place.at()),
+                        ValueCategory::Unsettled => {
+                            self.retain_site(super::Read::UnassignedPlace, at, place.site());
+                        }
+                        ValueCategory::Value => {}
+                    }
+                }
                 let left = Given::read(0, place.clone(), left);
                 // What the sum is given to says what it is to be.
                 let (kind, result) = self.symbol(
@@ -1341,8 +1388,22 @@ impl<'a> Typer<'a> {
         };
         self.flow.assign(local);
         if self.modes.graph() {
-            let given = (self.category(&value), value.at);
-            self.assigned_category(local, given, false);
+            let mut given = self.category(&value);
+            // FN-19: a pack read known to be a connection, which the general
+            // category leaves to the instance.
+            let connects = given == ValueCategory::Unsettled
+                && self.constant_place_category(&value) == ValueCategory::Connection;
+            // CTRL-14: a `var` that holds an ordinary value takes none.
+            if connects && self.flow.locals()[local].category == ValueCategory::Value {
+                given = ValueCategory::Connection;
+            }
+            self.assigned_category(local, (given, value.at), false);
+            // CTRL-14: a `var` declared with no value is what it is first
+            // assigned.
+            if connects && self.flow.locals()[local].category == ValueCategory::Unsettled {
+                let declared = self.flow.locals()[local].at;
+                self.record_pack_connection(declared, true);
+            }
         }
         // TIME-8: a `var` a capability is assigned to is that
         // capability from there.
@@ -1361,8 +1422,12 @@ impl<'a> Typer<'a> {
 
     /// GEN-20e: the outer member of a plain assignment needs only a setter.
     fn read_assignment_place(&mut self, place: &SourceUse, plain: bool) -> Expr {
-        let writing = plain.then(|| place.at());
-        self.with_position(Modes::WRITING_MEMBER, writing, |typer| {
+        let position = if plain {
+            Modes::WRITING_MEMBER
+        } else {
+            Modes::CHANGING_MEMBER
+        };
+        self.with_position(position, Some(place.at()), |typer| {
             typer.expression(place, None)
         })
     }
@@ -1402,6 +1467,7 @@ impl<'a> Typer<'a> {
                             "a function"
                         }
                         DeclarationKind::Dispatch => "a dispatch",
+                        DeclarationKind::Mesh => "a mesh",
                         DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor => "an adaptor",
                         DeclarationKind::Operator => "an operator",
                         DeclarationKind::Struct
@@ -1473,7 +1539,7 @@ impl<'a> Typer<'a> {
             };
             root = base;
         }
-        let local = root.is_name().then(|| self.source_local(&root)).flatten();
+        let local = root.is_name().then(|| self.name_use(root.view())).flatten();
         let Some(local) = local else {
             // EXPR-3: "A `let`, a parameter, and an iteration binding
             // are read-only all the way down"; UNIT-13: so is a module
@@ -1611,7 +1677,7 @@ impl<'a> Typer<'a> {
         // of its own "has properties, none is assigned". Each is
         // read-only wherever the value is reached from:
         // `items[0].size`.
-        if let Some((what, rule)) = Self::read_only_inside(&target) {
+        if let Some((what, rule)) = self.read_only_inside(&target) {
             self.retract_unproven_reads(reported, &target);
             self.results.diagnostics.emit(error(
                 Category::Name,
@@ -1655,26 +1721,34 @@ impl<'a> Typer<'a> {
             };
         }
         let value = match operator {
-            // TIME-7: such a window takes what a window result takes.
-            None if is_out && matches!(target.ty, Type::RollingWindow { .. }) => {
-                self.published(value, &target.ty, "the place").0
-            }
             // TIME-7: a place in `out` passes on an input of its type.
             None if is_out => {
-                let value = self.read_source_with_fit(
-                    value,
-                    Some(&target.ty),
-                    super::expressions::ExpressionFit::Publication,
-                );
-                // TYPE-9: the place can already have the payload type
-                // of an atomic child. Consult its declared endpoint.
+                // TYPE-9, TYPE-16e: a collection endpoint accepts its delta.
+                // A collection read from an atomic child still takes only
+                // the whole payload. A window takes an arrival.
                 let declared = self.child_type(&target);
-                if self.reject_window_publication(&value, declared.as_ref().unwrap_or(&target.ty)) {
-                    value
+                if matches!(target.ty, Type::RollingWindow { .. })
+                    || matches!(
+                        target.ty,
+                        Type::List { .. } | Type::Set(_) | Type::Dict { .. }
+                    ) && declared.as_ref() == Some(&target.ty)
+                {
+                    self.published(value, &target.ty, "the place").0
                 } else {
-                    let whole = ordinary_place(self.env.program, &target.ty);
-                    let value = self.relayed(value, &whole);
-                    self.fit(value, &target.ty, "the type of the place")
+                    let value = self.read_source_with_fit(
+                        value,
+                        Some(&target.ty),
+                        super::expressions::ExpressionFit::Publication,
+                    );
+                    if self
+                        .reject_window_publication(&value, declared.as_ref().unwrap_or(&target.ty))
+                    {
+                        value
+                    } else {
+                        let whole = ordinary_place(self.env.program, &target.ty);
+                        let value = self.relayed(value, &whole);
+                        self.fit(value, &target.ty, "the type of the place")
+                    }
                 }
             }
             None => {

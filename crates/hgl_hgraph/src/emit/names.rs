@@ -305,7 +305,10 @@ fn named(
         return match name {
             // IDX-4, ERR-6: preserve the whole result, including a successful null.
             "_dict_get" if private => ("get_dict_result".into(), &[]),
-            "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]), // SET-1
+            // COLL-3, COLL-11: use the same key check and lookup as set membership.
+            "_set_has" if private => ("has_set_T__T".into(), &[]),
+            "_set_insert" if private => ("insert_set_member".into(), &[]), // COLL-8, COLL-11
+            "_dict_keys" if private => ("keys_dict_K__V_".into(), &[]),    // SET-1
             "_store_put" if private => ("put_GlobalState_str_V".into(), &[]), // CAP-6
             // TEN-8, TYPE-7: read the declared number from the generated
             // enum metadata. The provider deduces Rolling from the value.
@@ -544,8 +547,18 @@ pub(super) fn template_parameter(written: &str) -> String {
     format!("{}_p_", written.replace('_', "_1"))
 }
 
-/// A string as a C++ narrow string literal, for text the target writes
-/// itself: a test's identity.
+/// ERR-16, LEX-24: a decoded code for a C++ string view or string.
+/// A literal alone would end at the first zero byte.
+pub(super) fn error_code(code: &str) -> String {
+    let literal = string(code);
+    if code.contains('\0') {
+        format!("::std::string_view{{{literal}, {}}}", code.len())
+    } else {
+        literal
+    }
+}
+
+/// A string as a C++ narrow string literal.
 pub(crate) fn string(text: &str) -> String {
     let mut out = String::from("\"");
     for character in text.chars() {
@@ -680,6 +693,15 @@ mod tests {
         assert_eq!(string("a\"b\\c\né"), "\"a\\\"b\\\\c\\n\\303\\251\"");
     }
 
+    /// ERR-16, LEX-24: count decoded UTF-8 bytes, including U+0000.
+    #[test]
+    fn a_code_with_a_zero_byte_has_an_explicit_length() {
+        assert_eq!(
+            super::error_code("a\0é"),
+            r#"::std::string_view{"a\000\303\251", 4}"#
+        );
+    }
+
     /// NATIVE-7: a named operator takes one `_` before its parameter types
     /// (`sqrt_f64`, NUM-14), and a symbol's, whose HGL name ends with `_`, two
     /// (`neg__f64`). Two operations share a name only where the library's
@@ -708,6 +730,7 @@ mod tests {
                 assert!(
                     (row.name, row.parameters) == (other.name, other.parameters)
                         || same("_dict_get", "get")
+                        || same("_set_has", "has")
                         || same("_dict_keys", "keys")
                         || same("_store_put", "put")
                         || same("rolling_number", "convert"),
@@ -895,6 +918,7 @@ mod tests {
             ty: Type::Scalar(Scalar::I64),
             at: Location::new(file, Span::new(0, 0)),
             category: ValueCategory::Connection,
+            holds: None,
         };
         let locals = vec![
             make("unique"),

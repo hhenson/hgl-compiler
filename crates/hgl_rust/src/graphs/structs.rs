@@ -15,12 +15,13 @@
 //! the wires of its fields ([`given_apart`]), and what a node gives is put
 //! together from its parts ([`put_together`]). A tuple or a fixed list has no leaf
 //! to keep, so it is a Rust value of wires (`composites`). A part of an `atomic` is
-//! read by a node, at each publication of the whole (TYPE-9). Value functions take
-//! none of these yet.
+//! read by a node, at each publication of the whole (TYPE-9). No value function is
+//! lifted over one of these yet.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
+use hgl_analyser::hir::{Cell, Expr};
 use hgl_analyser::{Detail, NamedKind, Program, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
@@ -31,18 +32,26 @@ use hgl_lower::simple::{self, Leaf, Leaves, Simple};
 use hgl_lower::types::{ancestors, field_of, fields_of};
 use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
-use hgl_lower::wire::{Follow, Operand, Parts, Position, ReadKind, Selector, StructOp, Wired};
+use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wired};
 
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
-use crate::collections::Keyed;
+use crate::collections::{Entries, Keyed};
 use crate::composites::{self, PATH, Shape, together};
-use crate::names::{self, ProgramNames};
+use crate::names::ProgramNames;
 use crate::natives;
 use crate::program::place;
 
 /// What is said of a cell whose value is not written out.
 const NO_LITERAL: &str = "a cell of a trace that is no literal";
+
+/// A composite trace cell with its publication form and resolved time.
+struct PartCell<'a> {
+    time: i64,
+    at: Location,
+    leaves: Leaves<'a>,
+    delta: bool,
+}
 
 /// The Rust type of a struct's connection.
 pub(crate) const WIRE: &str = "::hgl_engine::StructWire";
@@ -133,12 +142,15 @@ pub(crate) fn put_together(
 
 impl Writer<'_> {
     /// The wires of the fields of `whole`, a `StructWire` of the struct `ty`.
-    fn apart(&self, whole: &str, ty: &Type) -> String {
+    pub(super) fn apart(&self, whole: &str, ty: &Type) -> String {
         let fields = fields_of(self.lowered.program, ty).unwrap_or_default();
         let fields: Vec<_> = fields
             .into_iter()
             .map(|(field, ty)| match scalar_type(&ty) {
-                Some(leaf) => format!("{whole}.field::<{leaf}>({:?})", field.name),
+                Some(leaf) => format!(
+                    "{whole}.field_or_silent::<{leaf}>({:?}, wiring)",
+                    field.name
+                ),
                 None => self.apart(&format!("{whole}.struct_field({:?})", field.name), &ty),
             })
             .collect();
@@ -147,7 +159,7 @@ impl Writer<'_> {
 
     /// The other way: a struct from the wires `parts`. A composite of another
     /// kind is its wires.
-    fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
+    pub(super) fn joined(&mut self, parts: &str, ty: &Type, at: Location) -> String {
         if struct_of(ty).is_none() {
             return parts.to_owned();
         }
@@ -230,19 +242,17 @@ impl Writer<'_> {
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
             Wired::View { .. } => return Err(TAKEN),
+            Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
             // invalid.
-            Wired::Read { of, reads, .. } => match reads.as_slice() {
-                [read] if read.kind == ReadKind::Present => match struct_of(&read.input) {
-                    Some(ty) => {
-                        let of = self.taken(of, at);
-                        let silent = self.silent_struct(ty, at);
-                        return Ok(format!("{of}.or_silent(|| {silent})"));
-                    }
-                    None => return Err("a read of a connection"),
-                },
-                _ => return Err("a read of a connection"),
-            },
+            Wired::Child { parent, of, by, .. } if matches!(**by, Selector::Payload) => {
+                let Some(ty) = struct_of(parent) else {
+                    return Err("a read of a connection");
+                };
+                let of = self.taken(of, at);
+                let silent = self.silent_struct(ty, at);
+                return Ok(format!("{of}.or_silent(|| {silent})"));
+            }
             Wired::Child { parent, of, by, .. } => match &**by {
                 Selector::Member {
                     save_parent: false,
@@ -253,7 +263,10 @@ impl Writer<'_> {
                     let name = self.member(parent, *index);
                     return Ok(match struct_of(ty) {
                         Some(_) => format!("{of}.struct_field({name:?})"),
-                        None => format!("{of}.field::<{}>({name:?})", self.scalar(ty, at)),
+                        None => format!(
+                            "{of}.field_or_silent::<{}>({name:?}, wiring)",
+                            self.scalar(ty, at)
+                        ),
                     });
                 }
                 // TIME-10, IDX-6: whichever entry the key has. A tick of another entry
@@ -266,6 +279,20 @@ impl Writer<'_> {
                     let of = self.taken(of, at);
                     let key = self.taken(key, at);
                     return Ok(format!("wiring.select({of}, {key})"));
+                }
+                // TYPE-9, TIME-1: a connection for each part of the entry, which ticks
+                // as that part does.
+                Selector::Followed {
+                    by: Follow::Key,
+                    key,
+                    ..
+                } if let Some(value) = Entries::held(self.lowered.program, parent) => {
+                    let of = self.taken(of, at);
+                    let key = self.taken(key, at);
+                    let entry = self.joined("entry", value, at);
+                    return Ok(format!(
+                        "{{ let entry = wiring.select_parts({of}, {key}); {entry} }}"
+                    ));
                 }
                 by => return self.part(parent, of, by, at),
             },
@@ -298,6 +325,11 @@ impl Writer<'_> {
             parent => (parent, false),
         };
         let shape = Shape::of(self.lowered.program, whole).ok_or(PART)?;
+        // Rust follows references for field access and indexing (EXPR-7).
+        let mut base = || match of {
+            Ok(operand) if let Some(name) = self.borrowed_name(operand) => name,
+            _ => self.taken(of, at),
+        };
         match by {
             Selector::Member {
                 save_parent: false,
@@ -309,7 +341,7 @@ impl Writer<'_> {
                 };
                 let place = composites::member(*index);
                 let part = members.get(*index).ok_or(PART)?;
-                let of = self.taken(of, at);
+                let of = base();
                 if !atomic {
                     return Ok(of + &place);
                 }
@@ -333,7 +365,7 @@ impl Writer<'_> {
                 if !(0..length).contains(&place) {
                     return Err("a part of a connection at an index outside the list");
                 }
-                Ok(format!("{}[{place}]", self.taken(of, at)))
+                Ok(format!("{}[{place}]", base()))
             }
             _ => Err(PART),
         }
@@ -465,7 +497,10 @@ impl Writer<'_> {
                 }
                 let root = self.operand(&place.root, at);
                 let part = self.taken(part, at);
-                Ok(format!("{root}.with(&{path:?}, {part})"))
+                let silent = self.silent_struct(ty, at);
+                Ok(format!(
+                    "{root}.with_or_silent(&{path:?}, {part}, || {silent})"
+                ))
             }
             _ => Err("a compound write of a part of a connection"),
         }
@@ -482,6 +517,9 @@ impl Writer<'_> {
             Some(shape) => silent_wires(&shape),
             None if let Some(keyed) = Keyed::of(ty) => {
                 format!("wiring.replay_edits::<{}>(vec![])", keyed.endpoint())
+            }
+            None if let Some(entries) = Entries::of(self.lowered.program, ty) => {
+                entries_replay(&entries, "")
             }
             None => format!("wiring.replay::<{}>(vec![])", self.port(ty, at)),
         }
@@ -500,6 +538,12 @@ impl Writer<'_> {
             Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
             _ => None,
         };
+        if let Operand::Value { value, .. } = value
+            && let Some(member) = self.member_literal(&value.value)
+            && let Some(ty) = super::single_type(ty)
+        {
+            return Ok(format!("wiring.replay::<{ty}>(vec![(0, {member})])"));
+        }
         if let Some(value) = literal.and_then(super::scalar_literal)
             && let Some(ty) = scalar_type(ty)
         {
@@ -533,6 +577,13 @@ impl Writer<'_> {
             return String::new();
         };
         let tab = indent(depth);
+        let condition = match &condition {
+            Condition::And(both) => self.both(both, "&&"),
+            Condition::Or(both) => self.both(both, "||"),
+            condition => self.condition(condition),
+        };
+        // TIME-2. What the condition always asks is read whichever arm is composed.
+        let read = self.noted(depth);
         let mut arms = [String::new(), String::new()];
         // Rust takes the arms' values as the function's only where both have one.
         let ends = ends && choice.arms.len() == 2;
@@ -542,28 +593,23 @@ impl Writer<'_> {
             };
             let mut body = self.statements(&arm.body, depth + 1, ends);
             if let Some(gives) = &arm.gives {
-                let given = self.operand(gives, choice.at);
+                let given = self.scope_tail(gives, choice.at, choice.gives.as_ref());
+                body.push_str(&self.noted(depth + 1));
                 let _ = writeln!(body, "{tab}    {given}");
             }
             arms[usize::from(!holds)] = body;
         }
-        let condition = match &condition {
-            Condition::And(both) => self.both(both, "&&"),
-            Condition::Or(both) => self.both(both, "||"),
-            condition => self.condition(condition),
-        };
         let [then, other] = arms;
         let mut text = format!("if {condition} {{\n{then}{tab}}}");
         if !other.is_empty() {
             let _ = write!(text, " else {{\n{other}{tab}}}");
         }
-        match choice.gives.as_ref().and_then(|output| match output {
-            hgl_lower::selection::Output::Value { name, .. } => Some(name.0),
-            _ => None,
-        }) {
-            Some(name) => format!("{tab}let {} = {text};\n", names::temporary(name)),
-            None => format!("{tab}{text}\n"),
-        }
+        let text = if choice.gives.is_some() {
+            self.scope_result(choice.gives.as_ref(), text, depth, ends)
+        } else {
+            format!("{tab}{text}\n")
+        };
+        read + &text
     }
 
     /// EXPR-6, EXPR-34: a condition decided once as the graph is built.
@@ -588,17 +634,29 @@ impl Writer<'_> {
 
     /// Two conditions joined, with no parentheses: Rust warns of those around the
     /// whole condition of an `if`.
+    ///
+    /// EXPR-6, FN-3: the right one may be skipped, and then reads nothing. So what it
+    /// reads is told in a block of its own, and what the left one reads is left to the
+    /// condition around both.
     fn both(&mut self, both: &[Condition<'_>; 2], operator: &str) -> String {
-        let [left, right] = both.each_ref().map(|side| self.condition(side));
+        let [left, right] = both;
+        let left = self.condition(left);
+        let always = std::mem::take(&mut self.reads);
+        let mut right = self.condition(right);
+        let read = self.noted(0).replace('\n', " ");
+        if !read.is_empty() {
+            right = format!("{{ {read}{right} }}");
+        }
+        self.reads = always;
         format!("{left} {operator} {right}")
     }
 
     fn carried(&mut self, of: &Carried<'_>) -> String {
         match of {
-            Carried::Local(local) => self.locals[*local].clone(),
+            Carried::Local(local) => self.read(*local).to_owned(),
             Carried::Cast { of, ty, at } => {
                 let of = match &**of {
-                    Carried::Local(local) => format!("{}.clone()", self.locals[*local]),
+                    Carried::Local(local) => format!("{}.clone()", self.read(*local)),
                     of => self.carried(of),
                 };
                 self.cast(&of, ty, *at)
@@ -614,36 +672,72 @@ impl Writer<'_> {
             self.decline(at, format!("the type `{ty}`"));
             return String::new();
         }
-        let cells = self.cells_of(replayed, ty, start);
-        let published: Vec<_> = cells
-            .into_iter()
-            .map(|(time, leaves, _)| (time, leaves))
-            .collect();
+        // TST-7, TYPE-16. Transpose once in time order. A missing path
+        // in a delta contributes no event to that wire.
+        let mut published = Columns::new();
+        for PartCell { time, leaves, .. } in self.replay_cells(replayed, ty, start) {
+            for (path, leaf) in leaves {
+                published.entry(path).or_default().push((time, leaf));
+            }
+        }
         self.replayed(ty, at, &mut Vec::new(), &published)
     }
 
-    /// CEVAL-1: the cells of the trace `replayed` that publish, each with its time,
-    /// its leaves and its place. `ty` is the composite that a cell holds.
-    fn cells_of<'t>(
+    /// CEVAL-1. Only written traces can supply replay wires.
+    fn replay_cells<'t>(
         &mut self,
         replayed: &'t Replayed,
         ty: &Type,
         start: i64,
-    ) -> Vec<(i64, Leaves<'t>, Location)> {
+    ) -> Vec<PartCell<'t>> {
         let Trace::Cells(cells) = &replayed.trace else {
             self.decline(replayed.at, "a trace that is not written out");
             return Vec::new();
         };
+        self.cells_of(cells, ty, start, TraceUse::Replay)
+    }
+
+    /// TST-4, TST-5. Replay needs only the published leaves. An expectation
+    /// must also distinguish an empty child update from an omitted child.
+    fn trace_leaves<'t>(
+        &mut self,
+        ty: &Type,
+        value: &'t Expr,
+        usage: TraceUse,
+    ) -> Option<Leaves<'t>> {
+        let leaves = simple::leaves(self.lowered.program, ty, value)?;
+        if matches!(usage, TraceUse::Expected)
+            && let Some(at) = leaves.empty_child
+        {
+            self.decline(at, "an empty nested delta in a trace expectation");
+            return None;
+        }
+        Some(leaves.paths)
+    }
+
+    /// TST-5 to TST-7. Skip holes and resolve each written publication once.
+    fn cells_of<'t>(
+        &mut self,
+        cells: &'t [Cell],
+        ty: &Type,
+        start: i64,
+        usage: TraceUse,
+    ) -> Vec<PartCell<'t>> {
         let mut published = Vec::new();
         for (index, cell) in (0..).zip(cells) {
             let Some(value) = &cell.value else {
                 continue;
             };
-            let Some(time) = self.cell_time(cell, index, start, TraceUse::Replay) else {
+            let Some(time) = self.cell_time(cell, index, start) else {
                 continue;
             };
-            match simple::leaves(self.lowered.program, ty, value) {
-                Some(leaves) => published.push((time, leaves, value.at)),
+            match self.trace_leaves(ty, value, usage) {
+                Some(leaves) => published.push(PartCell {
+                    time,
+                    leaves,
+                    at: value.at,
+                    delta: cell.publication.is_delta(),
+                }),
                 None => self.decline(value.at, NO_LITERAL),
             }
         }
@@ -652,7 +746,7 @@ impl Writer<'_> {
 
     /// TIME-9: a struct `ty` whose fields never tick. A struct that it holds more
     /// than once, at any depth, is made once, and each place has a copy.
-    fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
+    pub(super) fn silent_struct(&mut self, ty: &Type, at: Location) -> String {
         let mut made = String::new();
         let silent = self.silent_parts(ty, at, &mut HashMap::new(), &mut made);
         if made.is_empty() {
@@ -713,7 +807,11 @@ impl Writer<'_> {
     ) -> String {
         let ty = self.port(&replayed.ty, replayed.at);
         let mut written = String::new();
-        for (time, leaves, at) in self.cells_of(replayed, whole, start) {
+        for PartCell {
+            time, leaves, at, ..
+        } in self.replay_cells(replayed, whole, start)
+        {
+            let leaves = leaves.into_iter().collect();
             match self.plain(whole, &mut Vec::new(), &leaves, at) {
                 Some(text) => {
                     let _ = write!(written, "({time}, {text}), ");
@@ -730,14 +828,14 @@ impl Writer<'_> {
         &mut self,
         ty: &Type,
         path: &mut Vec<String>,
-        leaves: &Leaves<'_>,
+        leaves: &HashMap<Vec<String>, Leaf<'_>>,
         at: Location,
     ) -> Option<String> {
         let mut parts = Vec::new();
         for (name, ty) in self.parts_of(ty) {
             path.push(name);
             let part = if scalar_type(&ty).is_some() {
-                let (_, leaf) = leaves.iter().find(|(of, _)| of == path)?;
+                let leaf = leaves.get(path)?;
                 self.leaf(leaf, at)
             } else {
                 self.plain(&ty, path, leaves, at)?
@@ -749,6 +847,201 @@ impl Writer<'_> {
             Type::List { .. } => format!("{PATH}::Row([{}])", parts.join(", ")),
             _ => together(parts.into_iter()),
         })
+    }
+
+    /// TST-5, TYPE-16. The cells of a trace of the dictionary `ty` whose entries have
+    /// parts, each with its time: a whole value, or a change that gives the parts of an
+    /// entry that it names.
+    pub(super) fn entry_cells(
+        &mut self,
+        cells: &[Cell],
+        ty: &Type,
+        start: i64,
+        usage: TraceUse,
+    ) -> Vec<(i64, String)> {
+        const EDIT: &str = "::hgl_engine::collections::EntriesEdit";
+        let Some(held) = Entries::held(self.lowered.program, ty) else {
+            unreachable!("the caller asked what its entries are");
+        };
+        self.edits(cells, ty, start, |writer, entries, whole| {
+            let mut given = Vec::new();
+            for (key, value) in entries.changed {
+                let key = writer.held_literal(key);
+                let value = value.expect("a key of a dictionary has a value");
+                let leaves = writer.trace_leaves(held, value, usage);
+                let entry = leaves.and_then(|leaves| {
+                    let leaves = leaves.into_iter().collect();
+                    let path = &mut Vec::new();
+                    if whole {
+                        writer.plain(held, path, &leaves, value.at)
+                    } else {
+                        Some(writer.moved(held, path, &leaves, value.at))
+                    }
+                });
+                match entry {
+                    Some(entry) => given.push(format!("({key}, {entry})")),
+                    None => {
+                        let what = format!("this entry of the type `{}` in a trace", value.ty);
+                        writer.decline(value.at, what);
+                    }
+                }
+            }
+            let given = given.join(", ");
+            if whole {
+                return format!("{EDIT}::Whole(vec![{given}])");
+            }
+            let removed = writer.removed_keys(entries.removed);
+            format!(
+                "{EDIT}::Delta(::hgl_engine::collections::DictDelta {{ updated: vec![{given}], \
+                 removed: {removed} }})"
+            )
+        })
+    }
+
+    /// The replay of such a trace.
+    pub(super) fn entries_trace(
+        &mut self,
+        (cells, entries): (&[Cell], &Entries),
+        ty: &Type,
+        start: i64,
+    ) -> String {
+        let cells = self.entry_cells(cells, ty, start, TraceUse::Replay);
+        let cells = cells.iter().map(|(time, edit)| format!("({time}, {edit})"));
+        let cells: Vec<_> = cells.collect();
+        entries_replay(entries, &cells.join(", "))
+    }
+
+    /// The change of the composite `ty` that gives those `leaves`, where `path` leads to
+    /// it (TYPE-16c).
+    fn moved(
+        &mut self,
+        ty: &Type,
+        path: &mut Vec<String>,
+        leaves: &HashMap<Vec<String>, Leaf<'_>>,
+        at: Location,
+    ) -> String {
+        let mut parts = Vec::new();
+        for (name, ty) in self.parts_of(ty) {
+            path.push(name);
+            let part = if scalar_type(&ty).is_none() {
+                self.moved(&ty, path, leaves, at)
+            } else if let Some(leaf) = leaves.get(path) {
+                let leaf = self.leaf(leaf, at);
+                format!("{PATH}::Moved::Given({leaf})")
+            } else {
+                format!("{PATH}::Moved::Kept")
+            };
+            path.pop();
+            parts.push(part);
+        }
+        match ty {
+            Type::List { .. } => format!("{PATH}::Row([{}])", parts.join(", ")),
+            _ => together(parts.into_iter()),
+        }
+    }
+
+    /// The Rust type of what a test records of the dictionary `ty`, whose entries have
+    /// parts. The test has a type of its own for their names.
+    pub(super) fn entries_record(&mut self, entries: &Entries, ty: &Type) -> String {
+        let Some(value) = Entries::held(self.lowered.program, ty) else {
+            unreachable!("the caller asked what its entries are");
+        };
+        let name = self.describe(value);
+        format!(
+            "::hgl_engine::collections::EntriesRecord<{}, {}, {name}>",
+            entries.key,
+            entries.shape.places()
+        )
+    }
+
+    /// A local type carries field names into a test's record (TST-16).
+    pub(super) fn describe(&mut self, value: &Type) -> String {
+        let name = format!("Entry{}", self.node_count);
+        self.node_count += 1;
+        let names = self.names_of(value);
+        let _ = writeln!(
+            self.described,
+            "        struct {name};
+        impl {PATH}::Described for {name} {{
+            const NAMES: &'static {PATH}::Names = &{names};
+        }}"
+        );
+        name
+    }
+
+    /// TST-5. Whole expectations read every part, deltas only the ones named.
+    pub(super) fn expected_parts(&mut self, cells: &[Cell], ty: &Type, start: i64) -> String {
+        let mut written = Vec::new();
+        for PartCell {
+            time,
+            leaves,
+            at,
+            delta,
+        } in self.cells_of(cells, ty, start, TraceUse::Expected)
+        {
+            let leaves = leaves.into_iter().collect();
+            let mut path = Vec::new();
+            let (kind, data) = if delta {
+                ("delta", self.moved(ty, &mut path, &leaves, at))
+            } else if let Some(whole) = self.plain(ty, &mut path, &leaves, at) {
+                ("whole", whole)
+            } else {
+                self.decline(at, NO_LITERAL);
+                continue;
+            };
+            written.push(format!("({time}, {PATH}::PartsRecord::{kind}({data}))"));
+        }
+        written.join(", ")
+    }
+
+    /// The names in the text of a value of `ty`, for the engine.
+    fn names_of(&self, ty: &Type) -> String {
+        let (kind, parts) = match ty {
+            _ if scalar_type(ty).is_some() => ("Scalar", Vec::new()),
+            Type::Tuple(_) => {
+                let positions = self.parts_of(ty).into_iter();
+                (
+                    "Tuple",
+                    positions.map(|(_, ty)| (String::new(), ty)).collect(),
+                )
+            }
+            Type::List { element, .. } => ("List", vec![(String::new(), (**element).clone())]),
+            _ => ("Struct", self.parts_of(ty)),
+        };
+        let parts = parts.into_iter();
+        let parts: Vec<_> = parts
+            .map(|(name, ty)| format!("({name:?}, {})", self.names_of(&ty)))
+            .collect();
+        format!(
+            "{PATH}::Names {{ ty: {:?}, kind: {PATH}::Kind::{kind}, parts: &[{}] }}",
+            self.recorded_name(ty),
+            parts.join(", ")
+        )
+    }
+
+    /// A type as a record names it (`docs/architecture/runner.md`).
+    fn recorded_name(&self, ty: &Type) -> String {
+        match ty {
+            Type::Named {
+                module,
+                declaration,
+                kind: NamedKind::Struct,
+                ..
+            } => {
+                let unit = &self.lowered.program.modules[*module];
+                format!("{}::{}", unit.path, unit.declarations[*declaration].name)
+            }
+            Type::Tuple(positions) => {
+                let positions = positions.iter();
+                let positions: Vec<_> = positions.map(|ty| self.recorded_name(ty)).collect();
+                format!("tuple<{}>", positions.join(", "))
+            }
+            Type::List { element, .. } => {
+                let length = self.parts_of(ty).len();
+                format!("list<{}, {length}>", self.recorded_name(element))
+            }
+            ty => ty.to_string(),
+        }
     }
 
     /// The parts of a composite, each with its step in a path of [`Leaves`].
@@ -792,11 +1085,12 @@ impl Writer<'_> {
         ty: &Type,
         at: Location,
         path: &mut Vec<String>,
-        published: &[(i64, Leaves<'_>)],
+        published: &Columns<'_>,
     ) -> String {
-        let mut leaves = published.iter().flat_map(|(_, leaves)| leaves);
+        // Paths with the same prefix are adjacent in the ordered map.
+        let first = published.range(path.clone()..).next();
         let structure = struct_of(ty).is_some();
-        if !leaves.any(|(of, _)| of.starts_with(path)) {
+        if !first.is_some_and(|(of, _)| of.starts_with(path)) {
             return if structure {
                 self.silent_struct(ty, at)
             } else {
@@ -818,8 +1112,8 @@ impl Writer<'_> {
                 self.replayed(&ty, at, path, published)
             } else {
                 let mut cells = Vec::new();
-                for (time, leaves) in published {
-                    if let Some((_, leaf)) = leaves.iter().find(|(of, _)| of == path) {
+                if let Some(column) = published.get(path) {
+                    for (time, leaf) in column {
                         let value = self.leaf(leaf, at);
                         cells.push(format!("({time}, {value})"));
                     }
@@ -845,19 +1139,28 @@ impl Writer<'_> {
     }
 }
 
+/// The replay of the `cells` of a dictionary whose entries have parts (CEVAL-1).
+fn entries_replay(entries: &Entries, cells: &str) -> String {
+    let (key, parts) = (entries.key, entries.shape.places());
+    format!("wiring.replay_entries::<{key}, {parts}>(vec![{cells}])")
+}
+
 /// The place of `at`, as the text of the piece at hand names it.
 fn place_of(writer: &Writer<'_>, at: Location) -> String {
     place(writer.lowered, writer.module, at)
 }
 
 /// TIME-9: the wires of a composite whose parts never tick.
-fn silent_wires(shape: &Shape) -> String {
+pub(super) fn silent_wires(shape: &Shape) -> String {
     match shape {
         Shape::Leaf(leaf) => format!("wiring.replay::<{leaf}>(vec![])"),
         Shape::Members(members) => together(members.iter().map(silent_wires)),
-        Shape::List(element, _) => {
-            format!("::std::array::from_fn(|_| {})", silent_wires(element))
-        }
+        // The length is written, as a `default` that no value reaches drops what it
+        // returns, and then nothing else says it.
+        Shape::List(element, length) => format!(
+            "::std::array::from_fn::<_, {length}, _>(|_| {})",
+            silent_wires(element)
+        ),
     }
 }
 
@@ -881,3 +1184,6 @@ fn identity(program: &Program, ty: &Type) -> String {
         ty => ty.to_string(),
     }
 }
+
+/// TST-7. Each scalar path and the cells that publish it, in trace order.
+type Columns<'a> = BTreeMap<Vec<String>, Vec<(i64, Leaf<'a>)>>;

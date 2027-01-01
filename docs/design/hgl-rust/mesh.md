@@ -1,6 +1,7 @@
 # `mesh`: members that read each other
 
-A study for hgl-compiler#3022, not a rule. `mesh` is not in version 1 (README.md, decision 21). This page says what it must do,
+A study for hgl-compiler#3022, not a rule: the rules are the specification's MESH-1 to MESH-10. The engine has `mesh` wired
+by hand, and the target does not write it yet (README.md, decision 21). This page says what it must do,
 how it looks in HGL, how the engine does it, what a trial showed, and what it costs.
 
 **Its purpose, in the owner's words** (25 December): "this is the objective of [the] code to share the computation dynamically and cache the
@@ -10,7 +11,7 @@ results".
 | --- | --- |
 | Decided by the owner, 25 and 27 December, on the issue | `mesh` is a kind of declaration of its own, beside `operator`, with implementations chosen by `requires` and by the key's actual type. It may have a default block, as a `dispatch` has, and the text for choosing is one for both (#3793). One asks by its name, as of a `subscribe`: "just use normal subscriptions". A `map` makes a collection. Members ask each other in one cycle, also those of two meshes; an ask from outside is answered in the next, or at once where the member lives. What is a circle, and that it is an error as a value, so that every mesh gives a `result<T, error>`. A failure is as in a `map`, and an error on purpose a `result` (section 2) |
 | Open with the owner | Nothing of this page alone. Whether an abstract struct can be a key where a struct that inherits from it holds an `f64` is hgl_spec#665 |
-| In no rule yet | All of it. What the rules need is at the end of "In HGL" |
+| In the rules since | MESH-1 to MESH-10. Where they differ from this page, they hold. "What the rules need", at the end of "In HGL", is from before them |
 
 **Main case: pricing and risk.** Members are prices or risk measures. An option asks for its underlying and a volatility, a
 basket for its shares, a portfolio for its positions. Many members read the same few at the bottom. The depth is a few levels.
@@ -574,6 +575,9 @@ passes. The trial stops the mesh there. What follows is proposed. The architect 
    one of them, and all stop in the cycle in which the last one lets go.
 4. **In a later cycle in which one of its members is due,** the edges inside are set aside, and each member looks again. If the circle closes again, nothing ticks.
    Otherwise each member that is on none any more shows its own result as it then stands, or none (section 2).
+5. **A `capture` in a member can end an ask of the circle in the cycle that closes it** (MESH-6, item 6). The target loses the hold at once, so it can stop in that
+   cycle. The edge stays in the order until the end of the host's turn, so the circle is whole for whoever still has to read it, in any order. Then the edge goes, the
+   members that are left get their ranks, and the host asks for a turn one smallest step later. In that turn each of them is due, and point 4 holds.
 
 A mesh without a circle pays nothing for this but the field.
 

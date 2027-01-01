@@ -11,7 +11,7 @@ use hgl_analyser::hir::{Expr, ExprKind, LocalId, Node, Stmt, ValueCategory};
 use hgl_analyser::{ConstantValue, Type};
 
 /// TYPE-10: distinguish an ordinary growing list from an unresolved size.
-fn extent(ty: &Type) -> Option<(&Type, Option<i64>)> {
+pub(crate) fn extent(ty: &Type) -> Option<(&Type, Option<i64>)> {
     let Type::List { element, size } = ty else {
         return None;
     };
@@ -54,7 +54,7 @@ impl Builder<'_, '_> {
         entry: &Expr,
     ) -> Operand {
         let Some((element, count)) = extent(&value.ty) else {
-            let refusal = Unwritten::new(value.at, &reasons::COMPOSED_LIST_SIZE);
+            let refusal = Unwritten::ruled_out(value.at, "EXPR-17");
             return self.refused(value, refusal);
         };
         // CTRL-5, EXPR-17: the source always runs. At zero extent the
@@ -76,10 +76,7 @@ impl Builder<'_, '_> {
                 count,
             }
         } else {
-            return self.refused(
-                value,
-                Unwritten::new(sequence.at, &reasons::COMPOSED_SOURCE_SIZE),
-            );
+            return self.refused(value, Unwritten::ruled_out(sequence.at, "EXPR-17"));
         };
 
         // The leading statements of the entry and its tail are one pass.
@@ -88,6 +85,7 @@ impl Builder<'_, '_> {
         while let Some(ExprKind::Block {
             statements,
             value: Some(next),
+            ..
         }) = tail.map(|expr| &expr.kind)
         {
             leading.push(statements);
@@ -125,7 +123,6 @@ impl Builder<'_, '_> {
         let name = self.next();
         self.steps.push(Step::Each(Each {
             at: value.at,
-            map_position: false,
             over,
             names: names.to_vec(),
             pass,

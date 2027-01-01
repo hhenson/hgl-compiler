@@ -13,6 +13,8 @@
 
 use std::any::{Any, TypeId};
 use std::cell::Cell;
+use std::collections::HashSet;
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use super::refs::Leads;
@@ -22,12 +24,17 @@ use super::{
 };
 use crate::flow::{Flow, Job};
 use crate::host::{ByKey, Find, Host, Join, State, Template, Wanted, find_split};
-use crate::memory::{Called, Layout, LayoutId, Link, Node, Off, Records, Room, Stamped, Stored};
+use crate::memory::{
+    Called, Layout, LayoutId, Link, Node, Off, Out, Records, Room, Stamped, Stored,
+};
+use crate::mesh::Board;
 use crate::outer::{MOST_SPLITS, Source, Tell, tell};
-use crate::piece::{NodeDesc, Place};
+use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
 use crate::plan;
 use crate::refs::Name;
+use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
+use crate::views::In;
 
 /// What the wiring of a member has of the one around.
 pub(crate) struct Outer {
@@ -63,6 +70,9 @@ pub(crate) struct Port {
     how: Through,
     /// ERR-8, FN-16. A lead alone is not an input of the captured call.
     explicit: bool,
+    /// Whether the graph takes the value, read by a node or not (TIME-2). A `var`
+    /// that is only [`held`](Wiring::held) so far is not taken.
+    taken: bool,
     lead: Lead,
 }
 
@@ -119,14 +129,17 @@ fn lead_split<K: Key, V: Stored>(
     }
 }
 
-/// For a dictionary that is read by key.
-fn lead_dict<K: Key, V: Stored>(
+/// For what is read by key: a dictionary, or the members of a mesh.
+fn lead_by_key<T: Stored>(
     _: usize,
     around: &mut Sources<'_>,
     inner: &mut Kinds,
     node: &Wired,
-) -> Led {
-    let dict = around.next::<Dict<K, V>>();
+) -> Led
+where
+    Link<T>: Wanted,
+{
+    let dict = around.next::<T>();
     inner.lead(node, dict.inner());
     Led {
         to: To::Dict(tell(dict), Box::new(dict)),
@@ -394,6 +407,45 @@ impl<K: Key, A: Stored, B: Stored> Splits for (Wire<Dict<K, A>>, Wire<Dict<K, B>
     }
 }
 
+/// Gives on what its input holds ([`Wiring::owned`]), and nothing while that is
+/// invalid, as an entry is whose dictionary lacks the key (MAP-8).
+struct Copied<T>(PhantomData<fn(T) -> T>);
+
+registered! {
+    [T: Stored] Copied<T> { Self(of) }
+}
+
+impl<T: Stored + Clone + Default> Piece for Copied<T> {
+    const DESC: &'static NodeDesc = &NodeDesc {
+        name: "copied",
+        at: Place {
+            file: file!(),
+            line: line!(),
+        },
+    };
+    type Consts = ();
+    type In = (T,);
+    type Out = T;
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(Copied(PhantomData))
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (input,): (In<'_, T>,),
+        out: &mut Out<'_, T>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        match input.value() {
+            Some(value) => out.write(value.clone()),
+            None => out.invalidate(),
+        }
+        Ok(())
+    }
+}
+
 /// How the used nodes of a graph read each of its nodes.
 #[derive(Clone, Copy, Default)]
 struct Reads {
@@ -441,7 +493,12 @@ impl Wiring {
         );
 
         let rank = self.child_rank(&member);
-        let (edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
+        let taken: Vec<_> = member.taken().collect();
+        let (mut edges, uses) = member.edges_around(split, |port| self.is_by_key(port));
+        // TIME-2.3, FN-3: the host depends on an argument that no node of a member
+        // reads too. These come last, as the record reads only what is before them.
+        let mut seen: HashSet<u32> = edges.iter().map(|edge| edge.node()).collect();
+        edges.extend(taken.into_iter().filter(|input| seen.insert(input.node())));
         let (kind, Hosts(hosts)) = self.kinds.of::<Hosts<HostOf<S::Key, V>>>();
         let of_kind = hosts.len() as u32;
         hosts.push(HostOf {
@@ -457,10 +514,22 @@ impl Wiring {
         host
     }
 
+    /// What a member gives, as a node of its own graph, which [`map`](Self::map) asks
+    /// for: `wire` itself, or a copy of an input that the member gives on as it is.
+    /// The copy loses its value where the input does (MAP-10).
+    pub fn owned<T: Stored + Clone + Default>(&mut self, wire: Wire<T>) -> Wire<T> {
+        let ports = self.ports();
+        match ports.binary_search_by_key(&wire.node.index, |port| port.node) {
+            Ok(_) => self.node::<Copied<T>>((), (wire,)),
+            Err(_) => wire,
+        }
+    }
+
     /// Begins a member, with the type of its key, or a branch. It borrows the outer graph's reference
     /// candidates and the store shared across the wiring of the run (FN-9).
     pub(super) fn child(&mut self, keys: Option<TypeId>) -> Wiring {
         Wiring {
+            depth: self.depth.clone(),
             storage: self.storage,
             // A branch saves the hosts in each of its members too (CTRL-2).
             kinds: Kinds {
@@ -479,11 +548,17 @@ impl Wiring {
         }
     }
 
-    /// Takes back what the child borrowed.
+    /// Takes back what the child borrowed, and its failure (ERR-17). One in what
+    /// follows a selection is left to that ([`Wiring::continues`]).
     pub(super) fn finish_child(&mut self, child: &mut Wiring) {
         let outer = child.outer.as_mut().expect(NO_OUTER);
         self.graph.refs.leads = std::mem::take(&mut outer.leads);
         self.globals = std::mem::take(&mut child.globals);
+        if let Some(fault) = child.fault
+            && child.late == 0
+        {
+            self.fail(fault);
+        }
     }
 
     /// TIME-2.3 counts every argument before FN-3 prunes unread ports.
@@ -535,11 +610,62 @@ impl Wiring {
         self.whole_ports(around, |led, _| led.seen)
     }
 
+    /// MESH-2. For the members of one implementation, whose host looks for
+    /// news once for all of them and is woken by key by no other.
+    pub(super) fn mesh_ports(&mut self, around: &mut Sources<'_>) -> crate::mesh::Ports {
+        let led = self.whole_ports(around, |led, _| {
+            let (outside, dict) = match led.to {
+                To::Whole(tell) => (tell, None),
+                To::Dict(tell, dict) => (tell, Some(dict)),
+                To::Split(_) => unreachable!("a mesh has no splits"),
+            };
+            let (source, inside) = led.seen;
+            let port = crate::mesh::Port {
+                outside,
+                inside,
+                source,
+            };
+            (port, dict)
+        });
+        let (mut wholes, mut by_key) = (Vec::new(), Vec::new());
+        for ((whole, dict), port) in led.into_iter().zip(self.ports()) {
+            wholes.push(whole);
+            if self.graph.refs.by_key(port.node).is_some() {
+                by_key.extend(dict);
+            }
+        }
+        crate::mesh::Ports {
+            wholes: wholes.into(),
+            by_key: by_key.into(),
+        }
+    }
+
+    /// The members of a mesh around, for one who asks it in this graph. It is
+    /// no argument of a `capture`: the result of an ask in the part starts no
+    /// new one (ERR-8, condition 3).
+    pub(super) fn outer_board<K: Key>(&mut self, board: Wire<Board<K>>) -> Wire<Board<K>> {
+        self.import(board.node, Through::ByKey, lead_by_key::<Board<K>>, false)
+    }
+
     /// A value of the graph around, for the nodes of a member or branch (CTRL-2).
     ///
     /// Panics if it is of another one, or if this is no such inside.
     pub fn outer<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
         self.port(wire.node, Through::Whole, lead_whole::<T>)
+    }
+
+    /// As [`outer`](Self::outer), for a `var` that a branch may give another value
+    /// before it looks at this one (CTRL-14). The branch takes the value where it
+    /// [`reads`](Self::reads) the wire. Without that, the selection does not depend on
+    /// it (TIME-2), and it keeps no producer in the graph (FN-3).
+    pub fn held<T: Stored>(&mut self, wire: Wire<T>) -> Wire<T> {
+        self.import(wire.node, Through::Whole, lead_whole::<T>, true)
+    }
+
+    /// The branch reads what `wire` gives, whatever comes of that. Only for a wire that
+    /// [`held`](Self::held) gave does it say anything new.
+    pub fn reads<T>(&mut self, wire: Wire<T>) {
+        self.take(wire.node.of(self.layout.id()));
     }
 
     /// A dictionary of the graph around that the nodes of a member read by key:
@@ -548,12 +674,14 @@ impl Wiring {
     ///
     /// Panics as [`outer`](Self::outer) does.
     pub fn outer_dict<K: Key, T: Stored>(&mut self, dict: Wire<Dict<K, T>>) -> Wire<Dict<K, T>> {
-        self.port(dict.node, Through::ByKey, lead_dict::<K, T>)
+        self.port(dict.node, Through::ByKey, lead_by_key::<Dict<K, T>>)
     }
 
     /// A dictionary reached through a reference is an implicit input.
     pub(super) fn reference_dict<K: Key, T: Stored>(&mut self, node: NodeId) -> u32 {
-        let port = self.import::<Dict<K, T>>(node, Through::ByKey, lead_dict::<K, T>, false);
+        let port =
+            self.import::<Dict<K, T>>(node, Through::ByKey, lead_by_key::<Dict<K, T>>, false);
+        self.take(port.node.index);
         port.node.index
     }
 
@@ -581,6 +709,7 @@ impl Wiring {
                 (dict.port)(self, node)
             } else {
                 let port = self.import::<T>(node, Through::Whole, lead_whole::<T>, false);
+                self.take(port.node.index);
                 port.node.index
             };
         }
@@ -615,7 +744,18 @@ impl Wiring {
     /// The port that leads to a node around. A value that comes in twice has one,
     /// so that the host looks at it once.
     fn port<T: Stored>(&mut self, around: NodeId, how: Through, lead: Lead) -> Wire<T> {
-        self.import(around, how, lead, true)
+        let port = self.import(around, how, lead, true);
+        self.take(port.node.index);
+        port
+    }
+
+    /// Notes that the graph takes what `node` gives, where that is a port.
+    pub(super) fn take(&mut self, node: u32) {
+        if let Some(Outer { ports, .. }) = &mut self.outer
+            && let Ok(port) = ports.binary_search_by_key(&node, |port| port.node)
+        {
+            ports[port].taken = true;
+        }
     }
 
     fn import<T: Stored>(
@@ -649,6 +789,7 @@ impl Wiring {
                 kind,
                 how,
                 explicit,
+                taken: false,
                 lead,
             });
         }
@@ -658,6 +799,18 @@ impl Wiring {
     /// Its ports. A graph that is in no other has none.
     pub(crate) fn ports(&self) -> &[Port] {
         self.outer.as_ref().map_or(&[], |outer| &outer.ports)
+    }
+
+    /// What it takes of the graph around, as passive inputs of the host, which wake nobody.
+    pub(super) fn taken(&self) -> impl Iterator<Item = Edge> {
+        self.ports().iter().filter(|port| port.taken).map(|port| {
+            let names = if port.how == Through::Name {
+                Edge::NAMES
+            } else {
+                0
+            };
+            Edge::new(port.around, Edge::PASSIVE | names)
+        })
     }
 
     /// Whether a node of it is a dictionary around, read by key.
@@ -694,8 +847,9 @@ impl Wiring {
         capture: Option<bool>,
         by_key: impl Fn(u32) -> bool,
     ) -> (Vec<Edge>, Uses) {
-        let result = self.result.as_ref().map(|result| result.node);
-        let ends = self.sinks.iter().copied().chain(result);
+        let result = self.result.as_ref();
+        let results = result.map_or(&[][..], |result| &result.nodes);
+        let ends = self.sinks.iter().chain(results).copied();
         let used = plan::used(&self.graph, ends);
         let any = |nodes: &[u32]| nodes.iter().any(|node| used[*node as usize]);
         let uses = Uses {
@@ -706,11 +860,12 @@ impl Wiring {
         let mut reads = vec![Reads::default(); used.len()];
         // A branch can return a port directly. Its host reads that value
         // even when no node of the child does (CTRL-13).
-        if let Some(result) = result {
-            reads[result as usize].any = true;
-            reads[result as usize].active = true;
-            // A capture can return a whole dictionary port (MAP-10).
-            reads[result as usize].keys = capture.is_some();
+        for &node in results {
+            let reads = &mut reads[node as usize];
+            reads.any = true;
+            reads.active = true;
+            // A capture or a branch can return a whole dictionary port (MAP-10).
+            reads.keys = capture.is_some() || result.is_some_and(|result| result.keys);
         }
         for node in plan::numbers(&used) {
             for input in self.graph.inputs(node) {

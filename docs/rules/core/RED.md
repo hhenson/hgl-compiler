@@ -1,0 +1,120 @@
+## RED-1
+
+hgraph: partial
+
+- Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Exact-member growing-list trees, set and dictionary reduction await #370.
+
+hgl-rust: partial
+
+- The hand-wired engine reduces dictionary values. Its ordered fold can
+  take different member and accumulator types. Native lists, sets and
+  reduction emission remain open.
+
+## RED-2
+
+hgraph: partial
+
+- The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
+- A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
+- `fixed_nullable_reduction_takes_list_members` in `demo.nullable_collections` covers ordered and tree folds over fixed lists, including partial members and removal (#2351). The pinned Core traces in `reduction_members` remain `no-run`.
+- For the native growing-list candidates of hgl_core#871, the target publishes a null for each gap before applying the step guard (#3672). Exact member types still skip gaps, including a gap in a list of nullable elements. The pin lacks these two native declarations, so the emission tests supply them. The bundled lifted value candidate still reads the list whole.
+
+hgl-rust: partial
+
+- Invalid positions drop out. A step starts fresh when both inputs
+  return. The tree distinguishes no members, a value, waiting for a whole
+  input and a callback without a result. Nullable callbacks and generated
+  whole-input checks remain open.
+
+## RED-3
+
+hgraph: partial
+
+- A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2).
+- The pinned nullable tree forwards an invalid intermediate result even when the next member is valid (#4879). When the core pin fixes this, move [the standalone reproducer](../../../crates/hgl_cli/tests/fixtures/demo.nullable_tree.hgl) into the hgraph `fixtures/collections` suite.
+- The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871). Other native trees await #370.
+
+hgl-rust: partial
+
+- The hand-wired tree groups by dictionary slot and combines values of
+  one type. Emitting the selected associative candidate and the fixed-list
+  fold remains open.
+
+## RED-4
+
+analyser: done
+
+- A set or dictionary candidate requires both laws. An ordered function does not admit a dictionary reduction.
+
+hgraph: planned
+
+- #370.
+
+hgl-rust: partial
+
+- Dictionary wiring takes a tree callback whose associativity and
+  commutativity the caller supplies. Set support and emitting the
+  analyser's choice remain open.
+
+## RED-5
+
+lowering: done
+
+- Turns a growing-list ordered fold's callback into a child graph. It records whether the member parameter takes gaps as null (`hgl_lower::wire::mapping`).
+
+hgraph: done
+
+- Ordered folds wait for their required zero and visit positions in order.
+  An omitted zero rejects during candidate selection.
+- A growing-list callback retains captured values and reads captured connections
+  (FN-14). A captured connection's tick re-evaluates the fold, and a returning
+  member starts its callback with fresh state. A fold inside a branch or another
+  child graph captures that graph's own inputs (CTRL-2, #2120). A struct or fixed list
+  made of separate connections is captured by its parts, and a `ref` reader gets its
+  designation in the step (EXPR-9, EXPR-15, #2614). A change of list length
+  publishes the result again even if its value stays the same.
+
+hgl-rust: partial
+
+- The ordered fold uses dictionary keys as list positions. It waits for
+  the required seed and recomputes from the first changed position. Native
+  list storage and emission of the ordered candidate remain open.
+
+## RED-6
+
+hgraph: partial
+
+- The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity.
+- The native nullable growing-list tree for hgl_core#871 uses a non-null identity only when the list is empty. A gap counts as a position, including after the list switches sources (TIME-10). Other native trees await #370.
+
+hgl-rust: partial
+
+- The tree uses its supplied identity only when no valid member
+  remains. Emitting the identity from the selected call remains open.
+
+## RED-7
+
+hgraph: planned
+
+- #367.
+
+hgl-rust: partial
+
+- The integer addition tests supply the laws and identity by hand.
+  Reading the operator declarations for emitted reductions, multiplication
+  and floating-point cases remain open.
+
+## RED-8
+
+hgraph: partial
+
+- A null identity in the native nullable growing-list tree counts as omitted. An empty list then has no valid result, including when a live identity changes to null (#3672).
+- `reduce` in value code runs as Core HGL. Target tests for the remaining value cases are pending (#2513).
+- The pinned Core suite includes a nullable combiner on a growing list, with its zero returned for an empty list (hgl_core#911).
+
+## RED-9
+
+hgraph: partial
+
+- `child_sinks` checks that two fixed steps reading the same member connection each run their own sink (FN-3). The growing-list case checks print order.
+- Left: check step ranks for growing lists, sets and dictionaries.

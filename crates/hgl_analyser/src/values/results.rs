@@ -1,26 +1,21 @@
-//! The result forms, `ok`, `err`, `is_ok`, `is_err` and `capture`, and the
-//! parts of a result and of an error (ERR-2 to ERR-7). The form a result
-//! takes from its place is `forms`'s.
+//! The result forms `ok`, `err`, `is_ok` and `is_err`, what is held of a
+//! `capture`, and the parts of a result and of an error (ERR-2 to ERR-7).
+//! [`super::expression_reader`] chooses the form a call names and reads a
+//! `capture`. The form a result takes from its place is `forms`'s.
 //! Part of the typing pass ([`super`]).
 
 use super::Written;
 use super::forms::tagged_side;
-use crate::body::{
-    Term, TokenSite,
-    terms::{Literal, NameKey},
-    walk,
-};
+use crate::body::{Term, TokenSite, terms::Literal, walk};
 use hgl_diagnostics::{Category, Location};
 use hgl_lexer::literal::decode_string;
 
 use super::expressions::ExpressionFit;
 use super::fit::{not_null, nullable, whole};
 use super::lifting::captured_output;
-use super::modes::{CapturePlace, Modes};
-use super::null_tests::proof_binding;
+use super::modes::CapturePlace;
 use super::{BOOL, CapturedOutput, Fact, Typer};
 use crate::hir::{ErrorPart, Expr, ExprKind, ValueCategory};
-use crate::program::Binding;
 use crate::types::{Scalar, Type};
 use crate::{codes, error};
 
@@ -34,33 +29,6 @@ pub(super) fn error_fields() -> [(Type, &'static str); 2] {
 
 impl<'a> Typer<'a> {
     // ---- Result forms (ERR-2 to ERR-5) ----
-
-    /// The call of `name` as the result form it names, when it names
-    /// one (ERR-13): `ok`, `err`, `is_ok`, `is_err` or `capture`.
-    pub(super) fn result_form(
-        &mut self,
-        name: &TokenSite,
-        application: Written<'a>,
-        expected: Option<&Type>,
-        fit: ExpressionFit,
-    ) -> Option<(ExprKind, Type)> {
-        // ERR-7, FN-19: a spread in a capture supplies the enclosed call.
-        // That callable owns argument checks and any deferred expansion.
-        if name.text.as_ref() != "capture"
-            && crate::RESULT_FORMS.contains(&name.text.as_ref())
-            && let Some(unread) = self.unread_pack_call(&application.retain())
-        {
-            return Some(unread);
-        }
-        Some(match name.text.as_ref() {
-            "ok" => self.tagged(true, name, application, expected, fit),
-            "err" => self.tagged(false, name, application, expected, fit),
-            "is_ok" => self.tag_test(true, name, application),
-            "is_err" => self.tag_test(false, name, application),
-            "capture" => self.capture(application),
-            _ => return None,
-        })
-    }
 
     /// The one argument a result form takes, "by position" (ERR-2,
     /// ERR-3). One with a name, a second, and none at all are each
@@ -124,7 +92,7 @@ impl<'a> Typer<'a> {
     /// expects no complete result type the constructor rejects
     /// (`result.context_type`), and a payload that is not of its side's
     /// type rejects as any value does (EXPR-5)."
-    fn tagged(
+    pub(super) fn tagged(
         &mut self,
         success: bool,
         name: &TokenSite,
@@ -188,7 +156,7 @@ impl<'a> Typer<'a> {
     /// `is_ok(value)` or `is_err(value)` (ERR-3): they "take one
     /// `result<T,E>` by position and give a `bool`; any other type
     /// rejects."
-    fn tag_test(
+    pub(super) fn tag_test(
         &mut self,
         success: bool,
         name: &TokenSite,
@@ -208,7 +176,7 @@ impl<'a> Typer<'a> {
 
     /// The lexical fact a direct field projection needs on this binding.
     pub(super) fn payload_proven(&self, base: &Expr, name: &str) -> bool {
-        let fact = match (name, proof_binding(base)) {
+        let fact = match (name, self.proof_binding(base)) {
             ("value", Some(local)) => Fact::Success(local),
             ("error", Some(local)) => Fact::Failure(local),
             _ => return false,
@@ -245,7 +213,7 @@ impl<'a> Typer<'a> {
                 return (ExprKind::Unread, Type::Unknown);
             }
         };
-        let binding = proof_binding(&base);
+        let binding = self.proof_binding(&base);
         if !variant_proven {
             let (test, tag) = if success {
                 ("is_ok", "a success")
@@ -459,161 +427,6 @@ impl<'a> Typer<'a> {
                  block, and those of the modules it imports",
             ),
         );
-    }
-
-    /// `capture(callable, args...)` (ERR-7): "In composition,
-    /// `capture(callable, args...)` creates a temporal error boundary.
-    /// It names a callable and gives it the arguments its own call
-    /// takes, positional or named, read, checked, and selected as that
-    /// call's are (EXPR-2, FN-4, GEN-5). In a value function or a hook
-    /// it rejects (`capture.phase`) ... Capture of wiring-time scalar
-    /// work rejects (`capture.phase`)."
-    fn capture(&mut self, application: Written<'a>) -> (ExprKind, Type) {
-        // The primary location is the call: `capture` to its `)`.
-        let at = application.at();
-        if !self.modes.graph() {
-            // TST-3: a test's statements outside an `eval` or a `run`
-            // are value code.
-            let place = if self.env.testing() {
-                "a test, outside an `eval` or a `run`"
-            } else if self.modes.value_code() {
-                "an application's statement"
-            } else if self.modes.hook().is_some() {
-                "a hook"
-            } else if self.modes.generating() {
-                "a source"
-            } else {
-                "a value function"
-            };
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::CAPTURE_PHASE,
-                    at,
-                    format!("`capture` is a boundary in composition, and this is {place}"),
-                    "ERR-7",
-                )
-                .with_note("a graph captures a temporal call: `let seen = capture(node, input)`"),
-            );
-            return self.unread_call(&application.retain());
-        }
-        // ERR-8: the parser admits just one option, named restart.
-        let restart = application.inputs().iter().find_map(|input| {
-            if !matches!(input.role, crate::body::terms::Role::Configuration(_)) {
-                return None;
-            }
-            let option = application.child_use(input.value)?;
-            let value = self.expression_use(option, Some(&BOOL));
-            Some(Box::new(self.fit(
-                value,
-                &BOOL,
-                "the restart option of `capture`",
-            )))
-        });
-        // "It names a callable": the first argument, by position.
-        let first = application.arguments().next();
-        let Some((label, callable)) = first else {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::ARGUMENT_MISSING,
-                at,
-                "`capture` is given nothing: it names the callable it covers".to_string(),
-                "ERR-7",
-            ));
-            return (ExprKind::Unread, Type::Unknown);
-        };
-        let named = (label.is_none() && matches!(callable.term(), Term::Ref(NameKey::Lexical(_))))
-            .then(|| callable.name())
-            .flatten();
-        let Some(callee) = named else {
-            self.results.diagnostics.emit(error(
-                Category::Phase,
-                codes::CAPTURE_PHASE,
-                callable.at(),
-                "`capture` names the callable it covers, and this is no name".to_string(),
-                "ERR-7",
-            ));
-            return self.unread_call(&application.retain());
-        };
-        let local = self.local_use(callable);
-        // FN-17: a function parameter is called by its name, as a
-        // declared function is, and the boundary covers what it is given.
-        let parameter = local.and_then(|index| match &self.flow.locals()[index].ty {
-            Type::Function(template) => Some((index, template.clone())),
-            _ => None,
-        });
-        let declared = match self.env.program.binding_of(callable.owner, callable.used) {
-            Some(Binding::Declarations {
-                module,
-                declarations,
-            }) => Some((*module, declarations.as_slice())),
-            _ => None,
-        };
-        if parameter.is_none() && declared.is_none() {
-            // Another local or parameter is no callable. A name nothing
-            // binds is left for the prelude, and is not judged.
-            if local.is_some() {
-                self.results.diagnostics.emit(error(
-                    Category::Phase,
-                    codes::CAPTURE_PHASE,
-                    callable.at(),
-                    format!(
-                        "`capture` names the callable it covers, and `{}` is none",
-                        callee.text.as_ref()
-                    ),
-                    "ERR-7",
-                ));
-            }
-            return self.with_position(Modes::CALLABLE, Some(callable.site()), |typer| {
-                typer.unread_call(&application.retain())
-            });
-        }
-        // The call it names, read as that call is: from the same application,
-        // less the name.
-        let (kind, ty) = self.with_position(Modes::CALLABLE, Some(callable.site()), |typer| {
-            let name = super::required(callable.name());
-            let list = application.retain();
-            match parameter {
-                Some((index, template)) => {
-                    typer.call_function_parameter(name, &list, index, &template)
-                }
-                None => typer.call_named(name, &list, super::required(declared), None, None),
-            }
-        });
-        // The call is held to what any call in a graph is: a `const`
-        // parameter is given no connection (FN-3).
-        self.constants_of(&kind);
-        let call = Expr {
-            kind,
-            ty,
-            at,
-            category: ValueCategory::Unsettled,
-            widened: false,
-        };
-        // "It names a callable": a struct's name constructs a value,
-        // and is no call that a boundary covers.
-        if matches!(call.kind, ExprKind::Construct { .. }) {
-            self.results.diagnostics.emit(error(
-                Category::Phase,
-                codes::CAPTURE_PHASE,
-                callable.at(),
-                format!(
-                    "`capture` names the callable it covers, and `{}` is a struct: a \
-                     construction is no temporal call",
-                    callee.text.as_ref()
-                ),
-                "ERR-7",
-            ));
-            return (ExprKind::Unread, Type::Unknown);
-        }
-        self.check_capture_phase(&call, self.category(&call), Some(callee.text.as_ref()));
-        self.retain_read(super::Read::Capture, at, application);
-        let kind = ExprKind::Capture {
-            call: Box::new(call),
-            named: callable.at(),
-            restart,
-        };
-        (kind, Type::Unknown)
     }
 
     /// ERR-7: capture cannot cover a call that does only wiring-time work.

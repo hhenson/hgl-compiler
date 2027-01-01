@@ -27,12 +27,11 @@ use hgl_analyser::Program;
 use hgl_diagnostics::{Category, Diagnostics, Severity};
 use hgl_driver::case_outcome::{CaseOutcome, place};
 use hgl_driver::cases::{Action, NativeTest, TestCase};
-use hgl_driver::launch::{Host, print_cases, select_tests, write_record};
+use hgl_driver::launch::{Host, print_cases, write_record};
 use hgl_driver::progress::{self, Phase};
 use hgl_driver::record::RecordFile;
 use hgl_driver::report::{
-    Warnings, count, print_empty_test_selection, print_problems, print_report,
-    report as print_diagnostics,
+    Warnings, count, print_empty_test_selection, print_report, report as print_diagnostics,
 };
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources};
 use hgl_driver::target::{BuildArgs, PrepareArgs, RunArgs, TargetDriver, TestArgs};
@@ -187,7 +186,7 @@ fn test(
         ..
     } = parse_sources(&inputs, arguments.limits.limits(), None, true)?;
     let mut prepared =
-        hgl_runner::prepare_all(&sources, &files, &diagnostics, selection, &arguments.denied);
+        hgl_runner::prepare(&sources, &files, &diagnostics, selection, &arguments.denied);
     let Some(program) = prepared.program else {
         return Err(print_report(&sources, &prepared.report, None));
     };
@@ -241,10 +240,7 @@ fn run_tests(
     let json = arguments.results_json.as_deref();
     let cases = report.cases.iter();
     let cases: Vec<_> = cases.map(|case| test_case(case, output, sources)).collect();
-    let chosen = match select_tests(&cases, selection) {
-        Ok(chosen) => chosen,
-        Err(problems) => return print_problems(sources, &problems),
-    };
+    let chosen: Vec<_> = cases.iter().collect();
     if chosen.is_empty() {
         let shown = print_empty_test_selection(selection.source_files.is_some(), json);
         return write_record(record, &[], shown);
@@ -289,9 +285,8 @@ fn test_case(case: &Case, output: &Output, sources: &SourceMap) -> TestCase {
             Some(blocked) => Action::Checked(CaseOutcome::blocked(blocked, sources)),
             None => Action::Run(NativeTest {
                 module: test.module.clone(),
-                // A module's tests are launched together. The path names
-                // their results files, which are numbered.
-                stem: test.module.clone(),
+                // Keep numbered results files clear of Windows device names.
+                stem: format!("test-{}", test.module),
                 timeout: test.limit(),
                 // ERR-1, TST-3: the host numbers statements from one,
                 // including those sharing an HGL source line.

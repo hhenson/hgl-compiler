@@ -1,0 +1,218 @@
+module demo.recursive_atomics
+
+# eval-run: compiler, 10 tests: the layout and endpoints of a struct that holds itself in an atomic, alone and as another struct's field, and of an atomic tuple with a recursive nullable (TYPE-6, TYPE-9, #1357)
+
+struct Node {
+    value: i64
+    next: atomic<Node?> = null
+}
+struct Chain {
+    value: i64
+    next: atomic<Chain>? = null
+}
+struct Tree {
+    children: atomic<list<Tree>> = []
+}
+struct Named {
+    name: str
+    kids: atomic<list<Named>> = []
+}
+const fn n1() -> Node => Node(value: 1, next: null)
+const fn n2() -> Node => Node(value: 1, next: Node(value: 2))
+const fn t1() -> Tree => Tree(children: [Tree()])
+const fn total(node: Node) -> i64 {
+    var sum = 0
+    let next = node.next
+    sum += node.value
+    if next != null { sum += total(next) }
+    return sum
+}
+const fn count(tree: Named) -> i64 {
+    var sum = 1
+    for kid in tree.kids { sum += count(kid) }
+    return sum
+}
+test nodes {
+    let next = n2().next
+    assert next != null && next.value == 2
+    assert n1().next == null
+    assert n2() != n1() && n2() == n2()
+    assert total(Node(value: 1, next: Node(value: 2, next: Node(value: 3)))) == 6
+    assert Chain(value: 1, next: Chain(value: 2)) != Chain(value: 1)
+}
+test trees {
+    assert t1().children == [Tree()]
+    assert len(t1().children) == 1 && t1() != Tree()
+    let grown = Named(name: "a", kids: [Named(name: "b", kids: [Named(name: "c")]), Named(name: "d")])
+    assert count(grown) == 4
+    assert grown.kids[0].kids[0].name == "c"
+}
+
+# TYPE-9: an atomic tuple holds the nullable of a struct that holds itself.
+struct Link { tail: Link? = null }
+fn paired(n: i64) -> atomic<tuple<i64, Link?>> {
+    when {
+        if n == 0 { return (n, null) }
+        return (n, Link(tail: Link()))
+    }
+}
+fn no_link(pair: atomic<tuple<i64, Link?>>) -> bool { when { return pair[1] == null } }
+fn ends(n: i64) -> bool => no_link(paired(n))
+
+test tuples { assert eval ends([0, 1]) == [true, false] }
+
+fn whole_node(n: i64) -> atomic<Node> { when { return Node(value: n, next: Node(value: n + 1)) } }
+fn after(node: atomic<Node>) -> i64 {
+    when {
+        let next = node.next
+        if next == null { return -1 }
+        return next.value
+    }
+}
+fn walk(n: i64) -> i64 => after(whole_node(n))
+
+test atomics { assert eval walk([1, 5]) == [2, 6] }
+
+# TYPE-9: `next` and `kids` are one endpoint each, of the whole value.
+fn node(n: i64) -> Node {
+    when {
+        if n == 0 { return Node(value: 0) }
+        return Node(value: n, next: Node(value: n + 1))
+    }
+}
+fn next_of(node: Node) -> atomic<Node?> { when modified(node.next) { return delta_value(node.next) } }
+fn next_value(node: Node) -> i64 {
+    when all_valid(node) {
+        let next = node.next
+        if next == null { return -1 }
+        return next.value
+    }
+}
+fn nexts(n: i64) -> atomic<Node?> => next_of(node(n))
+fn values(n: i64) -> i64 => next_value(node(n))
+fn is_last(n: i64) -> bool => node(n).next == null
+fn made(value: i64) -> Node => Node(value: value)
+fn made_value(value: i64) -> i64 => next_value(made(value))
+
+test node_connections {
+    assert eval nexts([0, 4]) == [null, Node(value: 5)]
+    assert eval values([0, 4]) == [-1, 5]
+    assert eval is_last([0, 4]) == [true, false]
+    assert eval made_value([7]) == [-1]
+    assert eval node([0, 4]) == [Node(value: 0), Node(value: 4, next: Node(value: 5))]
+}
+
+fn named(n: i64) -> Named {
+    when { return Named(name: "a", kids: [Named(name: "b"), Named(name: "c", kids: [Named(name: "d")])]) }
+}
+fn width(tree: Named) -> i64 { when valid(tree.kids) { return len(tree.kids) } }
+fn first(tree: Named) -> str { when valid(tree.kids) { return tree.kids[1].kids[0].name } }
+fn widths(n: i64) -> i64 => width(named(n))
+fn firsts(n: i64) -> str => first(named(n))
+
+test tree_connections {
+    assert eval widths([1]) == [2]
+    assert eval firsts([1]) == ["d"]
+}
+
+# ERR-12: an input that a test has proved is not null is read as its payload.
+fn proved(node: atomic<Node?>) -> i64 {
+    when {
+        if node == null { return -1 }
+        return node.value
+    }
+}
+test a_narrowed_input {
+    assert eval proved([null, Node(value: 3), Node(value: 4, next: Node(value: 5))]) == [-1, 3, 4]
+}
+
+# TYPE-5, TYPE-6: another struct holds a `Node` that may be left out.
+struct Holder {
+    tag: i64
+    head: atomic<Node>?
+    last: atomic<Node?>?
+}
+fn holder(n: i64) -> Holder {
+    when {
+        if n == 0 { return Holder(tag: n) }
+        return Holder(tag: n, head: Node(value: n, next: Node(value: n + 1)), last: Node(value: n + 2))
+    }
+}
+fn head_value(holder: Holder) -> i64 {
+    when all_valid(holder) {
+        let head = holder.head
+        if head == null { return -1 }
+        return head.value
+    }
+}
+fn last_value(holder: Holder) -> i64 {
+    when all_valid(holder) {
+        let last = holder.last
+        if last == null { return -1 }
+        return last.value
+    }
+}
+fn head_of(holder: Holder) -> atomic<Node> { when modified(holder.head) { return delta_value(holder.head) } }
+fn heads(n: i64) -> i64 => head_value(holder(n))
+fn lasts(n: i64) -> i64 => last_value(holder(n))
+fn whole_heads(n: i64) -> atomic<Node> => head_of(holder(n))
+fn wired(tag: i64, head: atomic<Node>) -> i64 => head_value(Holder(tag: tag, head: head))
+fn unwired(tag: i64) -> i64 => head_value(Holder(tag: tag, head: null))
+fn kept(n: i64) -> atomic<Holder> {
+    when { return Holder(tag: n, head: Node(value: n, next: Node(value: n + 1))) }
+}
+fn kept_next(holder: atomic<Holder>) -> i64 {
+    when {
+        let head = holder.head
+        if head == null || holder.last != null { return -1 }
+        let next = head.next
+        if next == null { return -2 }
+        return next.value
+    }
+}
+fn kept_nexts(n: i64) -> i64 => kept_next(kept(n))
+test held_by_another_struct {
+    assert eval heads([0, 4, 0]) == [-1, 4, -1]
+    assert eval lasts([0, 4]) == [-1, 6]
+    assert eval whole_heads([0, 4]) == [_, Node(value: 4, next: Node(value: 5))]
+    assert eval wired(tag: [1, 2], head: [_, Node(value: 7)]) == [-1, 7]
+    assert eval unwired([1]) == [-1]
+    assert eval kept_nexts([4]) == [5]
+    assert eval holder([0, 4]) == [Holder(tag: 0), Holder(tag: 4, head: Node(value: 4, next: Node(value: 5)), last: Node(value: 6))]
+}
+
+# TYPE-5, TYPE-6, TYPE-9: a missing link has no tick. A supplied link is one whole chain.
+fn echo(c: Chain) -> Chain => c
+fn linked(c: Chain) -> bool { when modified(c) { return valid(c.next) } }
+fn has_link(c: Chain) -> bool => linked(echo(c))
+fn link(c: Chain) -> atomic<Chain> { when modified(c.next) { return delta_value(c.next) } }
+fn next_link(c: Chain) -> atomic<Chain> => link(echo(c))
+test chain_connections {
+    let end = Chain(value: 3)
+    let middle = Chain(value: 2, next: end)
+    let head = Chain(value: 1, next: middle)
+    assert eval echo([end, head, end]) == [end, head, end]
+    assert eval has_link([end, head, end]) == [false, true, false]
+    assert eval next_link([end, head]) == [_, middle]
+}
+
+# TYPE-6, TYPE-9, TYPE-16: an external dictionary holds each chain whole.
+# Its updates and whole reads both carry Chain, including all supplied links.
+fn by_instrument(instrument: str, chain: atomic<Chain>) -> dict<str, atomic<Chain>> {
+    when { return delta<dict<str, atomic<Chain>>>(updated: {instrument: chain}) }
+}
+fn copy_book(book: dict<str, atomic<Chain>>) -> dict<str, atomic<Chain>> {
+    when { return book }
+}
+test chains_by_instrument {
+    let last = Chain(value: 3)
+    let first = Chain(value: 1, next: Chain(value: 2, next: last))
+    assert eval by_instrument(instrument: ["a", "b"], chain: [first, last]) == [
+        delta<dict<str, atomic<Chain>>>(updated: {"a": first}),
+        {"a": first, "b": last},
+    ]
+    assert eval copy_book(book: [
+        {"a": first},
+        delta<dict<str, atomic<Chain>>>(updated: {"b": last}, removed: {"a",}),
+    ]) == [{"a": first}, {"b": last}]
+}

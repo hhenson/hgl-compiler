@@ -462,7 +462,7 @@ impl ResultRequirement {
                 packs.push(reflected_argument(
                     index,
                     template,
-                    callback,
+                    &callback.ty,
                     bound.reflected,
                 ));
             }
@@ -1335,8 +1335,27 @@ impl Typer<'_> {
             // GEN-10: what is settled of the template can decide a pack of
             // the function's own, and so the width of its other types.
             open_callback_places(pattern, generics, found, &mut place);
+            // GEN-5d, FN-17d: use the same held inputs and explicit
+            // arguments as reference inference. This probe owns no reports.
+            let kind = program.modules[module].declarations[declaration].kind;
+            let read =
+                super::fit::lifted_template(program, &place, kind.role() == Some(Role::Value));
             let mut own = vec![None; signature.generics.len()];
-            let equations = reference_equations(signature, &place);
+            if node.reference()
+                && let Some(name) = node.name()
+            {
+                let mark = self.mark();
+                let bindings = self.reference_bindings(&node, &name, signature);
+                self.take_back(mark, false);
+                let Some(bindings) = bindings else {
+                    return known;
+                };
+                own = bindings.explicit.fixed;
+                if let Some(pack) = bindings.explicit.pack {
+                    own[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types)));
+                }
+            }
+            let equations = reference_equations(signature, &read);
             infer_equations(&equations, &signature.generics, &mut own);
             let undecided: Vec<_> = (signature.generics.iter().zip(&own))
                 .filter(|(generic, value)| is_pack(generic) && value.is_none())
@@ -1433,23 +1452,46 @@ impl Typer<'_> {
     }
 }
 
+/// GEN-10, FN-17c: keep each shared tuple width independently. A name
+/// in one arm can have the tuple type the other arm writes explicitly.
+fn shared_shape(left: Type, right: Type) -> Type {
+    match (left, right) {
+        (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => Type::Tuple(
+            a.into_iter()
+                .zip(b)
+                .map(|(x, y)| shared_shape(x, y))
+                .collect(),
+        ),
+        _ => Type::Unknown,
+    }
+}
+
 /// EXPR-8, CTRL-10: the tuples that `node` is written as, each entry that is
-/// no tuple unknown. A block's shape is that of the value it ends with. An
-/// `if` has none here: its branches settle on one type when they are read.
+/// no tuple unknown. CTRL-6, CTRL-10: only a shape shared by the arms
+/// supplies a width before their values are read.
 fn written_shape(node: &SourceUse) -> Type {
     let node = node.ungrouped();
     if let Some(tail) = node.tail() {
         return written_shape(&tail);
     }
-    if let Term::Region { steps, .. } = node.term() {
-        // CTRL-5: a body can end with a `return` in place of a value.
-        let last = steps.last().map(|step| node.to(*step));
-        return match last.as_ref().map(SourceUse::term) {
-            Some(Term::Leave {
-                value: Some(value), ..
-            }) => written_shape(&node.to(*value)),
-            _ => Type::Unknown,
-        };
+    match node.term() {
+        Term::Region { steps, .. } => {
+            // CTRL-5: a body can end with a return or a returning switch.
+            if let Some(last) = steps.last() {
+                return written_shape(&node.to(*last));
+            }
+        }
+        Term::Leave {
+            value: Some(value), ..
+        } => return written_shape(&node.to(*value)),
+        Term::Select { arms, .. } => {
+            return arms
+                .iter()
+                .map(|arm| written_shape(&node.to(arm.body)))
+                .reduce(shared_shape)
+                .unwrap_or(Type::Unknown);
+        }
+        _ => {}
     }
     if node.view().aggregate() == Some(Aggregate::Product) && node.spreads().next().is_none() {
         let entries = node.view().entries();

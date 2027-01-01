@@ -16,7 +16,7 @@
 //! | A lifted call, `value + 1` (FN-6); `capture` (ERR-7) | the lifting family's (`lifting`) |
 //! | An `expect` line (FN-20) | a guard at the top of the graph's body, after its check of the stack and before the wiring (`expectations`) |
 //! | An ordinary value where a connection is expected (FN-3) | its temporal form's constant, `::hglrt::constant<T>(wiring_, value)` |
-//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a set, a dictionary or a growing list `::hglrt::as_nullable<S>(x)`, the connection beside a mark that nothing sets; one of a struct or a tuple is reported, hgraph widening a `TS` only |
+//! | A connection of T where one of `T?` is taken (TYPE-14) | hgraph's widening of its port, `(x).as<TS<Optional<T>>>()`; given to a `ref` parameter of `T?`, the node's `REF` input designates that widened view of the producer's endpoint (FN-16); one of a set, a dictionary or a list `::hglrt::as_nullable<S>(x)`, the connection beside a mark that nothing sets; one of a struct or a tuple is reported, hgraph widening a `TS` only |
 //!
 //! What lowering gives a graph's `if` over an ordinary value is composed
 //! where it is read (`control`), and so is a block that gives a connection.
@@ -479,10 +479,11 @@ impl Emitter<'_> {
             self.guards(expectations, &guards, &names, None, 2, &mut statements);
         }
         let mut served = Vec::new();
+        let mut scope = Scope::with_names(program, body, local_names.clone());
         let mut channels = Vec::new();
         if let Some(adaptor) = adaptor {
             served = self.serve_outputs(adaptor, body, &local_names, at)?;
-            for line in self.received(adaptor, &local_names) {
+            for line in self.received(adaptor, &local_names, &mut scope, &mut served) {
                 let line = super::tests::indented(&line, &INDENT.repeat(2));
                 statements.push_str(&self.debug_stamp(at, line));
             }
@@ -493,7 +494,6 @@ impl Emitter<'_> {
                 .collect();
         }
         let outer = std::mem::replace(&mut self.called, channels);
-        let mut scope = Scope::with_names(program, body, local_names);
         if let Some(routes) = split {
             scope.ref_ports = ref_ports;
             scope.demands.clone_from(&routes.uses);
@@ -567,10 +567,16 @@ impl Emitter<'_> {
 
     /// TYPE-14: `port`, seen as the wider `ty`, whose schema is `schema`.
     pub(super) fn widened_port(&mut self, ty: &Type, port: &str, schema: &str) -> String {
-        match super::nullables::held_collection(self, ty) {
-            Some(held) => format!("::{}::as_nullable<{held}>({port})", runtime::NAMESPACE),
-            None => format!("({port}).as<{schema}>()"),
+        if let Type::Nullable(inner) = ty
+            && matches!(
+                **inner,
+                Type::List { .. } | Type::Dict { .. } | Type::Set(_)
+            )
+            && let Some(held) = self.temporal_schema_of(inner)
+        {
+            return format!("::{}::as_nullable<{held}>({port})", runtime::NAMESPACE);
         }
+        format!("({port}).as<{schema}>()")
     }
 
     /// The C++ of `run`, a run lowering gives (`hgl_lower::wire`), over
@@ -592,7 +598,7 @@ impl Emitter<'_> {
 
     pub(super) fn unwritten_wire(&mut self, error: &wire::Unwritten) -> String {
         if let Some(instance) = &error.instance {
-            return self.missing_instance(error.at, &instance.0, &instance.1, error.reason.text);
+            return self.missing_instance(error.at, &instance.0, &instance.1, error.reason);
         }
         if let Some(parameter) = &error.parameter {
             return self.missing_reason(error.at, reasons::with(error.reason, &[parameter]));
@@ -842,7 +848,8 @@ impl Emitter<'_> {
     ) -> String {
         // TYPE-14, CTRL-2: a widened port can still have a non-nullable
         // producer. Give the switch a terminal of its own type (hgraph#2189).
-        let port = if result.is_some_and(|ty| matches!(ty.omission_removed(), Type::Nullable(_))) {
+        // A widened collection already has its own null mark.
+        let port = if result.is_some_and(super::nullables::entry) {
             format!("::hglrt::selected_child_result({wiring}, {port})")
         } else if result.is_some_and(|ty| holds_dictionary(self.program, ty)) {
             // SET-1, CTRL-2: the branch before it may have left keys.
@@ -1018,8 +1025,12 @@ impl<'a> Printer<'a> {
             Step::Block(block) => Self::block(emitter, scope, block, demand)?,
             Step::KeyedMap(map) => Ports::single(emitter.keyed_map(scope, self, map)),
             Step::Reduction(fold)
-                if emitter.keeps_given(&fold.member)
-                    || emitter.keeps_given(fold.gives.ty(&scope.body.locals)) =>
+                if [&fold.member, fold.gives.ty(&scope.body.locals)]
+                    .iter()
+                    .any(|ty| {
+                        emitter.keeps_given(ty)
+                            && (!emitter.plain_abstract(ty) || fold.gaps_as_null)
+                    }) =>
             {
                 Ports::single(emitter.missing_reason(fold.at, &reasons::PLAIN_ABSTRACT))
             }
@@ -1109,12 +1120,18 @@ impl<'a> Printer<'a> {
         let value = match operand {
             Operand::Local { local, .. } => {
                 if scope.casts.contains(local) {
-                    let at = scope.body.locals[*local].at;
-                    return Some(Ports::single(
-                        emitter.missing_reason(at, &reasons::CAST_CONNECTION),
-                    ));
+                    // EXPR-34.9: a `let` that holds a cast, given on whole.
+                    let declared = &scope.body.locals[*local];
+                    let Type::Nullable(ty) = declared.ty.omission_removed() else {
+                        unreachable!("a cast gives a nullable")
+                    };
+                    let cast = scope.local(*local);
+                    return Some(Ports::single(emitter.cast_port(&cast, ty, declared.at)));
                 }
-                let value = emitter.read_capture(*local, scope.local(*local));
+                let mut value = emitter.read_capture(*local, scope.local(*local));
+                if let Some(sites) = scope.channel_members.get(local) {
+                    value = format!("{sites}.read({value})");
+                }
                 let reference = scope
                     .ref_ports
                     .get(local)
@@ -1200,10 +1217,15 @@ impl<'a> Printer<'a> {
                 Ok(from) => return self.operand_with_demand(emitter, scope, from, demand),
                 Err(error) => Some(emitter.unwritten_wire(error)),
             },
-            Wired::Constant { value, ty, .. } => {
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+                ..
+            } => {
                 let written = self.operand(emitter, scope, value)?;
                 Some(match value {
-                    Operand::Default { value, .. } => {
+                    Operand::Default { value, .. } if *silent_null => {
                         emitter.default_constant(ty, &value.value.ty, &written, at)
                     }
                     _ => emitter.temporal_constant(ty, &written, at),
@@ -1249,28 +1271,9 @@ impl<'a> Printer<'a> {
             Wired::Made { ty, parts, .. } => Some(self.made(emitter, scope, at, ty, parts)),
             Wired::Read {
                 of, reads, other, ..
-            } => match super::given::held_cast(scope, of) {
-                // EXPR-34.9: a `let` that holds a cast is the connection
-                // itself where a null test proves it.
-                Some(cast) if matches!(reads.as_slice(), [read] if read.kind == wire::ReadKind::Present) => {
-                    Some(format!("{cast}.value()"))
-                }
-                _ => emitter.read_step(scope, self, of, reads, other.as_ref()),
-            },
+            } => emitter.read_step(scope, self, of, reads, other.as_ref()),
             Wired::Lifted { lifted, .. } => {
                 emitter.lifted_step(scope, self, at, lifted, wire.sequenced)
-            }
-            // TIME-9a.1: what crosses an error boundary keeps its struct, which
-            // the boundary's nodes do not carry yet.
-            Wired::Capture { capture, .. }
-                if capture
-                    .inputs
-                    .iter()
-                    .any(|input| emitter.keeps_given(&input.ty))
-                    || (capture.child.gives.iter())
-                        .any(|output| emitter.keeps_given(output.ty(&scope.body.locals))) =>
-            {
-                Some(emitter.missing_reason(at, &reasons::PLAIN_ABSTRACT))
             }
             Wired::Capture { capture, .. } => {
                 let port = emitter.capture_step(scope, self, at, capture, wire.sequenced)?;

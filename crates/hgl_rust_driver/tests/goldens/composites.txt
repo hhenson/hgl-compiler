@@ -69,3 +69,58 @@ cell 0 12.0
 cell 1 16.0
 ended
 passed
+test demo.fixed_parts::published_null
+eval 93
+cell 0 null
+cell 2 2
+cell 3 null
+ended
+eval 94
+cell 0 null
+ended
+passed
+test demo.fixed_parts::recorded_parts
+eval 101
+cell 0 delta<list<i64, 2>>(updated: {0: 1, 1: 2}), holding [1, 2]
+cell 1 delta<list<i64, 2>>(updated: {1: 3}), holding [1, 3]
+ended
+eval 102
+cell 0 delta<list<i64, 2>>(updated: {0: 1, 1: 2}), holding [1, 2]
+cell 1 delta<list<i64, 2>>(updated: {1: 3}), holding [1, 3]
+ended
+eval 103
+cell 0 delta<tuple<f64, bool>>(updated: (1.0, false)), holding (1.0, false)
+cell 1 delta<tuple<f64, bool>>(updated: (2.0, true)), holding (2.0, true)
+ended
+eval 104
+cell 0 delta<demo.fixed_parts::Quote>(bid: 1.0)
+cell 1 delta<demo.fixed_parts::Quote>(ask: 3.0), holding demo.fixed_parts::Quote(bid: 1.0, ask: 3.0)
+cell 2 delta<demo.fixed_parts::Quote>(bid: 2.0), holding demo.fixed_parts::Quote(bid: 2.0, ask: 3.0)
+ended
+passed
+test demo.fixed_parts::part_missing
+eval 125
+cell 1 6.0
+ended
+eval 126
+cell 1 6.0
+cell 3 8.0
+ended
+passed
+test demo.fixed_parts::aliased_positions
+eval 154
+cell 1 true
+cell 2 false
+ended
+eval 155
+cell 1 true
+cell 2 false
+ended
+passed
+test demo.fixed_parts::a_tuple_position
+eval 171
+cell 1 true
+cell 2 false
+cell 4 true
+ended
+passed

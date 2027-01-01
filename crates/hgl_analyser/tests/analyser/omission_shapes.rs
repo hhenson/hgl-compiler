@@ -180,6 +180,33 @@ fn saved(xs: list<Saved<i64>>?) -> i64? {
     marked(&[("m.hgl", &source)]);
 }
 
+/// TYPE-14, TYPE-16a, TYPE-16c: the `?` of an optional field that is no
+/// ordinary value is no part of the field's change, so a struct's delta gives
+/// the delta of the list itself. An ordinary field's keeps its `value`. The
+/// `?` is rejected where such a delta is written (#4106).
+#[test]
+fn an_optional_field_changes_as_what_it_holds() {
+    let source = format!(
+        "{SHARED}{}",
+        r#"struct Held { count: i64
+    xs: list<Live<i64>>?
+    boxed: Box<atomic<list<i64>>>?
+    plain: list<i64>? }
+const fn listed(d: delta<Held>) -> delta<list<Live<i64>>>? => d.xs
+const fn boxed(d: delta<Held>) -> delta<Box<atomic<list<i64>>>>? => d.boxed
+const fn plain(d: delta<Held>) -> delta<list<i64>?>? => d.plain
+const fn resized(d: delta<Held>) -> i64? {
+    let xs = d.xs
+    if xs == null { return null }
+    return xs.size_modified
+}
+const fn made() -> delta<Held> => delta<Held>(xs: delta<list<Live<i64>>>(size_modified: 1))
+const fn written(d: delta<list<Live<i64>>?>) -> bool => true #! type/type.not_ordinary TYPE-14
+"#
+    );
+    marked(&[("m.hgl", &source)]);
+}
+
 /// TYPE-9, TYPE-16a: an `atomic<T>?` is an `i64?` where T is an `i64`, whose
 /// delta may hold a null, so it is no `atomic<T>` to publish. A struct stays
 /// atomic, and its `?` marks omission.
@@ -295,4 +322,17 @@ const fn atomics(x: delta<list<list<atomic<list<i64>>>>>) -> str => convert<str>
 const fn windows(x: delta<dict<str, list<rolling_window<i64, 2>>>>) -> str => convert<str>(x)
 "#;
     marked(&[("m.hgl", source)]);
+}
+
+/// TYPE-14, GEN-5, TYPE-10: len infers its element from the published list.
+#[test]
+fn len_of_an_optional_list_of_window_structs() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+struct Live { w: rolling_window<i64, 2> }
+fn read(xs: list<Live, 2>?) -> i64 => len(xs)
+fn plain(xs: list<Live, 2>) -> i64 => len(xs)
+"#,
+    )]);
 }

@@ -21,7 +21,7 @@ const fn cold<T>() -> list<T> { return [] }
 operator tell<...Ps>{tag: Type = type(cold<Ps[WHOM]>())}(f: const fn(...{Ps}) -> bool) -> Type
 impl const fn tell<...Qs>{tag: Type}(f: const fn(...{Qs}) -> bool) -> Type => tag
 operator suffix<...Ps>{tag: Type = type(cold<Ps[WHOM]>())}(f: const fn(i64, ...{Ps}) -> bool) -> Type
-impl const fn suffix<...Qs>{tag: Type}(f: const fn(...{Qs}) -> bool) -> Type => tag
+impl const fn suffix<...Qs>{tag: Type}(f: const fn(i64, ...{Qs}) -> bool) -> Type => tag
 const fn first() -> Type => tell(cb)
 const fn second() -> Type => tell(other)
 const fn prefix() -> Type => suffix(cb)"#,
@@ -77,8 +77,11 @@ const fn prefix() -> Type => suffix(cb)"#,
         let placed = checked.program.specialize_operator_default(
             default,
             *operator,
-            operator_generics,
-            operator_type_packs,
+            hgl_analyser::DefaultInputs {
+                generics: operator_generics,
+                type_packs: operator_type_packs,
+                ..Default::default()
+            },
             &candidate.parameters[0],
             &mut diagnostics,
         );
@@ -152,7 +155,7 @@ fn required_configuration_is_held_to_the_selected_parameter() {
     // cannot take the inherited false at i64, so the requirement already
     // fails before the body can supply its explicit true.
     let checked = module(
-        "operator pick<T>{fallback: bool = false}(value: T) -> i64
+        "operator pick<T, F>{fallback: F = false}(value: T) -> i64
 impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback
 impl const fn pick{fallback: bool}(value: i64) -> i64 => if fallback { 1 } else { value }
 const fn forward<T>(value: T) -> i64 requires pick(T) -> i64 => pick{fallback: true}(value)
@@ -173,7 +176,7 @@ fn an_inherited_default_reports_its_required_calls_configuration_error() {
     // selects its candidate with the configuration it gives, at each call
     // that omits the default.
     let checked = module(
-        "operator make<T>{flag: bool = false}() -> T
+        "operator make<T, F>{flag: F = false}() -> T
 impl const fn make{flag: i64}() -> i64 => flag
 operator pick<T>{fallback: T = make<T>{flag: true}()}(input: T) -> T requires make() -> T
 impl const fn pick{fallback: i64}(input: i64) -> i64 => fallback
@@ -416,8 +419,11 @@ const fn use_default() -> bool => pick(false)",
     let specialized = checked.program.specialize_operator_default(
         default,
         *operator,
-        operator_generics,
-        operator_type_packs,
+        hgl_analyser::DefaultInputs {
+            generics: operator_generics,
+            type_packs: operator_type_packs,
+            ..Default::default()
+        },
         &signature.parameters[0],
         &mut diagnostics,
     );
@@ -437,7 +443,7 @@ fn a_required_configuration_literal_can_widen_but_a_binding_cannot() {
     // integer binding is never implicitly converted to a float. GEN-7b,
     // condition 5: the instance has no candidate with that option.
     let checked = module(
-        "operator choose<T>{fallback: i64 = 0}(value: T) -> f64
+        "operator choose<T, F>{fallback: F = 0}(value: T) -> f64
 impl const fn choose{fallback: f64}(value: bool) -> f64 => fallback
 const fn literal<T>(value: T) -> f64 requires choose(T) -> f64 => choose{fallback: 3}(value)
 const fn binding<T>(value: T, fallback: i64) -> f64 requires choose(T) -> f64 => choose{fallback: fallback}(value)
@@ -453,11 +459,11 @@ const fn rejected() -> f64 => binding(false, 3)",
 }
 
 #[test]
-fn public_literal_widening_does_not_preempt_the_selected_parameter() {
-    // EXPR-5: the same written literal fits the public float place and
-    // the selected candidate's integer place.
+fn a_generic_public_place_does_not_preempt_the_selected_parameter() {
+    // EXPR-5: a generic public place leaves the literal to the selected
+    // candidate's integer place.
     let checked = module(
-        "operator pick<T>{fallback: f64 = 0}(value: T) -> i64
+        "operator pick<T, F>{fallback: F = 0}(value: T) -> i64
 impl const fn pick{fallback: i64}(value: bool) -> i64 => fallback
 const fn forward<T>(value: T) -> i64 requires pick(T) -> i64 => pick{fallback: 3}(value)
 const fn accepted() -> i64 => forward(false)",
@@ -485,11 +491,11 @@ const fn invalid() -> bool => forward(false)",
 }
 
 #[test]
-fn a_fixed_public_default_is_also_checked_against_the_candidate() {
-    // UNIT-8: the public annotation accepting the default does not
+fn a_public_default_is_also_checked_against_the_candidate() {
+    // UNIT-8: an operator that takes its default as any type does not
     // make that value fit a different type at the selected slot.
     let checked = module(
-        "operator pick{fallback: i64 = 1}(value: bool) -> bool
+        "operator pick<F>{fallback: F = 1}(value: bool) -> bool
 impl const fn pick{fallback: bool}(value: bool) -> bool => fallback
 const fn bad() -> bool => pick(false)
 const fn given() -> bool => pick{fallback: false}(true)",
@@ -661,7 +667,7 @@ fn a_narrowed_input_must_admit_the_inherited_value() {
     for default in ["1.5", "X", "\"text\""] {
         let source = format!(
             "const X: f64 = 1.5
-operator f<T>(v: T, z: T = {default}) -> i64
+operator f<T>(v: T, z: T? = {default}) -> i64
 impl const fn f(v: i64, z: i64) -> i64 => z
 const fn given() -> i64 => f(2, 3)
 const fn omitted() -> i64 => f(2)"
@@ -685,14 +691,14 @@ const fn omitted() -> i64 => f(2)"
 #[test]
 fn an_incompatible_default_leaves_a_fallback_candidate() {
     let checked = module(
-        "operator scaled<T, R>(value: T, by: T = 1.5) -> R
+        "operator scaled<T, R>(value: T, by: T? = 1.5) -> R
 impl const fn scaled(value: i64, by: i64) -> i64 => by
 impl const fn scaled<T>(value: T, by: T? = null) -> str => \"any\"
 const fn use_it() -> str {
     let r = scaled(2)
     return r
 }
-operator optional<T>(x: T, y: T = 1.5) -> i64?
+operator optional<T>(x: T, y: T? = 1.5) -> i64?
 impl const fn optional(x: i64, y: i64?) -> i64? => y
 const fn omitted() -> i64? => optional(1)",
     );
@@ -721,7 +727,7 @@ const fn use_it() -> i64 => f()",
 fn a_call_default_leaves_a_fallback_candidate() {
     let checked = module(
         "const fn half() -> f64 => 1.5
-operator scaled<T, R>(value: T, by: T = half()) -> R
+operator scaled<T, R>(value: T, by: T? = half()) -> R
 impl const fn scaled(value: i64, by: i64) -> i64 => by
 impl const fn scaled<T>(value: T, by: T? = null) -> str => \"fallback\"
 const fn use_it() -> str {

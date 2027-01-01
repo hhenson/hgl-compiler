@@ -7,6 +7,7 @@ use hgl_diagnostics::{Diagnostics, Location};
 
 use super::{PASSES, program};
 use crate::check::{self, Rule};
+use crate::code::{Statement as Action, StatementKind, Step as PartStep};
 use crate::instances::CallableLimits;
 use crate::instances::Instances;
 use crate::print::Printer;
@@ -102,6 +103,61 @@ fn test_of(program: &hgl_analyser::Program, name: &str) -> (usize, usize) {
     (module, test)
 }
 
+/// EXPR-2, EXPR-13, FN-15, RUN-6: a single assigning call orders
+/// the bounds or the entry arguments even when its sibling cannot fail.
+#[test]
+fn eval_holds_bounds_and_arguments_across_var_calls() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn delay_start(var t: datetime) -> duration {
+    t = t + 1s
+    return 3us
+}
+const fn bump(var n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn values(const first: i64, const second: i64) -> i64 {
+    yield 1us: first
+    yield 1us: second
+}
+test ordered {
+    var t = @2026-01-05T09:30:00Z
+    assert eval{length: delay_start(t), start: t} values(1, 2) == [_, 1, 2]
+    var n = 1
+    assert eval values(n, bump(n)) == [_, 1, 2]
+}"#,
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let (module, test) = test_of(&program, "ordered");
+    let places = evals(&program, test);
+    let plan = |at| {
+        lowered
+            .runs
+            .eval(module, test, at)
+            .unwrap()
+            .as_ref()
+            .unwrap()
+    };
+    let configured = plan(places[0]);
+    assert!(configured.sequenced && configured.bounds.sequenced);
+    assert!(matches!(
+        configured.bounds.given.as_slice(),
+        [
+            (crate::runs::Field::Length, _),
+            (crate::runs::Field::Start, _)
+        ]
+    ));
+    let entry = plan(places[1]);
+    assert!(entry.sequenced);
+    assert!(matches!(
+        entry.given.as_slice(),
+        [Given::Held { .. }, Given::Held { .. }]
+    ));
+}
+
 /// TST-5, SVC-3, EXPR-2: sequencing the bounds of a direct feed eval
 /// leaves its instance selector on the call and no held input.
 #[test]
@@ -175,16 +231,13 @@ fn a_replay_with_no_instance_is_refused_in_its_plan() {
     assert!(
         matches!(
             &replayed.replay,
-            Err(refused) if refused.reason.name == reasons::REPLAY_INSTANCE.name
+            Err(refused) if refused.reason.name == reasons::RULED_OUT.name
         ),
         "{:?}",
         replayed.replay
     );
     let printed = Printer::new(&program).plan(&Ok(plan.clone()));
-    assert!(
-        printed.contains(" unwritten(REPLAY_INSTANCE @"),
-        "{printed}"
-    );
+    assert!(printed.contains(" unwritten(RULED_OUT @"), "{printed}");
 }
 
 /// UNIT-14, RUN-1, RUN-6: an application's run statement has a plan:
@@ -337,7 +390,7 @@ fn a_refused_run_prints_its_reason() {
     let (program, plan) = first_plan();
     let refused: Result<RunPlan, Unwritten> = Err(Unwritten {
         at: plan.at,
-        reason: &reasons::EVAL_TARGET,
+        reason: &reasons::EVAL_CORE,
         parameter: None,
         instance: None,
     });
@@ -346,7 +399,7 @@ fn a_refused_run_prints_its_reason() {
         "@{}:{}..{}",
         plan.at.file, plan.at.span.start, plan.at.span.end
     );
-    assert_eq!(printed, format!("run unwritten(EVAL_TARGET {at})\n"));
+    assert_eq!(printed, format!("run unwritten(EVAL_CORE {at})\n"));
 }
 
 /// TST-3, TST-4, TST-10, TST-16, SVC-11: bindings precede the body,
@@ -382,11 +435,11 @@ test values {
     let printed = crate::print::lowered(&lowered);
     let start = printed.find("=== runs").unwrap();
     let end = printed.find("=== services").unwrap_or(printed.len());
-    let runs = &printed[start..end];
+    let runs = super::golden::name_core_declarations(&program, &printed[start..end]);
     let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens/test_statements.lowered");
     if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
-        std::fs::write(file, runs).unwrap();
+        std::fs::write(file, &runs).unwrap();
     } else {
         assert_eq!(runs, std::fs::read_to_string(file).unwrap());
     }
@@ -418,10 +471,23 @@ integration_test nested {
     assert!(
         matches!(lowered.runs.eval(module, test, run), Some(Ok(run)) if run.mode == Mode::RealTime)
     );
-    assert!(matches!(
-        plan.statement(branch),
-        Some(TestStatement::Other(Other::Value(_)))
-    ));
+    // The branch is ordinary code, whose own statements stay typed.
+    let Some(TestStatement::Code(block)) = plan.statement(branch) else {
+        panic!("the branch is lowered");
+    };
+    let [
+        Action {
+            kind: StatementKind::If(choice),
+            ..
+        },
+    ] = block.statements.as_slice()
+    else {
+        panic!("one `if`");
+    };
+    assert_eq!(choice.then.statements.len(), 2);
+    for inside in &choice.then.statements {
+        assert!(matches!(inside.kind, StatementKind::Typed(_)) && inside.plan.is_none());
+    }
     let body = program.modules[module].test_bodies[test].as_ref().unwrap();
     let mut found = Vec::new();
     hgl_analyser::hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -435,6 +501,50 @@ integration_test nested {
         TestStatement::Let { local, value: Some(Side::Eval(_)) },
         TestStatement::Compare { left: Side::Local(read), right: Side::Cells { .. }, negated: false }
     ] if local == read));
+}
+
+/// TST-3, EXPR-3: each ordinary statement of a test, in a `raises` too, has the
+/// form of a value function's. That of a part stands beside its typed statement.
+#[test]
+fn ordinary_statements_are_lowered() {
+    let source = r#"module m
+const fn divided(x: i64) -> i64 => 12 // x
+test ordinary {
+    let first = 1
+    var sizes: list<i64> = [1, 2]
+    sizes[first] = 3
+    for size in sizes { divided(size) }
+    assert raises("numeric.division_by_zero") {
+        let zero = 0
+        divided(zero)
+    }
+}
+"#;
+    let program = program(&[("m.hgl", source)]);
+    let (module, test) = test_of(&program, "ordinary");
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let plan = lowered.runs.test(module, test).unwrap();
+    let code = |at| match plan.statement(at) {
+        Some(TestStatement::Code(block)) => &block.statements[0],
+        other => panic!("{other:?}"),
+    };
+    let &[first, sizes, part, each, raises] = plan.statements.as_slice() else {
+        panic!("five statements");
+    };
+    assert!(matches!(code(first).kind, StatementKind::Let { .. }));
+    assert!(matches!(code(sizes).kind, StatementKind::Var { .. }));
+    assert!(matches!(code(part).kind, StatementKind::Typed(_)));
+    let Some(StatementKind::SetPart { path, .. }) = code(part).plan.as_deref() else {
+        panic!("an assignment to a part");
+    };
+    assert!(matches!(path.as_slice(), [PartStep::Position(_)]));
+    assert!(matches!(code(each).kind, StatementKind::For { .. }));
+    let Some(TestStatement::Raises { body, .. }) = plan.statement(raises) else {
+        panic!("a `raises`");
+    };
+    assert!(matches!(code(body[0]).kind, StatementKind::Let { .. }));
+    assert!(matches!(code(body[1]).kind, StatementKind::Do { .. }));
 }
 
 /// CTRL-10, TST-16: the conditional supplies a trace through value code.
@@ -509,7 +619,7 @@ test copied {
     }
     *runs.plans_mut().next().unwrap() = Err(Unwritten {
         at,
-        reason: &reasons::EVAL_TARGET,
+        reason: &reasons::EVAL_CORE,
         parameter: None,
         instance: None,
     });
@@ -517,6 +627,35 @@ test copied {
     for &local in bindings {
         assert!(plan.trace_origin(local, &body.locals).is_none());
     }
+}
+
+/// CTRL-10, TST-4: shared bindings contribute each recording once.
+#[test]
+fn shared_trace_choices_count_each_origin_once() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+fn pass(x: i64) -> i64 => x
+test choices {
+    let first = true
+    let left = eval pass([1])
+    let right = eval pass([2])
+    let pair = if first { left } else { right }
+    let shared = if first { pair } else { left }
+    let chosen = if first { shared } else { pair }
+}
+",
+    )]);
+    let (module, test) = test_of(&program, "choices");
+    let body = program.modules[module].test_bodies[test].as_ref().unwrap();
+    let Some(Stmt::Declare { local, .. }) = body.statements.last() else {
+        panic!("expected the final trace choice");
+    };
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let plan = lowered.runs.test(module, test).unwrap();
+    let origins = plan.local_origins(*local, &body.locals);
+    assert_eq!(origins.len(), 2);
+    assert_ne!(origins[0].at, origins[1].at);
 }
 
 /// CTRL-10, TST-3, TST-8, TST-17: a discarded block tail becomes a

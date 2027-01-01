@@ -264,7 +264,7 @@ fn formatting_follows_an_indexed_packs_selected_const_demand() {
         "operator lab<T>{const pattern: str = \"<{}>\"}(value: T) -> str\n",
         "impl const fn lab{const pattern: str}(value: f64) -> str => format(pattern, value)\n",
         "impl const fn lab{const pattern: str}(value: i64) -> str => format(pattern, value)\n",
-        "const fn top<...As>(const p: str, args: ...As) -> str => lab{pattern: p}(args[0])\n",
+        "const fn top<...As>(const p: str, args: ...As) -> str requires each A in types(As) { A in {i64, f64} } => lab{pattern: p}(args[0])\n",
         "test bad { assert top(\"{:x}\", 1.5) == \"\" }\n",
         "test good { assert top(\"{:.1f}\", 1.5) == \"1.5\" }\n",
         "test integer { assert top(\"{:x}\", 15) == \"f\" }\n",
@@ -291,7 +291,7 @@ fn selected_operator_patterns_can_remain_runtime_values() {
         "impl const fn variant{const pattern: str}(value: f64) -> str => format(pattern, value)\n",
         "impl const fn variant{const pattern: str}(value: i64) -> str => pattern\n",
         "const fn req<T>(const p: str, v: T) -> str requires variant(T) -> str => variant{pattern: p}(v)\n",
-        "const fn packed<...As>(const p: str, args: ...As) -> str => variant{pattern: p}(args[0])\n",
+        "const fn packed<...As>(const p: str, args: ...As) -> str requires each A in types(As) { variant(A) -> str } => variant{pattern: p}(args[0])\n",
         "const fn identity(value: str) -> str => value\n",
         "const P: str = identity(\"{:x}\")\n",
         "test required { assert req(P, 7) == \"{:x}\" }\n",
@@ -306,7 +306,7 @@ fn selected_operator_patterns_can_remain_runtime_values() {
 fn selected_runtime_patterns_preserve_fixed_store_key_checks() {
     for call in ["keep{pattern: key}(value)", "keep{pattern: key}(values[0])"] {
         let parameter = if call.contains("values[0]") {
-            "<...As>(store: GlobalState, const key: str, values: ...As)"
+            "<...As>(store: GlobalState, const key: str, values: ...As) requires each A in types(As) { A in {i64} }"
         } else {
             "<T>(store: GlobalState, const key: str, value: T) requires keep(T) -> str"
         };
@@ -1365,7 +1365,7 @@ fn formatting_helper_input_proofs_do_not_leak_to_another_input() {
 }
 
 /// FMT-4, UNIT-13: an earlier helper may call a later module's helper.
-/// Defer the pattern until every typed body exists instead of indexing it early.
+/// UNIT-13, FMT-4: a pattern helper can call a helper in a later module.
 #[test]
 fn formatting_helper_patterns_wait_for_later_module_bodies() {
     let checked = check(&[

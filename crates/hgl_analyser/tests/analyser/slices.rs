@@ -423,7 +423,7 @@ impl const fn slice{closed: ClosedEnds = .begin}(sequence: list<Track, 2>, begin
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: tuple<i64>, begin: i64? = null) -> i64 => 1 #! operator/impl.index GEN-38
 impl const fn slice{closed: ClosedEnds = .begin}(sequence: result<list<i64>, error>, begin: i64? = null) -> i64 => 1 #! operator/impl.index GEN-38
 impl fn slice{closed: ClosedEnds = .begin}(sequence: rolling_window<f64, 3>, begin: i64? = null) -> i64 => 1 #! operator/impl.index GEN-38
-impl const fn slice{closed: ClosedEnds = .begin}(sequence: dict<str, i64>, begin: i64? = null) -> i64 => 1
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: dict<str, i64>, begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => 1
 impl const fn slice<T>{closed: ClosedEnds = .begin}(sequence: T, begin: i64? = null, end: i64? = null, step: i64 = 1) -> i64 => 1
 const fn of_core(text: str, xs: list<i64>, row: tuple<i64, str>) -> tuple<str, list<i64>, tuple<str>> => (text[1:], xs[1:], row[1:])
 const fn of_program(entries: dict<str, i64>, track: Track) -> i64 => entries[1:] + track[1:]
@@ -1597,6 +1597,36 @@ fn fallible_named(xs: atomic<result<list<i64>, error>>) -> list<i64> => slice(xs
     }
 }
 
+/// GEN-21h, EXPR-35: core's `slice` takes no tuple, and an atomic that can
+/// publish a null has no children, so a graph is told to read one in a node.
+#[test]
+fn a_nullable_tuple_in_an_atomic_is_sliced_in_a_node() {
+    let checked = sliced(
+        r#"module m
+fn brackets(xs: atomic<tuple<i64, str>?>) -> tuple<str> => xs[1:] #! type/type.mismatch GEN-21
+fn named(xs: atomic<tuple<i64, str>?>) -> tuple<str> => slice(xs, 1) #! type/type.mismatch GEN-21
+fn empty(xs: atomic<tuple<i64, str>?>) -> tuple<> => xs[2:] #! type/type.mismatch GEN-21
+fn generic<T>(xs: T) -> tuple<str> => xs[1:]
+fn instance(xs: atomic<tuple<i64, str>?>) -> tuple<str> => generic(xs) #! type/type.mismatch GEN-21
+fn plain(xs: atomic<tuple<i64, str>>) -> tuple<str> => xs[1:]
+fn node(xs: atomic<tuple<i64, str>?>) -> tuple<str> {
+    when valid(xs) { return xs[1:] }
+}
+fn proved(xs: atomic<tuple<i64, str>?>) -> str {
+    when {
+        if xs == null { return "none" }
+        return xs[1:][0]
+    }
+}
+"#,
+    );
+    assert_eq!(
+        checked.findings[0].message,
+        "this is a connection of `atomic<tuple<i64, str>?>`, and a slice is taken of a \
+         `tuple<i64, str>`: read it in a node, which says what a null or a failure does"
+    );
+}
+
 /// GEN-8, GEN-19e, GEN-19f: the S written for a slice is held to what is
 /// sliced once its result and its nullable are read, as the type written for
 /// an index is. One written with them takes the value whole first.
@@ -1794,6 +1824,46 @@ fn grouped_slice_callees_take_the_candidates_size() {
 operator take(xs: list<i64, 2>) -> i64
 impl const fn take(xs: list<i64, 2>) -> i64 => xs[0]
 const fn head_of(xs: list<i64, 3>) -> i64 => take(((slice))(xs, 0, 2))
+"#,
+    );
+}
+
+/// EXPR-35, GEN-5, ERR-9 (#4631): an end or a step that is rejected itself
+/// says nothing of the candidates of `slice`, of a row of any kind, of a type
+/// of the program and of a connection.
+#[test]
+fn a_part_that_names_nothing_is_reported_alone() {
+    sliced(
+        r#"module m
+struct Track { points: list<f64> }
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64? = null, end: i64? = null, step: i64 = 1) -> Track => sequence
+impl const fn slice{closed: ClosedEnds = .begin}(sequence: Track, begin: i64, end: i64? = null, step: i64 = 1) -> Track => sequence
+const fn begin(xs: list<i64>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+const fn end(xs: list<i64>) -> list<i64> => xs[1:nothing] #! name/name.unknown UNIT-10
+const fn step(xs: list<i64>) -> list<i64> => xs[1:2:nothing] #! name/name.unknown UNIT-10
+const fn text(text: str) -> str => text[nothing:] #! name/name.unknown UNIT-10
+const fn data(data: bytes) -> bytes => data[nothing:] #! name/name.unknown UNIT-10
+const fn sized(xs: list<i64, 3>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+const fn track(t: Track) -> Track => t[nothing:] #! name/name.unknown UNIT-10
+const fn early(xs: list<i64>) -> list<i64> {
+    let taken = xs[later:] #! name/name.used_before_declaration UNIT-6
+    let later = 1
+    return taken[later:]
+}
+const fn early_end(xs: list<i64>) -> list<i64> {
+    let taken = xs[0:later] #! name/name.used_before_declaration UNIT-6
+    let later = 1
+    return taken[:later]
+}
+const fn early_step(xs: list<i64>) -> list<i64> {
+    let taken = xs[0:2:later] #! name/name.used_before_declaration UNIT-6
+    let later = 1
+    return taken[::later]
+}
+fn wired(xs: list<i64>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+fn composed(xs: list<i64, 3>) -> list<i64> => xs[nothing:] #! name/name.unknown UNIT-10
+const fn known(xs: list<i64>, n: i64, m: i64?) -> list<list<i64>> => [xs[n:], xs[m:], xs[n:m:n]]
+const fn known_track(t: Track, n: i64) -> Track => t[n:]
 "#,
     );
 }

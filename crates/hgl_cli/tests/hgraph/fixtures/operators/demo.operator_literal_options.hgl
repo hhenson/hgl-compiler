@@ -52,12 +52,12 @@ impl const fn default_seed<const on: bool = true>{seed: f64}(item: f64) -> f64
 operator seed_list<T>() -> list<T>
 impl const fn seed_list() -> list<i64> => [5]
 impl const fn seed_list() -> list<f64> => [2.5]
-operator nullable_seed<T>{seed: list<T> = seed_list<T>()}(item: T) -> i64
+operator nullable_seed<T>{seed: list<T> = seed_list<T>()}(item: T?) -> i64
     requires seed_list() -> list<T>
 impl const fn nullable_seed{seed: list<i64>}(item: i64?) -> i64 => seed[0]
 operator nullable_widened_seed<T, const on: bool = true>{
     seed: list<T> = seed_list<T>()
-}(item: T) -> f64 requires seed_list() -> list<T>
+}(item: T?) -> f64 requires seed_list() -> list<T>
 impl const fn nullable_widened_seed<const on: bool = true>{
     seed: list<f64>
 }(item: f64?) -> f64 requires on => seed[0]

@@ -3,15 +3,18 @@
 //! read whole only where it is all valid. Part of lowering: a transpiler
 //! asks it what a type is before it writes the type's form.
 
-use hgl_analyser::{Argument, Constant, ConstantValue, Detail, Member, NamedKind, Program, Type};
+use hgl_analyser::{
+    Argument, Constant, ConstantValue, Detail, LayoutChecks, Member, NamedKind, Program,
+    StructType, Type, omission_removed,
+};
 
 mod deltas;
 mod structs;
 
 pub use deltas::{DeltaOmission, DeltaProperty, DeltaSlot, DeltaValue, delta_properties};
 pub use structs::{
-    ancestors, holds_itself, inherited, inherits, parent_structs, recursive_struct, structs_in,
-    visit_applied_structs, visit_structs,
+    ancestors, applied_ancestors, holds_itself, inherited, inherits, parent_structs,
+    recursive_struct, structs_in, visit_applied_structs, visit_structs,
 };
 
 /// The field at `member` among those a struct has, for a value of the
@@ -81,6 +84,36 @@ pub fn read_whole_all_valid(program: &Program, ty: &Type) -> bool {
     }
 }
 
+/// TYPE-9: a nullable keeps its payload's parts or members.
+pub fn has_members(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Tuple(_)
+            | Type::List { .. }
+            | Type::Set(_)
+            | Type::Dict { .. }
+            | Type::Named {
+                kind: NamedKind::Struct,
+                ..
+            }
+    )
+}
+
+/// TYPE-9, TIME-9a: true where a target keeps the children of `ty` in its
+/// nullable: of a collection, tuple or struct ([`has_members`]), except an abstract
+/// struct, whose nullable is one endpoint that holds a whole value.
+pub fn nullable_children(program: &Program, ty: &Type) -> bool {
+    has_members(ty)
+        && !matches!(
+            ty,
+            Type::Named {
+                module,
+                declaration,
+                ..
+            } if inherited(program, *module, *declaration)
+        )
+}
+
 /// True for an input of `ty` that can keep a lifted function from being
 /// called while it is valid (FN-11, core's LIFT-11): it is a struct, a
 /// tuple, a fixed list or a window, which FN-12 requires `all_valid` of,
@@ -114,6 +147,10 @@ pub fn read_with_children(program: &Program, ty: &Type) -> bool {
         | Type::RollingWindow { .. }
         | Type::Set(_)
         | Type::Dict { .. } => true,
+        // TYPE-9: a `V?` has V's children.
+        Type::Nullable(payload) => {
+            nullable_children(program, payload) && read_with_children(program, payload)
+        }
         _ => false,
     }
 }
@@ -139,12 +176,31 @@ pub fn empty_struct(program: &Program, ty: &Type) -> bool {
 /// The type of the property of a struct's delta for a field of type
 /// `field` (TYPE-16): "of type `delta<F>?`: null where the field did not
 /// change", one `?` where the delta is a nullable already, as the
-/// analyser types the property.
-pub fn property_type(field: &Type) -> Type {
-    match Type::delta(field.clone()) {
+/// analyser types the property. The `?` of an optional field that is no
+/// ordinary value type is no part of its delta (TYPE-14, TYPE-16a).
+pub fn property_type(program: &Program, field: &Type) -> Type {
+    match Type::delta(omission_removed(program, field).clone()) {
         nullable @ Type::Nullable(_) => nullable,
         delta => Type::Nullable(Box::new(delta)),
     }
+}
+
+/// TYPE-14, TYPE-16a: whether `arguments` make the `?` of `field`, of the
+/// struct `read`, a mark of omission that its delta leaves out, where the
+/// template, which does not know them, keeps it.
+pub fn argument_marks_omission(
+    program: &Program,
+    read: &StructType,
+    arguments: &[Argument],
+    field: &Type,
+) -> bool {
+    let left_out =
+        |ty: &Type| Type::delta(omission_removed(program, ty).clone()) != Type::delta(ty.clone());
+    matches!(field, Type::Nullable(_))
+        && !left_out(field)
+        && program
+            .checked_struct_type(read, arguments, field)
+            .is_some_and(|given| left_out(&given))
 }
 
 /// TYPE-9: whether `ty` names an atomic at the root or in a component type.

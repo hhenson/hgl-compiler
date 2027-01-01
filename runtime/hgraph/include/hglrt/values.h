@@ -39,6 +39,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -689,6 +690,36 @@ D published_value(const T& value) {
 
 } // namespace detail
 
+/// GEN-13, TYPE-10: materialize the dimensions proved for a named list.
+/// An outer dimension may stay open, and a nullable row may be absent.
+/// Construct array elements in place, including structs with no default.
+template <class To, class From>
+To sized_constant(const From& source) {
+    // A const vector<bool> entry can be a proxy on libc++.
+    if constexpr (std::is_same_v<To, From> || std::is_same_v<To, bool>) {
+        return source;
+    } else if constexpr (detail::is_optional<To>::value) {
+        if (!source) return std::nullopt;
+        return To{sized_constant<typename To::value_type>(*source)};
+    } else if constexpr (detail::is_fixed_list<To>::value) {
+        constexpr auto count = std::tuple_size_v<To>;
+        if (source.size() != count) {
+            throw std::logic_error("constant list extent disagrees with its type");
+        }
+        return [&]<std::size_t... I>(std::index_sequence<I...>) {
+            return To{sized_constant<typename To::value_type>(source[I])...};
+        }(std::make_index_sequence<count>{});
+    } else {
+        static_assert(detail::is_list<To>::value);
+        To result;
+        result.reserve(source.size());
+        for (const auto& entry : source) {
+            result.push_back(sized_constant<typename To::value_type>(entry));
+        }
+        return result;
+    }
+}
+
 template <class T>
 std::size_t hash_of(const T& value) {
     if constexpr (std::is_floating_point_v<T>) {
@@ -1042,6 +1073,16 @@ template <class D>
               hglrt::detail::is_tuple_delta<D>::value ||
               hglrt::detail::is_nullable_delta<D>::value)
 struct hgraph::scalar_descriptor<D> : hglrt::detail::named_scalar_descriptor<D> {};
+
+/// TYPE-6: a recursive nullable is registered with hgraph as an atomic, as any
+/// other nullable is (nullables.h): the endpoint of an `atomic<Node?>`, and a
+/// position of an atomic tuple.
+template <class T>
+struct std::hash<hglrt::recursive<T>> {
+    std::size_t operator()(const hglrt::recursive<T>& value) const { return ::hglrt::hash_of(value); }
+};
+template <class T>
+struct hgraph::scalar_descriptor<hglrt::recursive<T>> : hglrt::detail::named_scalar_descriptor<hglrt::recursive<T>> {};
 
 /// A list is registered with hgraph as an atomic, under `hgl.` and its HGL
 /// type's name, the first time hgraph asks for its schema.

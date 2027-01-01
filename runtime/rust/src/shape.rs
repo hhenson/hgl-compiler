@@ -17,8 +17,8 @@ pub use hgl_value_rules::structs::UnknownStruct;
 
 use crate::memory::Stored;
 use crate::piece::{Fault, NodeDesc, Place};
-use crate::wiring::{NodeId, Wire, Wiring};
-use crate::{Failure, Path, Phase};
+use crate::wiring::{Bring, NodeId, Wire, Wiring};
+use crate::{Failure, Phase};
 
 /// A struct type as graph construction asks of it (TYPE-3). Two are the same
 /// struct where their names are equal, in whatever order each lists its parents.
@@ -40,18 +40,22 @@ impl PartialEq for StructType {
 
 impl Eq for StructType {}
 
+/// Brings the wire of a field into a branch, by the type that its node gives.
+#[derive(Clone, Copy)]
+pub struct Within(fn(Bring, &mut Wiring, NodeId) -> NodeId);
+
 /// One field of a [`StructWire`].
 #[derive(Clone)]
 pub enum StructPart {
     /// The wire of a node, with the type that the node gives.
-    Wire(NodeId, TypeId),
+    Wire(NodeId, TypeId, Within),
     /// A field that is a struct itself.
     Struct(StructWire),
 }
 
 impl<T: Stored> From<Wire<T>> for StructPart {
     fn from(wire: Wire<T>) -> Self {
-        Self::Wire(wire.node(), TypeId::of::<T>())
+        Self::Wire(wire.node(), TypeId::of::<T>(), Within(Bring::wire::<T>))
     }
 }
 
@@ -133,18 +137,70 @@ impl StructWire {
     /// compiler proves the struct before it reads a field.
     pub fn field<T: Stored>(&self, name: &str) -> Wire<T> {
         match self.part(name) {
-            Some(StructPart::Wire(node, ty)) if *ty == TypeId::of::<T>() => Wire::of_node(*node),
+            Some(StructPart::Wire(node, ty, _)) if *ty == TypeId::of::<T>() => Wire::of_node(*node),
             _ => panic!("the connection has no field `{name}` of this type"),
         }
     }
 
-    /// The field `name`, a struct itself. Panics as [`field`](Self::field).
+    /// TIME-9, CTRL-14. A silent graph result has no fields. Make only the
+    /// requested wire, leaving the original struct absent for casts.
+    pub fn field_or_silent<T: Stored + Clone + Default>(
+        &self,
+        name: &str,
+        wiring: &mut Wiring,
+    ) -> Wire<T> {
+        if self.present() {
+            self.field(name)
+        } else {
+            wiring.replay(vec![])
+        }
+    }
+
+    /// TIME-9. A struct field of an absent parent is itself absent. A present
+    /// parent must have the declared field, as for [`field`](Self::field).
     #[must_use]
     pub fn struct_field(&self, name: &str) -> Self {
         match self.part(name) {
+            None if !self.present() => Self::default(),
             Some(StructPart::Struct(part)) => part.clone(),
             _ => panic!("the connection has no struct field `{name}`"),
         }
+    }
+
+    /// GEN-21c, TIME-9. Replace a field even when a bare return left
+    /// its parent absent. At the first absent parent, `silent` builds the
+    /// entire declared root, including replay wires for its other fields.
+    /// Only the missing subtree is taken from that root. Present ancestors
+    /// keep their types and all fields outside the replacement path.
+    #[must_use]
+    pub fn with_or_silent(
+        self,
+        path: &[&str],
+        part: impl Into<StructPart>,
+        silent: impl FnOnce() -> Self,
+    ) -> Self {
+        let mut parent = &self;
+        for (depth, name) in path.iter().enumerate() {
+            if !parent.present() {
+                let (prefix, rest) = path.split_at(depth);
+                let mut missing = silent();
+                for field in prefix {
+                    missing = missing.struct_field(field);
+                }
+                let changed = missing.with(rest, part);
+                return if prefix.is_empty() {
+                    changed
+                } else {
+                    self.with(prefix, changed)
+                };
+            }
+            if let Some(StructPart::Struct(child)) = parent.part(name) {
+                parent = child;
+            } else {
+                break;
+            }
+        }
+        self.with(path, part)
     }
 
     /// GEN-21c, GEN-21e.2: this struct with the field that `path` leads to
@@ -164,6 +220,32 @@ impl StructWire {
         place.expect("the struct has the field").1 = part;
         held.parts = parts.into();
         Self(Some(held))
+    }
+
+    /// The same struct inside a branch, with each field of the leaf that it carries
+    /// (CTRL-7, TIME-9a). A null stays one.
+    pub(crate) fn brought(&self, wiring: &mut Wiring, how: Bring) -> Self {
+        let mut bring = |part: &StructPart| match part {
+            StructPart::Wire(node, ty, within) => {
+                StructPart::Wire((within.0)(how, wiring, *node), *ty, *within)
+            }
+            StructPart::Struct(part) => StructPart::Struct(part.brought(wiring, how)),
+        };
+        Self(self.0.as_ref().map(|Held { ty, parts }| {
+            let parts = parts.iter().map(|(name, part)| (*name, bring(part)));
+            let parts = parts.collect();
+            Held { ty, parts }
+        }))
+    }
+
+    /// Shows the node of each field, at any depth.
+    pub(crate) fn each_node(&self, each: &mut dyn FnMut(NodeId)) {
+        for (_, part) in self.0.iter().flat_map(|held| held.parts.iter()) {
+            match part {
+                StructPart::Wire(node, ..) => each(*node),
+                StructPart::Struct(part) => part.each_node(each),
+            }
+        }
     }
 
     fn part(&self, name: &str) -> Option<&StructPart> {
@@ -187,19 +269,16 @@ impl Wiring {
     /// wiring goes on to its end, and then [`failure`](Self::failure) must be
     /// asked: [`plan`](Self::plan) panics for a graph that failed.
     pub fn fail(&mut self, fault: Fault) {
-        self.fault.get_or_insert(fault);
+        if self.fault.is_none() {
+            self.fault = Some(fault);
+            self.late = self.follows;
+        }
     }
 
     /// The first failure of the graph's construction.
     pub fn failure(&self) -> Option<Failure> {
-        self.fault.map(|Fault { code, at }| Failure {
-            code,
-            at,
-            node: GRAPH,
-            phase: Phase::Build,
-            path: Path::default(),
-            panic: None,
-        })
+        self.fault
+            .map(|fault| Failure::new(fault, GRAPH, Phase::Build))
     }
 }
 

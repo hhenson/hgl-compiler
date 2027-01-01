@@ -67,9 +67,7 @@ operator empty_list<T, C>(value: T, by: C? = []) -> i64
 impl const fn empty_list(value: i64, by: list<i64>?) -> i64 => if by == null { 0 } else { 10 }
 operator pick_required<T, C>(value: T, by: C = [1]) -> i64
 impl const fn pick_required(value: i64, by: list<f64>) -> i64 => 10
-# Known validation limit (#812, GEN-6b.2): `main` currently accepts narrowing
-# `any?` to `list<f64>?`; this checks non-generic default emission only.
-operator pick_any(value: i64, by: any? = [1]) -> i64
+operator pick_any<C>(value: i64, by: C? = [1]) -> i64
 impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { 0 } else { 10 }
 operator pick_generic<T, C>(value: T, by: C? = [wrap(1)]) -> i64
 impl const fn pick_generic<U>(value: U, by: list<U>?) -> i64 => if by == null { 0 } else { 10 }
@@ -139,8 +137,8 @@ fn g_pick_generic(x: f64, y: list<f64>) -> i64 => pick_generic(x, y)
     );
 }
 
-/// GEN-6b.4, TYPE-8, EXPR-5: a candidate taking `any` or `any?` preserves the
-/// operator's concrete aggregate type when emitting inherited defaults, rather
+/// GEN-6b.4, TYPE-8, EXPR-5: a candidate taking `any` preserves the
+/// operator's concrete aggregate type, nullable or not, when emitting inherited defaults, rather
 /// than erasing `[]` to `Unknown` or re-inferring `[1]` as `list<i64>` (#3058).
 #[test]
 fn a_boxing_candidate_keeps_its_operators_aggregate_default() {
@@ -149,16 +147,16 @@ fn a_boxing_candidate_keeps_its_operators_aggregate_default() {
         "module m
 operator box_empty(value: i64, by: list<i64> = []) -> i64
 impl const fn box_empty(value: i64, by: any) -> i64 => value
-operator box_empty_opt(value: i64, by: list<i64> = []) -> i64
-impl const fn box_empty_opt(value: i64, by: any?) -> i64 => value
+operator box_empty_opt(value: i64, by: list<i64>? = []) -> i64
+impl const fn box_empty_opt(value: i64, by: any) -> i64 => value
 operator box_floats(value: i64, by: list<f64> = [1]) -> i64
 impl const fn box_floats(value: i64, by: any) -> i64 => value
 operator box_floats_opt(value: i64, by: list<f64>? = [1]) -> i64
-impl const fn box_floats_opt(value: i64, by: any?) -> i64 => value
+impl const fn box_floats_opt(value: i64, by: any) -> i64 => value
 operator box_gen_empty<T>(value: T, by: list<T> = []) -> i64
 impl const fn box_gen_empty(value: i64, by: any) -> i64 => value
 operator box_gen_floats<T>(value: T, by: list<T> = [1]) -> i64
-impl const fn box_gen_floats(value: f64, by: any?) -> i64 => 10
+impl const fn box_gen_floats(value: f64, by: any) -> i64 => 10
 const fn c_empty() -> i64 => box_empty(7)
 const fn c_empty_opt() -> i64 => box_empty_opt(7)
 const fn c_floats() -> i64 => box_floats(7)
@@ -429,4 +427,61 @@ fn configured(x: i64, const row: list<i64>, const i: i64) -> i64 =>
         held.is_some_and(|at| !text[at..read].contains(';')),
         "{text}"
     );
+}
+
+/// ERR-17.3, FN-20: a callback emitted with core's map enters each
+/// user call at its own line, for a lifted value and for a node.
+#[test]
+fn map_callbacks_keep_their_own_call_sites() {
+    let source = r#"module demo
+
+errors {
+    "demo.not_positive",
+}
+
+const fn positive(x: i64) -> i64
+    expect x > 0 raises "demo.not_positive"
+=> x
+
+fn step(x: i64) -> i64
+    expect x > 0 raises "demo.not_positive"
+{
+    when { return x }
+}
+
+fn via_lifted(xs: list<i64, 2>) -> list<i64, 2> =>
+    map(fn(x: i64) -> i64 => positive(x), xs)
+
+fn via_node(xs: list<i64, 2>) -> list<i64, 2> =>
+    map(
+        fn(x: i64) -> i64 {
+            return step(x)
+        },
+        xs,
+    )
+
+test lifted_place { let r = eval via_lifted(xs: [[0, 1]]) }
+test node_place   { let r = eval via_node(xs: [[0, 1]]) }
+"#;
+    let emitted = super::emit_named(
+        &[("demo.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+        true,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for (line, call) in [(18, "positive_hgl("), (23, "step_hgl(")] {
+        assert!(
+            emitted.output.files.iter().any(|file| {
+                file.text
+                    .lines()
+                    .zip(file.text.lines().skip(1))
+                    .any(|(directive, body)| {
+                        directive.contains(&format!("#line {line} "))
+                            && body.contains("CallSite call_site_")
+                            && body.contains(call)
+                    })
+            }),
+            "missing call at line {line}"
+        );
+    }
 }

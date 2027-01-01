@@ -9,7 +9,7 @@ its coupons. Both schedules must respect the market's holidays and weekends.
 
 - Calendar dates and tenors ([TYPE-2][types], [TYPE-17][types]).
 - A market calendar with a candidate of core's `business_day` and set
-  membership through `has` ([TEN-5][tenors], [COLL-3][collections]).
+  membership through `in` ([TEN-5][tenors], [EXPR-21][expressions], [COLL-6][collections]).
 - A configured `+` for business-day lags and coupon rolling
   ([EXPR-10][expressions], [TEN-6][tenors], [TEN-8][tenors]).
 - A list comprehension over a range ([EXPR-16][expressions],
@@ -28,14 +28,20 @@ export struct MarketCalendar {
     holidays: set<date>
 }
 
-# TEN-5, COLL-3: market holidays close days that Weekdays would leave open.
+# TEN-5, EXPR-21, COLL-6: market holidays close days that Weekdays would leave open.
 impl const fn business_day(calendar: MarketCalendar, day: date) -> bool =>
-    !has(calendar.holidays, day) && business_day(Weekdays(), day)
+    !(day in calendar.holidays) && business_day(Weekdays(), day)
 ```
 
 `@2026-12-23` is a date and `2B` is a tenor of two business days.
 The `calendar` option tells `+` which days to count. For the December 23
 trade, December 24 and December 29 are the next two open days.
+Adding a duration to a date starts at civil midnight, so the first
+settlement cutoff is 16:00 local time.
+
+```hgl
+const first_settlement_cutoff: civil_datetime = @2026-12-29 + 16h
+```
 
 ```hgl
 export const fn settles(traded: date, calendar: MarketCalendar, lag: tenor = 2B) -> date =>

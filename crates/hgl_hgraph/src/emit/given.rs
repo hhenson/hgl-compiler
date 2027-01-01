@@ -9,7 +9,8 @@
 //! | `shape is Round`, `shape` plain (EXPR-34.8) | `::hglrt::graph_is<R>(shape, where)`, a `bool` as the graph is built |
 //! | `let round = shape as Round` (EXPR-34.9) | `const auto round = ::hglrt::graph_cast<R>(shape, where);`, the connection itself or none |
 //! | `round != null`, and `round` where that proves it | `round.present()`, `round.value()` |
-//! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held)` and `::hglrt::struct_cast<Round?, F>(wiring_, held)`, which asks each value |
+//! | `round` or `shape as Round` anywhere else, a connection of `Round?` | `::hglrt::cast_port<F>(wiring_, round, where)`, the connection itself beside a null mark that is never valid, a node that holds the whole value where `Round` is abstract, or the constant null |
+//! | `held is Round`, `held as Round`, `held: atomic<Shape>` | a node, `::hglrt::struct_test<Round>(wiring_, held, where)` and `::hglrt::struct_cast<Round, Round?, F>(wiring_, held, where)`, which asks each value |
 //! | `area(shape)` lifted | the node of the call reads `atomic<Shape>`, given `::hglrt::whole_port(wiring_, shape, where)`, and for a parameter with a fallback `held_back_port` too |
 //! | `len(book)` lifted | the declared collection and `structure_held_back_port` for incomplete concrete children (TIME-9a.3, FN-11) |
 //! | An `if` over a connection that takes or gives one | `::hglrt::GivenBranches<S>`, and `GivenBranches<S, true>` where it gives several (`control`) |
@@ -186,7 +187,16 @@ impl Emitter<'_> {
         }
         let question = match &value.kind {
             ExprKind::StructTest { .. } => "is_struct",
-            ExprKind::StructCast { .. } => "as_struct",
+            ExprKind::StructCast { of, .. } => {
+                // EXPR-34.9, TYPE-14: S? loses whether S was already nullable.
+                let Some(target) = self.written_type(of, value.at) else {
+                    return "0".to_string();
+                };
+                return format!(
+                    "::{}::as_struct<{target}, {written}>({held})",
+                    runtime::NAMESPACE
+                );
+            }
             ExprKind::ProvedStruct(_) => "proved_struct",
             _ => return self.missing_reason(value.at, &reasons::STRUCT_TEST),
         };
@@ -196,7 +206,8 @@ impl Emitter<'_> {
     /// True where a connection of `ty` has a plain abstract struct in it, so
     /// that a graph keeps what it was given (TIME-9a.3).
     pub(super) fn keeps_given(&self, ty: &Type) -> bool {
-        ty.has_abstract_endpoint(self.program)
+        !matches!(ty, Type::Nullable(inner) if self.plain_abstract(inner))
+            && ty.has_abstract_endpoint(self.program)
     }
 
     /// True where `ty` is itself a plain abstract struct.
@@ -322,6 +333,20 @@ impl Emitter<'_> {
         true
     }
 
+    /// EXPR-34.9: `cast`, a cast to the struct `ty` that the graph has made, as a
+    /// connection of `S?` for a reader that is no null test.
+    pub(super) fn cast_port(&mut self, cast: &str, ty: &Type, at: Location) -> String {
+        let nullable = Type::nullable(ty.clone());
+        let Some(form) = self.temporal_schema(&nullable, at) else {
+            return "0".to_string();
+        };
+        let at = self.source_location(at);
+        format!(
+            "::{}::cast_port<{form}>({WIRING}, {cast}, {at})",
+            runtime::NAMESPACE
+        )
+    }
+
     /// The connection a step of a struct gives (EXPR-34).
     pub(super) fn struct_step(
         &mut self,
@@ -347,23 +372,29 @@ impl Emitter<'_> {
                 let Some(asked) = self.written_type(ty, at) else {
                     return "0".to_string();
                 };
-                format!("::{lib}::struct_test<{asked}>({WIRING}, {port})")
+                let site = self.source_location(at);
+                format!("::{lib}::struct_test<{asked}>({WIRING}, {port}, {site})")
             }
             StructOp::LiftedCast => {
-                let nullable = Type::Nullable(Box::new(ty.clone()));
+                let nullable = Type::nullable(ty.clone());
                 let port = printer.supply(self, scope, of);
                 let form = Type::atomic(nullable.clone());
-                let (Some(given), Some(schema)) = (
+                let (Some(target), Some(given), Some(schema)) = (
+                    self.written_type(ty, at),
                     self.written_type(&nullable, at),
                     self.temporal_schema(&form, at),
                 ) else {
                     return "0".to_string();
                 };
-                format!("::{lib}::struct_cast<{given}, {schema}>({WIRING}, {port})")
+                let site = self.source_location(at);
+                format!(
+                    "::{lib}::struct_cast<{target}, {given}, {schema}>({WIRING}, {port}, {site})"
+                )
             }
-            // A connection of `Round?` that is a `Round`'s own is made for a
-            // `let` that tests it alone (`cast_declared`).
-            StructOp::Cast => self.missing_reason(at, &reasons::CAST_CONNECTION),
+            StructOp::Cast => {
+                let cast = self.struct_question_of(scope, printer, "graph_cast", of, ty, at);
+                self.cast_port(&cast, ty, at)
+            }
             StructOp::Test | StructOp::Presence(_) => {
                 unreachable!("a question gives a `bool` and no connection")
             }
@@ -393,7 +424,20 @@ impl Emitter<'_> {
                 given.push(Given::AsDeclared);
                 continue;
             };
-            if self.plain_abstract(&admits.input) {
+            if !self.plain_abstract(&admits.input)
+                && admits.structure_only
+                && admits.fallback.is_none()
+            {
+                admits.holds_back = false;
+                given.push(Given::Structure);
+            } else if self.plain_abstract(&admits.input)
+                || (admits.fallback.is_none()
+                    && matches!(
+                        admits.input,
+                        Type::Named { .. } | Type::Tuple(_) | Type::List { .. }
+                    ))
+            {
+                let plain = self.plain_abstract(&admits.input);
                 // FN-11: the node of the whole value asks for all of it. Only a
                 // fallback has to know why there is none.
                 let whole = Type::Atomic(Box::new(admits.input.omission_removed().clone()));
@@ -402,10 +446,11 @@ impl Emitter<'_> {
                     lifted.body.locals[index].ty = whole;
                 }
                 admits.holds_back = false;
-                given.push(Given::Whole);
-            } else if admits.structure_only && admits.fallback.is_none() {
-                admits.holds_back = false;
-                given.push(Given::Structure);
+                given.push(if plain {
+                    Given::Whole
+                } else {
+                    Given::Composite
+                });
             } else {
                 return Err(self.missing_reason(lifted.at, &reasons::PLAIN_ABSTRACT));
             }
@@ -421,6 +466,8 @@ pub(super) enum Given {
     AsDeclared,
     /// The whole value of the struct it was given.
     Whole,
+    /// A struct, tuple or list with concrete values for its abstract parts.
+    Composite,
     /// Its keys or its size alone.
     Structure,
 }
@@ -431,6 +478,7 @@ impl Given {
         let native = match self {
             Self::AsDeclared | Self::Structure => return port,
             Self::Whole => "whole_port",
+            Self::Composite => "composite_port",
         };
         let at = emitter.source_location(at);
         format!("::{}::{native}({WIRING}, {port}, {at})", runtime::NAMESPACE)
@@ -466,7 +514,7 @@ impl HeldBack {
         let lib = runtime::NAMESPACE;
         let name = super::names::temporary("held_back", emitter.temporary());
         let at = emitter.source_location(at);
-        let (native, schema, held, read) = if given == Given::Structure {
+        let (native, schema, held, read) = if matches!(given, Given::Structure | Given::Composite) {
             (
                 "structure_held_back_port",
                 "Int",

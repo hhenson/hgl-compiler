@@ -18,6 +18,8 @@ alongside the accepted orders.
 
 - A struct, `Order` ([TYPE-3][types]), carried whole as `atomic<Order>`
   ([TYPE-9][types]), and a module constant lookup table ([UNIT-13][units]).
+- A fixed-size list made by a loop over that constant
+  ([EXPR-17][expressions], [TYPE-10][types]).
 - A value function returning `result<i64, error>` with `ok` and
   `err(error(message: ..., code: ...))` ([FN-1][functions],
   [ERR-2][errors], [ERR-4][errors]).
@@ -38,6 +40,9 @@ alongside the accepted orders.
   ([FN-20][functions]), in each instance of a generic function with the
   instance's own operators ([GEN-2][generics], [GEN-7][generics]). A call
   whose constants break a line is rejected where it is compiled.
+- A node with an optional cap in braces ([FN-18][functions], [UNIT-8][units]).
+  Omitting the cap leaves the input silent and skips its `expect` check.
+  An explicit null fails the check ([FN-20][functions]).
 - A Boolean policy over two checks: `&&` with an option that the module's own
   candidate of `and_` declares ([EXPR-10][expressions],
   [EXPR-20][expressions]).
@@ -67,6 +72,23 @@ export struct Order {
 
 /** The size of one lot of each instrument we trade. */
 const lots: dict<str, i64> = {"AAPL": 100, "MSFT": 50}
+```
+
+A loop over the constant makes one entry for each instrument. The two
+written keys give the count, so the list fits `list<i64, 2>`
+([EXPR-17][expressions], [TYPE-10][types]). Trading a third instrument makes
+that size wrong, and the compiler rejects it. A loop over a dictionary
+promises no order ([CTRL-12][sources]), so the test adds the sizes:
+
+```hgl
+export const fn lot_sizes() -> list<i64, 2> => [for instrument, lot in lots: lot]
+```
+
+```hgl
+test every_instrument_has_a_lot_size {
+    let sizes = lot_sizes()
+    assert sizes[0] + sizes[1] == 150
+}
 ```
 
 The codes of the module's own refusals are declared in one `errors` block
@@ -344,6 +366,26 @@ order of 50 is below the minimum of 100:
 const fn trial_size() -> i64 => at_least(50, 100)
 ```
 
+A trial lot table with a zero size also fails at compile time. The
+condition calls a function that visits the dictionary entries
+([FN-20][functions], [CTRL-12][sources]).
+
+```hgl
+const fn valid_sizes(book: dict<str, i64>) -> bool {
+    for instrument, size in book {
+        if size <= 0 { return false }
+    }
+    return true
+}
+
+const fn lot_for(book: dict<str, i64>, instrument: str) -> i64
+    expect valid_sizes(book) raises "order.lot"
+=> book[instrument]
+
+# expect-error(constraint, "order.lot")
+const fn trial_book() -> i64 => lot_for({"AAPL": 0}, "AAPL")
+```
+
 How two checks combine can be a policy of the desk. The module declares its
 own candidate of `and_`, the operator of `&&`, with an option `lenient`, and
 gives the option in braces after the symbol ([EXPR-10][expressions]):
@@ -357,6 +399,15 @@ impl const fn and_{lenient: bool}(lhs: bool, rhs: bool) -> bool =>
 export const fn worthwhile{lenient: bool = false}(order: Order) -> bool =>
     order.quantity >= 100 &&{lenient: lenient} order.limit >= 0.5
 
+# CTRL-6, UNIT-13: classify the result against the desk's one-check policy.
+const ONE_CHECK: bool = true &&{lenient: true} false
+const fn decision(passed: bool) -> str {
+    switch passed {
+        case ONE_CHECK: return "accept"
+        case false: return "review"
+    }
+}
+
 # EXPR-6, ERR-12: compare a lot count in the branch where it is present.
 export fn fills_batch(count: i64?) -> bool => count != null && ({
     let lot_count = count
@@ -368,12 +419,17 @@ export fn fills_batch(count: i64?) -> bool => count != null && ({
 test a_policy_combines_two_checks {
     let small = Order(id: "a6", instrument: "MSFT", quantity: 50, limit: 2.5)
     let small_and_cheap = Order(id: "a8", instrument: "MSFT", quantity: 50, limit: 0.25)
+    assert decision(worthwhile(small)) == "review"
+    assert decision(worthwhile{lenient: true}(small)) == "accept"
     assert !worthwhile(small)
     assert worthwhile{lenient: true}(small)
     assert !worthwhile{lenient: true}(small_and_cheap)
     assert eval fills_batch(count: [null, 3, 2]) == [false, true, false]
 }
 ```
+
+The lenient policy accepts one passing check. Its named result and `false`
+cover both outcomes, so `decision` needs no default ([CTRL-6][sources]).
 
 A link with an option evaluates both sides, since only the candidate says
 what the option makes of the left one ([EXPR-20][expressions]). So these two

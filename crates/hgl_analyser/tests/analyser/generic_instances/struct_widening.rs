@@ -329,7 +329,7 @@ fn a_constructor_takes_the_struct_an_earlier_argument_decided() {
         ("f64", "last(p, Box(value: 1), Box(value: 2))"),
         ("i64?", "same(p, Box(value: 1))"),
         ("any", "same(p, Box(value: 1))"),
-        ("set<i64>", "same(p, Box(value: [1, 2]))"),
+        ("set<i64>", "same(p, Box(value: {1, 2}))"),
         ("Shape", "same(p, Box(value: round))"),
         ("i64", "same(p, Box(value: held))"),
     ] {
@@ -392,5 +392,28 @@ fn a_constructor_operand_is_ranked_in_each_instance() {
             let instance = instance_called_by(&checked, body(&checked, caller));
             assert_eq!(called(&checked, &instance), [selected], "{given}");
         }
+    }
+}
+
+/// GEN-1c, GEN-2e, TYPE-3: the abstract payload wins in either
+/// declaration order and either spelling of the named arguments.
+#[test]
+fn atomic_fields_widen_the_inferred_payload() {
+    for fields in ["a: r, b: s", "b: s, a: r", "a: s, b: r", "b: r, a: s"] {
+        let checked = module(&format!(
+            r#"abstract struct Shape {{ id: i64 }}
+struct Round : Shape {{ radius: i64 }}
+struct Pair<T> {{
+    a: atomic<T>
+    b: atomic<T>
+}}
+fn pair_of(r: atomic<Round>, s: atomic<Shape>) -> i64 {{
+    let pair = Pair({fields})
+    return 0
+}}"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{fields}: {}", checked.report);
+        let graph = body(&checked, "pair_of");
+        assert_eq!(graph.locals[2].ty.to_string(), "Pair<Shape>", "{fields}");
     }
 }

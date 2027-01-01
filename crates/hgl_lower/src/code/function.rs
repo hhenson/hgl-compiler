@@ -12,7 +12,10 @@
 
 use std::collections::HashSet;
 
-use super::{Bind, Block, Calls, Lower, Pending, Propagation, Reads, Returns, Value};
+use super::{
+    Bind, Block, Calls, Constant, Lower, Pending, Propagation, Reads, Returns, Statement,
+    StatementKind, Value,
+};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::nodes::{Local, Role};
@@ -20,7 +23,9 @@ use crate::operations::Operations;
 use hgl_analyser::hir::{
     Body, Callee, Expectations, Expr, ExprKind, Node, Stmt, walk_statement_nodes,
 };
-use hgl_analyser::{DeclarationKind, LocalKind, Program, Role as Declared, Type};
+use hgl_analyser::{
+    DeclarationKind, Detail, LocalKind, Program, Role as Declared, Signature, Type,
+};
 use hgl_diagnostics::Location;
 
 /// One concrete value function (GEN-2).
@@ -125,6 +130,74 @@ impl Functions {
     /// All functions, ordered by declaration and instance suffix.
     pub fn iter(&self) -> impl Iterator<Item = &Function> {
         self.0.iter()
+    }
+
+    /// UNIT-13. The constants of the program whose value is computed, each as a
+    /// function of no parameter that gives it. One that is a literal is read where it
+    /// is named ([`Constant::literal`]).
+    pub(crate) fn constants(
+        program: &Program,
+        instances: &Instances,
+        operations: &Operations,
+    ) -> Self {
+        let mut constants = Vec::new();
+        let pending = Pending::default();
+        for (module, unit) in program.modules.iter().enumerate() {
+            for (index, constant) in unit.constants.iter().enumerate() {
+                let (Some(constant), Some(Detail::Constant(ty))) =
+                    (constant, unit.details.get(index))
+                else {
+                    continue;
+                };
+                if Constant::simple_initializer(program, module, index) {
+                    continue;
+                }
+                let at = constant.value.at;
+                let body = constant.clone().into_body();
+                let copies = Copies::of(program, &body);
+                // CTRL-10. The statements of a block in it are those of a value function.
+                let signature = Signature {
+                    generics: Vec::new(),
+                    parameters: Vec::new(),
+                    result: Some(ty.clone()),
+                    reference: false,
+                };
+                let plans = crate::optimise::Optimisations::of(&body);
+                let lower = Lower {
+                    program,
+                    signature: &signature,
+                    body: &body,
+                    returns: Returns::Gives,
+                    copies: &copies,
+                    optimisations: Some(&plans),
+                    selected_empty: false,
+                    reads: &[],
+                    calls: Calls::of(instances, operations, &copies, &pending),
+                };
+                let given = StatementKind::Give(Some(lower.values().value(&constant.value)));
+                constants.push(Function {
+                    of: FunctionId {
+                        declaration: (module, index),
+                        instance: None,
+                    },
+                    at: unit.declarations[index].at,
+                    locals: locals(&body),
+                    parameters: 0,
+                    result: Some(ty.clone()),
+                    checks: Vec::new(),
+                    checked: Vec::new(),
+                    raises: Raises::Fails,
+                    propagates: Propagation::default(),
+                    list_calls: Vec::new(),
+                    body: Block {
+                        statements: vec![Statement::new(at, given)],
+                    },
+                });
+            }
+        }
+        // Made in the order that `get` searches by: the modules, and then their
+        // declarations.
+        Self(constants)
     }
 
     pub(crate) fn of(program: &Program, instances: &Instances, operations: &Operations) -> Self {
@@ -261,7 +334,14 @@ fn list_uses(lower: &Lower, calls: &mut [Option<Vec<ListCall>>], site: &mut usiz
                 if binding.kind != LocalKind::Let || binding.ty != value.ty {
                     return;
                 }
-                let bind = lower.bind(lower.program, lower.copies, *local, &binding.ty, value);
+                let bind = lower.bind(
+                    lower.program,
+                    &lower.body.locals,
+                    lower.copies,
+                    *local,
+                    &binding.ty,
+                    value,
+                );
                 if bind == Bind::Refer {
                     roots[*local] = Some(slot);
                     supported[slot] += 1;

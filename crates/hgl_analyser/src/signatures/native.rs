@@ -7,7 +7,9 @@ use crate::body::terms::Predicate;
 use crate::body::{BodyStore, OwnerId, Slot, Term, Use, walk};
 use crate::constant::{self, ConstantSubstitution, Constants, Scope};
 use crate::declare::NativeCompletions;
-use crate::declared::{same_type, substitute_within};
+use crate::declared::{
+    agree, agree_with_fixed_parameters, fixed_constants_agree, same_type, substitute_within,
+};
 use crate::hir::BinaryOperator;
 use crate::program::{Binding, Declaration, DeclarationKind, LocalKind, Module, Program, Served};
 use crate::types::{
@@ -28,7 +30,7 @@ pub(crate) enum Relation {
 
 /// The pipeline supplies the reader so signature checking stays below
 /// value typing in the analyser's layer order.
-pub(crate) type ReadRelation = fn(&Program, &Declaration) -> Vec<Relation>;
+pub(crate) type ReadRelation = fn(&Program, &Declaration, Slot) -> Vec<Relation>;
 
 /// A completing part must match one of the signatures of its name and role.
 pub(super) fn check(
@@ -273,15 +275,18 @@ fn difference(contract: &Signature, written: &Signature, require_equal: bool) ->
         if dependent(public) || dependent(part) {
             return require_equal;
         }
-        let same = if map.is_empty() {
-            same_type(public, part)
+        // NATIVE-2, GEN-8: inference cannot make two different slots one.
+        let renamed;
+        let part = if map.is_empty() {
+            part
         } else {
-            same_type(public, &substitute_within(part, &map))
+            renamed = substitute_within(part, &map);
+            &renamed
         };
         if require_equal {
-            same != Some(true)
+            !agree(public, part)
         } else {
-            same == Some(false)
+            !agree_with_fixed_parameters(public, part)
         }
     };
     for (public, part) in generics {
@@ -364,10 +369,7 @@ fn serves_another(
     let differs = |public: &Argument, part: &Argument| match (public, part) {
         (Argument::Type(public), Argument::Type(part)) => {
             let part = substitute_within(part, &map);
-            // A parameter may be any type, and is still not the one type
-            // that the other declaration writes in its place.
-            let open = [public, &part].map(|ty| matches!(ty, Type::Parameter { .. }));
-            open[0] != open[1] || same_type(public, &part) == Some(false)
+            !agree_with_fixed_parameters(public, &part)
         }
         (Argument::Constant(public), Argument::Constant(part)) => {
             let given = map
@@ -380,7 +382,7 @@ fn serves_another(
                     }
                     _ => None,
                 });
-            public.value.same(&given.unwrap_or(part).value) == Some(false)
+            !fixed_constants_agree(public, given.unwrap_or(part))
         }
         _ => false,
     };
@@ -444,12 +446,36 @@ fn same_constraints(
     public: (&Declaration, &Signature),
     part: (&Declaration, &Signature),
 ) -> Option<bool> {
+    let same = |slot| same_condition(program, read, public, part, slot);
+    let states_order = |declaration: &Declaration| {
+        let body = program.body_tree.owner(declaration.owner?);
+        (!body.declaration.order_statements.is_empty())
+            .then(|| body.root(Slot::OrderCondition).is_some())
+    };
+    if states_order(public.0) != states_order(part.0) {
+        return Some(false);
+    }
+    match (same(Slot::Requires), same(Slot::OrderCondition)) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+/// Match the independently written conditions of a native signature.
+fn same_condition(
+    program: &Program,
+    read: ReadRelation,
+    public: (&Declaration, &Signature),
+    part: (&Declaration, &Signature),
+    slot: Slot,
+) -> Option<bool> {
     let constants = Constants::default();
-    let mut left: Vec<_> = read(program, public.0)
+    let mut left: Vec<_> = read(program, public.0, slot)
         .into_iter()
         .filter_map(|relation| constraint(program, public, relation, &constants))
         .collect();
-    let mut right: Vec<_> = read(program, part.0)
+    let mut right: Vec<_> = read(program, part.0, slot)
         .into_iter()
         .filter_map(|relation| constraint(program, part, relation, &constants))
         .collect();

@@ -105,6 +105,26 @@ fn an_interface_takes_generic_parameters_and_a_requires() {
 }
 
 #[test]
+fn interface_inputs_have_no_trailing_comma() {
+    // SVC-2, SVC-51: the closing parenthesis follows the input type.
+    for text in [
+        "publish audit(x: i64,)",
+        "subscribe quotes(x: i64,) -> i64",
+        "request ask{timeout: duration = 1s}(x: i64,) -> response<i64, i64>",
+        "channel wire(x: i64,) -> i64",
+    ] {
+        let column = text.find(')').expect("a closing parenthesis") + 1;
+        assert_eq!(
+            rejected(Entry::Declarations, text),
+            [format!("- 1:{column}: expected a parameter, found `)`")]
+        );
+    }
+    // FN-8, FN-18: function and configuration lists allow the comma.
+    declarations("fn identity(x: i64,) -> i64 => x");
+    declarations("request ask{timeout: duration = 1s,}(x: i64) -> response<i64, i64>");
+}
+
+#[test]
 fn the_shape_of_each_kind_is_the_analysers() {
     // SVC-2 items 1 to 5 and 8 say which parameters each kind takes, and that
     // a mark or a default rejects "where it is declared": the analyser
@@ -516,6 +536,12 @@ fn contextual_service_words_continue_at_file_scope() {
         "TestDecl[\"test\" \"t\" Block[\"{\" LocalDecl[\"let\" \"feed\" \"=\" Literal[\"1\"]] \
          ExprStmt[NameExpr[\"feed\"]] ExprStmt[CallExpr[NameExpr[\"f\"] ArgList[\"(\" \")\"]]] \"}\"]]"
     );
+    // SVC-20: a test's bare name still ends its own statement.
+    let separate = run(
+        Entry::Declarations,
+        "test t { bind\n{max_pending: 100} market }",
+    );
+    assert!(!separate.outline().contains("BindStmt["));
     // LEX-5: a blank line always separates, so `export` takes no word
     // after one; a single line break is crossed, as for `export fn`.
     assert_eq!(
@@ -535,6 +561,11 @@ fn contextual_service_words_continue_at_file_scope() {
         ("native", "adaptor fix serves ticks"),
         ("native adaptor", "fix serves ticks"),
         ("bind", "market::fix"),
+        // LEX-10, SVC-20: a file-level bind can continue with options.
+        (
+            "bind",
+            "{max_pending: 100} market::fix{first: 100.0, quotes: 5}",
+        ),
     ] {
         assert_eq!(
             declarations(&format!("{head}\n{tail}")),
@@ -711,16 +742,16 @@ fn a_leading_implied_member_precedes_a_tests_bind() {
 fn a_missing_parameter_type_leaves_the_next_interface() {
     // SVC-2, LEX-10: a bare `feed` can still name a type.
     accepted(Entry::Declarations, "publish ok(x:\nfeed)");
-    let outcome = run(Entry::Declarations, "publish bad(x:\nfeed keep() -> i64");
-    let interfaces: Vec<_> = outcome
-        .tree
-        .children()
-        .filter(|node| node.kind() == hgl_parser::SyntaxKind::InterfaceDecl)
-        .collect();
-    assert!(!outcome.findings.is_empty());
-    assert_eq!(interfaces.len(), 2, "{}", outcome.outline());
-    assert_eq!(
-        interfaces[1].text().to_string().trim(),
-        "feed keep() -> i64"
-    );
+    // LEX-5, SVC-2: a file-scope header can continue on the next line.
+    for header in ["feed keep() -> i64", "feed\nkeep() -> i64"] {
+        let outcome = run(Entry::Declarations, &format!("publish bad(x:\n{header}"));
+        let interfaces: Vec<_> = outcome
+            .tree
+            .children()
+            .filter(|node| node.kind() == hgl_parser::SyntaxKind::InterfaceDecl)
+            .collect();
+        assert!(!outcome.findings.is_empty());
+        assert_eq!(interfaces.len(), 2, "{}", outcome.outline());
+        assert_eq!(interfaces[1].text().to_string().trim(), header);
+    }
 }

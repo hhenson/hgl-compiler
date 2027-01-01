@@ -137,12 +137,23 @@ fn every_entry_is_a_native_candidate_of_core() {
             assert!(accounted.insert(key), "duplicate row: {declaration}");
         }
     }
-    let missing: Vec<_> = declared
+    // NATIVE-1: the inventory covers the pin plus each pending binding once.
+    let mut expected = declared;
+    for (declaration, reason) in later::AHEAD {
+        assert!(!reason.trim().is_empty(), "missing reason: {declaration}");
+        let key = declaration_tokens(declaration);
+        assert!(
+            expected.insert(key.clone()),
+            "already declared or listed ahead twice: {declaration}"
+        );
+        assert!(accounted.insert(key), "duplicate row: {declaration}");
+    }
+    let missing: Vec<_> = expected
         .difference(&accounted)
         .map(|key| key.join(" "))
         .collect();
     let stale: Vec<_> = accounted
-        .difference(&declared)
+        .difference(&expected)
         .map(|key| key.join(" "))
         .collect();
     assert!(
@@ -458,10 +469,10 @@ fn unsupported_calls_name_the_missing_type_or_candidate() {
         add(declined.len() + index, &format!("{call}\n   "));
     }
     let (text, said) = module(&source);
-    // The first is that of the constant. Each function takes two lines.
+    // The constant is written (UNIT-13). Each function takes two lines.
     let expected = declined.iter().enumerate();
     let expected = expected.map(|(index, (_, what))| format!("{}: {what}", 3 + 2 * index));
-    assert_eq!(said[1..], expected.collect::<Vec<_>>());
+    assert_eq!(said, expected.collect::<Vec<_>>());
     assert_eq!(
         text.matches("\nfn f").count(),
         supported.len() + 1,

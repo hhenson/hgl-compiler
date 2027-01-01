@@ -95,7 +95,8 @@ unsafe impl<T: 'static + Send + Sync + ?Sized> Stored for Box<T> {}
 // Its hasher is stateless.
 unsafe impl<K: 'static + Send + Sync, V: 'static + Send + Sync> Part for ByNumber<K, V> {}
 // SAFETY: one `Part` or none.
-unsafe impl<T: Part> Part for Option<T> {}
+unsafe impl<T: Part> Stored for Option<T> {}
+impl<T: Stored> crate::mesh::Moving for Option<T> {}
 // SAFETY: both fields are `Part`.
 unsafe impl<A: Part, B: Part> Part for (A, B) {}
 // SAFETY: all elements are `Part`.

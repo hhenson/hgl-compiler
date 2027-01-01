@@ -4,7 +4,7 @@
 
 use super::{Alternatives, Emitter, INDENT, Scope};
 use crate::emit::given::local_leaf;
-use crate::emit::{losses, nullables, windows};
+use crate::emit::windows;
 use hgl_lower::code::{Append, Bind, Effect, Otherwise, Over};
 use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, Value, ValueKind};
 
@@ -67,9 +67,7 @@ impl Emitter<'_> {
                 }
             }
             StatementKind::Do { value, effect } => {
-                scope.statement_call = true;
                 let written = self.code_value(scope, value);
-                scope.statement_call = false;
                 if matches!(effect, Effect::Void) {
                     text.push_str(&format!("{indent}{written};\n"));
                 } else {
@@ -182,13 +180,7 @@ impl Emitter<'_> {
                     );
                     return false;
                 };
-                if nullables::refuses_tuple_delta(self, &result, &value.ty, value.at)
-                    || value.any_result(&mut |leaf| match &leaf.kind {
-                        ValueKind::Typed(expr) => losses::refuses_lost_field(self, &result, expr),
-                        _ => false,
-                    })
-                    || windows::refuses_value(self, value)
-                {
+                if windows::refuses_value(self, value) {
                     return false;
                 }
                 if let Some(view) = self.passed_on(scope, value) {
@@ -202,6 +194,8 @@ impl Emitter<'_> {
             StatementKind::Give(value) => self.give(scope, value.as_ref(), indent, text),
             StatementKind::Leave => text.push_str(&format!("{indent}return;\n")),
             StatementKind::Typed(stmt) => self.statement_text(scope, stmt, depth, text),
+            // EXPR-3. This target writes the typed statement that has the plan.
+            StatementKind::SetPart { .. } => unreachable!("a plan stands beside its statement"),
         }
         true
     }

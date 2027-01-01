@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use hgl_lexer::is_identifier;
 use toml::Value;
 
 use crate::error::{Error, Reader, Warning};
@@ -20,7 +21,7 @@ pub const LOCK_FILE: &str = "hgl.lock";
 pub const STD_ADDRESS: &str = "https://github.com/hhenson/hgl_std";
 
 /// The one library that is found by name (LIB-4).
-const STD: &str = "std";
+pub(crate) const STD: &str = "std";
 
 /// A table of entries, by library name: ordered, so two tables are equal
 /// whatever order their entries were written in.
@@ -79,12 +80,110 @@ impl Requirement {
             other => other.clone(),
         }
     }
+
+    /// The release named, for an entry that names one.
+    pub(crate) fn release(&self) -> Option<Release> {
+        match self {
+            Requirement::Release { release, .. } => Some(*release),
+            _ => None,
+        }
+    }
+
+    /// Whether one library's tree can serve both entries for `name` (LIB-3,
+    /// LIB-9): two releases at one address, of which the greater is used, one
+    /// commit, or one directory. Relative directories are taken from
+    /// `project`, the project's directory.
+    pub(crate) fn agrees(&self, other: &Requirement, name: &str, project: &Path) -> bool {
+        let same_address = || match (self.address(name), other.address(name)) {
+            (Some(a), Some(b)) => {
+                a == b
+                    || (!is_remote(a)
+                        && !is_remote(b)
+                        && same_directory(&project.join(a), &project.join(b)))
+            }
+            _ => false,
+        };
+        match (self, other) {
+            (Requirement::Release { .. }, Requirement::Release { .. }) => same_address(),
+            (Requirement::Rev { rev: a, .. }, Requirement::Rev { rev: b, .. }) => {
+                a == b && same_address()
+            }
+            (Requirement::Path { path: a }, Requirement::Path { path: b }) => {
+                same_directory(&project.join(a), &project.join(b))
+            }
+            _ => false,
+        }
+    }
+
+    /// This entry of the `path` library at `library`, as the project's own
+    /// manifest would write it: a relative directory starts at the manifest
+    /// that names it (LIB-7), and the lock's start at the project (LIB-10).
+    pub(crate) fn rebased(&self, library: &Path) -> Requirement {
+        let moved = |text: &str| {
+            let base = library.to_string_lossy();
+            if Path::new(text).has_root() || base.is_empty() {
+                return text.to_owned();
+            }
+            // `/` on every system, so a lock is the same text on each.
+            let moved = format!("{}/{text}", base.trim_end_matches('/'));
+            // It is still a directory: the lock's reader takes a `-` in front
+            // for an option, and `a:b/c` for a host.
+            if moved.starts_with('-') || is_remote(&moved) {
+                format!("./{moved}")
+            } else {
+                moved
+            }
+        };
+        let mut entry = self.clone();
+        match &mut entry {
+            Requirement::Path { path } => *path = moved(&path.to_string_lossy()).into(),
+            Requirement::Release { git: Some(git), .. } | Requirement::Rev { git, .. }
+                if !is_remote(git) =>
+            {
+                *git = moved(git);
+            }
+            _ => {}
+        }
+        entry
+    }
+
+    /// Whether the entry means another tree in another checkout: a `path`, or
+    /// an address that is a relative directory.
+    pub(crate) fn is_local(&self) -> bool {
+        match self {
+            Requirement::Path { .. } => true,
+            Requirement::Release { git: Some(git), .. } | Requirement::Rev { git, .. } => {
+                !is_remote(git) && !Path::new(git).has_root()
+            }
+            Requirement::Release { git: None, .. } => false,
+        }
+    }
+}
+
+/// Whether `address` is an `https` or `ssh` address, a URL or git's
+/// `host:path` form, rather than a directory (LIB-7). On Windows a colon
+/// after one letter is a drive, so `C:\libs\x` is a directory there; on
+/// other systems `g:team/pricing` is the host `g`, as git reads it. A colon
+/// after a slash, `://` too, is in a directory's name: `./libs://a`.
+pub fn is_remote(address: &str) -> bool {
+    match address.split_once(':') {
+        Some((host, _)) if cfg!(windows) && host.len() == 1 => false,
+        Some((host, _)) => !host.is_empty() && !host.contains(['/', '\\']),
+        None => false,
+    }
+}
+
+/// Whether two paths are one directory, whatever links or `..` each goes
+/// through. Paths that cannot be resolved are compared as written.
+fn same_directory(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
 /// The `[library]` table (LIB-6).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibraryTable {
-    /// The name others list the library under (LIB-16 owns its form).
+    /// The name others list the library under: one identifier, as its
+    /// modules begin with it (LIB-16).
     pub name: String,
     /// The earliest compiler release that can use the library (FND-12).
     pub compiler: Option<Release>,
@@ -194,9 +293,14 @@ impl Manifest {
             .is_some_and(|wanted| wanted > *compiler)
     }
 
+    /// Whether this is the manifest of the library `name`.
+    pub(crate) fn is_library(&self, name: &str) -> bool {
+        self.library.as_ref().is_some_and(|own| own.name == name)
+    }
+
     /// LIB-9, for the project's own manifest only: where both tables name one
-    /// library, the entries are the same, or two releases at one address (the
-    /// greater is used). Any other pair is refused, naming both keys. A
+    /// library, one tree can serve both entries: two releases at one address
+    /// (the greater is used), one commit or one directory. Any other pair is refused, naming both keys. A
     /// library's `[test-dependencies]` are for its own tests and are not
     /// compared. [`resolve`](crate::resolve) calls this too.
     pub fn check_project_tables(&self) -> Result<(), Error> {
@@ -204,16 +308,7 @@ impl Manifest {
             let Some(test) = self.test_dependencies.get(name) else {
                 continue;
             };
-            let same_address = ordinary.address(name) == test.address(name);
-            let agree = match (ordinary, test) {
-                (Requirement::Release { .. }, Requirement::Release { .. }) => same_address,
-                (Requirement::Rev { rev: a, .. }, Requirement::Rev { rev: b, .. }) => {
-                    a == b && same_address
-                }
-                (Requirement::Path { path: a }, Requirement::Path { path: b }) => a == b,
-                _ => false,
-            };
-            if !agree {
+            if !ordinary.agrees(test, name, self.directory()) {
                 return Err(Error::new(
                     &self.file,
                     Some(&format!("dependencies.{name}")),
@@ -227,9 +322,26 @@ impl Manifest {
         Ok(())
     }
 
+    /// The project's own entry that counts for the library `name`. Where both
+    /// tables name it, [`Manifest::check_project_tables`] has made sure they
+    /// agree, so the greater release is the one to use (LIB-3).
+    pub fn requirement(&self, name: &str) -> Option<&Requirement> {
+        self.counting(name).map(|(_, requirement)| requirement)
+    }
+
+    /// [`Manifest::requirement`] with the table that holds it.
+    fn counting(&self, name: &str) -> Option<(&'static str, &Requirement)> {
+        let ordinary = self.dependencies.get(name);
+        let test = self.test_dependencies.get(name);
+        match (ordinary, test) {
+            (Some(a), Some(b)) if b.release() > a.release() => Some(("test-dependencies", b)),
+            (Some(a), _) => Some(("dependencies", a)),
+            (None, Some(b)) => Some(("test-dependencies", b)),
+            (None, None) => None,
+        }
+    }
+
     /// The entry that counts for each library the two tables name, by name.
-    /// Where both name one library, [`Manifest::check_project_tables`] has
-    /// made sure they agree, so the greater release is the one to use (LIB-3).
     pub(crate) fn requirements(&self) -> BTreeMap<String, Wanted> {
         let names: BTreeSet<&String> = self
             .dependencies
@@ -238,26 +350,15 @@ impl Manifest {
             .collect();
         let mut wanted = BTreeMap::new();
         for name in names {
-            let ordinary = self.dependencies.get(name);
-            let test = self.test_dependencies.get(name);
-            let (table, requirement) = match (ordinary, test) {
-                (Some(a), Some(b)) => match (a, b) {
-                    (
-                        Requirement::Release { release: x, .. },
-                        Requirement::Release { release: y, .. },
-                    ) if y > x => ("test-dependencies", b),
-                    _ => ("dependencies", a),
-                },
-                (Some(a), None) => ("dependencies", a),
-                (None, Some(b)) => ("test-dependencies", b),
-                (None, None) => continue,
+            let Some((table, requirement)) = self.counting(name) else {
+                continue;
             };
             wanted.insert(
                 name.clone(),
                 Wanted {
                     requirement: requirement.clone(),
                     table,
-                    test_only: ordinary.is_none(),
+                    test_only: !self.dependencies.contains_key(name),
                 },
             );
         }
@@ -273,6 +374,15 @@ pub(crate) struct Wanted {
     pub table: &'static str,
     /// Only `[test-dependencies]` name the library.
     pub test_only: bool,
+}
+
+impl Wanted {
+    /// Whether the project's entry decides the library whatever its libraries
+    /// name (LIB-9): a `rev` or a `path` does, and a release is a minimum
+    /// (LIB-3).
+    pub(crate) fn decides(&self) -> bool {
+        self.requirement.release().is_none()
+    }
 }
 
 /// The text of `file`.
@@ -374,7 +484,16 @@ fn library_table(reader: &mut Reader, value: &Value) -> Result<LibraryTable, Err
     for (key, value) in table {
         let full = format!("library.{}", toml_key(key));
         match (key.as_str(), value) {
-            ("name", Value::String(text)) if !text.is_empty() => name = Some(text.clone()),
+            ("name", Value::String(text)) if is_identifier(text) => name = Some(text.clone()),
+            ("name", Value::String(text)) if !text.is_empty() => {
+                return Err(reader.refuse(
+                    &full,
+                    format!(
+                        "is `{text}`, which is not one name of a module path: ASCII letters, \
+                         digits and `_`, not beginning with a digit, and no reserved word"
+                    ),
+                ));
+            }
             ("name", _) => return Err(reader.refuse(&full, "must be a non-empty string")),
             ("compiler", Value::String(text)) => {
                 compiler = Some(Release::parse(text).map_err(|m| reader.refuse(&full, m))?);

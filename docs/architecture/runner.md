@@ -104,8 +104,8 @@ Without `--target`, `hgl test` calls `run` with none, and every test is
 `not run`. `hgl test --target hgraph` does not call `run`: the hgraph
 build driver calls `hgl_runner::prepare_all` for the checked cases and
 the surviving program, then writes, builds, launches and reports the
-tests itself (`crates/hgl_driver/src/launch.rs`). The hgl-rust driver does
-the same with Cargo: see [The hgl-rust target](cli.md#the-hgl-rust-target).
+tests itself (`crates/hgl_driver/src/launch.rs`). The hgl-rust driver
+uses `hgl_runner::prepare` and builds with Cargo. See [The hgl-rust target](cli.md#the-hgl-rust-target).
 
 An integration test is left out of a run (TST-17): it is no case of the
 run, and is not listed. `--integration` asks for them all, and `--test`
@@ -117,11 +117,17 @@ Repeat `--test-path PATH` to select cases in several files or directories.
 A directory includes its subdirectories and sources reached through links
 within it, including when the selector uses an alias for a source root.
 A source reached through several paths contributes its cases once.
+Selection and test inventories share the source loader’s unique names,
+including escaped paths for non-UTF-8 filenames.
 Each path must exist within the source roots. The path and name filters
 combine when both are supplied.
 Declaration- and import-owned cases are independent of the name filter
 and are subject to the path filter. `--rejections-only` checks the
-rejection cases selected by the other filters.
+rejection cases selected by the other filters. Both targets judge only the
+owners selected for the current run. A kept hgraph build records the
+executable inventory and the selectable rejection owners. On reuse it
+checks the selected owners against the current source snapshot. A build with
+`--tests` checks every owner and reports those warnings in source order.
 
 The runner still checks all sources given as roots, including dependencies
 outside the selected paths. A native build's inventory records the file of
@@ -156,8 +162,17 @@ documentation comment outside a file-owned case.
 
 For TST-13 the analyser builds the untyped bodies once, including omitted
 items. Each item check restores its import or declaration and the associated
-documentation examples, then runs all semantic passes independently.
+documentation examples, then runs the semantic passes independently.
 Whole-file cases (TST-18) rebuild the tree with the missing file present.
+
+A case is judged by its errors, so the runner asks for those alone
+(`RejectionChecks::check_errors`, `analyse_errors`). That leaves out the
+search for candidates that tie, which can only warn (GEN-6h) and is about
+half the work where core is in the source. The runner reports a case's
+bracket warnings too (EXPR-9), which this check keeps.
+`RejectionChecks::check` gives every diagnostic. The two are compared on a
+sample by the tests of `hgl_runner`, and on core's conformance tree by its
+nightly ones.
 
 ## Case results
 
@@ -185,7 +200,9 @@ not show it: it is for the compiler's own checks. The outcomes, what is
 printed and the exit status are those without it. `FILE` is made, or
 emptied, before anything is read, and written once the outcomes are known: a
 command that ends before then leaves it empty, which is no record. A record
-that cannot be written makes the status 1.
+that cannot be written makes the status 1. The writer takes an exclusive
+lock before clearing the file and holds it through the write. A competing
+writer fails without changing the record.
 
 The driver keeps complete lines from the host's results file after an
 interrupted run. Before clearing old results, it compares the results file
@@ -236,7 +253,7 @@ value the result holds after its cycle. The result's type says which:
 | `atomic<V>`, V not nullable | The value, once | `[1, 2]` |
 | `atomic<W?>`, where W is such a type | As `W?` | `7`, `null` |
 | `atomic<W?>`, any other W | The delta and the value held | `delta<atomic<list<i64>?>>(value: [2]), holding [2]`, `delta<atomic<list<i64>?>>(), holding null` |
-| A struct, a tuple, a list, a set, a dictionary, or a nullable one | The delta and the value held | `delta<tuple<i64, str>>(updated: (2, "a")), holding (2, "a")` |
+| A struct, a tuple, a list, a set, a dictionary, or a nullable one | The delta and the value held | `delta<tuple<i64, str>>(updated: (2, "a")), holding (2, "a")`, `delta<set<i64>>(added: {3,}), holding {1, 3}` |
 | `rolling_window<V, ...>` | What arrived, as an `atomic<V>` has it, and never a value held | `7` |
 
 - A value held whose parts are not all valid is left out, `, holding ` with it:
@@ -278,8 +295,9 @@ line of the generated file in `eval` (`hglrt/host.h`, `hglrt/record.h`). The
 driver writes the names and the lines of the source
 (`crates/hgl_driver/src/record.rs`). The host of the hgl-rust target
 (`runtime/rust/test_host`) has the same command line and results file, but its
-lines are those of the HGL source, and it writes cells of scalars, sets and
-dictionaries of scalars only. A test with a result of another type is `not run`.
+lines are those of the HGL source, and it writes cells of scalars, of sets and
+dictionaries of scalars and of dictionaries of structs, tuples and fixed lists only.
+A test with a result of another type is `not run`.
 
 ### A trace on the hgl-rust target
 
@@ -304,16 +322,22 @@ microseconds, and values:
   net change of what the source holds (TIME-7). So a set given the members that it
   has, or a change of nothing, is no tick once the source is valid. An entry that is
   given again is one.
+- That of a dictionary of structs, tuples or fixed lists is given to
+  `Wiring::replay_entries`. A change of an entry publishes the parts that it names, and
+  the others keep their value and their time (TYPE-16).
 - No cycle runs at the run's end or after it, so the values from there on are not
   published (CRUN-2).
 - Declined, so that the test is `not run`: a trace held by a `let` or taken from
-  another `eval`, a null or nonliteral cell, a delta of a scalar,
-  or a key that is nonliteral, before the start or past the year 9999.
+  another `eval`, a null or nonliteral cell, a delta of a scalar, one that takes a
+  struct's field away, or a key that is nonliteral or past the year 9999.
+- A literal input key before the resolved start fails construction with
+  `trace.before_start` (TST-7, ERR-19). An expectation can compare a key
+  before the start (TST-4).
 
 The target accepts literal `start`, `end` and `length` bounds and reads literal
 datetime keys relative to that start. The test host compares the publications
-of a scalar, or of a set or a dictionary of scalars, with those written out (TST-4).
-Of a collection, a cell written whole is compared with what the result holds after
+of a scalar, of a set or a dictionary of scalars, or of a dictionary of structs,
+tuples or fixed lists, with those written out (TST-4). Of a collection, a cell written whole is compared with what the result holds after
 its cycle, and one written as a delta with its change, neither by an order (TST-5).
 What it holds is copied only for the cycles of whole cells, or for each one where
 runs are recorded, so a failure at a delta may name the change alone. The host reports
@@ -329,8 +353,8 @@ hgraph's record of it. A test that needs Cargo compares the two targets.
 
 ```text
 demo.recorded::a_lost_key: line 43, at 1us
-    left:  cell 1 delta<dict<str, i64>>(updated: ["c": 3], removed: ["b"])
-    right: cell 1 delta<dict<str, i64>>(updated: ["c": 4], removed: ["b"])
+    left:  cell 1 delta<dict<str, i64>>(updated: {"c": 3}, removed: {"b",})
+    right: cell 1 delta<dict<str, i64>>(updated: {"c": 4}, removed: {"b",})
 tests: 6 compared, 1 different, 0 only on the left, 0 only on the right, 0 accepted, 0 pending
 ```
 

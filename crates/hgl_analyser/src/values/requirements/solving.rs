@@ -18,11 +18,11 @@ use crate::values::requirement_solver::{
 /// How near the end of its stack a thread may be before a requirement's
 /// test is given more ([`Typer::answered`]). A level of the test takes
 /// about 35 KiB in an unoptimised build.
-const RED_ZONE: usize = 256 * 1024;
+pub(super) const RED_ZONE: usize = 256 * 1024;
 
 /// How much more stack a thread is given where it runs low: room for
 /// some dozens of levels.
-const STACK_GROWTH: usize = 4 * 1024 * 1024;
+pub(super) const STACK_GROWTH: usize = 4 * 1024 * 1024;
 
 /// GEN-3c: an open value in a trial is an unevaluated constant,
 /// whereas an open type is unknown.
@@ -47,13 +47,6 @@ pub(in crate::values) fn trial_arguments(
 /// the type it stands in supplies none.
 pub(in crate::values) fn strip_null(ty: Type) -> Option<Type> {
     without_strip_null(ty, false)
-}
-
-/// GEN-3: `ty` with each `strip_null(T)` of a resolved T read, and each
-/// other left as it is written. A requirement as stated and a query of
-/// it are both read so before they are compared (GEN-7).
-pub(in crate::values) fn strip_null_where_resolved(ty: Type) -> Type {
-    without_strip_null(ty.clone(), true).unwrap_or(ty)
 }
 
 /// `argument` with each `strip_null(T)` of a resolved T read (GEN-3d).
@@ -156,12 +149,18 @@ pub(super) struct TrialFacts<'a> {
     pub(super) options: &'a [CandidateOption],
     /// GEN-7c: the parts of the condition the caller's `requires` states.
     pub(super) stated: &'a [crate::body::Site],
+    /// GEN-7c: answers for unresolved reflected predicates in a trial.
+    pub(super) deferred: &'a [PredicateAnswer],
+    /// GEN-10a: trial entries visible only to types(), without placing keys.
+    pub(super) reflected_views: &'a [hir::TypePackArgument],
     /// GEN-7c evidence for a forwarded value parameter's type.
     pub(super) value_types: &'a [(usize, Type)],
     /// GEN-7c: records that the tested condition used a stated type.
     pub(super) used_value_type: Option<&'a Cell<bool>>,
     /// The part of the condition to judge, where not the whole of it.
     pub(super) part: Option<&'a SourceUse>,
+    /// GEN-45: the part is from the independent order condition.
+    pub(super) order_condition: bool,
     /// GEN-10, GEN-16: a named requirement that spells a type pack is
     /// supplied with the trial's types for it. Set for the conditions of
     /// an operator candidate at a call.
@@ -328,7 +327,10 @@ impl<'a> Typer<'a> {
         part: &SourceUse,
         reads: Option<&PredicateReads>,
     ) -> Option<bool> {
+        // GEN-7c, GEN-5j: splitting a guard preserves the caller's facts.
+        let stated = self.stated_parts(callee, generics, part);
         let trial = TrialFacts {
+            stated: &stated,
             reads,
             laws,
             options,
@@ -379,19 +381,59 @@ impl<'a> Typer<'a> {
         // condition are, so that a relation compares its two sides alike:
         // `atomic<strip_null(bool?)>` is a `bool` on either.
         let generics = resolved_arguments(generics);
-        self.requires_for_trial(
-            (module, declaration),
-            (&generics, type_packs),
-            member_fault,
-            TrialFacts {
-                without,
-                laws,
-                options,
-                stated,
-                supplied_packs: true,
-                ..TrialFacts::default()
-            },
-        )
+        let judge = |typer: &mut Self, laws: &[LawAnswer]| {
+            typer.requires_for_trial(
+                (module, declaration),
+                (&generics, type_packs),
+                member_fault,
+                TrialFacts {
+                    without,
+                    laws,
+                    options,
+                    stated,
+                    supplied_packs: true,
+                    ..TrialFacts::default()
+                },
+            )
+        };
+        self.consistent_laws((module, declaration), laws, judge, |result| result.1)
+    }
+
+    /// GEN-18b: test a whole guard or its type conditions with one answer
+    /// per law. A refusal wins over an unknown, which wins over success.
+    pub(in crate::values) fn consistent_laws<T>(
+        &mut self,
+        callee: (usize, usize),
+        laws: &[LawAnswer],
+        judge: impl Fn(&mut Self, &[LawAnswer]) -> Option<T>,
+        holds: impl Fn(&T) -> Option<bool>,
+    ) -> Option<T> {
+        let groups = crate::values::law_calls::mixed_laws(self.env.program, callee, laws);
+        if groups.is_empty() {
+            return judge(self, laws);
+        }
+        // GEN-18b: every consistent assignment must admit the candidate.
+        // Count in binary to avoid building an exponential table of trials.
+        let mut choices = vec![Some(false); groups.len()];
+        let mut pending = None;
+        loop {
+            if !self.may_reread() {
+                return None;
+            }
+            let result = judge(self, &answered(laws, &groups, &choices))?;
+            let verdict = holds(&result);
+            if verdict == Some(false) {
+                return Some(result);
+            }
+            let Some(next) = choices.iter().position(|value| *value == Some(false)) else {
+                return pending.or(Some(result));
+            };
+            if verdict.is_none() {
+                pending = Some(result);
+            }
+            choices[..next].fill(Some(false));
+            choices[next] = Some(true);
+        }
     }
 
     /// ERR-9, GEN-15: preserve an evaluated failure through an enclosing
@@ -424,6 +466,27 @@ impl<'a> Typer<'a> {
         held
     }
 
+    /// GEN-44a: test the chosen comparison's order condition with its inferred arguments.
+    pub(in crate::values) fn comparison_condition(
+        &mut self,
+        owner: (usize, usize),
+        arguments: (&[Argument], &[hir::TypePackArgument]),
+        part: Option<&SourceUse>,
+    ) -> Option<bool> {
+        self.requires_for_trial(
+            owner,
+            arguments,
+            None,
+            TrialFacts {
+                part,
+                order_condition: part.is_some(),
+                supplied_packs: true,
+                ..TrialFacts::default()
+            },
+        )?
+        .1
+    }
+
     /// A declaration-time member trial may compare a parameter whose
     /// identity the reflected bounds have established (GEN-3, GEN-7).
     pub(super) fn requires_for_trial(
@@ -437,7 +500,12 @@ impl<'a> Typer<'a> {
         let (generics, applied) = arguments_by_slot(program, owner, (generics, type_packs));
         let supplied_packs = trial.supplied_packs || packed_struct(program, owner).is_some();
         let (generics, type_packs) = (&*generics, &*applied);
-        let (parameters, condition) = required(program, owner)?;
+        let slot = if trial.order_condition {
+            crate::body::Slot::OrderCondition
+        } else {
+            crate::body::Slot::Requires
+        };
+        let (parameters, condition) = super::holds::required_at(program, owner, slot)?;
         let condition = trial.part.cloned().unwrap_or(condition);
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let map: Vec<(Location, &Argument)> = own.iter().copied().zip(generics).collect();
@@ -496,7 +564,9 @@ impl<'a> Typer<'a> {
                 .test_required_call(read?, node, faults, without)
         };
         let constant = |node: &SourceUse, ty: Option<&Type>| -> Option<ConstantValue> {
-            typer.borrow().source_constant(node, ty).ok()
+            typer
+                .borrow()
+                .requirement_constant(node, ty, parameters, &map)
         };
         let equal = |left: &SourceUse, right: &SourceUse, given: &[(Location, &Argument)]| {
             let typer = typer.borrow();
@@ -534,9 +604,12 @@ impl<'a> Typer<'a> {
             generics,
             &condition,
             &Told {
+                named_types: &[],
                 reads: trial.reads,
                 field: None,
                 stated: trial.stated,
+                deferred: trial.deferred,
+                reflected_views: trial.reflected_views,
                 value_types: trial.value_types,
                 used_value_type: trial.used_value_type,
                 options: trial.options,
@@ -970,7 +1043,15 @@ impl<'a> Typer<'a> {
                 let selected = (module, declaration);
                 let pushed = tested.is_some_and(|key| self.solver.push_selected(*key, selected));
                 let requirements = stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || {
-                    self.answers_at(module, declaration, &generics, &[], site)
+                    if Some(module) == program.core()
+                        && program.modules[module].declarations[declaration].name == "compare_"
+                        && !type_packs.is_empty()
+                    {
+                        // OPS-14: the tuple outcome uses one answer per position.
+                        self.pack_answers(selected, &generics, &type_packs)
+                    } else {
+                        self.answers_at(module, declaration, &generics, &[], site)
+                    }
                 });
                 if pushed {
                     self.solver.pop_key();
@@ -1071,7 +1152,12 @@ impl<'a> Typer<'a> {
             .root()
             .unwrap_or(Location::new(supplied.0, site.span()));
         let chain = self.solver.replay_chain(&testing);
+        let order_path = self
+            .order_tests
+            .traces_requirements()
+            .then(|| self.solver.order_requirement_path(&testing));
         if let Step::Done(verdict) = step {
+            self.order_tests.record_requirement(order_path, verdict);
             self.solver.record_verdict(chain, verdict);
             if rooted {
                 self.solver.leave_root(None);
@@ -1109,7 +1195,9 @@ impl<'a> Typer<'a> {
             answered.map(|answered| !matches!(answered, Answered::Unmet))
         };
         self.solver.record_verdict(chain, verdict);
-        self.nullable_ties.judged(outcome, verdict)
+        let verdict = self.nullable_ties.judged(outcome, verdict);
+        self.order_tests.record_requirement(order_path, verdict);
+        verdict
     }
 
     /// GEN-10, GEN-16: where a test of a requirement comes, with no `!`
@@ -1559,6 +1647,57 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// OPS-12, GEN-5: ask for ne_ with the same two operand types as
+    /// the complement's eq_ requirement, using its sites for the trial.
+    pub(in crate::values) fn selects_complement(
+        &mut self,
+        ty: &Type,
+        expected: (usize, usize),
+    ) -> bool {
+        self.selects_comparison(ty, expected, "ne_")
+    }
+
+    /// GEN-44, OPS-12: check a closed comparison's ordinary admission,
+    /// including the order predicate where the symbol asks for it.
+    pub(in crate::values) fn selects_comparison(
+        &mut self,
+        ty: &Type,
+        expected: (usize, usize),
+        name: &str,
+    ) -> bool {
+        let program = self.env.program;
+        let unit = &program.modules[expected.0];
+        let Some(condition) = unit.declarations[expected.1].written_condition(program) else {
+            return false;
+        };
+        let mut calls = Vec::new();
+        required_calls(&condition, &mut calls);
+        let [call] = calls.as_slice() else {
+            return false;
+        };
+        let Some(declaration) = unit.scope.get(name).and_then(|indices| {
+            indices
+                .iter()
+                .copied()
+                .find(|&index| unit.declarations[index].kind == DeclarationKind::Operator)
+        }) else {
+            return false;
+        };
+        let operator = OperatorRef {
+            module: expected.0,
+            declaration,
+        };
+        let operands = call
+            .requirement_operands()
+            .map(|node| (node, ty.clone()))
+            .collect();
+        matches!(
+            self.answered((operator, &Asking::default()), (self.env.file, operands),
+                Some(&Type::Scalar(crate::Scalar::Bool)), false, false),
+            Some(Answered::Selected { module, declaration, .. }) if (module, declaration) == expected
+        )
+    }
+
     /// FMT-5 asks for the normal value conversion to `str` for a type
     /// that the native formatter does not directly format.
     pub(in crate::values) fn text_converter(
@@ -1971,6 +2110,12 @@ impl<'a> Typer<'a> {
             {
                 comparison = Some(std::rc::Rc::from(report));
             }
+        }
+        if let Some(admitted) = &mut self.admitted {
+            let each = selected
+                .iter()
+                .map(|chosen| (chosen.module, chosen.declaration));
+            *admitted = each.collect();
         }
         if untold {
             return None;

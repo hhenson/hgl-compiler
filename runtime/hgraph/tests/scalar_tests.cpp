@@ -92,6 +92,24 @@ std::string found_for(const std::string& operation, const std::string& left, con
         if (operation == "negate") {
             return std::to_string(hglrt::neg__i64(whole(left)));
         }
+        if (operation == "add_if") {
+            return written(hglrt::add__i64_f64(whole(left), real(right)));
+        }
+        if (operation == "sub_if") {
+            return written(hglrt::sub__i64_f64(whole(left), real(right)));
+        }
+        if (operation == "sub_fi") {
+            return written(hglrt::sub__f64_i64(real(left), whole(right)));
+        }
+        if (operation == "mul_if") {
+            return written(hglrt::mul__i64_f64(whole(left), real(right)));
+        }
+        if (operation == "div_if") {
+            return written(hglrt::div__i64_f64(whole(left), real(right)));
+        }
+        if (operation == "div_fi") {
+            return written(hglrt::div__f64_i64(real(left), whole(right)));
+        }
         if (operation == "add") {
             return std::to_string(hglrt::add__i64_i64(whole(left), whole(right)));
         }
@@ -566,7 +584,7 @@ TEST_CASE("Boolean forms (OPS-5)") {
     CHECK_FALSE(hglrt::any__bool());
 }
 
-TEST_CASE("mixed arithmetic takes the i64 as the nearest f64 (NUM-1, NUM-2)") {
+TEST_CASE("mixed arithmetic rounds the result once (NUM-1, NUM-2)") {
     // core's case mixed_numeric_arithmetic.
     CHECK(hglrt::add__i64_f64(2, 0.5) == 2.5);
     CHECK(hglrt::mul__i64_f64(2, 0.5) == 1.0);
@@ -580,7 +598,7 @@ TEST_CASE("mixed arithmetic takes the i64 as the nearest f64 (NUM-1, NUM-2)") {
     CHECK(std::isnan(hglrt::mul__i64_f64(0, infinity)));
     CHECK(hglrt::sub__i64_f64(0, 0.0) == 0.0);
     CHECK_FALSE(std::signbit(hglrt::sub__i64_f64(0, 0.0)));
-    // The i64 is rounded first, a tie to the even one: 2^53 + 1 is 2^53.
+    // The sum ties and rounds to even: 2^53 + 1 is 2^53.
     CHECK(hglrt::add__i64_f64(9007199254740993, 0.0) == 9007199254740992.0);
     CHECK(hglrt::mul__i64_f64(most, 2.0) == 0x1p64);
     CHECK(hglrt::mul__i64_f64(most, 1e300) == infinity);

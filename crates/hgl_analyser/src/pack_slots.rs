@@ -2,7 +2,7 @@
 //! parameters (FN-8, GEN-10, FN-17). Part of the analyser's output: the
 //! monomorphisation pass ([`crate::monomorphise`]) gives each captured
 //! argument its own runtime slot and removes compile-time function
-//! slots, and lowering and a target read the slots.
+//! slots and entries, and lowering and a target read the slots.
 
 use crate::hir::{
     Argument, Body, Callee, ExprKind, LocalId, NodeMut, PackInput, PackKey, Stmt,
@@ -52,7 +52,7 @@ impl Slot {
 /// The pack captures of one call in the order in which it gives them.
 #[derive(Debug, Clone, Default)]
 pub struct Captures {
-    entries: Vec<(Slot, Type)>,
+    entries: Vec<PackInput>,
 }
 
 impl Captures {
@@ -63,41 +63,25 @@ impl Captures {
         signature: &Signature,
         arguments: &[Argument],
     ) -> Self {
-        let entries = program
-            .call_pack_inputs(callee, signature, arguments)
-            .into_iter()
-            .map(|PackInput { parameter, key, ty }| {
-                (
-                    Slot {
-                        parameter,
-                        pack: Some(key),
-                    },
-                    ty,
-                )
-            })
-            .collect();
-        Self { entries }
+        Self {
+            entries: program.call_pack_inputs(callee, signature, arguments),
+        }
     }
 
     /// The analyzer's input shape for an instance that forwards a pack (FN-19).
     pub fn inputs(&self) -> Vec<PackInput> {
-        self.entries
-            .iter()
-            .filter_map(|(slot, ty)| {
-                Some(PackInput {
-                    parameter: slot.parameter,
-                    key: slot.pack.clone()?,
-                    ty: ty.clone(),
-                })
-            })
-            .collect()
+        self.entries.clone()
     }
 
     /// The endpoint or value type bound to a captured argument.
     pub fn ty(&self, argument: &Argument) -> Option<&Type> {
         self.entries
             .iter()
-            .find_map(|(slot, ty)| slot.takes(argument).then_some(ty))
+            .find(|entry| {
+                argument.parameter == Some(entry.parameter)
+                    && argument.pack.as_ref() == Some(&entry.key)
+            })
+            .map(|entry| &entry.ty)
     }
 
     /// Expand the packed inputs, remove the static inputs and remap
@@ -156,14 +140,16 @@ impl Captures {
                 signature.parameters.push(parameter);
                 continue;
             }
-            for (offset, (slot, ty)) in self
+            // FN-17: an entry that is a function given whole is known at the
+            // call and takes no slot, as a parameter of function type.
+            for (offset, entry) in self
                 .entries
                 .iter()
-                .filter(|(slot, _)| slot.parameter == index)
+                .filter(|entry| entry.parameter == index && entry.function.is_none())
                 .enumerate()
             {
-                let mut name = match &slot.pack {
-                    Some(PackKey::Name(key)) => format!("pack_{index}_{offset}_{key}"),
+                let mut name = match &entry.key {
+                    PackKey::Name(key) => format!("pack_{index}_{offset}_{key}"),
                     _ => format!("pack_{index}_{offset}"),
                 };
                 while original
@@ -174,17 +160,21 @@ impl Captures {
                     name.push('_');
                 }
                 let mut local = original[index].clone();
-                local.ty = ty.clone();
+                local.ty = entry.ty.clone();
+                if entry.ordinary {
+                    local.category = crate::hir::ValueCategory::Value;
+                }
                 local.name = name.clone();
                 inputs[index].push(body.locals.len());
                 body.locals.push(local);
                 slots.push(Slot {
                     parameter: index,
-                    pack: slot.pack.clone(),
+                    pack: Some(entry.key.clone()),
                 });
                 let mut expanded = parameter.clone();
                 expanded.name = name;
-                expanded.ty = ty.clone();
+                expanded.ty = entry.ty.clone();
+                expanded.constant |= entry.ordinary;
                 expanded.pack = None;
                 signature.parameters.push(expanded);
             }
@@ -277,7 +267,7 @@ impl Captures {
                     ExprKind::ChildEndpointOf(inner)
                         if matches!(inner.kind, ExprKind::PackEntry { .. }) =>
                     {
-                        if let ExprKind::PackEntry { pack, key } = &inner.kind
+                        if let ExprKind::PackEntry { pack, key, .. } = &inner.kind
                             && let Some(local) = entry(*pack, key)
                         {
                             expression.kind = ExprKind::EndpointOf(local);
@@ -285,7 +275,7 @@ impl Captures {
                             unsupported.get_or_insert(expression.at);
                         }
                     }
-                    ExprKind::PackEntry { pack, key } => {
+                    ExprKind::PackEntry { pack, key, .. } => {
                         if let Some(local) = entry(*pack, key) {
                             expression.kind = ExprKind::Local(local);
                         } else {
@@ -296,7 +286,7 @@ impl Captures {
                         let locals = inputs
                             .iter()
                             .map(|input| match &input.kind {
-                                ExprKind::PackEntry { pack, key } => entry(*pack, key),
+                                ExprKind::PackEntry { pack, key, .. } => entry(*pack, key),
                                 ExprKind::EndpointOf(local) => Some(remapped[*local]),
                                 _ => None,
                             })

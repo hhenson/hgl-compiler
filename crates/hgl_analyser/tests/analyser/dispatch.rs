@@ -184,7 +184,8 @@ impl fn cost{scale: f64}(x: atomic<Future>) -> str => "wrong" #! operator/impl.r
     assert_eq!(calls, ["f64?"]);
 }
 
-/// GEN-39b.7, GEN-18: a renamed callback may rely on the same law alone.
+/// GEN-39b.7, GEN-18, GEN-36: a renamed callback may rely on the same
+/// law under the same condition, including either spelling of inequality.
 #[test]
 fn a_candidate_cannot_add_a_function_law() {
     marked(&[(
@@ -200,6 +201,10 @@ impl fn either(y: atomic<Option>, g: const fn(i64, i64) -> i64) -> i64 requires 
 dispatch mixed<T>(x: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T) requires associative(f) || T == i64
 impl fn mixed<U>(y: atomic<Share>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || U == i64 {}
 impl fn mixed<U>(y: atomic<Option>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || U == str {} #! operator/impl.parameter GEN-39b
+dispatch different<T>(x: atomic<Instrument>, f: const fn(i64, i64) -> i64, a: T) requires associative(f) || T != i64
+impl fn different<U>(y: atomic<Share>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || !(U == i64) {}
+impl fn different<U>(y: atomic<Future>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || !(i64 == U) {}
+impl fn different<U>(y: atomic<Option>, g: const fn(i64, i64) -> i64, b: U) requires associative(g) || !(U == str) {} #! operator/impl.parameter GEN-39b
 impl fn fold(y: atomic<Option>, g: const fn(i64, i64) -> i64) -> i64 requires commutative(g) => 2 #! operator/impl.parameter GEN-39b
 "#
         ),
@@ -1004,12 +1009,15 @@ abstract struct Item {}
 struct Leaf : Item {}
 struct Leg { on: atomic<Item?> = null }
 struct Basket : Item { groups: atomic<dict<str, list<Leg, 2>>> }
+fn quiet<T>(x: i64) -> T { when valid(x) { } }
 dispatch worth(x: atomic<Item>) -> i64 => 1
 impl fn worth(x: atomic<Basket>) -> i64 {
     let legs = x.groups["pair"]
     let values = map(fn(leg: Leg) => worth(not_null(leg.on)), legs)
     let bad = map(fn(leg: Leg, root: atomic<Basket>) => worth(root), legs, x) #! operator/dispatch.recursive GEN-39g
-    return values[0] + bad[1]
+    let parts = map(fn(leg: Leg, child: atomic<Item>) => worth(child), legs, not_null(legs[0].on))
+    let keyed = map(fn(n: i64, child: atomic<Item>) => worth(child), quiet<dict<str, i64>>(1), not_null(legs[0].on))
+    return values[0] + bad[1] + parts[0] + keyed["pair"]
 }
 fn value(x: atomic<Item>) -> i64 => worth(x)
 test groups {
@@ -1018,7 +1026,30 @@ test groups {
 "#,
     )]);
     assert_eq!(checked.findings[0].primary, "worth");
-    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 1);
+    assert_eq!(checked.program.dispatch_tables[0].rounds.len(), 3);
+}
+
+/// GEN-39g.1, EXPR-34.9, FN-7, ERR-9. A cast keeps a part. A direct
+/// call on the selector still closes a round, reported once across tests.
+#[test]
+fn a_direct_call_preserves_the_selector_across_views() {
+    marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Item {}
+struct Leaf : Item {}
+struct Link : Item { next: atomic<Item?> = null }
+dispatch worth(x: atomic<Item>) -> i64 => 1
+impl fn worth(x: atomic<Link>) -> i64 {
+    let child = not_null(x.next) as Leaf
+    let a = worth(not_null(child))
+    return a + (fn(y: atomic<Item>) => worth(y))(x) #! operator/dispatch.recursive GEN-39g
+}
+fn value(x: atomic<Item>) -> i64 => worth(x)
+test first { assert eval value(x: [Leaf()]) == [1] }
+test second { assert eval value(x: [Leaf()]) == [1] }
+"#,
+    )]);
 }
 
 /// GEN-39e.5, GEN-39g.4: the same written call enters A from B but is
@@ -1086,4 +1117,133 @@ test sum {{ assert eval both(x: [Leaf()]) == [2] }}
         assert_eq!(codes, ["type/generic.instance_limit"]);
         assert_eq!(checked.findings[0].primary, "both");
     }
+}
+
+/// GEN-39d.1, TST-1: a specialization belongs to the test that uses it.
+#[test]
+fn hidden_application() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base { id: str }
+struct Plain : Base {}
+struct Boxed<T> : Base { item: T }
+dispatch label(what: atomic<Base>) -> str
+impl fn label(what: atomic<Plain>) -> str => "plain"
+const fn wrap<T>(id: str, item: T) -> Base => Boxed(id: id, item: item)
+fn show(what: atomic<Base>) -> str => label(what)
+test plain_only {
+    assert eval show(what: [Plain(id: "x")]) == ["plain"]
+}
+test misses_boxed {
+    let hidden: Base = wrap("x", 42)
+    assert eval show(what: [hidden]) == ["plain"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    let message = &checked.findings[0].message;
+    assert!(message.contains("Boxed<i64>"), "{message}");
+}
+
+/// GEN-39c.3, GEN-5n, GEN-12b: sharing breaks a component tie.
+#[test]
+fn repeated_variable_selector() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Instrument {}
+struct Pair<A, B> : Instrument {
+    first: A
+    second: B
+}
+dispatch same_legs(what: atomic<Instrument>) -> bool
+impl fn same_legs<T>(what: atomic<Pair<T, T>>) -> bool => true
+impl fn same_legs<A, B>(what: atomic<Pair<A, B>>) -> bool => false
+fn check_pair(what: atomic<Pair<i64, i64>>) -> bool => same_legs(what)
+test repeated {
+    assert eval check_pair(what: [Pair(first: 1, second: 2)]) == [true]
+}
+"#,
+    )]);
+    let choices = &checked.program.dispatch_tables[0].choices;
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].1.generics.len(), 1);
+}
+
+/// GEN-39d.1, GEN-8: uses in a module count even outside the entry graph.
+#[test]
+fn module_specializations() {
+    for site in [
+        "instantiate wrap<i64>",
+        // GEN-8: only the request names the descendant, even in a pack.
+        "const fn tag<T>() -> i64 => 1\ninstantiate tag<Boxed<i64>>",
+        // GEN-8a: a callback keeps this request out of standalone materialization.
+        "const fn tag<T>(x: T, f: const fn(i64) -> i64) -> i64 => f(0)\ninstantiate tag<Boxed<i64>>",
+        "const fn tag<...Ts>() -> i64 => 1\ninstantiate tag<str, Boxed<i64>>",
+        "operator pack<T>(x: T) -> Base\nimpl const fn pack<T>(x: T) -> Base => Boxed(item: x)\nconst fn unused() -> Base => pack(42)",
+        "const hidden: Base = wrap(42)",
+        // FN-14, UNIT-13: an anonymous body has its own expression tree.
+        "const hidden: Base = (fn() -> Base => wrap(42))()",
+        "const fn unused(x: Base = wrap(42)) -> Base => x",
+        // UNIT-8: only specialization of the omitted default closes wrap<T?>.
+        "const fn take<T>(x: Base = wrap<T?>(null)) -> Base => x\nconst fn unused() -> Base => take<i64>()",
+        // FN-20: one condition is concrete at declaration, one only in an instance.
+        r#"const fn unused(x: i64) -> i64
+    expect accepted(wrap(x)) raises "numeric.out_of_range"
+=> x"#,
+        r#"const fn unused<T>(x: T) -> T
+    expect accepted(wrap(x)) raises "numeric.out_of_range"
+=> x
+instantiate unused<i64>"#,
+        "const fn unused() -> Base => wrap(42)",
+        "const fn relay<T>(x: T) -> Base => wrap(x)\nconst fn unused() -> Base => relay(42)",
+    ] {
+        marked(&[(
+            "m.hgl",
+            &format!(
+                r#"module m
+abstract struct Base {{}}
+struct Plain : Base {{}}
+struct Boxed<T> : Base {{ item: T }}
+dispatch label(what: atomic<Base>) -> str
+impl fn label(what: atomic<Plain>) -> str => "plain"
+const fn wrap<T>(item: T) -> Base => Boxed(item: item)
+const fn accepted(x: Base) -> bool => true
+{site}
+test uncovered {{
+    assert eval label(what: [Plain()]) == ["plain"] #! operator/impl.missing GEN-39d
+}}
+"#
+            ),
+        )]);
+    }
+}
+
+/// GEN-39d.1, UNIT-8, TST-1: the same body instance is used in both
+/// programs. Only a call that omits x uses the specialized default.
+#[test]
+fn only_an_omission_adds_the_specialized_descendant() {
+    let checked = marked(&[(
+        "m.hgl",
+        r#"module m
+abstract struct Base {}
+struct Plain : Base {}
+struct Boxed<T> : Base { item: T }
+dispatch label(what: atomic<Base>) -> str
+impl fn label(what: atomic<Plain>) -> str => "plain"
+const fn wrap<T>(item: T) -> Base => Boxed(item: item)
+const fn take<T>(x: Base = wrap<T?>(null)) -> Base => x
+test supplied {
+    let plain = take<i64>(Plain())
+    assert eval label(what: [plain]) == ["plain"]
+}
+test omitted {
+    let plain = take<i64>(Plain())
+    let hidden = take<i64>()
+    assert eval label(what: [plain, hidden]) == ["plain", "plain"] #! operator/impl.missing GEN-39d
+}
+"#,
+    )]);
+    let message = &checked.findings[0].message;
+    assert!(message.contains("Boxed<i64?>"), "{message}");
 }

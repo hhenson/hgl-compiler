@@ -27,10 +27,7 @@ pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Buil
     let output = command(directory, jobs)
         .output()
         .map_err(|error| not_started(&error))?;
-    let said = Said::read(
-        &String::from_utf8_lossy(&output.stdout),
-        &String::from_utf8_lossy(&output.stderr),
-    );
+    let said = Said::read(&output.stdout, &output.stderr);
     if !output.status.success() {
         // A Cargo that is too old may refuse the manifests before it looks at
         // `rust-version`, and then does not say which it is.
@@ -41,6 +38,13 @@ pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Buil
         let version = asked.map(|asked| String::from_utf8_lossy(&asked.stdout).into_owned());
         return Err(said.failure(&version.unwrap_or_default(), directory));
     }
+    #[cfg(test)]
+    assert!(
+        said.problems.is_empty(),
+        "Cargo output for {}: {}",
+        directory.display(),
+        said.problems.join("\n")
+    );
     progress::units(said.compiled, Some(said.fresh));
     let compiled = said.compiled;
     said.executable
@@ -60,7 +64,7 @@ pub(crate) fn build(directory: &Path, jobs: Option<NonZeroUsize>) -> Result<Buil
 pub(crate) const OWN_BUILD_DIRECTORY: [&str; 2] = ["--config", "build.build-dir='target'"];
 
 /// `cargo build` of the workspace in `directory`.
-fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
+pub(crate) fn command(directory: &Path, jobs: Option<NonZeroUsize>) -> Command {
     let mut command = Command::new("cargo");
     command
         .current_dir(directory)
@@ -99,45 +103,113 @@ struct Said {
     linker: bool,
     /// What Cargo itself printed.
     printed: String,
+    /// Output that should fail a successful generated-code test build.
+    #[cfg(test)]
+    problems: Vec<String>,
 }
 
 impl Said {
     /// Reads Cargo's standard output, a message a line, and its standard error.
-    fn read(messages: &str, printed: &str) -> Self {
+    fn read(messages: &[u8], printed: &[u8]) -> Self {
+        let messages = String::from_utf8_lossy(messages);
+        let printed = String::from_utf8_lossy(printed);
         let mut said = Self {
             printed: printed.trim_end().to_string(),
             ..Self::default()
         };
-        let messages = messages.lines().map(serde_json::from_str::<Value>);
-        for message in messages.filter_map(Result::ok) {
+        #[cfg(test)]
+        {
+            // Lossy decoding only allocates when the input is invalid UTF-8.
+            if matches!(messages, std::borrow::Cow::Owned(_)) {
+                said.problems.push("Cargo stdout is not UTF-8".into());
+            }
+            if matches!(printed, std::borrow::Cow::Owned(_)) {
+                said.problems.push("Cargo stderr is not UTF-8".into());
+            } else if !printed.is_empty() {
+                said.problems
+                    .push(format!("unexpected Cargo stderr: {printed}"));
+            }
+        }
+        for line in messages.lines() {
+            let message = match serde_json::from_str::<Value>(line) {
+                Ok(message) => message,
+                Err(_error) => {
+                    #[cfg(test)]
+                    said.problems
+                        .push(format!("invalid Cargo message: {_error}: {line}"));
+                    continue;
+                }
+            };
             match message["reason"].as_str() {
                 Some("compiler-artifact") => {
-                    if message["fresh"] == true {
-                        said.fresh += 1;
-                    } else {
-                        said.compiled += 1;
-                    }
                     let target = &message["target"];
-                    if target["name"] == PROGRAM
-                        && target["kind"]
-                            .as_array()
-                            .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"))
-                        && let Some(executable) = message["executable"].as_str()
+                    let fresh = message["fresh"].as_bool();
+                    let kinds = target["kind"].as_array();
+                    let executable = message["executable"].as_str();
+                    if let (Some(fresh), Some(_), Some(kinds), Some(path)) = (
+                        fresh,
+                        target["name"].as_str(),
+                        kinds,
+                        message.get("executable"),
+                    ) && (path.is_null() || executable.is_some())
+                        && !kinds.is_empty()
+                        && kinds.iter().all(Value::is_string)
                     {
-                        said.executable = Some(PathBuf::from(executable));
+                        if fresh {
+                            said.fresh += 1;
+                        } else {
+                            said.compiled += 1;
+                        }
+                        if target["name"] == PROGRAM
+                            && kinds.iter().any(|kind| kind == "bin")
+                            && let Some(executable) = executable
+                        {
+                            said.executable = Some(PathBuf::from(executable));
+                        }
+                    } else {
+                        #[cfg(test)]
+                        said.problems
+                            .push(format!("invalid Cargo artifact: {line}"));
                     }
                 }
-                Some("compiler-message") if message["message"]["level"] == "error" => {
-                    let error = &message["message"];
-                    let starts = |with| {
-                        let text = error["message"].as_str();
-                        text.is_some_and(|text| text.starts_with(with))
-                    };
-                    said.linker |= starts("linker `") || starts("linking with `");
-                    said.errors
-                        .push_str(error["rendered"].as_str().unwrap_or_default());
+                Some("compiler-message") => {
+                    let diagnostic = &message["message"];
+                    let text = diagnostic["message"].as_str();
+                    let rendered = diagnostic["rendered"].as_str();
+                    match diagnostic["level"].as_str() {
+                        Some("error") => {
+                            said.linker |= text.is_some_and(|text| {
+                                text.starts_with("linker `") || text.starts_with("linking with `")
+                            });
+                            said.errors.push_str(rendered.unwrap_or_default());
+                        }
+                        #[cfg(test)]
+                        Some("warning") if text.is_some() => {
+                            said.problems
+                                .push(rendered.or(text).unwrap_or(line).to_owned());
+                        }
+                        _ => {}
+                    }
+                    #[cfg(test)]
+                    if diagnostic["level"].as_str().is_none() || text.is_none() {
+                        said.problems
+                            .push(format!("invalid compiler diagnostic: {line}"));
+                    }
                 }
-                _ => {}
+                #[cfg(test)]
+                Some("build-script-executed")
+                    if message["package_id"].is_string()
+                        && message["out_dir"].is_string()
+                        && ["linked_libs", "linked_paths", "cfgs", "env"]
+                            .iter()
+                            .all(|field| message[*field].is_array()) => {}
+                #[cfg(test)]
+                Some("build-finished") if message["success"].is_boolean() => {}
+                _ => {
+                    #[cfg(test)]
+                    said.problems
+                        .push(format!("unexpected or incomplete Cargo message: {line}"));
+                }
             }
         }
         said
@@ -230,7 +302,7 @@ mod tests {
             (unread, "cargo 1.80.0 (376290515 2024-07-16)\n", "1.80.0"),
         ] {
             assert_eq!(
-                Said::read("", printed).failure(version, Path::new("/w")),
+                Said::read(b"", printed.as_bytes()).failure(version, Path::new("/w")),
                 format!(
                     "the hgl-rust target builds with Rust {OLDEST_RUST} or later, and this is \
                      Rust {found}: update it, see https://rustup.rs"
@@ -242,13 +314,13 @@ mod tests {
     /// The third row: the errors are kept and the warnings are not.
     #[test]
     fn code_that_does_not_compile_is_a_fault_of_hgl() {
-        let messages = r#"{"reason":"compiler-artifact","target":{"name":"hgl_engine"},"fresh":true,"executable":null}
+        let messages = r#"{"reason":"compiler-artifact","target":{"name":"hgl_engine","kind":["lib"]},"fresh":true,"executable":null}
 {"reason":"compiler-message","message":{"level":"warning","message":"unused","rendered":"warning: unused\n"}}
 {"reason":"compiler-message","message":{"level":"error","message":"mismatched types","rendered":"error[E0308]: mismatched types\n --> crates/a/src/lib.rs:3:5\n\n"}}
 {"reason":"build-finished","success":false}
 "#;
         let printed = "error: could not compile `a` (lib) due to 1 previous error\n";
-        let said = Said::read(messages, printed);
+        let said = Said::read(messages.as_bytes(), printed.as_bytes());
         assert_eq!((said.fresh, said.compiled), (1, 0));
         let current = format!("cargo {OLDEST_RUST} (0 2026-12-01)");
         assert_eq!(
@@ -260,18 +332,76 @@ mod tests {
         );
     }
 
+    #[test]
+    fn generated_builds_reject_warnings_and_unreadable_output() {
+        let finished = br#"{"reason":"build-finished","success":true}"#;
+        assert!(Said::read(finished, b"").problems.is_empty());
+        let warning = br#"{"reason":"compiler-message","message":{"level":"warning","message":"injected warning","rendered":"warning: injected warning"}}"#;
+        assert_eq!(
+            Said::read(warning, b"").problems,
+            ["warning: injected warning"]
+        );
+        for (stdout, stderr, reason) in [
+            (
+                finished.as_slice(),
+                b"unexpected".as_slice(),
+                "unexpected Cargo stderr",
+            ),
+            (
+                b"not JSON".as_slice(),
+                b"".as_slice(),
+                "invalid Cargo message",
+            ),
+            (
+                b"\xff".as_slice(),
+                b"".as_slice(),
+                "Cargo stdout is not UTF-8",
+            ),
+            (
+                finished.as_slice(),
+                b"\xff".as_slice(),
+                "Cargo stderr is not UTF-8",
+            ),
+        ] {
+            let error = Said::read(stdout, stderr).problems.join("\n");
+            assert!(error.contains(reason), "{error}");
+        }
+        for (incomplete, expected) in [
+            (
+                r#"{"reason":"compiler-artifact"}"#,
+                "invalid Cargo artifact",
+            ),
+            (r#"{"reason":"build-finished"}"#, "incomplete Cargo message"),
+            (
+                r#"{"reason":"build-script-executed"}"#,
+                "incomplete Cargo message",
+            ),
+            (
+                r#"{"reason":"compiler-message","message":{"level":"note"}}"#,
+                "invalid compiler diagnostic",
+            ),
+        ] {
+            let finished = std::str::from_utf8(finished).unwrap();
+            let output = format!("{incomplete}\n{finished}");
+            let said = Said::read(output.as_bytes(), b"");
+            assert_eq!((said.compiled, said.fresh), (0, 0));
+            assert_eq!(said.problems.len(), 1);
+            assert!(said.problems[0].contains(expected), "{:?}", said.problems);
+        }
+    }
+
     /// Anything else is Cargo's to say: a host with no linker, or a rustup with
     /// no toolchain.
     #[test]
     fn another_failure_is_not_blamed_on_hgl() {
         let linker = r#"{"reason":"compiler-message","message":{"level":"error","message":"linker `cc` not found","rendered":"error: linker `cc` not found\n"}}"#;
         assert_eq!(
-            Said::read(linker, "").failure("", Path::new("/w")),
+            Said::read(linker.as_bytes(), b"").failure("", Path::new("/w")),
             "Cargo could not build /w\nerror: linker `cc` not found"
         );
         let toolchain = "error: rustup could not choose a version of cargo to run\n";
         assert_eq!(
-            Said::read("", toolchain).failure("", Path::new("/w")),
+            Said::read(b"", toolchain.as_bytes()).failure("", Path::new("/w")),
             format!("Cargo could not build /w\n{}", toolchain.trim_end())
         );
     }
@@ -312,17 +442,17 @@ mod tests {
 
     #[test]
     fn a_library_artifact_cannot_replace_the_program_executable() {
-        let messages = r#"{"reason":"compiler-artifact","target":{"name":"hgl_program","kind":["bin"]},"executable":"program"}
-{"reason":"compiler-artifact","target":{"name":"hgl_program","kind":["lib"]},"executable":null}
+        let messages = r#"{"reason":"compiler-artifact","target":{"name":"hgl_program","kind":["bin"]},"fresh":false,"executable":"program"}
+{"reason":"compiler-artifact","target":{"name":"hgl_program","kind":["lib"]},"fresh":false,"executable":null}
 "#;
-        let said = Said::read(messages, "");
+        let said = Said::read(messages.as_bytes(), b"");
         assert_eq!(said.executable, Some(PathBuf::from("program")));
         let library_only = messages
             .lines()
             .last()
             .unwrap()
             .replace("null", r#""library""#);
-        assert_eq!(Said::read(&library_only, "").executable, None);
+        assert_eq!(Said::read(library_only.as_bytes(), b"").executable, None);
     }
 
     /// Both the environment and ancestor configuration can set options
@@ -330,7 +460,7 @@ mod tests {
     #[test]
     #[ignore = "needs Cargo, which builds a crate"]
     fn cargo_builds_for_the_host_with_unwinding_despite_ambient_settings() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = crate::tests::scratch();
         let directory = scratch.path().join("workspace");
         fs::create_dir_all(directory.join("src")).unwrap();
         fs::write(
@@ -370,7 +500,7 @@ panic = "abort"
             let output = command.output().unwrap();
             let printed = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{printed}");
-            let said = Said::read(&String::from_utf8_lossy(&output.stdout), &printed);
+            let said = Said::read(&output.stdout, &output.stderr);
             assert!(
                 Command::new(said.executable.unwrap())
                     .status()
@@ -387,7 +517,7 @@ panic = "abort"
     #[ignore = "needs Cargo, which builds two crates"]
     fn a_shared_build_directory_is_not_used() {
         for by_variable in [true, false] {
-            let scratch = tempfile::tempdir().unwrap();
+            let scratch = crate::tests::scratch();
             let shared = scratch.path().join("shared");
             if !by_variable {
                 // Cargo reads the configuration of each directory above the
@@ -421,7 +551,7 @@ panic = "abort"
                 let output = command.output().unwrap();
                 let printed = String::from_utf8_lossy(&output.stderr);
                 assert!(output.status.success(), "{printed}");
-                Said::read(&String::from_utf8_lossy(&output.stdout), &printed)
+                Said::read(&output.stdout, &output.stderr)
             };
             for compiled in [1, 0] {
                 for (name, directory) in &workspaces {

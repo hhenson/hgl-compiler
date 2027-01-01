@@ -8,7 +8,6 @@
 
 use crate::declared::{MemberTypes, parents_above};
 use easy_ext::ext;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -26,10 +25,10 @@ use crate::program_tables::FloatUse::{Update, Whole};
 use crate::program_tables::{FloatStorage, FloatUse, StoredFloats};
 use crate::type_facts::symbolic;
 use crate::type_parts::key_parameters;
-use crate::type_values::TypeStorageLimit;
+use crate::type_values::{StorageVisits, Through, TypeStorageLimit, constant_parameters};
 use crate::types::{
-    Argument, ConstantValue, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature,
-    StructType, Type, WrittenType,
+    Argument, Detail, GenericKind, KeyTypeInput, NamedKind, Scalar, Signature, StructType, Type,
+    WrittenType,
 };
 use crate::{Program, codes, error};
 
@@ -128,16 +127,6 @@ pub(crate) fn subscription_form(program: &Program, ty: &Type) -> Option<&'static
     form_problem(program, ty).map(|problem| problem.code().0)
 }
 
-/// The value parameters that the constants written in `ty` name.
-fn constant_parameters(ty: &Type) -> HashSet<Location> {
-    let found = RefCell::new(HashSet::new());
-    ty.any_part(&|_| false, &|constant| {
-        found.borrow_mut().extend(key_parameters(&constant.value));
-        false
-    });
-    found.into_inner()
-}
-
 /// What floats a type stores.
 #[ext(StoredFloatReads)]
 impl StoredFloats {
@@ -220,23 +209,6 @@ impl StoredFloats {
     }
 }
 
-/// The structs whose fields lead to a type, the innermost first.
-struct Through {
-    id: (usize, usize),
-    outer: Option<Rc<Through>>,
-}
-
-/// Whether the fields of the struct `id` are among those that lead `through`.
-fn leads_through(mut through: Option<&Through>, id: (usize, usize)) -> bool {
-    while let Some(at) = through {
-        if at.id == id {
-            return true;
-        }
-        through = at.outer.as_deref();
-    }
-    false
-}
-
 /// What floats each struct stores.
 #[ext(FloatStorageReads)]
 impl FloatStorage {
@@ -274,10 +246,8 @@ impl FloatStorage {
     fn holds(&self, program: &Program, ty: &Type) -> Result<bool, TypeStorageLimit> {
         let start: (Type, FloatUse, Option<Rc<Through>>) = (ty.clone(), Whole, None);
         let mut pending = VecDeque::from([start]);
-        let mut seen = HashSet::new();
+        let mut visits = StorageVisits::default();
         let mut projections = HashSet::new();
-        let mut instances = 0;
-        let mut open_instances = 0;
         while let Some((ty, usage, through)) = pending.pop_front() {
             let summary = StoredFloats::of(&ty, usage, program, self);
             if summary.has_float {
@@ -313,71 +283,14 @@ impl FloatStorage {
                     let Detail::Struct(read) = &program.modules[module].details[declaration] else {
                         continue;
                     };
-                    let mut state = arguments.clone();
-                    let mut start = 0;
-                    for (slot, generic) in read.generics.iter().enumerate() {
-                        // GEN-10c: a pack takes any number of the arguments.
-                        let width = read.taken_in(slot, &arguments, widths.as_deref()).len();
-                        let taken = start..start + width;
-                        start = taken.end;
-                        if matches!(generic.kind, GenericKind::Value(_))
-                            && !self.structs[&(module, declaration, usage)]
-                                .keys
-                                .contains(&generic.at)
-                        {
-                            state[taken].fill(Argument::Constant(crate::Constant {
-                                text: "0".to_string(),
-                                value: ConstantValue::Int(0),
-                            }));
-                        }
-                    }
-                    let key = crate::instance_set::bounded_instance_key(
-                        (module, declaration),
-                        &state,
-                        &[],
-                        &[],
-                    );
-                    let state = Type::Named {
-                        widths: widths.clone(),
-                        name,
-                        module,
-                        declaration,
-                        arguments: state,
-                        kind: NamedKind::Struct,
-                    };
-                    // Two open applications can select different members. One
-                    // that its own fields lead back to, and that grows past a
-                    // bound, is left to the instances (GEN-7, TYPE-6).
+                    let keys = &self.structs[&(module, declaration, usage)].keys;
                     let id = (module, declaration);
-                    let recursive =
-                        state.identity().is_none() && leads_through(through.as_deref(), id);
-                    let Some(key) = key else {
-                        if recursive {
-                            continue;
-                        }
-                        return Err(TypeStorageLimit);
-                    };
-                    if !seen.insert((key, usage, widths.clone())) {
-                        continue;
-                    }
-                    if recursive {
-                        open_instances += 1;
-                        if open_instances > crate::INSTANCES {
-                            continue;
-                        }
-                    } else {
-                        instances += 1;
-                        if instances > crate::INSTANCES {
-                            return Err(TypeStorageLimit);
-                        }
-                    }
-                    let inside = Rc::new(Through { id, outer: through });
-                    for projected in program.project_storage(read, &arguments, widths.as_deref()) {
-                        match projected {
-                            Some(ty) => pending.push_back((ty, usage, Some(inside.clone()))),
-                            None if recursive => {}
-                            None => return Err(TypeStorageLimit),
-                        }
+                    let applied = (id, name, arguments, widths);
+                    if let Some((fields, inside)) =
+                        visits.enter(program, read, applied, (keys, usage), through)?
+                    {
+                        let fields = fields.into_iter();
+                        pending.extend(fields.map(|ty| (ty, usage, Some(inside.clone()))));
                     }
                 }
                 _ => stored_parts(&ty, usage, |part, used| {
@@ -1145,6 +1058,7 @@ fn reject_key(
     program: &Program,
     (written, ty): (Option<&Type>, &Type),
     (at, dict): (Location, bool),
+    source: Option<TermKey>,
     diagnostics: &mut Diagnostics,
 ) -> bool {
     let problem = match KeyProblem::of(program, written, ty) {
@@ -1162,7 +1076,9 @@ fn reject_key(
     diagnostics.emit(error(
         problem.category(),
         code,
-        at,
+        // GEN-7s.2, GEN-7p: keep the written selector as the body
+        // label when the instance report moves to the making call.
+        source.map_or(at, |key| selector_location(program, key, at, ty, &problem)),
         problem.message(ty, dict),
         rule,
     ));
@@ -1172,11 +1088,16 @@ fn reject_key(
 /// Keep diagnostics in written order even when identity has sorted the
 /// paths. A missing name points at the failed step, a duplicate at its
 /// later occurrence, and an unstable selection at the complete path.
-fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProblem) -> Location {
+fn selector_location(
+    program: &Program,
+    key: TermKey,
+    mut location: Location,
+    projected: &Type,
+    problem: &KeyProblem,
+) -> Location {
     use crate::body::terms::{Literal, Term};
-    let body = program.body_tree.owner(input.key.owner());
-    let root = input.key.term();
-    let mut location = input.at;
+    let body = program.body_tree.owner(key.owner());
+    let root = key.term();
     let mut nodes = crate::body::walk::reached(
         body,
         [crate::body::Use {
@@ -1254,7 +1175,7 @@ fn selector_location(program: &Program, input: &KeyTypeInput, problem: &KeyProbl
         }
         None
     };
-    let mut parts = vec![&input.ty];
+    let mut parts = vec![projected];
     while let Some(ty) = parts.pop() {
         if let Some(span) = visit(ty) {
             location.span = span;
@@ -1273,17 +1194,7 @@ pub(crate) fn subscription_location(
     ty: &Type,
 ) -> Location {
     let problem = form_problem(program, ty).unwrap_or(KeyProblem::Unstable);
-    selector_location(
-        program,
-        &KeyTypeInput {
-            key,
-            at,
-            ty: ty.clone(),
-            generic: false,
-            dict: false,
-        },
-        &problem,
-    )
+    selector_location(program, key, at, ty, &problem)
 }
 
 /// Checks every written `set<E>`, `dict<K, V>`, generic struct application,
@@ -1333,7 +1244,7 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 pending.push(error(
                     problem.category(),
                     code,
-                    selector_location(program, input, &problem),
+                    selector_location(program, input.key, input.at, &input.ty, &problem),
                     problem.message(&input.ty, input.dict),
                     rule,
                 ));
@@ -1341,7 +1252,13 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
                 rejected.push(input.at);
                 rejected_inputs.push(input.key);
                 pending.push(key_diagnostic(
-                    selector_location(program, input, &KeyProblem::Unstable),
+                    selector_location(
+                        program,
+                        input.key,
+                        input.at,
+                        &input.ty,
+                        &KeyProblem::Unstable,
+                    ),
                     &input.ty,
                     input.dict,
                 ));
@@ -1383,12 +1300,13 @@ pub(crate) fn check_declared(program: &Program, diagnostics: &mut Diagnostics) {
 }
 
 /// TYPE-1, GEN-7j, GEN-17: check a request's signature and selected body
-/// branches inside the trial for its callable role.
+/// branches inside the trial for its callable role. `map` and `type_packs`
+/// are what the request gives its parameters.
 pub(crate) fn check_instantiation(
     program: &Program,
     check: &crate::types::InstantiationCheck,
     signature: &Signature,
-    arguments: &[Argument],
+    (map, type_packs): (&[(Location, &Argument)], &[crate::hir::TypePackArgument]),
     check_branches: impl Fn(
         &Program,
         (usize, usize),
@@ -1399,38 +1317,31 @@ pub(crate) fn check_instantiation(
     diagnostics: &mut Diagnostics,
 ) {
     let callee = &program.modules[check.callee.0].declarations[check.callee.1];
-    // GEN-8b: no written argument is a named pack's.
-    let slots = signature.written_generics();
-    let fixed_own: Vec<Location> = slots
+    let (own, given): (Vec<Location>, Vec<Argument>) = map
         .iter()
-        .map(|&slot| &signature.generics[slot])
-        .take_while(|generic| !matches!(generic.kind, GenericKind::Pack { .. }))
-        .map(|generic| generic.at)
-        .collect();
-    let fixed_args = &arguments[..fixed_own.len().min(arguments.len())];
-    let (map, type_packs) = split_generic_arguments(&signature.generics, &slots, arguments);
-
+        .map(|(at, argument)| (*at, (*argument).clone()))
+        .unzip();
     call_keys(
         program,
         (check.at, &callee.name, false),
         signature,
-        (&fixed_own, fixed_args, &type_packs),
+        (&own, &given, type_packs),
         &[],
         diagnostics,
     );
     if diagnostics.has_errors() {
         return;
     }
-    let packs = PackTypes::new(&signature.generics, &type_packs);
+    let packs = PackTypes::new(&signature.generics, type_packs);
     let mut body_reports = Diagnostics::new();
-    let left_out = check_branches(program, check.callee, &map, &packs, &mut body_reports);
+    let left_out = check_branches(program, check.callee, map, &packs, &mut body_reports);
     let judged =
         |key| !(left_out.iter()).any(|&branch| program.body_tree.contains_term(branch, key));
     instance_key_types(
         program,
         check.callee,
         judged,
-        |ty| packs.project(ty, &map).ok(),
+        |ty| packs.project(ty, map).ok(),
         true,
         &mut body_reports,
     );
@@ -1503,7 +1414,7 @@ pub(crate) fn check_inferred_key(
         _ => return false,
     };
     // GEN-7: a known component can already disqualify the whole key.
-    !reject_key(program, (None, key), (at, dict), diagnostics) && names_a_parameter(key)
+    !reject_key(program, (None, key), (at, dict), None, diagnostics) && names_a_parameter(key)
 }
 
 /// Checks a call's parameter and result types once its generic arguments and
@@ -1661,7 +1572,13 @@ pub(crate) fn instance_key_types(
                 match &projected {
                     Type::Set(key) | Type::Dict { key, .. } => {
                         let dict = matches!(projected, Type::Dict { .. });
-                        if reject_key(program, (written, key), (expression.at, dict), diagnostics) {
+                        if reject_key(
+                            program,
+                            (written, key),
+                            (expression.at, dict),
+                            None,
+                            diagnostics,
+                        ) {
                             rejected.push(expression.at);
                         }
                     }
@@ -1691,7 +1608,7 @@ pub(crate) fn instance_key_types(
 pub(crate) fn written_keys(
     program: &Program,
     owner: OwnerId,
-    judged: impl Fn(TermKey) -> bool,
+    mut judged: impl FnMut(TermKey) -> bool,
     project: impl Fn(&Type) -> Option<Type>,
     diagnostics: &mut Diagnostics,
 ) -> Vec<Location> {
@@ -1726,6 +1643,7 @@ pub(crate) fn written_keys(
                 program,
                 (Some(&input.ty), &projected),
                 (input.at, input.dict),
+                Some(input.key),
                 diagnostics,
             )
         {
@@ -1857,6 +1775,11 @@ impl KeyFault {
 /// can stand. An `atomic` or a window does not hide one (TYPE-1).
 fn parts(ty: &Type) -> Vec<&Type> {
     match ty {
+        // TYPE-1: a forwarded pack still supplies these type arguments.
+        Type::PackMember {
+            sequence: Some(types),
+            ..
+        } => types.iter().collect(),
         Type::Named { arguments, .. } => arguments
             .iter()
             .filter_map(|argument| match argument {
@@ -2144,7 +2067,7 @@ impl KeyWalk {
                 // from a parameter. A permutation of whole parameters is legal.
                 let id = (*module, *declaration);
                 if self.path.iter().any(|(parent, _)| *parent == id)
-                    && crate::declared::grown(declared, own, &|next| next == id).is_some()
+                    && crate::declared::grown(program, declared, own, &|next| next == id).is_some()
                 {
                     return None;
                 }

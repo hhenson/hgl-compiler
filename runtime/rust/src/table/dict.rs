@@ -1,12 +1,14 @@
 //! The hand-wired Rust engine's dictionary. One Table owns membership,
 //! identity and the deltas of both planes. The slots hold
 //! ordinary 3a values, each published as a whole. A mapped member can
-//! live without a value (MAP-10). Nested endpoint writes belong to 3c.
+//! live without a value (MAP-10). An entry that is a composite is also written by
+//! its parts. Other nested endpoint writes belong to 3c.
 //! What a node of a graph sees of it is in [`endpoint`](super::endpoint).
 
 use super::{
     EntryId, Field, HELD, INVALIDATED, NEVER, Table, Time, VALID, WRITTEN, hash, record, set::Keys,
 };
+use crate::composite::{Edits, EntryParts, InPlace};
 use crate::memory::Stamped;
 use crate::stored::registered;
 use crate::types::{Str, Value};
@@ -217,7 +219,15 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
         let (at, previous) = self.slot(key, true);
         let old = &self.table.slots[previous.unwrap_or(at)].entry;
         let write = crate::views::Write::Entry(self.table.revision().1);
-        let valid = value.prepare_write(old.place().map(Stamped::inside), self.table.open, write);
+        let old = old.place().map(Stamped::inside);
+        if self.table.again {
+            // CTRL-13. A whole write touches every leaf. Keep the first
+            // stamp of each, including those already written by part.
+            let visit = self.table.later.visits.entry(at).or_default();
+            let start = if previous.is_some() { None } else { old };
+            visit.parts = Edits::replacing(start, std::mem::take(&mut visit.parts)).before;
+        }
+        let valid = value.prepare_write(old, self.table.open, write);
         if valid {
             self.put(at, value);
         } else {
@@ -332,6 +342,75 @@ impl<K: Eq + Hash + Default, V> Dict<K, V> {
         self.table
             .latest_slots(now, self.table.entries_at, |change| change.entry)
             .map(|at| self.change(at, self.table.valid(at)))
+    }
+}
+
+impl<K: Eq + Hash + Default, P: EntryParts> Dict<K, InPlace<P>> {
+    /// TIME-7, TYPE-16. Changes the parts of one entry in place. One that has no value
+    /// begins without any, so what it held before in this cycle is lost (TYPE-16i). A
+    /// change that does nothing makes no entry and marks none.
+    pub(super) fn change_parts(&mut self, key: K, change: P::Change) {
+        let now = self.table.open;
+        let gives = P::gives(&change);
+        let found = self.table.find(&key).filter(|&at| self.table.valid(at));
+        let mut edits = Edits::default();
+        let at = if let Some(at) = found {
+            // CTRL-13. A whole write already saved each leaf's initial stamp.
+            if self.table.again {
+                if let Some(visit) = self.table.later.visits.get_mut(&at) {
+                    edits.before = std::mem::take(&mut visit.parts);
+                }
+                edits.before.resize(P::LEAVES as usize, None);
+            }
+            let Payload::Full(entry) = &mut self.table.slots[at].entry.0 else {
+                unreachable!("a valid entry has a value");
+            };
+            if !entry.inside_mut().0.change(change, now, &mut edits) {
+                if let Some(visit) = self.table.later.visits.get_mut(&at) {
+                    visit.parts = edits.before;
+                }
+                return;
+            }
+            at
+        } else if gives {
+            let (at, previous) = self.slot(key, true);
+            let old = &self.table.slots[previous.unwrap_or(at)].entry;
+            let old = old.place().map(Stamped::inside);
+            let mut parts = P::emptied(old.map(|entry| &entry.0), now);
+            if self.table.again {
+                // A recreated entry replaces all leaves, including the ones
+                // that remain absent. Keep their history for later writes.
+                let visit = self.table.later.visits.entry(at).or_default();
+                let start = if previous.is_some() { None } else { old };
+                edits = Edits::replacing(start, std::mem::take(&mut visit.parts));
+            }
+            parts.change(change, now, &mut edits);
+            self.table.slots[at].entry.put(InPlace(parts));
+            at
+        } else {
+            return;
+        };
+        // END-5. Replace the previous mark even when the entry stays valid.
+        let mut state = HELD;
+        if edits.valid {
+            state |= VALID;
+            if edits.written {
+                state |= WRITTEN;
+            }
+        }
+        self.table.mark(at, VALID | WRITTEN, state);
+        if !edits.before.is_empty() {
+            // The cycle and this walk can disagree in either direction.
+            let later = &mut self.table.later;
+            let visit = later.visits.get_mut(&at).unwrap();
+            visit.parts = edits.before;
+            if !edits.valid {
+                return;
+            }
+            let old = visit.marks;
+            visit.marks = (old & !WRITTEN) | if edits.walk_written { WRITTEN } else { 0 };
+            later.net.replace(old, visit.marks);
+        }
     }
 }
 

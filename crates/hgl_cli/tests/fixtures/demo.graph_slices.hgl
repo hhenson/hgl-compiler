@@ -1,5 +1,5 @@
 # `x[a:b:c]` of a connection, or by one, on the SDK (GEN-21h; #3720).
-# eval-run: compiler, 13 tests: the wiring that this compiler makes of brackets
+# eval-run: compiler, 14 tests: the wiring that this compiler makes of brackets
 module demo.graph_slices
 
 const LEAST: i64 = -9223372036854775807 - 1
@@ -224,6 +224,12 @@ test lifted {
     assert eval by_inner(xs: [[1, 2, 3], _], n: [_, 1]) == [_, [1, 2]]
     assert eval of_text(text: ["abc", _], n: [_, 2]) == [_, "ab"]
     assert eval windowed(x: [1, 2, 3], n: [2]) == [_, _, [1, 2]]
+}
+
+# IDX-10: both inputs publish the same bytes suffix.
+test repeated_octets {
+    let b = convert<bytes>("b")
+    assert eval of_octets(data: [convert<bytes>("ab"), convert<bytes>("xb")], n: [1, _]) == [b, b]
 }
 
 test two_calls {

@@ -1,6 +1,6 @@
 # `x[a:b:c]` of a `str`, a `bytes`, a list and a window, which call core's `slice`, on the SDK
 # (EXPR-35, GEN-19f, IDX-10; #3720).
-# eval-run: compiler, 4 tests: the calls that this compiler makes of brackets
+# eval-run: compiler, 5 tests: the calls that this compiler makes of brackets
 module demo.called_slices
 
 const LEAST: i64 = -9223372036854775807 - 1
@@ -69,7 +69,17 @@ test a_step_of_zero {
     assert raises("numeric.out_of_range") { let taken = convert<bytes>("")[::zero] }
 }
 
+# EXPR-7, EXPR-35, EXPR-17, CTRL-16: calls on constants select positions and passes.
+const fn zero() -> i64 => 0
+const fn one() -> i64 => 1
+const fn two() -> i64 => 2
+const fn first(p: tuple<i64, str>) -> i64 => p[zero()]
+const fn head(p: tuple<i64, str>) -> tuple<i64> => p[:one()]
+fn ladder(x: i64) -> list<i64, 2> => [for i in 0..<two(): x + i]
+
 test values {
+    assert first((7, "x")) == 7
+    assert head((7, "x")) == (7,)
     assert TAIL == "ée" && PART == convert<bytes>("IN") && ODD == [1, 3]
     assert maybe("abc", null) == "abc" && maybe("abc", 2) == "ab"
     assert raises("value.null") { let lost = maybe(null, 2) }
@@ -82,6 +92,7 @@ test values {
 }
 
 test nodes {
+    assert eval ladder(x: [5]) == [[5, 6]]
     assert eval latest(window: [1.0, 2.0, 3.0]) == [_, _, [2.0, 3.0]]
     assert eval texts(text: ["xyz"], n: [1]) == ["yza"]
     assert eval entries(row: [[1, 2, 3], _], n: [null, 1]) == [[1, 2, 3], [1]]
@@ -90,3 +101,15 @@ test nodes {
     assert eval last_two(value: [1, 2, 3]) == [[1], [2, 1], [3, 2]]
     assert eval configured(price: [1], row: [1, 2, 3]) == [4]
 }
+
+# EXPR-35.1, EXPR-2: evaluate begin, end and step once each, in order.
+const fn mark(var log: i64, digit: i64, n: i64) -> i64 {
+    log = log * 10 + digit
+    return n
+}
+const fn observed(s: str) -> tuple<str, i64> {
+    var log = 0
+    let sliced = s[mark(log, 1, 0):mark(log, 2, 3):mark(log, 3, 2)]
+    return (sliced, log)
+}
+test step_order { assert observed("abcd") == ("ac", 123) }

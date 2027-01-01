@@ -92,7 +92,10 @@ fn a_field_assignment_rebinds_the_var() {
     // GEN-21e.2: copy[i] and next[key] in inserted use bracket readers.
     let unit = emitted.module_cpp("demo-rebind_place");
     for cpp in [&growing, &unit] {
-        assert!(cpp.contains("::hglrt::indexed_child<selected_"), "{cpp}");
+        assert!(
+            cpp.contains("::hglrt::indexed_child<::hglrt::Selected"),
+            "{cpp}"
+        );
     }
     for written in [
         "const ::hgraph::Port<::hgraph::NativeTSB<::hgl::demo_hgl::rebind_place_hgl::m_::Point_hgl>> alias_hgl = chosen_hgl;",
@@ -137,9 +140,13 @@ fn a_field_assignment_rebinds_the_var() {
     let (before, after) = ordered
         .split_once("current_hgl = ::hglrt::selection_field")
         .unwrap();
-    assert!(before.contains("const auto argument_00_ = current_hgl;"));
+    // EXPR-2: lowering snapshots the mutable connection in a port alias.
+    assert!(
+        before.contains("const auto port_00_ = current_hgl;"),
+        "{before}"
+    );
     assert!(after.contains("const auto argument_09_ = current_hgl;"));
-    assert!(after.contains("digits_hgl(wiring_, argument_09_, port_08_, argument_00_)"));
+    assert!(after.contains("digits_hgl(wiring_, argument_09_, port_08_, port_00_)"));
     for test in [
         "earlier_alias",
         "nested_field",

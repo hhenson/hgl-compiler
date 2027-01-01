@@ -5,7 +5,7 @@
 //!
 //! GEN-7 checks a generic body in two places: where it is declared, for
 //! what holds whatever generic arguments it is given (D1 to D4), and in
-//! each instance, for what those arguments decide (I1 to I11), and
+//! each instance, for what those arguments decide (I1 to I14), and
 //! makes no check in both. An instance discharges what its declaration
 //! recorded and reads nothing else: it reads its body again with the
 //! concrete types and values in place only where an obligation needs a
@@ -32,6 +32,11 @@
 //!   reads (I3), a body bound to no result (I4), a constant index (I5),
 //!   a pass (I6), a constant a check reads (I8), and what it does with a
 //!   type parameter bound to `signal` (I9, I11).
+//!
+//! [`Entry`] labels what is recorded, with I1 to I6, I8, I9 and I11 alone.
+//! A label does not bound what the reading checks. A node's read that
+//! depends on an endpoint's shape is labelled I3, and its reading also
+//! judges I12 (GEN-7q).
 
 use easy_ext::ext;
 use std::sync::Arc;
@@ -89,7 +94,7 @@ impl Obligation {
             Need::EndpointShape => crate::values::node_endpoint_reads(
                 &program.modules[module],
                 declaration,
-                Some(given.signature),
+                Some((given.signature, given.generics)),
             ),
             Need::Lines => false,
         }
@@ -193,7 +198,7 @@ impl Program {
             Need::Functions,
         );
         // TIME-1, ERR-14, TYPE-11: a node's read whose admission or
-        // result form depends on an input's shape.
+        // result form depends on the shape of an input or of its child.
         fact(
             crate::values::node_endpoint_reads(declared, declaration, None),
             Entry::ResultUse,

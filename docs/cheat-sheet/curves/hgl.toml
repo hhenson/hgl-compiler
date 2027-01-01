@@ -1,0 +1,9 @@
+# A library in a directory of its own (LIB-6, LIB-7).
+source = ["hgl"]
+
+[library]
+name = "curves"
+
+[dependencies]
+# Its own library, from this directory (LIB-7, LIB-12).
+units = { path = "../units" }

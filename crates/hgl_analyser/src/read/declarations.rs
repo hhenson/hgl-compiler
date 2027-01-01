@@ -1008,8 +1008,26 @@ impl Reader<'_> {
     /// signature, a size or a default, is used as a value.
     pub(super) fn note_values_in(&mut self, expression: Use) {
         let body = self.body();
-        let named: Vec<(Location, Location)> = walk::written(body, [expression])
+        let written = walk::written(body, [expression]);
+        // EXPR-34: `T is S` asks of a type or of a value, so the name before
+        // `is` says nothing of its own kind.
+        let tested: std::collections::HashSet<TermId> = written
+            .iter()
+            .filter(|used| {
+                matches!(
+                    body.term(used.term),
+                    Term::Apply {
+                        head: Head::Primitive(Primitive::Predicate(Predicate::Is)),
+                        ..
+                    }
+                )
+            })
+            .filter_map(|used| super::first_operand(body, used.term))
+            .map(|left| walk::ungrouped(body, left).term)
+            .collect();
+        let named: Vec<(Location, Location)> = written
             .into_iter()
+            .filter(|used| !tested.contains(&used.term))
             .filter(|used| body.origin(used.site).form == WrittenForm::Name)
             .filter_map(|used| {
                 let reference = Use {
@@ -1103,9 +1121,17 @@ impl Reader<'_> {
     /// constraints.
     fn constrained(&mut self) {
         let body = self.body();
-        let Some(clause) = body.root(Slot::Requires) else {
-            return;
-        };
+        for clause in [Slot::Requires, Slot::OrderCondition]
+            .into_iter()
+            .filter_map(|slot| body.root(slot))
+        {
+            self.read_constraint_kinds(clause);
+        }
+    }
+
+    /// Read only kind evidence from a condition, including an order condition.
+    fn read_constraint_kinds(&mut self, clause: Use) {
+        let body = self.body();
         let written = walk::written(body, [clause]);
         // GEN-3 and GEN-13: read category operands before kinds settle.
         // This also follows a named type's argument kinds in Box<T>.

@@ -29,6 +29,11 @@ impl Report {
         Ok(Self { enabled, retry })
     }
 
+    /// A retry can omit jobs even when all selected programs pass.
+    pub(super) fn is_retry(&self) -> bool {
+        self.retry.is_some()
+    }
+
     /// Child tests may themselves launch a packed runner. Keep this step's
     /// selection private and save both streams in a single transcript.
     pub(crate) fn capture(command: &mut Command) -> io::Result<File> {
@@ -41,8 +46,8 @@ impl Report {
         Ok(log)
     }
 
-    /// Start all groups on the first run. A retry runs serially in plan
-    /// order, so a second failure cannot leave another group running.
+    /// Start all lanes on the first run. A retry runs serially in plan
+    /// order, so a second failure cannot leave another lane running.
     pub(crate) fn run<T: Copy>(
         &self,
         mut out: impl Write,
@@ -94,7 +99,7 @@ impl Report {
         )?;
         out.flush()?;
         let mut code = 0;
-        if self.retry.is_some() {
+        if self.is_retry() {
             for (i, program) in selected.into_iter().enumerate() {
                 code = one(program)?;
                 if code != 0 && i + 1 < ids.len() {

@@ -6,13 +6,85 @@ use common::{Checked, module};
 use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 use hgl_analyser::{FunctionType, Pack, Scalar, Type};
 
-/// FN-17, TYPE-8: a public any leaves selection to the forwarded
+/// GEN-17, GEN-10: an unnamed fixed input still counts when forwarded.
+#[test]
+fn unnamed_input_counts_in_the_receiving_pack() {
+    let checked = module(
+        r#"const fn one_input<...Ps{1}>(f: const fn(...{Ps}) -> i64) -> i64 => 1
+const fn outer(f: const fn(i64) -> i64) -> i64 => one_input(f)
+test t { assert outer(fn(x) => x) == 1 }
+"#,
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+}
+
+/// ERR-9, FN-17, GEN-17: only a known callback can lack the requested key.
+#[test]
+fn failed_reflection_does_not_report_a_missing_member() {
+    for (callback, code) in [
+        ("fn(x) => 1.0", "type/generic.unresolved"),
+        ("fn() => 1.0", "type/pack.name"),
+        ("fn(y: str) => 1.0", "type/pack.name"),
+    ] {
+        let checked = module(&format!(
+            r#"const kx: str = "x"
+const fn ptype<...Ps>(f: const fn(...{{Ps}}) -> f64, v: Ps[kx]) -> Ps[kx] => v
+test d {{ assert ptype({callback}, "s") == "s" }}
+"#
+        ));
+        assert_eq!(checked.findings.len(), 1, "{}", checked.report);
+        assert_eq!(checked.findings[0].code, code, "{}", checked.report);
+    }
+}
+
+/// GEN-17, GEN-6g: the operator's inherited default asks for the instance
+/// selected by the forwarded input's name, wherever the callback declares it.
+#[test]
+fn forwarded_operator_default_instantiates_the_named_member() {
+    for (inputs, expected) in [
+        ("first: i64, second: str", Scalar::Str),
+        ("first: str, second: i64", Scalar::I64),
+        ("second: str, first: i64", Scalar::Str),
+    ] {
+        let checked = module(&format!(
+            r#"const key: str = "second"
+const fn one({inputs}) -> bool => true
+const fn marker<T>(v: T?) -> str => "ok"
+operator tell<...Ps>{{tag: str = marker<Ps[key]>(null)}}(f: const fn(...{{Ps}}) -> bool) -> str
+impl const fn tell<...Qs>{{tag: str}}(f: const fn(...{{Qs}}) -> bool) -> str => tag
+const fn via<...Us>(f: const fn(...{{Us}}) -> bool) -> str requires key in arg_keys(Us) => tell(f)
+test forwarded {{ assert via(one) == "ok" }}
+"#
+        ));
+        assert!(checked.findings.is_empty(), "{}", checked.report);
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let made = common::monomorphise_with_diagnostics(&checked.program, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:?}", diagnostics.as_slice());
+        assert!(made.declined().is_empty());
+        let marker_types: Vec<_> = made
+            .instances()
+            .iter()
+            .filter_map(|instance| {
+                let (unit, index) = instance.key.declaration;
+                (checked.program.modules[unit].declarations[index].name == "marker")
+                    .then(|| &instance.signature.parameters[0].ty)
+            })
+            .collect();
+        assert_eq!(
+            marker_types,
+            [&Type::Nullable(Box::new(Type::Scalar(expected)))],
+            "{inputs}"
+        );
+    }
+}
+
+/// FN-17, GEN-6b.3: a public type parameter leaves selection to the forwarded
 /// argument. An actual box cannot supply either concrete input.
 #[test]
-fn forwarded_arguments_select_a_public_any_input() {
+fn forwarded_arguments_select_a_public_generic_input() {
     let declarations = r#"fn forward<R, ...Ps, ...As>(f: fn(...{Ps}) -> R, args: ...{As for f}) -> R =>
     f(...args)
-operator choose<R>(value: any) -> R
+operator choose<R, T>(value: T) -> R
 impl fn choose(value: i64) -> i64 => value + 1
 impl fn choose(value: f64) -> i64 => 7
 "#;
@@ -521,7 +593,11 @@ const fn relay()->str=>take(choose_value<9>)
     );
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     let finding = &checked.findings[0];
-    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(
+        finding.code, "operator/operator.ambiguous",
+        "{}",
+        checked.report
+    );
     assert_eq!(finding.rule, "FN-17", "{}", checked.report);
 }
 
@@ -541,7 +617,11 @@ const fn relay()->str=>take(choose_value<9>)
     );
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     let finding = &checked.findings[0];
-    assert_eq!(finding.code, "type/type.mismatch", "{}", checked.report);
+    assert_eq!(
+        finding.code, "operator/operator.no_candidate",
+        "{}",
+        checked.report
+    );
     assert_eq!(finding.rule, "FN-17", "{}", checked.report);
 }
 

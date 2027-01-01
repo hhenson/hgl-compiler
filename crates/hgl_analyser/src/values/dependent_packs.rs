@@ -10,10 +10,11 @@ use std::collections::{HashMap, HashSet};
 
 use hgl_diagnostics::{Category, Location};
 
+use super::arguments::given_none;
 use super::callback_evidence::{CallbackEvidence, CallbackInputs};
 use super::candidates::Given;
-use super::inference::pack_bounds;
-use super::slots::{Assigned, Slot, Takes, must_be_given};
+use super::inference::{Places, pack_bounds};
+use super::slots::{Assigned, Takes, must_be_given};
 use super::unification::type_pack;
 use super::{Candidate, Typer};
 use crate::hir::{Callee, Expr, ExprKind, PackKey, ReflectedInputs, TypePackArgument};
@@ -96,6 +97,8 @@ pub(super) fn given_generic(
 
 /// What the entries that a call writes are given to (FN-18, FN-19b).
 pub(super) struct WrittenEntries {
+    /// EXPR-10: braced names also supplied by position.
+    pub(super) duplicates: Vec<TokenSite>,
     /// The value written for each parameter of the callee.
     pub(super) inputs: Vec<Option<SourceUse>>,
     /// The entries with a name, and those with none, that are left for a pack.
@@ -182,7 +185,7 @@ pub(super) fn operator_packs(
             continue;
         };
         let value = &given[callback].value;
-        let mut reflected = reflect(template, value);
+        let mut reflected = reflect(template, &value.ty);
         if let Some(metadata) = matching
             && let Some(dependent) = dependent
         {
@@ -289,7 +292,7 @@ pub(super) fn operator_packs(
                     },
                 });
             }
-            let mut pack = reflected_argument(index, template, value, reflected);
+            let mut pack = reflected_argument(index, template, &value.ty, reflected);
             // GEN-17: a callback that forwards a pack of its own gives the
             // pack only the types before it; the rest is that pack.
             if let Type::Function(actual) = &value.ty {
@@ -364,7 +367,8 @@ impl<'a> Typer<'a> {
         &mut self,
         (name, list): (&TokenSite, &SourceUse),
         (callable, dependent): (Candidate<'_>, Option<usize>),
-        (slots, map, defaulted): (&[Slot<'_>], &[(Location, &GenericArgument)], &[usize]),
+        places: &Places,
+        (map, defaulted): (&[(Location, &GenericArgument)], &[usize]),
         (assigned, values): (&mut [Assigned], &mut [Option<Expr>]),
     ) -> (Vec<TypePackArgument>, bool, (Vec<usize>, Vec<usize>)) {
         let program = self.env.program;
@@ -372,10 +376,10 @@ impl<'a> Typer<'a> {
         let mut deferred = Vec::new();
         let mut owned = Vec::new();
         let declared = &program.modules[module];
-        // The computed entries can still fill this callback's inputs.
+        // FN-19: computed or forwarded entries can still fill this callback's inputs.
         // Its written reference can be read against its template.
         let dependent = dependent
-            .filter(|_| !self.deferred_computed_spread(list))
+            .filter(|_| !self.pending_spread(list, true))
             .map(|slot| {
                 let parameter = &signature.parameters[slot];
                 (slot, &declared.dependent_packs[&parameter.at])
@@ -422,7 +426,7 @@ impl<'a> Typer<'a> {
                                     self.argument(
                                         Some(slot),
                                         &entry.value,
-                                        Some((&slots[slot], false)),
+                                        Some((&places.slots[slot], false)),
                                         Takes::Parameters,
                                     )
                                     .value
@@ -507,7 +511,7 @@ impl<'a> Typer<'a> {
             if let Some(mark) = mark {
                 self.take_back(mark, false);
             }
-            let mut reflected = reflect(&template, &callback);
+            let mut reflected = reflect(&template, &callback.ty);
             if let Some((slot, _)) = for_this {
                 match bind(program, &template, &callback, &arguments, &excluded) {
                     Ok(bound) => {
@@ -524,15 +528,53 @@ impl<'a> Typer<'a> {
                                 assigned,
                                 values,
                             );
+                        // FN-8, TST-5, UNIT-8: only after matching callback keys
+                        // can an entry be known to omit its input or supply ticks.
+                        let evaluating = matches!(places.patterns[slot], Type::Trace { .. });
+                        let mut entries = Vec::new();
+                        for ((offset, _), (key, mut ty)) in supplied.iter().zip(captured) {
+                            let entry = &mut assigned[*offset];
+                            if entry.forwarded.is_none() {
+                                let input = match (&callback.ty, &key) {
+                                    (Type::Function(actual), PackKey::Name(name)) => actual
+                                        .ordinary_parameters()
+                                        .find(|p| p.name() == Some(name)),
+                                    _ => None,
+                                };
+                                if super::operands::written_null(&entry.value)
+                                    && input.is_some_and(|p| {
+                                        p.declared().map_or_else(
+                                            || super::held::marks_omission(program, p.ty()),
+                                            |declared| {
+                                                super::held::null_is_omission(program, declared)
+                                            },
+                                        )
+                                    })
+                                {
+                                    entry.omitted = true;
+                                    continue;
+                                }
+                                // FN-8, TST-5: a positional pack has numbered keys.
+                                // Its reflection supplies the type of each position.
+                                if evaluating
+                                    && let Some(cell) = input.map(|p| p.ty()).or_else(|| {
+                                        reflected.iter().find(|(k, _)| k == &key).map(|(_, ty)| ty)
+                                    })
+                                    && super::held::signal_cell(cell)
+                                {
+                                    ty = cell.clone();
+                                }
+                            }
+                            if let Some((index, recorded)) = &mut entry.pack {
+                                *index = entries.len();
+                                *recorded = key.clone();
+                            }
+                            entries.push((key, ty));
+                        }
                         if let Some(slot) =
                             type_pack(&signature.parameters[slot], &signature.generics)
                         {
-                            packs.push(TypePackArgument::keyed(slot, captured.clone()));
-                        }
-                        for ((offset, _), (key, _)) in supplied.iter().zip(captured) {
-                            if let Some((_, recorded)) = &mut assigned[*offset].pack {
-                                *recorded = key;
-                            }
+                            packs.push(TypePackArgument::keyed(slot, entries));
                         }
                         specialize_named_pack(&mut callback, own_named);
                     }
@@ -569,7 +611,7 @@ impl<'a> Typer<'a> {
             {
                 let generic = &signature.generics[slot];
                 let bounds = reflected_bounds(reflects, generic);
-                let mut reflected = reflected_argument(slot, &template, &callback, reflected);
+                let mut reflected = reflected_argument(slot, &template, &callback.ty, reflected);
                 if let Type::Function(actual) = &callback.ty {
                     reflected.forwarded_from = actual.named_pack.as_ref().map(|pack| pack.at);
                 }
@@ -603,7 +645,11 @@ impl<'a> Typer<'a> {
                     defer &= admits(bounds, count);
                     owned.extend(counted..reported);
                 }
-                packs.push(reflected);
+                // ERR-9: a failed callback supplies no keys. An empty
+                // pack would make a sibling Ps[key] report pack.name.
+                if read {
+                    packs.push(reflected);
+                }
             }
             if defer {
                 deferred.push(position);
@@ -635,12 +681,23 @@ impl<'a> Typer<'a> {
         let dependent = pack_and_callback(unit, signature);
         let function = dependent.and_then(|(_, function)| function);
         let mut written = WrittenEntries {
+            duplicates: Vec::new(),
             inputs: vec![None; signature.parameters.len()],
             named_left: Vec::new(),
             positional_left: Vec::new(),
             functions_own: false,
         };
-        for (brace, name, value) in self.call_entries(list) {
+        // EXPR-10, FN-18: reserve the ordinary positions up to the
+        // callback before assigning braced names, as in assign_dependent.
+        let entries = self.call_entries(list);
+        let positions = entries.iter().filter(|(_, name, _)| name.is_none()).count();
+        let reserved = signature
+            .positional_parameters()
+            .take_while(|(slot, _)| function.is_none_or(|last| *slot <= last))
+            .take(positions)
+            .last()
+            .map(|(slot, _)| slot);
+        for (brace, name, value) in entries {
             let slot = match &name {
                 _ if written.functions_own && !brace => None,
                 Some(name) => {
@@ -660,6 +717,14 @@ impl<'a> Typer<'a> {
             };
             match slot {
                 Some(slot) => {
+                    if brace
+                        && !signature.parameters[slot].configuration
+                        && reserved.is_some_and(|last| slot <= last)
+                        && let Some(name) = name
+                    {
+                        written.duplicates.push(name);
+                        continue;
+                    }
                     written.inputs[slot] = Some(value);
                     written.functions_own |= !brace && function == Some(slot);
                 }
@@ -672,32 +737,77 @@ impl<'a> Typer<'a> {
         written
     }
 
+    /// FN-18, FN-19b: a call that gives on a pack is checked once an
+    /// instance supplies the pack's entries. A parameter that no entry can
+    /// reach is left with nothing in every instance, and is reported where
+    /// the call is written, as the instance would report it (EXPR-2).
+    ///
+    /// FN-4: in composition the entries may decide which definition of a
+    /// pair the call takes, so one of a pair is reported only where neither
+    /// definition is given it. What one alone lacks is the instance's to say.
+    pub(super) fn check_unreached_parameters(
+        &mut self,
+        name: &TokenSite,
+        list: &SourceUse,
+        (module, declaration): (usize, usize),
+        paired: impl FnOnce() -> Option<usize>,
+    ) {
+        let (mut missing, mut duplicates) = self.unreached_parameters(list, (module, declaration));
+        if missing.is_empty() && duplicates.is_empty() {
+            return;
+        }
+        if let Some(other) = paired() {
+            let (lacks, repeated) = self.unreached_parameters(list, (module, other));
+            duplicates.retain(|name| repeated.iter().any(|other| name.span == other.span));
+            missing.retain(|parameter| lacks.contains(parameter));
+        }
+        for duplicate in duplicates {
+            self.results.diagnostics.emit(error(
+                Category::Name,
+                codes::ARGUMENT_DUPLICATE,
+                Location::new(self.env.file, duplicate.span),
+                format!("`{}` is given twice", duplicate.text),
+                "EXPR-2",
+            ));
+        }
+        for parameter in missing {
+            self.results.diagnostics.emit(error(
+                Category::Type,
+                codes::ARGUMENT_MISSING,
+                Location::new(self.env.file, name.span),
+                given_none(name, parameter, Takes::Parameters.noun()),
+                "EXPR-2",
+            ));
+        }
+    }
+
     /// The names of the parameters that a call giving on a pack leaves with
     /// nothing whatever the pack holds. FN-18: once the parentheses give the
     /// function, all that follows, the pack's entries among them, is the
     /// function's own, so what must be given and is not by then never is.
     /// None where the call does not write the function: the pack may hold it.
-    pub(super) fn unreached_parameters(
+    fn unreached_parameters(
         &self,
         list: &SourceUse,
         (module, declaration): (usize, usize),
-    ) -> Vec<&'a str> {
+    ) -> (Vec<&'a str>, Vec<TokenSite>) {
         let program = self.env.program;
         let unit = &program.modules[module];
         let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
-            return Vec::new();
+            return Default::default();
         };
         let written = self.written_entries(unit, signature, list);
         if !written.functions_own {
-            return Vec::new();
+            return (Vec::new(), written.duplicates);
         }
-        signature
+        let missing = signature
             .positional_parameters()
             .filter(|&(index, parameter)| {
                 written.inputs[index].is_none() && must_be_given(parameter)
             })
             .map(|(_, parameter)| parameter.name.as_str())
-            .collect()
+            .collect();
+        (missing, written.duplicates)
     }
 
     /// FN-17e condition 2: as [`Self::read_forwarded_functions`], for the
@@ -835,18 +945,7 @@ impl<'a> Typer<'a> {
             // the entry is read there as a value is.
             return Some(self.read_source(node, Some(&Type::Unknown)));
         };
-        // GEN-7c, GEN-18: metadata is attached to the operator's concrete
-        // operand types. Read it at the type the generic body proves.
-        let source = node.ungrouped();
-        let projected = (source.is_name() || source.reference())
-            .then(|| self.named_callback(&source, template.value))
-            .flatten()
-            .filter(|&(module, declaration)| {
-                self.env.program.modules[module].declarations[declaration].kind
-                    == crate::program::DeclarationKind::Operator
-            })
-            .and_then(|_| self.callback_with_singleton_types(template));
-        let mut value = self.function_argument(node, projected.as_deref().unwrap_or(template));
+        let mut value = self.function_argument(node, template);
         // FN-17: the function given has the function type's
         // parameter and result types, so its entry is of that type.
         if matches!(value.ty, Type::Function(_)) {
@@ -1216,8 +1315,8 @@ pub(super) fn reads_names(ty: &Type, pack: Location) -> bool {
 
 /// Reflect the ordinary suffix of an unapplied callback (GEN-17). Its
 /// own packs contribute types when a dependent call supplies arguments.
-pub(super) fn reflect(template: &FunctionType, callback: &Expr) -> Vec<(PackKey, Type)> {
-    let Type::Function(actual) = &callback.ty else {
+pub(super) fn reflect(template: &FunctionType, callback: &Type) -> Vec<(PackKey, Type)> {
+    let Type::Function(actual) = callback else {
         return Vec::new();
     };
     actual
@@ -1244,11 +1343,11 @@ pub(super) fn reflect(template: &FunctionType, callback: &Expr) -> Vec<(PackKey,
 pub(super) fn reflected_argument(
     parameter: usize,
     template: &FunctionType,
-    callback: &Expr,
+    callback: &Type,
     entries: Vec<(PackKey, Type)>,
 ) -> TypePackArgument {
     let mut pack = TypePackArgument::keyed(parameter, entries);
-    if let Type::Function(actual) = &callback.ty {
+    if let Type::Function(actual) = callback {
         let fixed = template.parameters.len();
         let prefix = actual
             .ordinary_parameters()
@@ -1506,6 +1605,53 @@ mod tests {
 
     fn entry(name: &str, ty: Scalar) -> (PackKey, Type) {
         (PackKey::Name(name.to_string()), Type::Scalar(ty))
+    }
+
+    #[test]
+    fn a_stated_sequence_gets_only_the_keys_from_its_instance() {
+        // GEN-17a: a tuple equality has already supplied the types.
+        let program = analyse_callback(
+            "module m\nconst fn relay<...Us>(g: const fn(...{Us}) -> bool) -> bool => true\n",
+        );
+        let module = program.module("m").unwrap();
+        let Detail::Callable(signature) = &module.details[module.scope["relay"][0]] else {
+            panic!("relay is not callable");
+        };
+        let supplied = TypePackArgument::keyed(0, vec![entry("a", Scalar::I64)]);
+        let mut bound = TypePackArgument::positional(0, supplied.types.clone());
+        bound.key_source = Some(signature.generics[0].at);
+        bound.pending_keys = Some(Box::new(crate::hir::PendingPackKeys {
+            start: 0,
+            present: supplied.keys.clone(),
+            absent: Vec::new(),
+        }));
+        // GEN-17b: a placeholder has no key, even at a known position.
+        assert!(bound.member(&ConstantValue::Int(0)).is_none());
+        let named = ConstantValue::Str("a".into());
+        assert_eq!(bound.member(&named), supplied.types.first());
+        // GEN-17b: the name alone gives no position in a mixed pack.
+        let mut mixed = bound.clone();
+        mixed.types.push(Type::Scalar(Scalar::Bool));
+        mixed.keys.push(PackKey::Position(1));
+        assert!(mixed.member(&named).is_none());
+        // GEN-17a/b: position zero is occupied. Only the bool can be a.
+        mixed
+            .pending_keys
+            .as_mut()
+            .unwrap()
+            .present
+            .push(PackKey::Position(0));
+        assert_eq!(mixed.member(&named), mixed.types.get(1));
+        assert_eq!(
+            mixed.pending_membership(&PackKey::Name("other".into())),
+            Some(false)
+        );
+        assert_eq!(mixed.pending_membership(&PackKey::Position(2)), Some(false));
+        let key = ConstantValue::Int(0);
+        assert!(crate::constant::known_pack_membership(&bound, &key).is_none());
+        PackTypes::new(&signature.generics, std::slice::from_ref(&supplied))
+            .place_forwarded(&mut bound);
+        assert_eq!(bound, supplied);
     }
 
     #[test]

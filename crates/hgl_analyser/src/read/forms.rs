@@ -160,7 +160,12 @@ impl Reader<'_> {
             // operator requirement, and a type pack is no type.
             // EXPR-34: outside a `requires` each side of `is` is a type as a
             // local's is: every argument written, and no value or pack.
-            Holds::Relation if body.parents.root(used.term) != Some(Slot::Requires) => {
+            Holds::Relation
+                if !matches!(
+                    body.parents.root(used.term),
+                    Some(Slot::Requires | Slot::OrderCondition)
+                ) =>
+            {
                 Position::PLAIN
             }
             Holds::Relation | Holds::Set | Holds::PredicateCall => Position::OPERAND,
@@ -323,12 +328,6 @@ impl Reader<'_> {
                 self.capability_position(used, &ty);
                 if !position.struct_argument
                     && let Some((what, rule)) = position.value
-                    // Hook and source typing reports the whole nullable annotation.
-                    && !(rule == "TYPE-14"
-                        && !self.value_function
-                        && self
-                            .parent_use(used)
-                            .is_some_and(|parent| self.holds(parent) == Holds::Local))
                     && matches!(
                         &ty,
                         Type::Named {
@@ -388,7 +387,10 @@ impl Reader<'_> {
     /// The wrapper is recorded whole, and the pass that judges the
     /// condition applies the strip once T is resolved.
     fn strip_null(&mut self, used: Use) -> Type {
-        let in_requires = self.body().parents.root(used.term) == Some(Slot::Requires);
+        let in_requires = matches!(
+            self.body().parents.root(used.term),
+            Some(Slot::Requires | Slot::OrderCondition)
+        );
         // GEN-13: a generic value parameter is no type to strip.
         let position = Position {
             constant: false,

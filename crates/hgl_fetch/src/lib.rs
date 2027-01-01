@@ -1,11 +1,12 @@
-//! Library selection and fetching for `hgl add`, `hgl update` and `hgl fetch`
-//! (LIB-10 to LIB-14).
+//! Library selection and fetching for `hgl add`, `hgl update` and `hgl fetch`,
+//! and the locked libraries for the commands that read them (LIB-10 to LIB-14).
 //!
 //! This crate sits beside the compiler's pipeline, not in it. It reads the
 //! project's manifest with [`hgl_manifest`], resolves it, makes sure that the
 //! tree of each library that is not a `path` entry is in the [`Cache`], and
 //! writes the lock. It fetches with the `git` program, one commit at a time
-//! and with no history. A build that reads the lock is another crate's work.
+//! and with no history. [`locked()`] gives the build commands and
+//! `hgl libraries` what the lock holds, and changes no file of the project.
 //!
 //! [`fetch`] and [`change`] report each library as they go through a
 //! callback and end in an [`Outcome`] or a [`Failure`], whose
@@ -21,6 +22,7 @@
 mod cache;
 mod choose;
 mod git;
+mod locked;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -29,16 +31,19 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use hgl_manifest::{
-    LOCK_FILE, Lock, MANIFEST_FILE, Manifest, Release, Requirement, Source, Tree, check_in_step,
-    compiler_release, find_manifest, resolve,
+    LOCK_FILE, Library, Lock, MANIFEST_FILE, Manifest, Release, Requirement, Source, Tree,
+    check_in_step, compiler_release, find_manifest, is_remote, resolve,
 };
 use tempfile::TempDir;
 
 pub use cache::{CACHE, Cache};
 
 pub use choose::Change;
+pub use locked::{Locked, LockedLibrary, Missing, Namer, locked};
+
 use choose::Selections;
 use git::Want;
+use locked::{Stopped, path_manifests, walk};
 
 /// The variables that name a repository, which `git` is run without.
 /// Tests clear them too, for the repositories they make.
@@ -243,26 +248,43 @@ fn attempt(
         report(Event::Warning(warning.to_string()));
     }
     let project = parsed.manifest;
-    let paths = path_manifests(&project);
+    let paths = path_manifests(&project, old.as_ref()).manifests;
     let in_step = check_in_step(old.as_ref(), &project, &paths).is_ok();
+    let mut fetcher = Fetcher::new(options, &selections, &project, old.as_ref(), locked);
+    // A lock in step is kept: it may hold a later release than the
+    // manifest's minimum, which a lock written anew would not (LIB-3).
+    if in_step {
+        let kept = match &old {
+            Some(lock) => fetcher.keep_all(lock, paths),
+            None => Ok(true),
+        };
+        if fetcher.needs_lock {
+            return Attempt::NeedsLock;
+        }
+        match kept {
+            Ok(true) => {
+                let libraries = old
+                    .as_ref()
+                    .map_or(&[][..], |lock| lock.libraries.as_slice());
+                fetcher.report_used(libraries, report);
+                return Attempt::Done(Ok(Outcome {
+                    lock: lock_file,
+                    wrote: false,
+                }));
+            }
+            // What the libraries name is not what the lock holds.
+            Ok(false) => fetcher.pending.clear(),
+            Err(failure) => {
+                fetcher.report_all(report);
+                return Attempt::Done(Err(failure));
+            }
+        }
+    }
     // A lock out of step is written. Under `--offline` the reading goes on,
     // to refuse what it would fetch before the project is touched.
-    if !locked && !in_step && !options.offline {
+    if !locked && !options.offline {
         return Attempt::NeedsLock;
     }
-    let mut fetcher = Fetcher {
-        selections: &selections,
-        options,
-        directory: project.directory().to_path_buf(),
-        old: old.as_ref(),
-        kept: old.as_ref().filter(|_| in_step),
-        compiler: compiler_release(),
-        report,
-        failure: None,
-        current: None,
-        locked,
-        needs_lock: false,
-    };
     let resolved = resolve(&project, |name, requirement| {
         fetcher.current = Some(name.to_owned());
         fetcher.tree(name, requirement).map_err(|failure| {
@@ -277,6 +299,7 @@ fn attempt(
     let libraries = match resolved {
         Ok(libraries) => libraries,
         Err(error) => {
+            fetcher.report_all(report);
             if let Some(failure) = fetcher.failure {
                 return Attempt::Done(Err(failure));
             }
@@ -288,10 +311,9 @@ fn attempt(
             })));
         }
     };
-    // A lock in step is kept: it may hold a later release than the
-    // manifest's minimum, which a lock written anew would not (LIB-3).
+    fetcher.report_used(&libraries, report);
     let text = Lock::new(&project, libraries).write();
-    let wrote = !in_step && old_text.as_deref() != Some(text.as_str());
+    let wrote = old_text.as_deref() != Some(text.as_str());
     if wrote {
         if !locked {
             return Attempt::NeedsLock;
@@ -358,36 +380,6 @@ fn read_lock(
     Ok((Some(lock), Some(text)))
 }
 
-/// The manifest of each `path` library the project names, by name, where it
-/// can be read; one that cannot is refused by [`resolve`] later.
-fn path_manifests(project: &Manifest) -> BTreeMap<String, Manifest> {
-    project
-        .dependencies
-        .iter()
-        .chain(&project.test_dependencies)
-        .filter_map(|(name, requirement)| {
-            let Requirement::Path { path } = requirement.in_directory(project.directory()) else {
-                return None;
-            };
-            let parsed = Manifest::read(&path.join(MANIFEST_FILE)).ok()?;
-            Some((name.clone(), parsed.manifest))
-        })
-        .collect()
-}
-
-/// The release and commit `lock` holds for `name`, where it holds a release.
-fn locked_release<'a>(lock: &'a Lock, name: &str) -> Option<(Release, &'a str)> {
-    lock.libraries
-        .iter()
-        .find(|library| library.name == name)
-        .and_then(|library| match &library.source {
-            Source::Release {
-                release, commit, ..
-            } => Some((*release, commit.as_str())),
-            _ => None,
-        })
-}
-
 /// Stages a lock or manifest beside its destination so readers see a whole file.
 fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
     let directory = file.parent().unwrap_or(Path::new("."));
@@ -430,21 +422,6 @@ fn write_atomically(file: &Path, text: &str) -> io::Result<()> {
     }
     staged.persist(file).map_err(|error| error.error)?;
     Ok(())
-}
-
-/// Whether `address` is an `https` or `ssh` address, a URL or git's
-/// `host:path` form, rather than a directory (LIB-7). On Windows a colon
-/// after one letter is a drive, so `C:\libs\x` is a directory there; on
-/// other systems `g:team/pricing` is the host `g`, as git reads it.
-fn is_remote(address: &str) -> bool {
-    if address.contains("://") {
-        return true;
-    }
-    match address.split_once(':') {
-        Some((host, _)) if cfg!(windows) && host.len() == 1 => false,
-        Some((host, _)) => !host.is_empty() && !host.contains(['/', '\\']),
-        None => false,
-    }
 }
 
 impl Options {
@@ -536,68 +513,292 @@ struct Fetcher<'a> {
     /// Commits already inspected by add or update, by library name.
     selections: &'a Selections,
     options: &'a Options,
-    /// The project's directory: a relative directory address is taken from
-    /// it.
-    directory: PathBuf,
+    /// The project's manifest: a relative directory address is taken from
+    /// its directory.
+    project: &'a Manifest,
     /// The lock that was there, if any.
     old: Option<&'a Lock>,
-    /// That lock, where it is in step with the manifests: its commits are
-    /// used as they are.
-    kept: Option<&'a Lock>,
     /// This compiler's release (FND-12).
     compiler: Release,
-    report: &'a mut dyn FnMut(Event),
+    /// What to report of each tree, kept until it is known which are used.
+    pending: Vec<Pending>,
     /// The failure behind the last message given to [`resolve`].
     failure: Option<Failure>,
     /// The library asked for last.
     current: Option<String>,
-    /// Whether this fetch holds the project's lock, and may fetch.
+    /// Whether this fetch may fetch: it holds the project's lock, or it
+    /// writes nothing in the project ([`locked()`]).
     locked: bool,
-    /// Set where it does not and would have to fetch.
+    /// Set where it may not and would have to fetch.
     needs_lock: bool,
 }
 
-impl Fetcher<'_> {
+/// What to report of one tree.
+struct Pending {
+    name: String,
+    /// The release it was asked for by, where it was: two releases of one
+    /// library may be read, and one is used (LIB-3).
+    release: Option<Release>,
+    events: Vec<Event>,
+}
+
+/// How a tree came to be in the cache where this run put it there.
+const FETCHED: &str = "fetched";
+
+/// Which tree of a library an entry or a row of the lock comes to.
+enum Version {
+    /// The directory it is read from.
+    Path(PathBuf),
+    /// The commit an entry's `rev` names.
+    Rev(String),
+    /// A release and the commit of its tag.
+    Release(Release, String),
+}
+
+impl Version {
+    /// That of a row of the lock, whose `path` starts at `project`, the
+    /// project's directory.
+    fn of(source: &Source, project: &Path) -> Version {
+        match source {
+            Source::Path { path, .. } => Version::Path(project.join(path)),
+            Source::Rev { commit, .. } => Version::Rev(commit.clone()),
+            Source::Release {
+                release, commit, ..
+            } => Version::Release(*release, commit.clone()),
+        }
+    }
+
+    /// Where the tree of library `name` is.
+    fn directory(&self, name: &str, cache: &Cache) -> PathBuf {
+        match self {
+            Version::Path(path) => path.clone(),
+            Version::Rev(commit) | Version::Release(_, commit) => cache.tree(name, commit),
+        }
+    }
+
+    /// The release, where it was asked for by one.
+    fn release(&self) -> Option<Release> {
+        match self {
+            Version::Release(release, _) => Some(*release),
+            Version::Path(_) | Version::Rev(_) => None,
+        }
+    }
+
+    /// The line that says how the tree of `name` came to be there: `state`,
+    /// as [`Fetcher::obtain`] gives it.
+    fn line(&self, name: &str, state: &str) -> String {
+        match self {
+            Version::Path(_) => format!("{name}  path"),
+            Version::Rev(commit) => format!("{name} rev {}  {state}", short(commit)),
+            Version::Release(release, commit) if state == FETCHED => {
+                format!("{name} {release}  {state}  ({})", short(commit))
+            }
+            Version::Release(release, _) => format!("{name} {release}  {state}"),
+        }
+    }
+}
+
+/// The entry that a locked library was resolved from, for the form of its
+/// address: the project's own that counts, as [`resolve`] takes it, or one of
+/// the libraries whose manifests are `known`.
+fn entry_of<'m>(
+    project: &'m Manifest,
+    known: &'m BTreeMap<String, Manifest>,
+    name: &str,
+) -> Option<&'m Requirement> {
+    project.requirement(name).or_else(|| {
+        known
+            .values()
+            .find_map(|manifest| manifest.dependencies.get(name))
+    })
+}
+
+impl<'a> Fetcher<'a> {
+    fn new(
+        options: &'a Options,
+        selections: &'a Selections,
+        project: &'a Manifest,
+        old: Option<&'a Lock>,
+        locked: bool,
+    ) -> Self {
+        Fetcher {
+            selections,
+            options,
+            project,
+            old,
+            compiler: compiler_release(),
+            pending: Vec::new(),
+            failure: None,
+            current: None,
+            locked,
+            needs_lock: false,
+        }
+    }
+
+    /// Reports every tree that was read.
+    fn report_all(&mut self, report: &mut dyn FnMut(Event)) {
+        self.pending
+            .drain(..)
+            .flat_map(|pending| pending.events)
+            .for_each(report);
+    }
+
+    /// Reports the trees that `libraries` use, in their order.
+    fn report_used(&mut self, libraries: &[Library], report: &mut dyn FnMut(Event)) {
+        // LIB-3: the first report for the chosen release, in lock order.
+        let mut reports = BTreeMap::new();
+        for pending in &mut self.pending {
+            reports
+                .entry((pending.name.as_str(), pending.release))
+                .or_insert(&mut pending.events);
+        }
+        for library in libraries {
+            let release = match &library.source {
+                Source::Release { release, .. } => Some(*release),
+                _ => None,
+            };
+            if let Some(events) = reports.remove(&(library.name.as_str(), release)) {
+                events.drain(..).for_each(&mut *report);
+            }
+        }
+    }
+
+    /// Makes sure the tree of a locked library that is no `path` is in the
+    /// cache, at the lock's commit (LIB-11). Says which it was. `known` holds
+    /// the libraries' manifests that are read.
+    fn keep(
+        &mut self,
+        library: &Library,
+        known: &BTreeMap<String, Manifest>,
+        verified: bool,
+    ) -> Result<&'static str, Failure> {
+        let name = &library.name;
+        let (Source::Release { git, commit, .. } | Source::Rev { git, commit, .. }) =
+            &library.source
+        else {
+            return Ok("path");
+        };
+        Cache::check_name(name).map_err(Failure::Refused)?;
+        // The lock holds std's address whether its entry gives it or not.
+        let address = if name == STD
+            && let Some(entry) = entry_of(self.project, known, name)
+        {
+            self.options.source_address(name, entry, git)
+        } else {
+            git
+        };
+        let from = locate(self.project.directory(), address)?;
+        // The cached-first walk already read this tree's whole inventory.
+        if verified {
+            return Ok("in the cache");
+        }
+        self.obtain(name, &from, Want::Commit(commit), commit)
+    }
+
+    /// Keeps each library of `lock`, which is in step with `manifests`, those
+    /// of its `path` libraries. Gives whether it is with what the fetched ones
+    /// name too.
+    fn keep_all(
+        &mut self,
+        lock: &Lock,
+        mut manifests: BTreeMap<String, Manifest>,
+    ) -> Result<bool, Failure> {
+        let (project, options) = (self.project, self.options);
+        let refuse = |name: &str, error: hgl_manifest::Error| {
+            Failure::Refused(format!("library `{name}`: {error}"))
+        };
+        for library in &lock.libraries {
+            if let Source::Path { .. } = library.source {
+                let name = &library.name;
+                let version = Version::of(&library.source, project.directory());
+                let manifest = self.read(name, &version, "path")?;
+                manifest
+                    .check_library_name(name)
+                    .map_err(|error| refuse(name, error))?;
+                // The tree is live: the lock is held to what is read last.
+                manifests.insert(name.clone(), manifest);
+            }
+        }
+        let load = |library: &Library,
+                    known: &BTreeMap<String, Manifest>,
+                    verified: bool|
+         -> Result<Manifest, Failure> {
+            let name = &library.name;
+            let state = self.keep(library, known, verified)?;
+            let version = Version::of(&library.source, project.directory());
+            let manifest = self.read(name, &version, state)?;
+            manifest
+                .check_library(name)
+                .map_err(|error| refuse(name, error))?;
+            Ok(manifest)
+        };
+        match walk(
+            lock,
+            project,
+            &mut manifests,
+            true,
+            Missing::Fetch,
+            &options.cache,
+            load,
+        ) {
+            Ok(()) => Ok(true),
+            Err(Stopped::OutOfStep(_)) => Ok(false),
+            Err(Stopped::Failed(failure)) => Err(failure),
+        }
+    }
+
     /// The tree of library `name`, which `requirement` names.
     fn tree(&mut self, name: &str, requirement: &Requirement) -> Result<Tree, Failure> {
         if !matches!(requirement, Requirement::Path { .. }) {
             Cache::check_name(name).map_err(Failure::Refused)?;
         }
-        let (directory, commit, line) = match requirement {
-            Requirement::Path { path } => (path.clone(), None, format!("{name}  path")),
+        let (version, state) = match requirement {
+            Requirement::Path { path } => (Version::Path(path.clone()), "path"),
             Requirement::Rev { git, rev } => {
-                let from = locate(&self.directory, git)?;
+                let from = locate(self.project.directory(), git)?;
                 let state = self.obtain(name, &from, Want::Commit(rev), rev)?;
-                let line = format!("{name} rev {}  {state}", short(rev));
-                (self.options.cache.tree(name, rev), Some(rev.clone()), line)
+                (Version::Rev(rev.clone()), state)
             }
             Requirement::Release { release, .. } => {
-                let (commit, state, shown) = self.release(name, requirement, *release)?;
-                let line = match state {
-                    "fetched" => format!("{name} {shown}  fetched  ({})", short(&commit)),
-                    _ => format!("{name} {shown}  {state}"),
-                };
-                (self.options.cache.tree(name, &commit), Some(commit), line)
+                let (commit, state) = self.release(name, requirement, *release)?;
+                (Version::Release(*release, commit), state)
             }
         };
+        let manifest = self.read(name, &version, state)?;
+        let commit = match version {
+            Version::Path(_) => None,
+            Version::Rev(commit) | Version::Release(_, commit) => Some(commit),
+        };
+        Ok(Tree { manifest, commit })
+    }
+
+    /// Reads the manifest of the tree `version` of `name`, and keeps its line,
+    /// with `state`, and its warnings to be reported.
+    fn read(&mut self, name: &str, version: &Version, state: &str) -> Result<Manifest, Failure> {
+        let directory = version.directory(name, &self.options.cache);
         let parsed = Manifest::read(&directory.join(MANIFEST_FILE))
             .map_err(|error| Failure::Refused(format!("library `{name}`: {error}")))?;
-        (self.report)(Event::Library(line));
+        let mut events = vec![Event::Library(version.line(name, state))];
         for warning in &parsed.warnings {
-            (self.report)(Event::Warning(warning.to_string()));
+            events.push(Event::Warning(warning.to_string()));
         }
         let manifest = parsed.manifest;
         // LIB-13: fetch refuses nothing on this ground; it names the library.
         if manifest.needs_later_compiler(&self.compiler)
             && let Some(wanted) = manifest.library.as_ref().and_then(|table| table.compiler)
         {
-            (self.report)(Event::Warning(format!(
+            events.push(Event::Warning(format!(
                 "warning: library `{name}` needs compiler {wanted}, and this compiler is {}: a \
                  build refuses it unless told to go on (FND-12)",
                 self.compiler
             )));
         }
-        Ok(Tree { manifest, commit })
+        self.pending.push(Pending {
+            name: name.to_owned(),
+            release: version.release(),
+            events,
+        });
+        Ok(manifest)
     }
 
     /// The commit of the release `release` of `name`, and how its tree came
@@ -607,22 +808,14 @@ impl Fetcher<'_> {
         name: &str,
         requirement: &Requirement,
         release: Release,
-    ) -> Result<(String, &'static str, Release), Failure> {
+    ) -> Result<(String, &'static str), Failure> {
         let address = requirement.address(name).ok_or_else(|| {
             Failure::Refused(format!("`{name}` has no address: give `git` or `path`"))
         })?;
         let from = locate(
-            &self.directory,
+            self.project.directory(),
             self.options.source_address(name, requirement, address),
         )?;
-        // A lock in step fixes the commit; a missing tree is fetched at it.
-        // It may be a later release than the manifest's minimum (LIB-3),
-        // and the line names the release the lock holds.
-        if let Some((locked, commit)) = self.kept.and_then(|lock| locked_release(lock, name)) {
-            let commit = commit.to_owned();
-            let state = self.obtain(name, &from, Want::Commit(&commit), &commit)?;
-            return Ok((commit, state, locked));
-        }
         let tag = release.to_string();
         if self.options.offline {
             return Err(Failure::CannotRun(format!(
@@ -656,7 +849,7 @@ impl Fetcher<'_> {
             )));
         }
         let state = self.obtain(name, &from, Want::Tag(&tag), &commit)?;
-        Ok((commit, state, release))
+        Ok((commit, state))
     }
 
     /// The commit the tag `release` at `from` names, looked up from a new
@@ -727,17 +920,17 @@ impl Fetcher<'_> {
             return Err(match want {
                 // Both git calls worked: the tag moved between them.
                 Want::Tag(tag) => moved(name, tag, address, commit, &fetched),
-                // A `rev` names a commit, not a tag that peels to one.
+                // LIB-11: a commit is named, not a tag that peels to one.
                 Want::Commit(_) => Failure::Refused(format!(
                     "library `{name}`: {commit} at {address} is not a commit but a tag of the \
-                     commit {fetched}; a `rev` is a whole commit id"
+                     commit {fetched}; a `rev`, or a `commit` of {LOCK_FILE}, is a commit's own id"
                 )),
             });
         }
         cache
             .install(&tree, name, commit)
             .map_err(|error| self.unwritable(&error))?;
-        Ok("fetched")
+        Ok(FETCHED)
     }
 }
 
@@ -764,8 +957,50 @@ fn short(commit: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_remote, locate, plain_path};
+    use super::{
+        Cache, Fetcher, Lock, Manifest, Options, Selections, is_remote, locate, path_manifests,
+        plain_path,
+    };
+    use std::fs;
     use std::path::Path;
+
+    /// LIB-10: a path library that changes after the lock was first checked
+    /// is held to the lock as it is read last.
+    #[test]
+    fn a_path_library_changed_between_two_reads_is_out_of_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = "[dependencies]\nlocal = { path = \"local\" }\n";
+        let library = dir.path().join("local/hgl.toml");
+        fs::create_dir(dir.path().join("local")).unwrap();
+        fs::write(&library, "[library]\nname = \"local\"\n").unwrap();
+        let project = Manifest::parse_project(&dir.path().join("hgl.toml"), entry)
+            .unwrap()
+            .manifest;
+        let text = format!(
+            "{}\n[[library]]\nname = \"local\"\npath = \"local\"\n",
+            entry.replace("[dep", "[project.dep")
+        );
+        let (lock, _) = Lock::parse(&dir.path().join("hgl.lock"), &text).unwrap();
+        let options = Options {
+            start: dir.path().to_path_buf(),
+            offline: true,
+            cache: Cache::new(dir.path().join("cache")),
+            std_address: None,
+        };
+        let selections = Selections::new();
+        let keep = |snapshot| {
+            Fetcher::new(&options, &selections, &project, Some(&lock), true)
+                .keep_all(&lock, snapshot)
+        };
+        let snapshot = path_manifests(&project, Some(&lock)).manifests;
+        assert_eq!(keep(snapshot.clone()), Ok(true));
+        fs::write(
+            &library,
+            "[library]\nname = \"local\"\n[dependencies]\nother = { path = \"../other\" }\n",
+        )
+        .unwrap();
+        assert_eq!(keep(snapshot), Ok(false));
+    }
 
     #[test]
     fn urls_and_host_paths_are_remote() {
@@ -776,6 +1011,7 @@ mod tests {
         assert!(!is_remote("../libs/pricing"));
         assert!(!is_remote("/srv/libs/pricing"));
         assert!(!is_remote("libs/a:b"), "a colon after a slash is in a path");
+        assert!(!is_remote("./libs://a/../rates"), "and so is `://`");
     }
 
     /// LIB-7: a one-letter host is an ssh alias except on Windows, where it

@@ -1,8 +1,13 @@
 //! RUN-1, CRUN-8, TST-16, TYPE-16, TYPE-16a on the C++ SDK: an
 //! application's output is core's recording of its result, read as test
 //! eval reads it (hgl-compiler#1346). `emit::application_output` checks
-//! the generated types.
+//! the generated types. What the program writes itself (OUT-1) comes out of
+//! `hgl run` on the stream it was written to (hgl-compiler#1896).
 
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use super::common::PROGRESS;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 /// The entries of hgl-compiler#1346 and a test that evals each.
@@ -90,14 +95,24 @@ const OUTPUTS: [(&str, &[(u32, &str)]); 7] = [
     (
         "keyed",
         &[
-            (
-                2,
-                "delta<dict<i64, list<i64>>>(updated: [1: 7], removed: [])",
-            ),
-            (5, "delta<dict<i64, list<i64>>>(updated: [], removed: [])"),
+            (2, "delta<dict<i64, list<i64>>>(updated: {1: 7})"),
+            (5, "delta<dict<i64, list<i64>>>()"),
         ],
     ),
 ];
+
+/// Writes `MODULE.ENTRY_app`, the application that evals `entry` of `module`.
+fn write_app(source: &Path, module: &str, entry: &str) {
+    write(
+        source,
+        &format!("{entry}_app.hgl"),
+        &format!(
+            "application {module}.{entry}_app\n\
+             use {module}::{{{entry}}}\n\
+             eval {entry}()\n"
+        ),
+    );
+}
 
 /// CRUN-8: each entry's application, `eval` and `run`, writes what core
 /// recorded of its result, with no `store.key_type` failure: a window's
@@ -115,15 +130,7 @@ fn application_output_matches_test_eval_on_the_sdk() {
     let source = root.join("src");
     write(&source, "entries.hgl", ENTRIES);
     for (entry, _) in OUTPUTS {
-        write(
-            &source,
-            &format!("{entry}_app.hgl"),
-            &format!(
-                "application probe.entries.{entry}_app\n\
-                 use probe.entries::{{{entry}}}\n\
-                 eval {entry}()\n"
-            ),
-        );
+        write_app(&source, "probe.entries", entry);
     }
     let kept = root.join("build");
     let tests = hgl_in(
@@ -183,4 +190,107 @@ fn application_output_matches_test_eval_on_the_sdk() {
             text(&output.stderr)
         );
     }
+}
+
+/// Entries that write to both streams, that leave a line unfinished, and
+/// that fail after writing.
+const STREAMS: &str = r#"module probe.streams
+
+fn pulse() -> i64 {
+    yield 1us: 2
+    yield 1us: 0
+}
+
+fn told(value: i64) -> i64 {
+    when {
+        write(format("out {}\n", value))
+        write(format("err {}\n", value), .err)
+        return value
+    }
+}
+
+fn begun(value: i64) -> i64 {
+    when {
+        write(format("<{}>", value))
+        return value
+    }
+}
+
+fn divided(value: i64) -> i64 {
+    when {
+        write(format("<{}>", value))
+        return 4 // value
+    }
+}
+
+export fn both() -> i64 => told(pulse())
+export fn unfinished() -> i64 => begun(pulse())
+export fn failing() -> i64 => divided(pulse())
+"#;
+
+/// OUT-1, CRUN-6, CRUN-8: `hgl run` passes each of the program's streams to
+/// its own, whichever of them is discarded, and prints the run's record
+/// after it, on a line of its own. A failed run keeps what was written, and
+/// has no record.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_programs_streams_are_those_of_hgl_run_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("program_streams");
+    let source = root.join("src");
+    write(&source, "streams.hgl", STREAMS);
+    for entry in ["both", "unfinished", "failing"] {
+        write_app(&source, "probe.streams", entry);
+    }
+    let (source, kept) = (argument(&source), argument(&root.join("build")));
+    // Its status and what it printed on each stream; one given as null, as
+    // `>/dev/null` gives it, is read as empty.
+    let run = |entry: &str, stdout: Stdio, stderr: Stdio| {
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
+            .args(["run", &source, "--target", "hgraph", "--keep", &kept])
+            .args(["--application", &format!("probe.streams.{entry}_app")])
+            .env(PROGRESS, "off")
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .and_then(|child| child.wait_with_output())
+            .expect("the hgl binary runs");
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    };
+    let record = |entry: &str| {
+        format!(
+            "1970-01-01T00:00:00.000002Z  2\n\
+             1970-01-01T00:00:00.000003Z  0\n\
+             ran probe.streams.{entry}_app on hgraph: 2 publications\n"
+        )
+    };
+    let out = format!("out 2\nout 0\n{}", record("both"));
+    let err = "err 2\nerr 0\n".to_string();
+    let none = String::new();
+    assert_eq!(
+        run("both", Stdio::piped(), Stdio::piped()),
+        (Some(0), out.clone(), err.clone())
+    );
+    // `2>/dev/null`, then `>/dev/null`.
+    assert_eq!(
+        run("both", Stdio::piped(), Stdio::null()),
+        (Some(0), out, none.clone())
+    );
+    assert_eq!(
+        run("both", Stdio::null(), Stdio::piped()),
+        (Some(0), none.clone(), err)
+    );
+    assert_eq!(
+        run("unfinished", Stdio::piped(), Stdio::piped()),
+        (Some(0), format!("<2><0>\n{}", record("unfinished")), none)
+    );
+    let (status, stdout, stderr) = run("failing", Stdio::piped(), Stdio::piped());
+    assert_eq!((status, stdout.as_str()), (Some(1), "<2><0>"), "{stderr}");
+    assert!(stderr.contains("numeric.division_by_zero"), "{stderr}");
 }

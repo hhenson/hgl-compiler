@@ -28,7 +28,11 @@ impl fmt::Display for TestFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Value(fault) => {
-                write!(f, "{}:{}: {}", fault.at.file, fault.at.line, fault.code)
+                write!(f, "{}:{}: {}", fault.at.file, fault.at.line, fault.code)?;
+                if let Some(message) = fault.message {
+                    write!(f, ": {message}")?;
+                }
+                Ok(())
             }
             Self::Run(failures) => failures.fmt(f),
             Self::Assertion(message) | Self::Difference(message) => f.write_str(message),
@@ -36,7 +40,20 @@ impl fmt::Display for TestFailure {
     }
 }
 
+/// What `?` makes of a failed operation in an ordinary statement of a test (TST-3).
+impl From<Fault> for TestFailure {
+    fn from(fault: Fault) -> Self {
+        Self::Value(fault)
+    }
+}
+
 impl Running<'_> {
+    /// TST-3. The test is at the ordinary statement numbered `statement`, where a
+    /// failure in it is reported.
+    pub fn reach(&mut self, statement: usize) {
+        self.statement = statement;
+    }
+
     /// TST-4. An execution failure may escape the assertion into a raises block.
     pub fn check(
         &mut self,

@@ -97,12 +97,12 @@ fn leaves(ty: &str, trace: &str) -> Vec<Option<String>> {
             };
             format!("{}={value}", path.join("."))
         };
-        Some(leaves.iter().map(leaf).collect::<Vec<_>>().join(" "))
+        Some(leaves.paths.iter().map(leaf).collect::<Vec<_>>().join(" "))
     })
 }
 
 /// TST-5, TYPE-16, EXPR-9: a tuple and a fixed list give each position, and the
-/// delta of a list those that it updates. One that takes a value away is not
+/// delta of either those that it updates. A null in a tuple's is no update. One that takes a value away is not
 /// written out.
 #[test]
 fn a_cell_of_a_tuple_or_a_list_gives_its_positions() {
@@ -110,6 +110,14 @@ fn a_cell_of_a_tuple_or_a_list_gives_its_positions() {
     assert_eq!(
         leaves("tuple<f64, bool>", "[(1, true)]"),
         [some("0=1.0 1=Bool(true)")]
+    );
+    assert_eq!(
+        leaves(
+            "tuple<f64, bool>",
+            "[(null, true), delta<tuple<f64, bool>>(updated: (2.0, null)), \
+              delta<tuple<f64, bool>>(removed: {1,})]"
+        ),
+        [some("1=Bool(true)"), some("0=2.0"), None]
     );
     assert_eq!(
         leaves(
@@ -125,6 +133,11 @@ fn a_cell_of_a_tuple_or_a_list_gives_its_positions() {
 /// those it names. A default or a computed field is not written out.
 #[test]
 fn a_cell_of_a_struct_gives_its_leaves() {
+    // TYPE-16c. An explicit null omits just this field.
+    assert_eq!(
+        leaves("Round", "[delta<Round>(name: null, radius: 3.0)]"),
+        [Some("radius=3.0".to_owned())]
+    );
     let some = |text: &str| Some(text.to_string());
     assert_eq!(
         leaves(

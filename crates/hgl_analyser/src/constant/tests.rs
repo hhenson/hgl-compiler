@@ -4,6 +4,170 @@ use super::*;
 use crate::hir::{CalendarDate, ClockTime, Temporal};
 use crate::type_facts::{from_instant, same_temporal};
 
+/// EXPR-9, GEN-7l: canonical ordering can put the symbolic key first
+/// even when it was written last. Substitution must respect source order.
+#[test]
+fn a_local_key_keeps_the_last_written_value_after_substitution() {
+    use ConstantValue::{Int, Parameter, Tuple};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", "M 1 x").unwrap();
+    let at = |start| Location::new(file, hgl_source::Span::new(start, start + 1));
+    let parameter = Parameter {
+        name: "M".into(),
+        at: at(0),
+    };
+    let fixed = Tuple(vec![Int(1), Int(9)]);
+    let local = Tuple(vec![parameter, Int(7)]);
+    for (entries, first_local, last) in [
+        (vec![fixed.clone(), local.clone()], false, 7),
+        (vec![local, fixed], true, 9),
+    ] {
+        let origins = vec![
+            EntryOrigin {
+                at: at(2),
+                local: first_local,
+            },
+            EntryOrigin {
+                at: at(4),
+                local: !first_local,
+            },
+        ];
+        let pending = Keyed::Key.collection(entries, origins, None);
+        let given = |slot| (slot == at(0)).then_some(Int(1));
+        assert!(!fails_when_given(&pending, &given));
+        let placed = pending.substituted(&given);
+        let expected = ConstantValue::dictionary(vec![Tuple(vec![Int(1), Int(last)])], Vec::new());
+        assert_eq!(placed.same(&expected), Some(true), "{placed:?}");
+    }
+}
+
+/// EXPR-7, EXPR-9, UNIT-13: worked-out octets permit both duplicate
+/// resolution and lookup without a textual key for the payload.
+#[test]
+fn a_dictionary_with_octets_settles_and_can_be_read() {
+    use ConstantValue::{Int, Tuple};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", "x 1").unwrap();
+    let origin = |start| EntryOrigin {
+        at: Location::new(file, hgl_source::Span::new(start, start + 1)),
+        local: start == 0,
+    };
+    let data = parts::with_octets(
+        ConstantValue::Named {
+            module: 0,
+            declaration: 0,
+            offset_left_out: false,
+            shape: None,
+            nullable: false,
+            alias: None,
+        },
+        crate::octets::Octets::of("PING"),
+    );
+    let entry = Tuple(vec![Int(1), data.clone()]);
+    let dict = Keyed::Key.collection(
+        vec![entry.clone(), entry.clone()],
+        vec![origin(0), origin(2)],
+        None,
+    );
+    let expected = ConstantValue::dictionary(vec![entry], Vec::new());
+    assert_eq!(dict.entries().count(), 1);
+    assert_eq!(dict.same(&expected), Some(true));
+    assert!(
+        matches!(dict.entry(&Int(1)), parts::Selected::Value(value) if value.same(&data) == Some(true))
+    );
+}
+
+/// EXPR-9, UNIT-13: a pending set has no write order. Its size can
+/// still change, so comparison with a singleton waits for substitution.
+#[test]
+fn pending_sets_can_match_before_their_size_is_known() {
+    use ConstantValue::{Int, Parameter};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", "M x 1").unwrap();
+    let at = |start| Location::new(file, hgl_source::Span::new(start, start + 1));
+    let member = Parameter {
+        name: "M".into(),
+        at: at(0),
+    };
+    let set = |x, one| {
+        Keyed::Member.collection(
+            vec![member.clone(), Int(1)],
+            vec![
+                EntryOrigin {
+                    at: at(x),
+                    local: true,
+                },
+                at(one).into(),
+            ],
+            None,
+        )
+    };
+    let left = set(2, 4);
+    let right = set(4, 2);
+    assert_eq!(left.same(&right), Some(true));
+    assert_eq!(left.equals(&right), Some(true));
+    let single = ConstantValue::set(vec![Int(1)], Vec::new());
+    assert_eq!(left.same(&single), None);
+    assert_eq!(single.equals(&left), None);
+    assert_eq!(
+        left.substituted(&|_| Some(Int(1))).same(&single),
+        Some(true)
+    );
+    assert_eq!(
+        left.substituted(&|_| Some(Int(2))).same(&single),
+        Some(false)
+    );
+}
+
+/// EXPR-9, TYPE-1, UNIT-13: compare the writes in source order,
+/// independently of where each sequence starts.
+#[test]
+fn opposite_writes_do_not_prove_a_duplicate_set_member() {
+    use ConstantValue::{Int, Parameter, Tuple};
+
+    let mut sources = hgl_source::SourceMap::new();
+    let file = sources.add("m.hgl", "M x x x x").unwrap();
+    let at = |start| Location::new(file, hgl_source::Span::new(start, start + 1));
+    let key = Parameter {
+        name: "M".into(),
+        at: at(0),
+    };
+    let dict = |first, last, start| {
+        Keyed::Key.collection(
+            vec![
+                Tuple(vec![key.clone(), Int(first)]),
+                Tuple(vec![key.clone(), Int(last)]),
+            ],
+            vec![
+                EntryOrigin {
+                    at: at(start),
+                    local: true,
+                },
+                EntryOrigin {
+                    at: at(start + 2),
+                    local: true,
+                },
+            ],
+            None,
+        )
+    };
+    let left = dict(7, 9, 2);
+    let identical = dict(7, 9, 6);
+    assert_eq!(left.same(&identical), Some(true));
+    assert_eq!(left.equals(&identical), Some(true));
+    let right = dict(9, 7, 6);
+    assert_eq!(left.same(&right), None);
+    assert_eq!(left.equals(&right), None);
+    let set = Keyed::Member.told_apart(vec![left, right], Vec::new(), None);
+    let placed = set.substituted(&|_| Some(Int(1)));
+    assert!(
+        matches!(placed, ConstantValue::Set(values, _) if values.len() == 2 && values[0].same(&values[1]) == Some(false))
+    );
+}
+
 /// EXPR-9, ERR-9, GEN-8c: braces that repeat a member or a key once a field
 /// in them is read fail the comparison around them, unless `||` skips it.
 #[test]
@@ -22,7 +186,9 @@ fn a_repeat_read_late_is_not_folded_away() {
         module: 0,
         declaration: program.modules[0].scope["H"][0],
         offset_left_out: false,
+        shape: None,
         nullable: false,
+        alias: None,
     };
     let field = |name: &str| {
         ConstantValue::Field(Box::new(held.clone()), name.to_string(), Default::default())
@@ -32,7 +198,11 @@ fn a_repeat_read_late_is_not_folded_away() {
         |operator, left, right| ConstantValue::Binary(operator, Box::new(left), Box::new(right));
     let braces = |kind: Keyed, parts: Vec<ConstantValue>| {
         let at = |start| Location::new(file, hgl_source::Span::new(start, start + 1));
-        let places = (0..).map(at).take(parts.len()).collect();
+        let places = (0..)
+            .map(at)
+            .take(parts.len())
+            .map(EntryOrigin::from)
+            .collect();
         kind.collection(parts, places, None)
     };
     let set = |parts| braces(Keyed::Member, parts);
@@ -50,17 +220,19 @@ fn a_repeat_read_late_is_not_folded_away() {
         ),
     ] {
         let compared = binary(Equal, repeats, left);
-        let folded = fold_instance_operation(compared.clone(), &program);
+        let folded =
+            fold_instance_operation(compared.clone(), &program, &Constants::default(), None);
         assert!(
             matches!(folded, ConstantValue::Binary(Equal, ..)),
             "{folded:?}"
         );
         let known = (&program, &Constants::default());
-        let unvalued = unvalued_when_given(&compared, &|_| None, known);
+        let unvalued = unvalued_when_given(&compared, &|_| None, known, None);
         assert!(matches!(unvalued, Some(Unvalued::Repeats(_))));
         let skipped = binary(Or, Bool(true), compared);
         assert_eq!(
-            fold_instance_operation(skipped, &program).same(&Bool(true)),
+            fold_instance_operation(skipped, &program, &Constants::default(), None)
+                .same(&Bool(true)),
             Some(true)
         );
     }
@@ -70,7 +242,7 @@ fn a_repeat_read_late_is_not_folded_away() {
         set(vec![text("x"), text("y")]),
     );
     assert_eq!(
-        fold_instance_operation(apart, &program).same(&Bool(true)),
+        fold_instance_operation(apart, &program, &Constants::default(), None).same(&Bool(true)),
         Some(true)
     );
 }
@@ -351,4 +523,46 @@ fn the_same_constant_is_not_the_languages_equality() {
     // One text for one constant, which names its instance.
     assert_ne!(zero.key(), minus_zero.key());
     assert_eq!(nan.key(), other_nan.key());
+}
+
+/// TYPE-10, UNIT-13: repeated references to each lower row make a
+/// linear number of checks, even with a fixed size at the bottom.
+#[test]
+fn shared_rows_are_checked_once_per_expected_position() {
+    let program = Program::default();
+    let named = |declaration, items| ConstantValue::Named {
+        module: 0,
+        declaration,
+        shape: collection_shape(ConstantValue::List(items)),
+        offset_left_out: false,
+        nullable: false,
+        alias: None,
+    };
+    let list = |element, count: Option<i64>| Type::List {
+        element: Box::new(element),
+        size: count.map(|n| crate::types::Constant {
+            text: n.to_string(),
+            value: ConstantValue::Int(n),
+        }),
+    };
+    let leaf = named(0, vec![ConstantValue::Null]);
+    let ty = Type::Scalar(Scalar::I64);
+    let both = ConstantValue::Tuple(vec![leaf.clone(), leaf.clone()]);
+    let different = Type::Tuple(vec![list(ty.clone(), Some(1)), list(ty.clone(), Some(2))]);
+    assert!(matches!(
+        sizes_hold(&both, &different, &program),
+        Err(Fault::Mismatch(_))
+    ));
+
+    for count in [None, Some(1)] {
+        let mut row = leaf.clone();
+        let mut expected = list(ty.clone(), count);
+        for level in 1..=30 {
+            row = named(level, vec![row.clone(), row]);
+            expected = list(expected, None);
+        }
+        let mut checked = HashSet::new();
+        assert!(check_sizes(&row, &expected, &program, &mut checked).is_ok());
+        assert_eq!(checked.len(), 31);
+    }
 }

@@ -7,7 +7,8 @@ use super::*;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::unification::{
-    incomplete, infer_keeping_whole_packs, infer_place_with_parts, infer_with_parts, mentions_any,
+    incomplete, infer_candidate_result, infer_keeping_whole_packs, infer_place_with_parts,
+    infer_with_parts, mentions_any,
 };
 
 /// What one candidate reading supplies to the public condition and
@@ -17,6 +18,19 @@ struct PublicTrial<'a> {
     open: Vec<bool>,
     bound: Vec<Option<Argument>>,
     packs: Vec<hir::TypePackArgument>,
+}
+
+/// GEN-4, GEN-18: find the callback at a public parameter, allowing
+/// the candidate to declare its own options before that parameter.
+fn public_input<'g>(
+    public: &Signature,
+    signature: &Signature,
+    given: &'g [Given],
+    bound: &[Place],
+    parameter: usize,
+) -> Option<&'g Given> {
+    let slot = public.candidate_parameters(signature).nth(parameter)??;
+    given_for(given, bound, slot)
 }
 
 impl<'a> Typer<'a> {
@@ -33,11 +47,94 @@ impl<'a> Typer<'a> {
         asked: (Option<&Type>, Option<&[Option<Argument>]>),
         given: &[Given],
     ) -> (Vec<Argument>, Vec<hir::TypePackArgument>) {
-        let (found, mut packs) = self.public_evidence(operator, public, taken, asked, given);
-        let (arguments, _) = self.public_arguments(operator, public, &packs, found);
+        self.public_call_bindings(operator, public, taken, asked, given)
+            .0
+    }
+
+    /// GEN-18b.5: also tell admission whether an omitted predicate
+    /// needs a law the calling body does not state.
+    pub(super) fn public_call_bindings(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
+        asked: (Option<&Type>, Option<&[Option<Argument>]>),
+        given: &[Given],
+    ) -> ((Vec<Argument>, Vec<hir::TypePackArgument>), bool) {
+        let (mut found, mut packs) = self.public_evidence(operator, public, taken, asked, given);
+        // GEN-3, GEN-5 A6: the resolved candidate result can supply a type
+        // the call leaves open. Give it to the public condition before that
+        // condition can bind the slot by its own equality.
+        if let (Some(pattern), Some(result)) = (&public.result, &taken.0.result) {
+            let mut by_result = vec![None; public.generics.len()];
+            infer_candidate_result(pattern, result, public, &mut by_result);
+            for ((slot, argument), generic) in found.iter_mut().zip(by_result).zip(&public.generics)
+            {
+                if slot.is_none()
+                    && matches!(generic.kind, GenericKind::Type)
+                    && matches!(&argument, Some(Argument::Type(ty)) if !incomplete(ty))
+                {
+                    *slot = argument;
+                }
+            }
+        }
+        let unstated = std::cell::Cell::new(false);
+        let (signature, (_, bound)) = taken;
+        let (arguments, _) =
+            self.public_arguments_with(operator, public, &packs, found, |default| {
+                self.operator_law_default(
+                    (operator.module, operator.declaration),
+                    public,
+                    default,
+                    |parameter| public_input(public, signature, given, bound, parameter),
+                    &unstated,
+                )
+            });
         let (arguments, captured) = self.public_packs(public, arguments);
         self.add_captured_packs(operator, public, taken, given, (captured, &mut packs));
-        (arguments, packs)
+        ((arguments, packs), unstated.get())
+    }
+
+    /// `found` completed by requirements and defaults, else unknown, and the slots defaulted.
+    pub(super) fn public_arguments(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        packs: &[hir::TypePackArgument],
+        found: Vec<Option<Argument>>,
+    ) -> (Vec<Argument>, Vec<usize>) {
+        self.public_arguments_with(operator, public, packs, found, |_| None)
+    }
+
+    /// GEN-2d, GEN-18a: resolve a law in the same pass as the defaults
+    /// and equalities that may depend on it.
+    fn public_arguments_with(
+        &self,
+        operator: OperatorRef,
+        public: &Signature,
+        packs: &[hir::TypePackArgument],
+        mut found: Vec<Option<Argument>>,
+        law: impl Fn(&SourceUse) -> Option<Constant>,
+    ) -> (Vec<Argument>, Vec<usize>) {
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
+        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
+        // An omitted public value parameter takes its default, read at
+        // the operator declaration (GEN-2, GEN-6).
+        let defaults =
+            self.resolve_public_defaults(declaration, public, &own, packs, &mut found, law);
+        let arguments = public
+            .generics
+            .iter()
+            .zip(found)
+            .map(|(generic, value)| {
+                value.unwrap_or_else(|| match generic.kind {
+                    GenericKind::Value(_) => Argument::Constant(unsaid()),
+                    _ => Argument::Type(Type::Unknown),
+                })
+            })
+            .collect();
+        (arguments, defaults)
     }
 
     /// `arguments` for the operator's generic parameters, with each type
@@ -296,18 +393,14 @@ impl<'a> Typer<'a> {
             return Vec::new();
         };
         let operator = (reading.operator.module, reading.operator.declaration);
-        crate::values::law_calls::verdicts(&condition, &|node| {
-            self.law_call(operator, reading.public, node, &|parameter| {
-                let slot = reading
-                    .public
-                    .candidate_parameters(tried.signature)
-                    .nth(parameter)??;
-                let position = tried
-                    .bound
-                    .iter()
-                    .position(|place| place.parameter() == Some(slot))?;
-                Some(&tried.given[position].value)
-            })
+        self.operator_laws(operator, reading.public, &condition, &|parameter| {
+            public_input(
+                reading.public,
+                tried.signature,
+                &tried.given,
+                &tried.bound,
+                parameter,
+            )
         })
     }
 

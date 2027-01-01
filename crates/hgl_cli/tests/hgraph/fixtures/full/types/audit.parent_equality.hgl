@@ -1,0 +1,64 @@
+module audit.parent_equality
+
+# OPS-2, OPS-12, OPS-14: a Leg compares its held fields by their own
+# candidates, both directly and as a part of another value.
+struct Money {
+    amount: i64
+    note: str
+}
+impl const fn compare_(lhs: Money, rhs: Money) -> CmpResult => lhs.amount <=> rhs.amount
+
+abstract struct Leg { cost: Money }
+struct Fee : Leg {}
+struct Tax : Leg {}
+struct Invoice { legs: list<Leg> }
+struct Ticket { leg: tuple<Leg, i64> }
+struct Ledger { items: dict<str, Invoice> }
+
+# OPS-14. Reach the held fields through a tuple pack and a dictionary value.
+const fn ticketed(a: Leg, b: Leg) -> bool => Ticket(leg: (a, 1)) == Ticket(leg: (b, 1))
+const fn recorded(a: Leg, b: Leg) -> bool =>
+    Ledger(items: {"one": Invoice(legs: [a])}) == Ledger(items: {"one": Invoice(legs: [b])})
+
+const fn paired(a: Leg, b: Leg) -> bool => (a, 1) == (b, 1)
+const fn same(a: Leg, b: Leg) -> bool => a == b
+const fn invoiced(a: Leg, b: Leg) -> bool => Invoice(legs: [a]) == Invoice(legs: [b])
+const fn optional(a: Leg, b: Leg?) -> bool => a == b
+
+test held_field_order_decides_equality {
+    let x = Fee(cost: Money(amount: 1, note: "x"))
+    let y = Fee(cost: Money(amount: 1, note: "y"))
+    let z = Fee(cost: Money(amount: 2, note: "x"))
+    assert same(x, y)
+    assert paired(x, y)
+    assert invoiced(x, y)
+    assert ticketed(x, y)
+    assert !ticketed(x, z)
+    assert recorded(x, y)
+    assert !recorded(x, z)
+    assert optional(x, y)
+    assert !paired(x, z)
+    assert !paired(x, Tax(cost: Money(amount: 1, note: "x")))
+    assert !optional(y, null)
+}
+
+# OPS-14, OPS-2: the nullable field has no order. Its payload uses the
+# program's generic equality, even with no direct comparison of parents.
+struct Label<T> {
+    code: T
+    note: str
+}
+impl const fn eq_<T>(lhs: Label<T>, rhs: Label<T>) -> bool
+    requires eq_(T, T) -> bool => lhs.code == rhs.code
+
+abstract struct Entry { label: Label<i64>? }
+struct Line : Entry {}
+
+const fn listed(a: Entry, b: Entry) -> bool => [a] == [b]
+
+test held_field_equality_uses_the_instance {
+    let x = Line(label: Label<i64>(code: 1, note: "x"))
+    let y = Line(label: Label<i64>(code: 1, note: "y"))
+    assert listed(x, y)
+    assert !listed(x, Line(label: null))
+}

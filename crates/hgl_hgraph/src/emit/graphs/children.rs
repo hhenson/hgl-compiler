@@ -106,6 +106,19 @@ impl Printer<'_> {
         }
         let ns = runtime::NAMESPACE;
         let (key, node, label, key_at, source) = match by {
+            // TYPE-9, TIME-9: V's own endpoints, which no node stands before.
+            Selector::Payload => {
+                // EXPR-34.9: a `let` that holds a cast is the connection
+                // itself where a null test proves it.
+                if let Some(cast) = super::super::given::held_cast(scope, of) {
+                    return format!("{cast}.value()");
+                }
+                if !super::super::nullables::with_parts(emitter, parent) {
+                    return emitter.missing_reason(at, &WIRE_CHILD);
+                }
+                let port = self.projection_parent(emitter, scope, of);
+                return format!("::{ns}::held_port({port})");
+            }
             Selector::Member {
                 index,
                 ty,
@@ -270,7 +283,7 @@ impl Printer<'_> {
         let key = self.supply(emitter, scope, key);
         match node {
             Some((name, element)) => {
-                format!("::hgraph::wire<{name}>({WIRING}, {port}, {key}).as<{element}>()")
+                format!("::hglrt::shared_node<{name}>({WIRING}, {port}, {key}).as<{element}>()")
             }
             None => {
                 let site = emitter.location_argument(key_at);
@@ -303,7 +316,7 @@ impl Printer<'_> {
             return "0".into();
         };
         format!(
-            "::{ns}::{native}({port}, {key}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hgraph::wire<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
+            "::{ns}::{native}({port}, {key}, {ordinary}, ::{ns}::IndexSource::{source}, [&] {{ return ::hglrt::shared_node<{node}>({WIRING}, {port}, {key}).template as<{element}>(); }})"
         )
     }
 
@@ -455,7 +468,7 @@ impl Printer<'_> {
         let Some(schema) = emitter.temporal_schema(ty, at) else {
             return "0".into();
         };
-        emitter.note_constructed_leaf(ty);
+        emitter.note_constructed_leaf(ty, false);
         scope.acted = true;
         let mut fields = vec![String::new(); members.len()];
         for member in members {

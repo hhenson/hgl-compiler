@@ -16,7 +16,6 @@
 #include <hglrt/endpoints.h>
 #include <hglrt/keyed.h>
 #include <hglrt/list_endpoints.h>
-#include <hglrt/nullable_collections.h>
 #include <hglrt/structs.h>
 #include <hglrt/windows.h>
 
@@ -39,13 +38,13 @@ struct dict_schema<hgraph::TSD<K, V>> : std::true_type {
 };
 
 /// Whether `S` is a form LIFT-11 asks to be all valid: a struct, a tuple, a
-/// fixed list or a window. A nullable collection is asked as what it holds is.
+/// fixed list or a window, or a nullable of one, which a held null makes so.
 template <class S>
 constexpr bool held_whole() {
-    if constexpr (list_schema<S>::value) {
+    if constexpr (null_or_schema<S>::value) {
+        return held_whole<typename null_or_schema<S>::held>();
+    } else if constexpr (list_schema<S>::value) {
         return !list_schema<S>::growing;
-    } else if constexpr (null_or<S>::value) {
-        return held_whole<typename null_or<S>::held>();
     } else {
         return bundle<S> || is_window<S>::value;
     }
@@ -62,8 +61,8 @@ constexpr bool may_hold_back() {
         return may_hold_back<typename list_schema<S>::element>();
     } else if constexpr (dict_schema<S>::value) {
         return may_hold_back<typename dict_schema<S>::entry>();
-    } else if constexpr (null_or<S>::value) {
-        return may_hold_back<typename null_or<S>::held>();
+    } else if constexpr (null_or_schema<S>::value) {
+        return may_hold_back<typename null_or_schema<S>::held>();
     } else {
         return false;
     }
@@ -82,6 +81,8 @@ bool holds_back_below(const E& view) {
         return [&]<std::size_t... I>(std::index_sequence<I...>) {
             return (holds_back<Gaps>(child<I>(view)) || ...);
         }(std::make_index_sequence<field_count<S>>{});
+    } else if constexpr (null_or_schema<S>::value) {
+        return !endpoint_read<S>::is_null(view) && holds_back_below<Gaps>(held_view(view));
     } else if constexpr (list_schema<S>::value) {
         if constexpr (!Gaps && !may_hold_back<typename list_schema<S>::element>()) {
             return false;

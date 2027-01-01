@@ -1,17 +1,21 @@
 //! TYPE-9, TYPE-14, TIME-9: the C++ of a temporal value of `set<T>?`,
-//! `dict<K, V>?` and `list<T>?`. What it does when it runs is checked by
+//! `dict<K, V>?`, `list<T>?` and `list<T, N>?`. What it does when it runs is checked by
 //! `demo.nullable_collections.hgl`.
 
 use super::{Emitted, emit_with};
 
 /// Each collection, and its own schema.
-const FORMS: [(&str, &str); 3] = [
+const FORMS: [(&str, &str); 4] = [
     ("set<i64>", "::hgraph::TSS<::hgraph::Int>"),
     (
         "dict<str, i64>",
         "::hgraph::TSD<::hgraph::Str, ::hgraph::TS<::hgraph::Int>>",
     ),
     ("list<i64>", "::hgraph::TSL<::hgraph::TS<::hgraph::Int>>"),
+    (
+        "list<i64, 2>",
+        "::hgraph::TSL<::hgraph::TS<::hgraph::Int>, 2>",
+    ),
 ];
 
 fn emit(source: &str) -> Emitted {
@@ -35,10 +39,10 @@ fn a_nullable_collection_is_a_mark_beside_the_collection() {
             "module m\nexport fn absent(row: {ty}?) -> bool {{ when {{ return row == null }} }}\n"
         ));
         assert!(
-            text.contains(&format!("::hglrt::NullOr<{schema}>")),
+            text.contains(&format!("::hglrt::null_or<{schema}>")),
             "{text}"
         );
-        assert!(text.contains("::hglrt::fn_holds_null("), "{text}");
+        assert!(text.contains("::hglrt::fn_is_null("), "{text}");
     }
 }
 
@@ -61,7 +65,7 @@ fn a_nullable_collection_is_refined_and_widened_with_no_node() {
             text.contains(&format!("::hglrt::as_nullable<{schema}>(")),
             "{text}"
         );
-        assert!(text.contains("::hglrt::field_port<1>("), "{text}");
+        assert!(text.contains("::hglrt::held_port("), "{text}");
         assert!(!text.contains("ProjectNullablePayload"), "{text}");
     }
 }
@@ -69,20 +73,23 @@ fn a_nullable_collection_is_refined_and_widened_with_no_node() {
 /// TIME-9: a child of the connection in a graph is one of the collection's.
 #[test]
 fn a_child_of_a_nullable_collection_is_the_collections() {
-    for (ty, index) in [("dict<str, i64>", "\"a\""), ("list<i64>", "0")] {
+    for (ty, index) in [
+        ("dict<str, i64>", "\"a\""),
+        ("list<i64>", "0"),
+        ("list<i64, 2>", "0"),
+    ] {
         let text = written(&format!(
             "module m\nexport fn part(row: {ty}?) -> i64 => row[{index}]\n"
         ));
-        assert!(text.contains("::hglrt::field_port<1>("), "{text}");
+        assert!(text.contains("::hglrt::held_port("), "{text}");
         assert!(!text.contains("require_non_null"), "{text}");
     }
 }
 
-/// #2351: a nullable of a fixed list has another form, not written yet, and
-/// nor is a nullable collection inside another value.
+/// TYPE-9: nullable collections inside lists and dictionaries remain unsupported.
 #[test]
 fn other_nullable_collections_are_reported() {
-    for ty in ["list<i64, 2>?", "list<set<i64>?>", "dict<str, list<i64>?>"] {
+    for ty in ["list<set<i64>?>", "dict<str, list<i64>?>"] {
         let emitted = emit(&format!(
             "module m\nfn seen(row: {ty}) -> i64 {{ when {{ return 1 }} }}\n"
         ));

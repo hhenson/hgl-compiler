@@ -934,6 +934,28 @@ fn a_generic_argument_may_be_computed() {
     );
 }
 
+/// TYPE-10, GEN-13, GEN-8c: only the parameter itself can accept
+/// any list size. A computed argument must respect the size inside Box.
+#[test]
+fn a_computed_call_keeps_a_boxed_list_size() {
+    let shared = "struct Tag<const n: i64> { value: i64 }\n\
+                  const FIXED: Box<list<i64, 2>> = Box<list<i64, 2>>(value: [1, 2])\n\
+                  const fn fixed_count(x: Box<list<i64, 2>>) -> i64 => 2\n\
+                  const fn growing_count(x: Box<list<i64>>) -> i64 => 3\n";
+    // TYPE-10: omitted and explicit unbounded sizes agree even inside Box.
+    let accepted = format!(
+        "{shared}const fn ok_tag(x: Tag<fixed_count(FIXED)>) -> i64 => x.value\n\
+         const GROWING: Box<list<i64>> = Box<list<i64>>(value: [1, 2])\n\
+         const fn unbounded_count(x: Box<list<i64, unbounded>>) -> i64 => 3\n\
+         const fn growing_tag(x: Tag<unbounded_count(GROWING)>) -> i64 => x.value\n\
+         const fn same_tag(x: Tag<growing_count(GROWING)>) -> i64 => growing_tag(x)\n"
+    );
+    assert_eq!(found(&accepted), [""; 0]);
+    let rejected =
+        format!("{shared}const fn bad_tag(x: Tag<growing_count(FIXED)>) -> i64 => x.value\n");
+    assert_eq!(found(&rejected), ["28 type/generic.argument_constant"]);
+}
+
 /// FN-1, UNIT-13, and the same ruling: a `const` parameter takes a call of a
 /// value function, a constructor and an `if`, of constants and of the
 /// enclosing function's own `const` parameters, in a value function and in a
@@ -1616,4 +1638,401 @@ fn a_reserved_word_field_of_a_const_argument_is_judged() {
     };
     assert_eq!(found(&source("4 // 2")), [""; 0]);
     assert_eq!(found(&source("4 // 0")), ["38 type/constant.failure"]);
+}
+
+/// ERR-9, TYPE-5: braces that construct a struct are judged in the arm an `if`
+/// selects, as where they are the whole argument, and in no other arm.
+#[test]
+fn braces_in_the_selected_arm_of_an_if_are_judged() {
+    let shared = "struct Sized {\n    width: i64\n}\n\
+                  const fn wide_of(const s: Sized) -> i64 => s.width\n\
+                  const fn uses() -> i64 => ";
+    let uses = |given: &str| found(&format!("{shared}wide_of({given})\n"));
+    let failing = uses("{width: 4 // 0}");
+    assert_eq!(failing.len(), 1);
+    assert!(failing[0].ends_with("type/constant.failure"), "{failing:?}");
+    for selected in [
+        "if true { {width: 4 // 0} } else { {width: 1} }",
+        "if false { {width: 1} } else if true { {width: 4 // 0} } else { {width: 1} }",
+        "if false { {width: 1} } else if false { {width: 1} } else { {width: 4 // 0} }",
+        "if true { if true { {width: 4 // 0} } else { {width: 1} } } else { {width: 1} }",
+    ] {
+        assert_eq!(uses(selected), failing, "{selected}");
+    }
+    for other in [
+        "if true { {width: 1} } else { {width: 4 // 0} }",
+        "if false { {width: 4 // 0} } else if true { {width: 1} } else { {width: 4 // 0} }",
+    ] {
+        assert_eq!(uses(other), [""; 0], "{other}");
+    }
+}
+
+/// ERR-9, EXPR-1, EXPR-6: grouping and a sibling that waits for the
+/// caller do not hide a failure. A conditional right operand can wait.
+#[test]
+fn a_required_operand_fails_even_beside_a_const_input() {
+    let reports = found(
+        r#"const fn settings_of(const s: Settings) -> i64 => s.width
+const fn take(const n: i64) -> i64 => n
+const fn truth(const b: bool) -> bool => b
+const fn a() -> i64 => settings_of(({width: 4 // 0}))
+const fn b(const c: i64) -> i64 => take((4 // 0) + c)
+const fn d(const c: i64) -> i64 => take(c + (4 // 0))
+const fn e(const c: bool) -> bool => truth(c && (4 // 0 == 1))
+const fn f(const c: i64) -> i64 => take(-((4 // 0) + c))
+const fn g(const c: bool) -> bool => truth(!((4 // 0 == 1) || c))
+const fn least() -> i64 => take(-9223372036854775808)
+"#,
+    );
+    assert_eq!(
+        reports,
+        [
+            "27 type/constant.failure",
+            "28 type/constant.failure",
+            "29 type/constant.failure",
+            "31 type/constant.failure",
+            "32 type/constant.failure",
+        ]
+    );
+}
+
+/// FN-1, GEN-16b, ERR-2: required value calls and result constructors
+/// preserve the distinction between fixed and varying arguments.
+#[test]
+fn required_calls_and_result_tags_of_constants_are_constant() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+operator step<T>(x: T) -> T
+const fn keep<T>(const a: T) -> T => a
+const fn relay<T>(const a: T) -> T requires step(T) -> T => keep(step(a))
+const fn tagged(const x: result<i64, error>) -> bool => true
+const fn tag() -> bool => tagged(ok(1))
+const fn varying<T>(a: T) -> T requires step(T) -> T => keep(step(a)) #! type/argument.constant FN-1
+const fn dynamic(x: i64) -> bool => tagged(ok(x)) #! type/argument.constant FN-1
+"#,
+    )]);
+}
+
+/// GEN-2d, UNIT-8: a field default reads the supplied or defaulted value.
+#[test]
+fn field_defaults_see_dependent_and_defaulted_parameters() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Boxed<T, const X: T> { v: T = X }
+const B: Boxed<i64, 3> = Boxed<i64, 3>()
+struct Fixed<const X: i64 = 3> { v: i64 = X }
+const F: Fixed = Fixed()
+"#,
+    )]);
+}
+
+/// GEN-3, GEN-7l: a required equality decides an if inside a generic argument.
+#[test]
+fn an_equality_chooses_the_size() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn pick(n: i64) -> i64 => if n == 1 { 2 } else { 3 }
+const fn placed<const N: i64>(xs: list<i64, N>) -> list<i64, N> => xs
+const fn relay<const N: i64>(xs: list<i64, 2>) -> list<i64, 2> requires N == 1 => placed<pick(N)>(xs)
+"#,
+    )]);
+}
+
+/// OPS-2, GEN-7l: a local comparison governs the extent for both forms of
+/// the same struct value.
+#[test]
+fn a_selected_struct_comparison_decides_the_size() {
+    let checked = case(
+        r#"impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .unordered
+const fn chosen(x: Settings) -> i64 => if x == x { -1 } else { 1 }
+native const fn wide<const N: i64>() -> list<i64, N>
+const fn build_it<const X: Settings>() -> bool {
+    let xs = wide<chosen(X)>()
+    return true
+}
+const fn from_name() -> bool => build_it<settings>()
+const fn from_inline() -> bool => build_it<Settings(width: 3, name: "z")>()
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let id = sole_specialization(&checked, "build_it");
+    let instance = checked.program.instance(id);
+    let mut sizes = Vec::new();
+    walk_statement_nodes(&instance.body().statements, &mut |node| {
+        if let Node::Expression(value) = node
+            && let ExprKind::Call { callee, .. } = &value.kind
+            && let [Argument::Constant(size)] = callee.generics()
+        {
+            sizes.push(size.value.key());
+        }
+    });
+    assert_eq!(sizes, [ConstantValue::Int(1).key()]);
+}
+
+/// GEN-13: both spellings ask for one instance.
+fn sole_specialization(checked: &Checked, name: &str) -> hgl_program::instance_set::InstanceId {
+    let program = &checked.program;
+    let (module, declaration) = program
+        .modules
+        .iter()
+        .enumerate()
+        .find_map(|(module, unit)| {
+            unit.declarations
+                .iter()
+                .position(|item| item.name == name)
+                .map(|declaration| (module, declaration))
+        })
+        .expect("function declaration");
+    let instances = program.instances();
+    let [id] = instances.of_declaration((module, declaration)) else {
+        panic!("expected one instance of {name}");
+    };
+    *id
+}
+
+/// GEN-8c, GEN-13: keep nested and inherited fields in the same slot order
+/// for named and inline arguments.
+#[test]
+fn struct_spelling_does_not_change_the_instance() {
+    let checked = case(
+        r#"abstract struct BaseSettings { inner: Settings }
+struct DerivedSettings : BaseSettings { count: i64 }
+const SAVED: DerivedSettings = DerivedSettings(inner: Settings(width: 3, name: "z"), count: 4)
+const fn inspect<const X: DerivedSettings>() -> i64 => X.count
+const fn nested_named() -> i64 => inspect<SAVED>()
+const fn nested_inline() -> i64 => inspect<DerivedSettings(inner: Settings(width: 3, name: "z"), count: 4)>()
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    sole_specialization(&checked, "inspect");
+}
+
+/// EXPR-6, OPS-12: a unary wrapper must still evaluate the selected comparison.
+#[test]
+fn a_negated_constant_comparison_uses_the_selected_candidate() {
+    let checked = case(
+        r#"impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .unordered
+struct Truth<const B: bool> { value: i64 }
+native const fn flag<const B: bool>() -> Truth<B>
+const fn negated() -> Truth<true> => flag<(!(Settings(width: 3, name: "z") == Settings(width: 3, name: "z")))>()
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-44, GEN-45, OPS-12: a closed order uses the selected comparison
+/// with its omitted option. A scalar comparison still uses Core's order.
+#[test]
+fn a_constant_order_uses_the_selected_comparison_and_its_default() {
+    let checked = module(
+        r#"
+struct Ranked { rank: i64 }
+impl const fn compare_(lhs: Ranked, rhs: Ranked, bias: i64 = 1) -> CmpResult =>
+    if bias == 1 { .less } else { .greater }
+struct Flag<const B: bool> { value: i64 }
+native const fn read_flag<const B: bool>() -> Flag<B>
+const fn ranked() -> Flag<true> => read_flag<(Ranked(rank: 2) < Ranked(rank: 1))>()
+const fn scalar() -> Flag<false> => read_flag<(2 < 1)>()
+"#,
+    );
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// ERR-9, GEN-7l: a selected comparison that fails has no constant
+/// result and is reported when the instance needs its list extent.
+#[test]
+fn a_failed_struct_comparison_rejects_a_required_constant() {
+    let checked = case(
+        r#"impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult =>
+    if 1 // (lhs.width - rhs.width) == 0 { .equivalent } else { .unordered }
+const fn extent(x: Settings) -> i64 => if x == x { 2 } else { 1 }
+native const fn wide<const N: i64>() -> list<i64, N>
+const fn build_it<const X: Settings>() -> bool {
+    let xs = wide<extent(X)>()
+    return true
+}
+const fn trigger() -> bool => build_it<Settings(width: 3, name: "z")>()
+"#,
+    );
+    assert!(
+        checked
+            .findings
+            .iter()
+            .any(|finding| finding.code == "type/constant.failure"),
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-7l, TYPE-10: the instance supplies the struct in the size guard.
+#[test]
+fn a_struct_comparison_decides_a_negative_size() {
+    let source = |ty: &str, value: &str, extra: &str| {
+        format!(
+            r#"const fn chosen(x: {ty}) -> i64 => if x == x {{ -1 }} else {{ 1 }}
+native const fn wide<const N: i64>() -> list<i64, N>
+const fn build_it<const X: {ty}>() -> bool {{
+    let xs = wide<chosen(X)>()
+    return true
+}}
+const fn trigger() -> bool => build_it<{value}>()
+{extra}
+"#
+        )
+    };
+    // OPS-12, GEN-5: an unrelated overload cannot change core equality.
+    let unrelated = r#"struct Quote { price: i64 }
+struct DifferentQuote { price: i64 }
+impl const fn compare_(lhs: Quote, rhs: DifferentQuote) -> CmpResult => .equivalent"#;
+    // GEN-7l, ERR-9, CTRL-10: the diagnostic read must select the same
+    // arm as specialization even with another equality in scope.
+    let guarded = source("Settings", "settings", unrelated);
+    let fails = guarded.replace("-1", "4 // 0");
+    assert_eq!(found(&fails), ["30 type/constant.failure"]);
+    assert_eq!(found(&fails.replace("x == x", "x != x")), [""; 0]);
+    // EXPR-9: the selected value can also repeat a dictionary key.
+    let keys = guarded
+        .replace(
+            "native const fn wide<const N: i64>() -> list<i64, N>",
+            "const fn wide<const D: dict<i64, i64>>() -> i64 => len(D)",
+        )
+        .replace("wide<chosen(X)>", "wide<{chosen(X): 1, -1: 2}>");
+    assert_eq!(found(&keys), ["30 type/dict.duplicate_key"]);
+    assert_eq!(found(&keys.replace("x == x", "x != x")), [""; 0]);
+    let boxes = "impl const fn compare_(lhs: Box<str>, rhs: Box<str>) -> CmpResult => .equivalent";
+    // GEN-2, GEN-6: a mismatched constructor supplies no applicable candidate.
+    let lists = "impl const fn compare_<T>(lhs: Box<list<T>>, rhs: Box<list<T>>) -> CmpResult => .unordered";
+    for (ty, value) in [
+        ("Settings", "settings"),
+        ("Outer", "outer"),
+        ("Box<f64>", "held"),
+    ] {
+        for extra in ["", unrelated, boxes, lists] {
+            assert_eq!(
+                found(&source(ty, value, extra)),
+                ["30 type/list.size"],
+                "{ty} {extra}"
+            );
+        }
+    }
+    // TYPE-6: a candidate for another application of the parent cannot win.
+    let child = r#"abstract struct Base<T> { value: T }
+struct Child : Base<i64> {}
+const CHILD: Child = Child(value: 1)
+impl const fn compare_(lhs: Base<str>, rhs: Base<str>) -> CmpResult => .unordered"#;
+    assert_eq!(
+        found(&source("Child", "CHILD", child)),
+        ["30 type/list.size"]
+    );
+    let custom = "impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .unordered";
+    assert!(found(&source("Settings", "settings", custom)).is_empty());
+    // OPS-2: the outer struct delegates equality of its Settings field.
+    assert!(found(&source("Outer", "outer", custom)).is_empty());
+    // OPS-2, OPS-14: the enum has no compare_, so the tuple falls back
+    // to structural equality and still selects the Settings comparison.
+    let tuple = format!(
+        r#"{custom}
+enum Marker {{ ready }}
+struct Record {{ pair: tuple<Settings, Marker> }}
+const RECORD: Record = Record(pair: (settings, Marker.ready))"#
+    );
+    assert!(found(&source("Record", "RECORD", &tuple)).is_empty());
+    // GEN-6: the omitted option is not a third operand.
+    let scaled = "impl const fn compare_(lhs: Settings, rhs: Settings, scale: i64 = 1) -> CmpResult => .unordered";
+    assert_eq!(found(&source("Settings", "settings", scaled)), [""; 0]);
+    // OPS-2: a user comparison for a leaf also changes structural equality.
+    let tone = r#"enum Tone { dark, light }
+struct Paint { tone: Tone }
+const PAINT: Paint = Paint(tone: Tone.dark)
+impl const fn compare_(lhs: Tone, rhs: Tone) -> CmpResult => .unordered"#;
+    assert_eq!(found(&source("Paint", "PAINT", tone)), [""; 0]);
+    // OPS-2: keys have their own equality. Only a dictionary's
+    // values participate in selection.
+    for (ty, literal) in [
+        ("set<Tone>", "{Tone.dark, Tone.light}"),
+        ("dict<Tone, i64>", "{Tone.dark: 1}"),
+    ] {
+        let keys = tone
+            .replace("tone: Tone }", &format!("tone: {ty} }}"))
+            .replace("tone: Tone.dark", &format!("tone: {literal}"));
+        assert_eq!(
+            found(&source("Paint", "PAINT", &keys)),
+            ["30 type/list.size"]
+        );
+    }
+    // TST-1: even an exact candidate in a test is invisible to trigger.
+    let local = format!("test local {{\n    {custom}\n    assert true\n}}");
+    assert_eq!(
+        found(&source("Settings", "settings", &local)),
+        ["30 type/list.size"]
+    );
+    // TST-1: the same candidate is visible to the instance made inside.
+    let inside = source("Settings", "settings", &local)
+        .replace("const fn trigger() -> bool => build_it<settings>()", "")
+        .replace("assert true", "assert build_it<settings>()");
+    assert_eq!(found(&inside), [""; 0]);
+    // NUM-5: a nested NaN compares unequal even through the same name.
+    let nested = r#"struct Reading { value: f64 }
+struct Sample { reading: Reading }
+const READING_SAMPLE: Sample = Sample(reading: Reading(value: 0.0 / 0.0))"#;
+    let nan = source("Sample", "READING_SAMPLE", nested);
+    assert_eq!(found(&nan), [""; 0]);
+    // OPS-12: an unrelated compare_ still leaves the core complement in place.
+    let different = nan.replace("x == x", "x != x");
+    assert_eq!(found(&different), ["30 type/list.size"]);
+    let other = "impl const fn compare_(lhs: Settings, rhs: Settings) -> CmpResult => .equivalent";
+    assert_eq!(
+        found(&format!("{different}{other}\n")),
+        ["30 type/list.size"]
+    );
+    let direct = other.replace("Settings", "Sample");
+    assert_eq!(found(&format!("{different}{direct}\n")), [""; 0]);
+}
+
+/// FN-1, ERR-2, ERR-9, GEN-7l: the selected result side supplies the
+/// payload type. Only the instance with a zero divisor fails.
+#[test]
+fn result_payloads_are_required_constants() {
+    let reports = found(
+        r#"const fn tagged(const r: result<i64, str>) -> bool => true
+const fn failed(const r: result<str, i64>) -> bool => true
+const fn a() -> bool => tagged(ok(4 // 0))
+const fn b() -> bool => failed((err(4 // 0)))
+const fn divide_by<const N: i64>() -> bool => tagged(ok(4 // N))
+const fn good() -> bool => divide_by<2>()
+const fn bad() -> bool => divide_by<0>()
+"#,
+    );
+    assert_eq!(
+        reports,
+        [
+            "26 type/constant.failure",
+            "27 type/constant.failure",
+            "30 type/constant.failure",
+        ]
+    );
+}
+
+/// GEN-8c, ERR-12, TST-11: raises cannot catch a required constant
+/// read. Passing the optional field to an optional slot is valid.
+#[test]
+fn a_failed_generic_argument_rejects_even_inside_raises() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Fields { maybe: i64? }
+const fn fields() -> Fields => Fields(maybe: null)
+const ROW: Fields = fields()
+const ABSENT: any? = ROW.maybe
+const fn optional_value<const X: any?>() -> any? => X
+const fn relay_value<const X: any>() -> any? => optional_value<X>()
+test projected {
+    assert optional_value<ABSENT>() == null
+    assert raises("value.null") { relay_value<ABSENT>() } #! type/constant.failure GEN-8
+}
+"#,
+    )]);
 }

@@ -15,7 +15,7 @@ use hgl_analyser::{Detail, ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, catalogue, render};
 use hgl_driver::source::{Parsed, ProgramSources, parse_sources_as_written};
 use hgl_lexer::{TokenKind, lex, literal};
-use hgl_parser::documentation::{documented_lines, owner_line_spans, parse_examples};
+use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::{SourceMap, Span};
 
@@ -201,6 +201,10 @@ pub struct Finding {
     pub rule: &'static str,
     /// The message.
     pub message: String,
+    /// The lines of help under the message, without the rule.
+    pub notes: Vec<String>,
+    /// Related spans and their labels.
+    pub related: Vec<hgl_diagnostics::Related>,
 }
 
 /// What the compiler makes of a program.
@@ -427,6 +431,8 @@ pub fn check_broken_isolated(files: &[(&str, &str)], isolated: &[&str]) -> Check
                         code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
                         rule,
                         message: diagnostic.message.clone(),
+                        notes: diagnostic.notes.clone(),
+                        related: diagnostic.related.clone(),
                     }
                 })
                 .collect()
@@ -605,6 +611,8 @@ fn check_configured(
                     code: format!("{}{category}/{code}", if local { "local:" } else { "" }),
                     rule,
                     message: diagnostic.message.clone(),
+                    notes: diagnostic.notes.clone(),
+                    related: diagnostic.related.clone(),
                 }
             })
             .collect()
@@ -672,17 +680,24 @@ pub fn module(text: &str) -> Checked {
     check(&[("m.hgl", &format!("module m\n{text}"))])
 }
 
-/// The typed body of the function `name` of module `m`.
 /// Makes the instances `program` asks for (GEN-2, FN-17), under the
 /// hgraph target's limits.
 pub fn monomorphise(program: &Program) {
+    monomorphise_with_diagnostics(program, &mut Diagnostics::new());
+}
+
+/// Returns the instances and records their diagnostics under the same limits (GEN-2, FN-17).
+pub fn monomorphise_with_diagnostics(
+    program: &Program,
+    diagnostics: &mut Diagnostics,
+) -> hgl_analyser::Monomorphised {
     let limits = hgl_analyser::CallableLimits {
         size: 200_000,
         total: 2_000_000,
         depth: 512,
         growth: 64,
     };
-    hgl_analyser::monomorphise(program, limits, &mut Diagnostics::new());
+    hgl_analyser::monomorphise(program, limits, diagnostics)
 }
 
 /// The signature and body of the instance of `declaration` a call
@@ -702,6 +717,7 @@ pub fn instance(
     Some((made.signature().clone(), made.body().clone()))
 }
 
+/// The typed body of the function `name` of module `m`.
 pub fn body<'a>(checked: &'a Checked, name: &str) -> &'a Body {
     let module = checked.program.module("m").expect("module m exists");
     let index = module
@@ -1094,8 +1110,9 @@ pub fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// Parses `text` and returns SDOC-1 documented-line mappings (TST-12).
-fn parse_documented_lines(text: &str) -> Vec<(usize, usize)> {
+/// SDOC-1, TST-12/13: match annotations by line and diagnostics by span.
+/// Each attached comment has a span, its line and its declaration's line.
+fn parse_documented_comments(text: &str) -> Vec<(Span, usize, usize)> {
     let mut sources = SourceMap::new();
     let file = sources.add("<sample>", text).expect("a source file");
     let mut diagnostics = Diagnostics::new();
@@ -1110,7 +1127,10 @@ fn parse_documented_lines(text: &str) -> Vec<(usize, usize)> {
         &mut diagnostics,
     );
     let parsed_root = tree.syntax();
-    documented_lines(sources.file(file), &parsed_root)
+    let source = sources.file(file);
+    documented_comment_spans(source, &parsed_root)
+        .map(|(span, declaration)| (span, source.line_index(span.start), declaration))
+        .collect()
 }
 
 /// Parses `text` and returns each top-level (or test-context) item's
@@ -1161,11 +1181,11 @@ pub fn matched_line(text: &str, line: usize, column: usize) -> usize {
             if token.kind != TokenKind::DocComment {
                 return start.0;
             }
-            // The lines of the pairs are counted from 0.
-            return parse_documented_lines(text)
-                .iter()
-                .find(|(comment, _)| comment + 1 == start.0)
-                .map_or(start.0, |(_, declaration)| declaration + 1);
+            // TST-13: a detached comment can share the attached one's line.
+            return parse_documented_comments(text)
+                .into_iter()
+                .find(|(span, _, _)| *span == token.span)
+                .map_or(start.0, |(_, _, declaration)| declaration + 1);
         }
     }
     line
@@ -1189,7 +1209,7 @@ fn is_closed_text_block(text: &str) -> bool {
 /// applies to, counted from 1, and `category/code`.
 pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let documented = parse_documented_lines(text);
+    let documented = parse_documented_comments(text);
     let lines = split_lines(text);
     let mut found = Vec::new();
     for (index, line) in lines.iter().enumerate() {
@@ -1217,8 +1237,8 @@ pub fn expected_rejections(text: &str) -> Vec<(usize, String)> {
             }
             let target = documented
                 .iter()
-                .find(|(comment, _)| *comment == next)
-                .map_or(next, |(_, declaration)| *declaration);
+                .find(|(_, comment, _)| *comment == next)
+                .map_or(next, |(_, _, declaration)| *declaration);
             (target + 1, expected)
         })
         .collect()

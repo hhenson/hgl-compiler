@@ -17,10 +17,14 @@ grows.
 - A struct, `Quote` ([TYPE-3][types]).
 - Value functions, `const fn` ([FN-1][functions]), lifted onto connections
   in a graph ([FN-6][functions]).
+- A constant that a value function gives ([UNIT-13][units]), and two structs
+  compared whole ([OPS-2][core-scalar]).
 - A graph that composes them ([FN-2][functions]).
 - A node that remembers: `state` kept from one evaluation to the next
   ([FN-2][functions], [TIME-3][temporal], [TIME-5][temporal],
   [TIME-6][temporal]).
+- One calculation for each entry of a dictionary, with an input they all share
+  ([MAP-2][mapping]).
 - A source that replays values a step apart ([SOURCE-1][sources],
   [SOURCE-2][sources]).
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
@@ -60,6 +64,23 @@ const fn spread_bps_of(quote: Quote) -> f64 => (quote.ask - quote.bid) / mid_of(
 const fn shifted(price: f64, bps: f64) -> f64 => price + price * bps / 10000.0
 ```
 
+A value function can give a struct too, and a constant can be what one
+gives ([UNIT-13][units]). It is worked out once:
+
+```hgl
+const fn around(mid: f64, half_spread: f64) -> Quote => Quote(bid: mid - half_spread, ask: mid + half_spread)
+```
+
+```hgl
+const OPENING: Quote = around(100.0, half_spread: 1.0)
+```
+
+Two quotes are equal where both prices are ([OPS-2][core-scalar]):
+
+```hgl
+const fn has_moved(quote: Quote) -> bool => quote != OPENING
+```
+
 `fair` is a graph: its body has no node-only construct, so it describes
 how the pieces connect and runs nothing itself ([FN-2][functions]):
 
@@ -90,6 +111,16 @@ its corresponding backup feed ([CTRL-4][sources], [CTRL-14][sources]).
         best_bid = backup_bid
         best_ask = backup_ask
     }
+```
+
+Where each venue's feed is a quote already, the switch gives the whole one.
+On a change of venue the selected quote ticks with both the sides it holds
+([CTRL-13][sources]).
+
+```hgl
+/** The quote of the selected venue. Both of its sides change venue in one tick. */
+export fn venue_quote(backup: bool, primary: Quote, secondary: Quote) -> Quote =>
+    if backup { secondary } else { primary }
 ```
 
 The venues' prices can also arrive as one dictionary, which holds only the
@@ -264,6 +295,25 @@ test an_unknown_reference_is_told_from_a_known_one {
 }
 ```
 
+Each mark of a pair is measured from that opening reference. `map` splits
+the marks and gives the whole pair to each child, whose parameter may also
+be null ([MAP-2][core-mapping], [TYPE-14][types]).
+
+```hgl
+/** How far a mark is from the previous close, or zero while there is none. */
+const fn moved_from(mark: f64, reference: tuple<f64, str>?) -> f64 =>
+    if reference == null { 0.0 } else { mark - reference[0] }
+
+/** How far each of two marks is from the close that a session opens with. */
+export fn opening_moves(marks: list<f64, 2>, const previous_close: f64, const venue: str) -> list<f64, 2> =>
+    map(moved_from, marks, opening_reference(previous_close, venue))
+
+test each_mark_is_measured_from_the_opening_reference {
+    assert eval opening_moves(marks: [[101.0, 98.0], [100.5, 100.0]], previous_close: 100.0, venue: "XNYS") ==
+        [[1.0, -2.0], [0.5, 0.0]]
+}
+```
+
 A feed can update that pair as one delta of a struct. The delta's pair
 compares with a pair written out, which is read as the pair's own type
 ([TYPE-16][types], [OPS-2][core-scalar]).
@@ -373,6 +423,25 @@ fn approved_tick(price: i64, open: bool, const adjustment: i64) -> i64 {
 }
 ```
 
+On hgraph, `checked_tick` in the same file withdraws the quote when the
+adjusted price falls to zero or below. A second rejected tick leaves
+readers asleep ([TIME-7][temporal]).
+
+In `market`, a venue can keep quoting a bid while withdrawing the ask.
+Only a change to the ask wakes `offer_available` on either target
+([TIME-3][temporal], [TIME-7][temporal]).
+
+On hgraph, `answered` gives a `Market?`: one side of a quote, or null where
+the venue is closed. A reader guards the field it needs, and an ask that was
+never quoted gives nothing rather than zero ([TYPE-9][types],
+[TIME-9][temporal]).
+
+```hgl
+fn best_bid(quote: Market?) -> i64 {
+    when valid(quote.bid) { return quote.bid }
+}
+```
+
 The same price rule works for a single tick and for every tick in a trace
 ([FN-6][functions]). The test checks both forms on a price at the threshold.
 
@@ -404,6 +473,51 @@ const fn trade_size(mark: Mark) -> i64? {
 
 fn marked_price(mark: atomic<Mark>) -> f64 {
     when { return mark.price }
+}
+```
+
+`notional` takes any mark, and needs the size of a trade. A graph keeps the
+struct that a connection was given ([TIME-9a][temporal]), and `map` gives
+each call one entry of the dictionary ([CTRL-7][sources]). Every entry of
+`marks` is a `Trade`, so the cast gives the trade, and the table holds
+what each venue's last trade was worth:
+
+```hgl
+fn notional(mark: Mark) -> f64 {
+    let trade = mark as Trade
+    if trade == null { return 0.0 }
+    return trade.price * convert<f64>(trade.size)
+}
+
+/** What the last trade of each venue was worth. */
+export fn traded_value(new_york: Trade, london: Trade) -> dict<str, f64> {
+    let marks: dict<str, Mark> = {"XNYS": new_york, "XLON": london}
+    return map(notional, marks)
+}
+```
+
+`checked_trade` calls `notional` through `capture`. A change to size alone
+updates the value from 5000 to 2000 even though only `Trade` declares size
+([TIME-9a][temporal]).
+
+A desk prices many instruments with one skew. `map` runs `shifted` once for
+each entry of `mids`, with that entry's mid and the skew they all share
+([MAP-2][mapping]). A new mid reprices its own instrument, a new skew reprices
+all of them, and an instrument that leaves `mids` leaves the prices
+([MAP-7][mapping]). This runs on both hgraph and hgl-rust.
+
+```hgl
+/** The fair price of each instrument: its own mid, moved by the skew that all of them share. */
+export fn fair_prices(mids: dict<str, f64>, skew_bps: f64) -> dict<str, f64> => map(shifted, mids, skew_bps)
+
+# MAP-2, MAP-7: a new mid moves one price, a new skew moves all, and a price goes with its instrument.
+test one_skew_moves_every_instrument {
+    assert eval fair_prices(
+        mids:     [{"VOD": 100.0, "BP": 200.0}, delta<dict<str, f64>>(updated: {"VOD": 300.0}), _,
+                   delta<dict<str, f64>>(removed: {"BP",})],
+        skew_bps: [50.0, _, 100.0, _],
+    ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
+          {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
 }
 ```
 
@@ -460,4 +574,6 @@ ran examples.pricing.backtest on hgraph: 3 publications
 [units]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md
 [execution]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [core-execution]: https://github.com/hhenson/hgl_core/blob/main/spec/execution.md
+[mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [core-scalar]: https://github.com/hhenson/hgl_core/blob/main/spec/scalar-operators.md
+[core-mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md

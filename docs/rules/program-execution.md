@@ -16,7 +16,7 @@ analyser: done
 
 lowering: done
 
-- An application's run statement is planned once (`hgl_lower::runs::Runs::application`): the arguments written and the defaults left out, held in that order where they may fail (EXPR-2), the entry's held call over them, and core's `record` of its result. A call of no function is `APPLICATION_RUN`, defensive.
+- An application's run statement is planned once (`hgl_lower::runs::Runs::application`): the arguments written and the defaults left out, held in that order where they may fail (EXPR-2), the entry's held call over them, and core's `record` of its result.
 
 hgraph: partial
 
@@ -31,6 +31,7 @@ driver: partial
 
 - `hgl run` runs the program's one application, or the one `--application` names, once the program is accepted and the target writes all the application needs
 - `--arg NAME=VALUE` replaces an argument of its entry: the value, one HGL expression, is put in the run statement's text and the program checked again, so it is held to the type it replaces and is a constant as a written argument is. A parameter that takes a function is not replaced, and naming one is reported
+- A partial generic argument list keeps its written prefix. The driver supplies the inferred suffix before reading a replacement and gives each named generic value only once. If moving a named value to reach a generic default empties the call, an override can still supply the first ordinary argument (GEN-8.2, GEN-8c, GEN-8d).
 - Inferred entry arguments can name an enum through the application's module alias, so a replacement can use the contextual member spelling (TYPE-7). A generic value that is an enum member is written through the alias too, and one that is a type as a `type(...)` expression (UNIT-2, TYPE-18).
 - `--config FIELD=VALUE` supplies a field of the run's configuration (RUN-6): written in the braces of the application's `inject run_config`, over the default of the field, or in an `inject run_config{...}` written before the run statement where the application has none
 - Left: interfaces and providers
@@ -62,6 +63,7 @@ hgraph: done
 hgraph: done
 
 - Applications and evals start a fresh run with its own store and lifecycle.
+  Both use the runtime execution interface in `hglrt/run.h`.
   Construction, start, evaluation and stop failures retain their phase, and
   the run cleans up after failure. An entry argument, held or written in the
   call, is evaluated in construction (#2078). Wiring the children is part of it,
@@ -85,6 +87,7 @@ parser: done
 
 analyser: done
 
+- Application `bind` options see an earlier explicit injection (UNIT-14, `binds`).
 - Each entry names a property of core's `RunConfig` (`argument.unknown`), once (`argument.duplicate`), and is value code of its field's type: `ConfigEntry`
 - `RunConfig` is a native type, which no call constructs (`call.not_callable`)
 - A configuration on an application's run statement is `run.configuration`
@@ -99,7 +102,7 @@ driver: done
 
 lowering: done
 
-- An eval's configuration is held in the order written where its parts may fail, and its fields left out are the injected `run_config`'s (`hgl_lower::runs::Bounds`); an unknown field is `RUN_FIELD`, defensive.
+- An eval's configuration is held in written order when two entries may fail or one may assign through a block or `var` call (EXPR-13, FN-15). Omitted fields come from the injected `run_config` (`hgl_lower::runs::Bounds`). Tested in `runs` and `demo.timing`.
 - Every field of an application's run is the `run_config` it injects (`hgl_lower::runs::Runs::application`).
 
 hgraph: done

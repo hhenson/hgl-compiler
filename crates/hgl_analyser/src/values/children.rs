@@ -26,7 +26,7 @@ use super::modes::Modes;
 use super::{SourceUse, Written};
 use crate::body::{
     Term,
-    terms::{CollectionMode, CoreName, Head, IterationKind, Literal, Operand},
+    terms::{CollectionMode, CoreName, Head, IterationKind, Literal, Operand, Policy},
     walk::Edge,
 };
 use crate::hir;
@@ -47,8 +47,8 @@ use super::{BOOL, Fact, Read, Typer};
 use crate::constant::Fault;
 use crate::declared::agree;
 use crate::hir::{
-    EndpointOperation, Expr, ExprKind, Hook, LabelValue, Local, LocalId, PackEndpointSelection,
-    PackKey, ValueCategory,
+    BinaryOperator, EndpointOperation, Expr, ExprKind, Hook, LabelValue, Local, LocalId,
+    PackEndpointSelection, PackKey, ValueCategory,
 };
 
 use crate::program::{LocalKind, Program};
@@ -103,17 +103,42 @@ pub(super) fn collection(ty: &Type) -> bool {
     )
 }
 
+/// The type whose children `ty` has: of a `V?` of a composite V, the V (TYPE-9:
+/// it "has V's temporal form, and may hold a null in place of a V"), and of any
+/// other the type itself. A child of one is an endpoint of the nullable's own
+/// (TIME-9), which a null leaves invalid.
+pub(super) fn of_nullable(ty: &Type) -> &Type {
+    match ty {
+        Type::Nullable(payload) if collection(payload) => payload,
+        _ => ty,
+    }
+}
+
+/// What the null read or the proof that `value` is stands on: the nullable that
+/// a child of its V is named through (TIME-9), and `value` itself otherwise.
+fn through_null(mut value: &Expr) -> &Expr {
+    while let ExprKind::NullRead { value: inner, .. } | ExprKind::PresentChild(inner) = &value.kind
+    {
+        value = inner;
+    }
+    value
+}
+
 /// GEN-7: only the instance can tell whether this type has a child.
 fn dependent_child_type(ty: &Type) -> bool {
     matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
 }
 
-/// GEN-7: a path through a dependent dot member awaits the instance,
+/// GEN-7, GEN-19b: the receiver or the field name can await the instance,
 /// including any brackets that follow that member.
 pub(super) fn dependent_projection(mut value: &Expr) -> bool {
     loop {
         match &value.kind {
-            ExprKind::DeferredMember { base, .. } if dependent_child_type(&base.ty) => {
+            ExprKind::DeferredMember {
+                base,
+                instance_name,
+                ..
+            } if instance_name.is_some() || dependent_child_type(&base.ty) => {
                 return true;
             }
             ExprKind::DeferredMember { base, .. } | ExprKind::Index { base, .. } => value = base,
@@ -145,10 +170,11 @@ enum DeferredRead {
 /// struct, a tuple or a fixed list whole, `return quote`, requires
 /// `all_valid` of it ... A dictionary and an unsized list hold what they
 /// hold: a read of one whole requires its `valid` and no more." An
-/// `atomic<V>` holds whole values, and has no child (TYPE-9).
+/// `atomic<V>` holds whole values, and has no child (TYPE-9). A `V?` of such a
+/// V is asked the same: a published null is all valid (TIME-9).
 pub(super) fn read_whole_all_valid(ty: &Type) -> bool {
     matches!(
-        ty,
+        of_nullable(ty),
         Type::Tuple(_)
             | Type::List { size: Some(_), .. }
             | Type::Named {
@@ -226,6 +252,49 @@ impl<'a> Typer<'a> {
         })
     }
 
+    /// ERR-14: an inferred `let` of a whole temporal input, `let x = a`,
+    /// "holds the endpoint": nothing is read there and nothing fails there.
+    /// An input is one endpoint for the whole evaluation, so each use of the
+    /// name is a use of the input, which its guards admit and which is read,
+    /// asked or designated there. No statement stands for the `let`. In
+    /// `start` too: TIME-5 bars a read there and an endpoint operation, and
+    /// each is reported at the use. False where `declaration` is no such `let`.
+    pub(super) fn bind_let_input(&mut self, declaration: &SourceUse) -> bool {
+        let Term::Bind { binder } = declaration.term() else {
+            return false;
+        };
+        let (Policy::Let, None, Some(name), Some(value)) = (
+            &binder.policy,
+            &binder.annotation,
+            &binder.name,
+            binder.default,
+        ) else {
+            return false;
+        };
+        if self.modes.hook().is_none() || self.modes.initializer().is_some() {
+            return false;
+        }
+        let Some(input) = self.whole_input(&declaration.to(value).ungrouped()) else {
+            return false;
+        };
+        let held = &self.flow.locals()[input];
+        let source = held.at;
+        let declared = super::held::omission_removed(self.env.program, &held.ty);
+        let ty = held_type(self.env.program, declared);
+        let at = Location::new(self.env.file, name.span);
+        let local = self.declare(name.text.as_ref(), at, LocalKind::Let, ty, true);
+        self.flow.record_held_input(local, source);
+        true
+    }
+
+    /// The temporal input that `node` names whole, where an inferred `let`
+    /// holds its endpoint: a `ref` parameter (FN-16) and a `signal` (TYPE-12)
+    /// among them, whose value no use reads. A pack is no one endpoint (FN-19).
+    fn whole_input(&self, node: &SourceUse) -> Option<LocalId> {
+        let local = node.is_name().then(|| self.source_local(node)).flatten()?;
+        (self.is_temporal_input(local) && !self.names_pack(local)).then_some(local)
+    }
+
     /// The temporal input `value` is rooted at, through fields and
     /// indices.
     pub(super) fn input_of(&self, value: &Expr) -> Option<LocalId> {
@@ -241,7 +310,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-7 D1: a singleton requirement supplies the shape for
     /// declaration-time checks while the HIR still awaits specialization.
-    fn declaration_child_type(&self, value: &Expr) -> Type {
+    pub(super) fn declaration_child_type(&self, value: &Expr) -> Type {
         let ty = match &value.kind {
             ExprKind::DeferredMember {
                 base,
@@ -249,26 +318,35 @@ impl<'a> Typer<'a> {
                 instance_name: None,
                 ..
             } if dependent_projection(value) => {
-                let ty = self.declaration_child_type(base);
-                self.field_at(&ty, name)
-                    .and_then(|member| self.stepped_type(&ty, &Step::Field(member)))
-                    .unwrap_or(Type::Unknown)
+                self.member_type(&self.declaration_child_type(base), name)
             }
             ExprKind::Index { base, index } if dependent_projection(base) => {
-                let ty = self.declaration_child_type(base);
-                match &ty {
-                    Type::List { element, .. } | Type::Dict { value: element, .. } => {
-                        element.as_ref().clone()
-                    }
-                    _ => self
-                        .step(&ty, index)
-                        .and_then(|step| self.stepped_type(&ty, &step))
-                        .unwrap_or(Type::Unknown),
-                }
+                self.indexed_type(&self.declaration_child_type(base), index)
             }
             _ => value.ty.clone(),
         };
         self.singleton_type_bound(&ty).unwrap_or(ty)
+    }
+
+    /// The type of the field `name` of `receiver`, unknown where it has none.
+    pub(super) fn member_type(&self, receiver: &Type, name: &str) -> Type {
+        self.field_at(receiver, name)
+            .and_then(|member| self.stepped_type(receiver, &Step::Field(member)))
+            .unwrap_or(Type::Unknown)
+    }
+
+    /// The type of the child of `receiver` at `index`, unknown where it has
+    /// none.
+    pub(super) fn indexed_type(&self, receiver: &Type, index: &Expr) -> Type {
+        match receiver {
+            Type::List { element, .. } | Type::Dict { value: element, .. } => {
+                element.as_ref().clone()
+            }
+            _ => self
+                .step(receiver, index)
+                .and_then(|step| self.stepped_type(receiver, &step))
+                .unwrap_or(Type::Unknown),
+        }
     }
 
     /// TIME-9: a dependent dot needs a struct in at least one permitted
@@ -290,8 +368,14 @@ impl<'a> Typer<'a> {
     /// A dependent field can provisionally start at a generic input.
     fn projection_steps(&self, value: &Expr, dependent: bool) -> Option<(ChildOrigin, Location)> {
         match &value.kind {
-            // A `T?` is no collection, though a test against null has
-            // refined the read to its T (ERR-12): it publishes whole.
+            // TIME-9: a child of a `V?` is reached through the null read of
+            // the nullable, which is of a value and reads none here, or
+            // through what a test against null has proved (ERR-12).
+            ExprKind::NullRead { .. } | ExprKind::PresentChild(_)
+                if collection(&value.ty) && !self.reads_atomic(value) =>
+            {
+                self.projection_steps(through_null(value), dependent)
+            }
             ExprKind::Local(_) | ExprKind::Narrowed(_) => {
                 // ERR-14: a whole-input alias is a plain local. Start
                 // its fields and indices at the original input too.
@@ -305,7 +389,7 @@ impl<'a> Typer<'a> {
                     Some(_) => self.packed_input_type(origin.input, None)?,
                     None => &self.flow.locals()[origin.input].ty,
                 };
-                (collection(ty) || (dependent && dependent_child_type(ty)))
+                (collection(of_nullable(ty)) || (dependent && dependent_child_type(ty)))
                     .then_some((origin, value.at))
             }
             ExprKind::PackEntry { .. } | ExprKind::DeferredPackRead => {
@@ -429,17 +513,24 @@ impl<'a> Typer<'a> {
     /// True where `value` names the node's `out`, whose type has children,
     /// or a place in it that is an endpoint of its own (TIME-9): a field, a
     /// position or an entry, and none of a value an atomic or a window
-    /// holds.
-    pub(super) fn own_place(&self, value: &Expr) -> bool {
+    /// holds. A nullable with children has the places of its V (TYPE-9).
+    fn own_place(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::Local(local) => {
-                Some(*local) == self.flow.out() && collection(&self.flow.locals()[*local].ty)
+                Some(*local) == self.flow.out()
+                    && collection(of_nullable(&self.flow.locals()[*local].ty))
             }
             ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => {
                 collection(&base.ty)
                     && !self.reads_window(base)
                     && !self.reads_atomic(base)
                     && self.own_place(base)
+            }
+            ExprKind::NullRead { value: parent, .. } => {
+                collection(&value.ty)
+                    && !self.reads_window(parent)
+                    && !self.reads_atomic(parent)
+                    && self.own_place(parent)
             }
             _ => false,
         }
@@ -452,7 +543,7 @@ impl<'a> Typer<'a> {
         let root = written.operand(Operand::Base)?.ungrouped();
         let input = self.pack_entries_of(root)?;
         let (key, ty) = match &value.kind {
-            ExprKind::PackEntry { pack, key } => (
+            ExprKind::PackEntry { pack, key, .. } => (
                 EntryKey::Key(key.clone()),
                 self.packed_input_type(*pack, Some(key))?,
             ),
@@ -466,7 +557,7 @@ impl<'a> Typer<'a> {
             }
             _ => return None,
         };
-        (collection(ty) || (dependent && dependent_child_type(ty))).then(|| {
+        (collection(of_nullable(ty)) || (dependent && dependent_child_type(ty))).then(|| {
             (
                 ChildOrigin {
                     input,
@@ -505,7 +596,7 @@ impl<'a> Typer<'a> {
 
     fn packed_read_type(&self, value: &Expr) -> Option<&Type> {
         match &value.kind {
-            ExprKind::PackEntry { pack, key } => self.packed_input_type(*pack, Some(key)),
+            ExprKind::PackEntry { pack, key, .. } => self.packed_input_type(*pack, Some(key)),
             ExprKind::DeferredPackRead => {
                 let base = self
                     .retained_operand(Read::Pack, value.at)?
@@ -594,14 +685,14 @@ impl<'a> Typer<'a> {
     /// True where `value` reads a child that is an atomic, bare or
     /// optional (TYPE-9, TIME-9).
     fn reads_atomic(&self, value: &Expr) -> bool {
-        self.child_type(value)
+        self.child_type(through_null(value))
             .is_some_and(|ty| is_atomic_field(&ty))
     }
 
     /// True where `value` reads a child that is a window, whose read is
     /// typed as a list (TYPE-11).
     fn reads_window(&self, value: &Expr) -> bool {
-        self.child_type(value)
+        self.child_type(through_null(value))
             .is_some_and(|ty| matches!(ty, Type::RollingWindow { .. }))
     }
 
@@ -697,12 +788,22 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// TIME-1, FN-14: true where an anonymous function that reads `value`
+    /// needs the endpoint of the input it is of: the hook admits that child
+    /// alone, and its parent can hold others that are not valid.
+    pub(super) fn reads_child_alone(&self, value: &Expr) -> bool {
+        self.takes_nullable_form(value)
+            || self.reads_children() && matches!(self.child_of(value), Some(Child::Named(_)))
+    }
+
     /// True where `value` is `out` or a child of it, through fields and
     /// indices (TIME-7).
     pub(super) fn rooted_at_out(&self, value: &Expr) -> bool {
         match &value.kind {
             ExprKind::Local(local) | ExprKind::Narrowed(local) => Some(*local) == self.flow.out(),
-            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.rooted_at_out(base),
+            ExprKind::Field { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::NullRead { value: base, .. } => self.rooted_at_out(base),
             _ => false,
         }
     }
@@ -807,6 +908,7 @@ impl<'a> Typer<'a> {
         let Some(parent) = self.following_read(node) else {
             return false;
         };
+        let ty = of_nullable(ty);
         match parent
             .projection()
             .or_else(|| self.index_call(parent).map(|_| CoreName::GetItem))
@@ -895,6 +997,30 @@ impl<'a> Typer<'a> {
             category: ValueCategory::Unsettled,
             widened: false,
         })
+    }
+
+    /// ERR-12: whether `node` is an operand of `==` or `!=` with a written null
+    /// for the other. The comparison asks whether a null is held, and reads no
+    /// part of a V, so a partly valid `V?` is compared too (TIME-9).
+    pub(super) fn tested_for_null(&self, node: Written<'_>) -> bool {
+        let Some((parent, _)) = node.body().parents.parent(node.used.term) else {
+            return false;
+        };
+        let parent = node.to(parent);
+        let equality = matches!(
+            parent.term(),
+            Term::Apply {
+                head: Head::Identity(CoreName::Binary(
+                    BinaryOperator::Equal | BinaryOperator::NotEqual
+                )),
+                ..
+            }
+        );
+        equality
+            && [Operand::Left, Operand::Right]
+                .into_iter()
+                .filter_map(|side| parent.operand(side))
+                .any(Written::null)
     }
 
     /// The value `node` reads a part of: the base of a dot or of brackets,
@@ -993,7 +1119,13 @@ impl<'a> Typer<'a> {
             return value;
         }
         if dependent_projection(&value) && self.following_read(node).is_some() {
-            return value;
+            // GEN-7 D1, TIME-1, FN-16: a projection into an atomic
+            // payload or window reads the child here. Only another
+            // temporal step can take over its admission check.
+            let ty = self.declaration_child_type(&value);
+            if collection(&ty) || dependent_child_type(&ty) || ty == Type::Unknown {
+                return value;
+            }
         }
         // FN-16: "A `ref` parameter and its children, `xs[i]` and
         // `quote.bid`, are endpoints, not values ... A read of the value
@@ -1013,7 +1145,8 @@ impl<'a> Typer<'a> {
         // still supplies the actual HIR projection and checks open paths.
         if dependent_projection(&value) {
             if let Some(Child::Named(path)) = self.child_of(&value) {
-                let whole = requires_whole_admission(self, &self.declaration_child_type(&value));
+                let whole = requires_whole_admission(self, &self.declaration_child_type(&value))
+                    && !self.tested_for_null(node);
                 self.admit_child(path, node, value.at, whole);
             }
             return value;
@@ -1037,11 +1170,17 @@ impl<'a> Typer<'a> {
         match self.child_of(&value) {
             None => value,
             Some(Child::Runtime) => {
-                let admitted = self.admitted_by_parent(&value);
+                // TIME-1: a nullable read whole is asked `all_valid` of its own,
+                // which its parent's does not give, a null of its own aside.
+                let whole = matches!(value.ty, Type::Nullable(_))
+                    && requires_whole_admission(self, &value.ty)
+                    && !self.tested_for_null(node);
+                let admitted = !whole && self.admitted_by_parent(&value);
                 self.checked_child(value, admitted)
             }
             Some(Child::Named(path)) => {
-                let whole = requires_whole_admission(self, &value.ty);
+                let whole =
+                    requires_whole_admission(self, &value.ty) && !self.tested_for_null(node);
                 // FN-14: asked before a direct call is given the child,
                 // which reads it whether or not the body does.
                 if !whole && self.may_be_absent(&path, &value) {
@@ -1078,6 +1217,51 @@ impl<'a> Typer<'a> {
             category: ValueCategory::Unsettled,
             widened: false,
         }
+    }
+
+    /// Keeps what the guards of the generic body say of the child reads in
+    /// `value`, an operand as it is read there: which are checked when they
+    /// run ([`Typer::checked_again`]), and which a test proves are not null
+    /// ([`Typer::proved_again`]).
+    pub(super) fn keep_guarded_reads(&mut self, value: &Expr) {
+        value.walk(&mut |part| match part.kind {
+            ExprKind::CheckedChild { admitted, .. } => {
+                self.checked_reads.insert(part.at, admitted);
+            }
+            ExprKind::PresentChild(_) => {
+                self.proved_reads.insert(part.at, part.ty.clone());
+            }
+            _ => {}
+        });
+    }
+
+    /// The child read `value` of an operand that an instance reads again
+    /// (GEN-7), checked when it runs where the generic body's is (TIME-1).
+    pub(super) fn checked_again(&self, value: Expr) -> Expr {
+        match self.checked_reads.get(&value.at) {
+            Some(&admitted)
+                if matches!(
+                    value.kind,
+                    ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_)
+                ) =>
+            {
+                self.checked_child(value, admitted)
+            }
+            _ => value,
+        }
+    }
+
+    /// The type of `value`, a read of a held child that an instance reads
+    /// again (GEN-7), where a test of the generic body proves it is not null
+    /// (ERR-12). `None` where none does, and where the instance's types make
+    /// the two one: the `T?` of a `T` that is `i64?` was narrowed to that `T`.
+    pub(super) fn proved_again(&self, value: &Expr) -> Option<Type> {
+        if self.modes.hook().is_some() {
+            return None;
+        }
+        let ty = self.env.instance_type(self.proved_reads.get(&value.at)?);
+        let ty = held_type(self.env.program, &ty);
+        (ty != value.ty).then_some(ty)
     }
 
     /// TIME-9: true where `all_valid` of the collection the child `read` is
@@ -1177,6 +1361,7 @@ impl<'a> Typer<'a> {
             kind: LocalKind::Parameter,
             ty: read.ty.clone(),
             category: ValueCategory::Value,
+            holds: None,
         });
         self.anonymous_flow
             .as_mut()?
@@ -1251,7 +1436,7 @@ impl<'a> Typer<'a> {
     /// The length of the fixed list or tuple `ty`, as a sum of what the
     /// instance gives it.
     fn dependent_length(&self, ty: &Type) -> Option<Length> {
-        match ty {
+        match of_nullable(ty) {
             Type::List {
                 size: Some(size), ..
             } => Length::of(&size.value),
@@ -1279,7 +1464,7 @@ impl<'a> Typer<'a> {
 
     /// The type of the child that `step` names in a collection of type `ty`.
     fn stepped_type(&self, ty: &Type, step: &Step) -> Option<Type> {
-        match (ty, step) {
+        match (of_nullable(ty), step) {
             (Type::Tuple(elements), Step::Position(at) | Step::DependentPosition(at)) => {
                 super::pack_lengths::tuple_element(self.env.program, elements, *at)
             }
@@ -1301,10 +1486,10 @@ impl<'a> Typer<'a> {
             (Type::List { element: child, .. } | Type::Dict { value: child, .. }, _) => {
                 Some(child.as_ref().clone())
             }
-            (_, Step::Field(member)) => self
+            (of, Step::Field(member)) => self
                 .env
                 .program
-                .field_types(ty)
+                .field_types(of)
                 .and_then(|fields| fields.get(*member).cloned()),
             _ => None,
         }
@@ -1328,7 +1513,7 @@ impl<'a> Typer<'a> {
         let mut steps = Vec::new();
         let mut shaped = true;
         for written in path {
-            let step = match (&of, written) {
+            let step = match (of.as_ref().map(of_nullable), written) {
                 (Some(ty), _) if !collection(ty) => {
                     if matches!(ty, Type::Nullable(_)) {
                         return None;
@@ -1591,11 +1776,9 @@ impl<'a> Typer<'a> {
             return (ExprKind::Unread, ty);
         };
         self.child_in_start(at, &child);
-        // TIME-9: "`all_valid` takes only a type with children or a
-        // window; another endpoint, a set's among them, is rejected
-        // (`endpoint.argument`)".
-        if operation == EndpointOperation::AllValid {
-            self.check_child_all_valid(&child);
+        // TIME-5: a rejected read has no delta for TYPE-11 to check.
+        if operation == EndpointOperation::DeltaValue && self.modes.hook() == Some(Hook::Start) {
+            return (ExprKind::Unread, Type::Unknown);
         }
         // FN-16: a child of a `ref` parameter is an endpoint, and "the
         // endpoint operations take them (TIME-9), `delta_value` aside".
@@ -1607,13 +1790,7 @@ impl<'a> Typer<'a> {
         {
             let written = given.ungrouped().text().to_string();
             self.ref_read(input, Some(&written), RefRead::Delta, child.at);
-            return (
-                ExprKind::ChildEndpoint {
-                    operation,
-                    child: Box::new(child),
-                },
-                Type::Unknown,
-            );
+            return (ExprKind::Unread, Type::Unknown);
         }
         // TIME-1: "a read of a child's value, or of its `delta_value`,
         // requires that child's admission". One known only when it runs
@@ -1629,7 +1806,6 @@ impl<'a> Typer<'a> {
                 deferred: Some(path),
                 ..
             }) = self.deferred_child_origin(&child)
-                && self.modes.hook() != Some(Hook::Start)
                 && !(sliced && self.admit_sliced_path(input, &path, named, DeferredRead::Delta))
             {
                 self.admit_deferred_path(input, entry.as_ref(), path, named, DeferredRead::Delta);
@@ -1648,41 +1824,6 @@ impl<'a> Typer<'a> {
             },
             ty,
         )
-    }
-
-    /// TIME-9: check the recovered shape without settling the child HIR.
-    fn check_child_all_valid(&mut self, child: &Expr) {
-        let recovered;
-        let ty = if dependent_projection(child) {
-            recovered = self.declaration_child_type(child);
-            &recovered
-        } else {
-            &child.ty
-        };
-        if !collection(ty)
-            && !matches!(
-                ty,
-                Type::RollingWindow { .. } | Type::Parameter { .. } | Type::Unknown
-            )
-        {
-            self.results.diagnostics.emit(
-                error(
-                    Category::Phase,
-                    codes::ENDPOINT_ARGUMENT,
-                    child.at,
-                    format!(
-                        "`all_valid` takes a type with children (a list, a tuple, a struct or a \
-                         dictionary) or a window, and `{}` is neither",
-                        ty
-                    ),
-                    "TIME-9",
-                )
-                .with_note(
-                    "a type with children is a list, a tuple, a struct or a dictionary; a window \
-                     is a `rolling_window`",
-                ),
-            );
-        }
     }
 
     /// `invalidate` of `argument`, where that is written as a place in the
@@ -2187,12 +2328,13 @@ impl<'a> Typer<'a> {
                 return true;
             }
         }
-        if !guarded_entry {
-            return false;
-        }
-        // TIME-1: a runtime child index is checked when it runs.
+        // TIME-1: a runtime child index is checked when it runs, and the
+        // instance tells what the entry is.
         if path.contains(&WrittenStep::Runtime) {
             return true;
+        }
+        if !guarded_entry {
+            return false;
         }
         self.unadmitted_child(read, read.at());
         // One report for one child on a path.
@@ -2265,14 +2407,6 @@ impl OwnTick {
             Self::Modified => "modified",
             Self::Delta => "delta_value",
             Self::Removed => "removed_value",
-        }
-    }
-
-    /// The type it has where it is rejected.
-    pub(super) fn ty(self) -> Type {
-        match self {
-            Self::Modified => BOOL,
-            Self::Delta | Self::Removed => Type::Unknown,
         }
     }
 }
@@ -2536,7 +2670,7 @@ impl<'a> Typer<'a> {
         value: &Expr,
     ) -> Vec<Fact> {
         match &value.kind {
-            ExprKind::PackEntry { pack, key } => child_facts(
+            ExprKind::PackEntry { pack, key, .. } => child_facts(
                 operation,
                 ChildPath::pack_entry(*pack, EntryKey::Key(key.clone())),
             ),
@@ -2629,7 +2763,7 @@ impl<'a> Typer<'a> {
     /// key before it knows the shape of that entry (FN-19, GEN-7).
     pub(super) fn pack_endpoint_selection(&self, value: &Expr) -> Option<PackEndpointSelection> {
         match &value.kind {
-            ExprKind::PackEntry { pack, key } => Some(PackEndpointSelection {
+            ExprKind::PackEntry { pack, key, .. } => Some(PackEndpointSelection {
                 pack: *pack,
                 key: Some(key.clone()),
             }),

@@ -114,13 +114,25 @@ impl Typer<'_> {
             .iter()
             .map(|(slot, argument, _)| (generics[*slot].at, *argument))
             .collect();
+        self.misforwarded_in(callee, generics, &map, given)
+    }
+
+    /// GEN-13a: check only the supplied sites, using all bindings known
+    /// at the call, including type arguments written before the braces.
+    pub(in crate::values) fn misforwarded_in<'g, F: Fn() -> Location>(
+        &mut self,
+        callee: &str,
+        generics: &[GenericParameter],
+        map: &[(Location, &Argument)],
+        given: impl IntoIterator<Item = (usize, &'g Argument, F)>,
+    ) -> bool {
         let mut found = false;
-        for (slot, argument, at) in &given {
-            let slot = &generics[*slot];
+        for (slot, argument, at) in given {
+            let slot = &generics[slot];
             let (GenericKind::Value(ty), Argument::Constant(value)) = (&slot.kind, argument) else {
                 continue;
             };
-            let expected = substitute_within(ty, &map);
+            let expected = substitute_within(ty, map);
             let refused = match &value.value {
                 ConstantValue::Parameter { at: own, .. } => {
                     // The callee's parameters the call has still to infer.
@@ -154,7 +166,12 @@ impl Typer<'_> {
     /// checker. A dependent place is fitted once inference supplies it.
     fn refused_struct_value(&self, value: &ConstantValue, expected: &Type) -> Option<Fault> {
         let structure = crate::constant::struct_place(expected);
-        if !structure && !matches!(value, ConstantValue::Named { .. }) {
+        if !structure
+            && !matches!(
+                value,
+                ConstantValue::Named { .. } | ConstantValue::Struct(..)
+            )
+        {
             return None;
         }
         if !whole(expected) || names_parameter(expected) {
@@ -163,7 +180,17 @@ impl Typer<'_> {
         if matches!(value, ConstantValue::Null) {
             return (!matches!(expected, Type::Nullable(_))).then_some(Fault::Mismatch(None));
         }
-        let actual = self.value_type_from_signature(value)?;
+        // `const M: Base<i64>? = CHILD` is held as `CHILD`, and is a value of
+        // its own declared type all the same.
+        let actual = match value {
+            ConstantValue::Named {
+                alias: Some(alias), ..
+            } => match self.env.program.modules[alias.0].details.get(alias.1)? {
+                Detail::Constant(ty) => ty.clone(),
+                _ => return None,
+            },
+            value => self.value_type_from_signature(value)?,
+        };
         ((structure || crate::constant::struct_place(&actual)) && !self.admits(expected, &actual))
             .then(|| Fault::Mismatch(Some(Box::new(actual))))
     }
@@ -197,10 +224,27 @@ impl Typer<'_> {
             GenericKind::Value(ty) if !crate::constant::unknown(ty) => Some(ty),
             _ => None,
         };
-        let types = declared.map_or_else(
-            || source.stated_types.as_deref().unwrap_or_default(),
-            std::slice::from_ref,
-        );
+        // GEN-13a: membership can list values directly, as well as
+        // listing their types in a condition on type(X).
+        let choices;
+        let types = if let Some(ty) = declared {
+            std::slice::from_ref(ty)
+        } else if let Some(types) = &source.stated_types {
+            types.as_slice()
+        } else {
+            let domains = self.finite_domains();
+            choices = domains
+                .parameter_choices(own)?
+                .iter()
+                .filter_map(|choice| {
+                    let Argument::Constant(value) = choice else {
+                        return None;
+                    };
+                    crate::constant::given_type(self.env.program, &value.value)
+                })
+                .collect::<Vec<_>>();
+            choices.as_slice()
+        };
         types
             .iter()
             .find(|ty| {

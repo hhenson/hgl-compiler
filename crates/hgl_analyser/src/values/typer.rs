@@ -10,7 +10,7 @@
 //! `values.rs`, above it.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
@@ -73,6 +73,8 @@ pub(super) struct Typer<'a> {
     pub(super) modes: Modes,
     /// The locals, facts and control state of the current read.
     pub(super) flow: Flow,
+    /// SVC-48: declarations called in this typing owner's written body.
+    pub(super) called_channels: OnceCell<HashSet<(usize, usize)>>,
     /// Known immutable graph bindings needed by direct anonymous calls.
     /// Initialized only for a graph that writes such a call.
     pub(super) graph_immediate_values: OnceCell<Option<ImmediateBindings>>,
@@ -95,6 +97,8 @@ pub(super) struct Typer<'a> {
     pub(super) spent: bool,
     /// The active requirement tests and their rollback state.
     pub(super) solver: Solver,
+    /// GEN-44: active order tests and candidates that failed only that test.
+    pub(super) order_tests: super::candidates::OrderTests,
     /// The callee whose `requires` is being judged, and which of its generic
     /// parameters the call leaves to defaults ([`Typer::with_defaulted`]).
     pub(super) defaulted: Option<((usize, usize), Vec<usize>)>,
@@ -103,6 +107,13 @@ pub(super) struct Typer<'a> {
     pub(super) left_to_instance: Vec<crate::body::Site>,
     /// UNIT-8: generic defaults already being checked against a resolved type.
     pub(super) checking_defaults: Vec<Location>,
+    /// The parts being looked for in the types that the `requires` lists, by
+    /// the type parameter and where each is written ([`Typer::known_part`]).
+    pub(super) proving_parts: Vec<(Type, Location)>,
+    /// What was last known of each part of a type parameter, by where its index
+    /// or its name is written. A proof takes the answers that are here, so it
+    /// asks once for each type ([`Typer::known_part`]).
+    pub(super) known_parts: HashMap<Location, Vec<KnownPart>>,
     /// The slices that wait for their place while an operand is read for its
     /// type alone ([`Typer::sliced_operand`]).
     pub(super) placeless: Option<Placeless>,
@@ -137,6 +148,12 @@ pub(super) struct Typer<'a> {
     /// reports at, as its reading reports there. Source structure, so a
     /// reading taken back leaves it as it is.
     pub(super) symbol_tokens: HashMap<Location, Location>,
+    /// FN-3, FN-19: where a graph reads a temporal pack, or a local bound to
+    /// such a read is declared, before an instance gives the pack's entries:
+    /// what is read there is a connection whatever they are. Each reading
+    /// of a place says it anew before it is asked for, so one taken back
+    /// leaves it as it is ([`Typer::record_pack_connection`]).
+    pub(super) pack_connections: HashSet<Location>,
     /// GEN-10b: the symbol whose operand probes or replay own the allowance.
     pub(super) scoped_symbol: Option<Location>,
     /// TYPE-16: the constant each position and property written in a
@@ -144,6 +161,19 @@ pub(super) struct Typer<'a> {
     /// passes of a loop over a pack give two. A reading taken back leaves
     /// it as it is, for it reads the same constant again.
     pub(super) delta_constants: HashMap<Location, Option<ListConstant>>,
+    /// GEN-7, TIME-1: each child read of the generic body that is checked
+    /// when it runs, by where it is, with whether `all_valid` of its parent
+    /// admits it. An instance reads the operands of a call again with no
+    /// guards in place ([`Typer::checked_again`]).
+    pub(super) checked_reads: HashMap<Location, bool>,
+    /// GEN-7, ERR-12: each read of a held child that a test of the generic
+    /// body proves is not null, by where it is, with the type it has there
+    /// ([`Typer::proved_again`]).
+    pub(super) proved_reads: HashMap<Location, Type>,
+    /// GEN-5: the most specific candidates that the last requirement answered
+    /// admits, where the reader asks for them: with no one of them selected,
+    /// they tell a failed selection from a type with no candidate.
+    pub(super) admitted: Option<Vec<(usize, usize)>>,
 }
 
 /// The pack arguments available while rereading an instance (FN-19).
@@ -224,7 +254,7 @@ impl<'a> Typer<'a> {
 
     /// A reader that has declared nothing and checked nothing: for what
     /// is asked of the typed program as a whole, the `requires` of each
-    /// instance a call makes ([`super::requirements::instances_hold`]).
+    /// instance a call makes ([`super::instance_walk::instances_hold`]).
     pub(super) fn bare(
         program: &'a Program,
         module: &'a Module,
@@ -256,11 +286,16 @@ impl<'a> Typer<'a> {
             env: Rc::new(env),
             sources: ReadSources::default(),
             anonymous_flow: None,
+            called_channels: OnceCell::new(),
             graph_immediate_values: OnceCell::new(),
             deferred_bodies: Vec::new(),
             symbol_tokens: HashMap::new(),
+            pack_connections: HashSet::new(),
             scoped_symbol: None,
             delta_constants: HashMap::new(),
+            checked_reads: HashMap::new(),
+            proved_reads: HashMap::new(),
+            admitted: None,
             rereads,
             expressing: 0,
             construct: declaration.at,
@@ -269,9 +304,12 @@ impl<'a> Typer<'a> {
             modes: Modes::default(),
             flow: Flow::default(),
             solver: Solver::default(),
+            order_tests: Default::default(),
             defaulted: None,
             left_to_instance: Vec::new(),
             checking_defaults: Vec::new(),
+            proving_parts: Vec::new(),
+            known_parts: HashMap::new(),
             placeless: None,
             nullable_ties: NullableTies::default(),
             readings: Readings::default(),
@@ -370,6 +408,7 @@ impl<'a> Typer<'a> {
             kind,
             ty,
             category: ValueCategory::Value,
+            holds: None,
         };
         self.flow.declare(local, assigned)
     }
@@ -429,6 +468,7 @@ impl<'a> Typer<'a> {
                 .map_or(0, |scope| scope.immediate_calls.len()),
             selection: self.selection.mark(),
             solver: self.solver.mark(),
+            order_tests: self.order_tests.mark(),
             #[cfg(debug_assertions)]
             rollback: Box::new(RollbackState::of(self)),
         }
@@ -445,6 +485,7 @@ impl<'a> Typer<'a> {
     /// one reading's worth of each.
     pub(super) fn take_back(&mut self, mut mark: Mark, keep_flow: bool) -> bool {
         self.selection.restore_unsettled(mark.selection);
+        self.order_tests.restore(mark.order_tests);
         self.env.program.restore_patterns(mark.patterns);
         // GEN-16i: only the chosen reading states uses of requirements.
         if let Some(owner) = self.env.declaration.owner {
@@ -707,9 +748,77 @@ pub(super) struct Mark {
     pub(super) selection: SelectionMark,
     /// Requirement observations that a tentative read can change.
     pub(super) solver: SolverMark,
+    /// Order refusal evidence available before a tentative read.
+    order_tests: usize,
     /// All other non-cache state, retained only where debug assertions run.
     #[cfg(debug_assertions)]
     rollback: Box<RollbackState>,
+}
+
+/// What [`Typer::known_part`] answered for a part of a type parameter.
+pub(super) struct KnownPart {
+    /// The type that has the part: the parameter, or a wrapper of it.
+    pub(super) base: Type,
+    /// The type of the index, or the `str` that a member's name is.
+    pub(super) key: Type,
+    /// Whether the part is assigned (GEN-20a).
+    pub(super) writing: bool,
+    /// The type of the part, `None` where nothing states it.
+    pub(super) known: Option<Type>,
+    /// The types that only read it, for which nothing states it (GEN-20b).
+    pub(super) read_only: Vec<ReadOnlyType>,
+}
+
+/// A type listed for a type parameter whose part is read and not assigned
+/// (GEN-20b).
+#[derive(Clone, PartialEq)]
+pub(super) struct ReadOnlyType {
+    pub(super) ty: Type,
+    /// What the parameters that `ty` was found through have to be for it: the
+    /// `bytes` of `T in {U, V} && U == bytes` is one of T where U is `bytes`.
+    /// Empty where nothing is told of them, which leaves more.
+    pub(super) given: Vec<(Location, Argument)>,
+}
+
+impl ReadOnlyType {
+    /// One of more types than are listed. What it is is not known, so nothing
+    /// rules it out.
+    pub(super) fn unlisted() -> Self {
+        Self {
+            ty: Type::Unknown,
+            given: Vec::new(),
+        }
+    }
+
+    pub(super) fn is_unlisted(&self) -> bool {
+        self.ty == Type::Unknown
+    }
+
+    /// Whether it is left wherever `other` is.
+    fn stands_for(&self, other: &Self) -> bool {
+        self.ty == other.ty && (self.given.is_empty() || self.given == other.given)
+    }
+
+    pub(super) fn is_among(&self, listed: &[Self]) -> bool {
+        listed.iter().any(|kept| kept.stands_for(self))
+    }
+
+    /// Lists each type of `listed` once, whatever it was found through. More
+    /// than `most` of them are the one that is not listed.
+    pub(super) fn each_type_once(listed: Vec<Self>, most: usize) -> Vec<Self> {
+        let mut once: Vec<Self> = Vec::new();
+        for mut found in listed {
+            found.given.clear();
+            if !found.is_among(&once) {
+                once.push(found);
+            }
+        }
+        if once.len() > most {
+            vec![Self::unlisted()]
+        } else {
+            once
+        }
+    }
 }
 
 /// Every non-cache field whose value a taken-back reading must leave alone,

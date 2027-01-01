@@ -503,9 +503,16 @@ impl Typer<'_> {
 
     /// TYPE-8: fitting records the contained type in the constant itself.
     fn plain_key(&self, node: Written<'_>, ty: &Type) -> Option<ConstantValue> {
-        let expected = super::fit::whole(ty).then_some(ty);
-        let read = self.typed_value(node, expected).ok()?;
-        crate::constant::fit(read, expected, self.env.program).ok()
+        // EXPR-9, UNIT-13: a value call on constants can repeat a literal.
+        let value = self.checked_value(node, Some(ty)).ok()?;
+        // GEN-7l: on replay a named struct can now decide a key's
+        // conditional. Use the instance's candidates before checking repeats.
+        Some(crate::constant::fold_instance_operation(
+            value,
+            self.env.program,
+            &self.constants,
+            Some(super::part_equalities::compare_constants),
+        ))
     }
 
     fn key_operand_type(&self, ty: &Type, state: &KeyRead<'_>) -> Option<Type> {

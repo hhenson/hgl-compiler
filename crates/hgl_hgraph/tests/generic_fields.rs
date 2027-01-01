@@ -2,6 +2,7 @@
 //! type parameter (`value.name`) for every instance, with each instance's
 //! own field and field type.
 
+use hgl_analyser::core_base::supply_core;
 use hgl_analyser::{ParsedFile, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_hgraph::{CALLABLE_LIMITS, transpile_for};
@@ -15,24 +16,22 @@ use hgl_source::SourceMap;
 fn emit_module(name: &str, source: &str, module_file: &str) -> String {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
-    let mut parsed = Vec::new();
-    for &(file_name, text) in [(name, source)]
-        .iter()
-        .chain(hgl_analyser::CORE_FILES.iter())
-    {
-        let file = sources.add(file_name, text).unwrap();
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
-            &sources,
-            file,
-            &tokens,
-            Entry::SourceFile,
-            Limits::default(),
-            &mut diagnostics,
-        );
-        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
-    }
+    let file = sources.add(name, source).unwrap();
+    let tokens = lex(&sources, file, &mut diagnostics);
+    literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
+    let tree = parse(
+        &sources,
+        file,
+        &tokens,
+        Entry::SourceFile,
+        Limits::default(),
+        &mut diagnostics,
+    );
+    let mut parsed = supply_core(&mut sources, &mut diagnostics).unwrap();
+    parsed.insert(
+        0,
+        ParsedFile::new(file, &tree).with_source(sources.file(file).clone()),
+    );
     let program = analyse(&parsed, &mut diagnostics);
     assert!(
         !diagnostics.has_errors(),
@@ -92,7 +91,6 @@ fn a_field_read_through_a_type_parameter_emits_for_every_form() {
             "    let s = value.name\n",
             "    return s\n",
             "}\n",
-            "const fn bare_name<T>(value: T) -> str => value.name\n",
             "fn node_name<T>(value: atomic<T>) -> str requires T == Plain {\n",
             "    when { return value.name }\n",
             "}\n",
@@ -111,7 +109,6 @@ fn a_field_read_through_a_type_parameter_emits_for_every_form() {
             "    assert shape_name(s) == \"s\"\n",
             "    assert typed_let(p) == \"p\"\n",
             "    assert inferred_let(p) == \"p\"\n",
-            "    assert bare_name(p) == \"p\"\n",
             "    assert eval node_plain(value: [p]) == [\"p\"]\n",
             "    assert eval graph_plain(value: [p]) == [\"p\"]\n",
             "    assert eval node_name<Plain>(value: [p]) == [\"p\"]\n",

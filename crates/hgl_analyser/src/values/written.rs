@@ -1,28 +1,13 @@
-//! A typing operand and its owner. Carry the use, including a group's
-//! origin, across calls to other readers and candidate trials.
-
-use easy_ext::ext;
-use hgl_diagnostics::Location;
-use hgl_source::Span;
+//! What the typing pass asks of a written operand (`written_use`). Carry the
+//! use, including a group's origin, across calls to other readers and
+//! candidate trials.
 
 use super::Typer;
 use crate::body::terms::{
-    Aggregate, CollectionMode, CoreName, Head, Input, Literal, Match, NameKey, Operand, Primitive,
-    Role,
+    Aggregate, CollectionMode, CoreName, Head, Literal, Match, NameKey, Operand, Role,
 };
-use crate::body::{BodyStore, OwnerBody, OwnerId, Site, Term, TokenSite, Use, walk};
-use crate::program::Program;
-
-/// One use in the immutable store. Its IDs only have meaning in this owner.
-#[derive(Clone, Copy)]
-pub(super) struct Written<'a> {
-    /// Shared so a deferred call can retain this occurrence.
-    pub(super) store: &'a std::sync::Arc<BodyStore>,
-    /// The containing declaration or other owner.
-    pub(super) owner: OwnerId,
-    /// The term and the origin of this edge.
-    pub(super) used: Use,
-}
+use crate::body::{Site, Term, TokenSite, Use, walk};
+pub(super) use crate::written_use::{OperandUses, Written};
 
 /// The parts of a slice as they are written, in brackets or in a call.
 #[derive(Clone, Copy)]
@@ -55,25 +40,6 @@ impl<'w> WrittenSlice<'w> {
     /// is an `i64?` (EXPR-35).
     pub(super) fn is_step(&self, part: Written<'_>) -> bool {
         self.step.is_some_and(|step| step.site() == part.site())
-    }
-}
-
-/// A use in the body tree as an operand.
-#[ext(OperandUses)]
-impl Program {
-    /// Read a term without borrowing any of the typer's mutable results.
-    pub(super) fn operand_use(&self, owner: OwnerId, used: Use) -> Written<'_> {
-        Written {
-            store: &self.body_tree,
-            owner,
-            used,
-        }
-    }
-
-    /// A site such as a binder or an argument list may have no term.
-    pub(super) fn at_site(&self, site: Site) -> Option<Written<'_>> {
-        let used = self.body_tree.owner(site.owner).use_at(site.origin)?;
-        Some(self.operand_use(site.owner, used))
     }
 }
 
@@ -125,31 +91,6 @@ impl<'a> Written<'a> {
         }
     }
 
-    /// The owner whose term and origin indices this operand uses.
-    pub(super) fn body(self) -> &'a OwnerBody {
-        self.store.owner(self.owner)
-    }
-
-    /// A child reached along an edge never changes its owner.
-    pub(super) fn to(self, used: Use) -> Self {
-        Self { used, ..self }
-    }
-
-    /// Skip the wrapper retaining extra children after recovery.
-    pub(super) fn own(self) -> Self {
-        self.to(walk::own(self.body(), self.used))
-    }
-
-    /// Select the enclosed expression through transparent grouping (EXPR-1).
-    pub(super) fn ungrouped(self) -> Self {
-        self.to(walk::ungrouped(self.body(), self.used))
-    }
-
-    /// The operation at this use, common to all its groups.
-    pub(super) fn term(self) -> &'a Term {
-        self.body().term(self.own().used.term)
-    }
-
     /// EXPR-35: `x[a:b:c]`, and no grouping around one.
     pub(super) fn slices(self) -> bool {
         self.direct()
@@ -160,33 +101,6 @@ impl<'a> Written<'a> {
                     ..
                 }
             )
-    }
-
-    /// The exact written occurrence including parentheses.
-    pub(super) fn site(self) -> Site {
-        Site {
-            owner: self.owner,
-            origin: self.own().used.at,
-        }
-    }
-
-    /// The range used in source reports.
-    pub(super) fn span(self) -> Span {
-        self.store.origin(self.site()).span
-    }
-
-    /// The location in the file of this owner.
-    pub(super) fn at(self) -> Location {
-        Location::new(
-            self.store.files[self.body().key.file as usize].file,
-            self.span(),
-        )
-    }
-
-    /// Preserve the spelling, including interior comments, in reports.
-    pub(super) fn text(self) -> &'a str {
-        let file = &self.store.files[self.body().key.file as usize];
-        file.spelling(self.owner, self.span())
     }
 
     /// UNIT-10: the identifier written by a bare, unqualified lexical
@@ -210,32 +124,6 @@ impl<'a> Written<'a> {
         walk::name(self.body(), self.used)
     }
 
-    /// Ordered inputs of an application, empty for other terms.
-    pub(super) fn inputs(self) -> &'a [Input] {
-        match self.term() {
-            Term::Apply { inputs, .. } => inputs,
-            _ => &[],
-        }
-    }
-
-    /// Read a named operand of a primitive or Core identity.
-    pub(super) fn operand(self, slot: Operand) -> Option<Self> {
-        let input = self
-            .inputs()
-            .iter()
-            .find(|i| i.role == Role::Operand(slot))?;
-        self.child_use(input.value)
-    }
-
-    /// A missing input has an insertion site but no expression to read.
-    pub(super) fn child_use(self, used: Use) -> Option<Self> {
-        let value = self.to(used);
-        self.store
-            .origin(value.site())
-            .is_written()
-            .then_some(value)
-    }
-
     /// EXPR-2: labels and values in argument order. Configuration, generic
     /// arguments and spreads are separate inputs.
     pub(super) fn arguments(self) -> impl Iterator<Item = (Option<&'a TokenSite>, Self)> {
@@ -251,33 +139,6 @@ impl<'a> Written<'a> {
             }
             Some((label, self.child_use(input.value)?))
         })
-    }
-
-    /// The construction shared by the contextual collection readers.
-    pub(super) fn aggregate(self) -> Option<Aggregate> {
-        match self.term() {
-            Term::Apply {
-                head: Head::Primitive(Primitive::Aggregate(kind)),
-                ..
-            } => Some(*kind),
-            _ => None,
-        }
-    }
-
-    /// EXPR-9: a colon entry has key and value slots, a tuple positional ones.
-    pub(super) fn pair(self) -> bool {
-        self.aggregate() == Some(Aggregate::Product)
-            && self
-                .inputs()
-                .first()
-                .is_some_and(|i| i.role == Role::Operand(Operand::Key))
-    }
-
-    /// The written components of an aggregate, in order.
-    pub(super) fn entries(self) -> impl Iterator<Item = Self> {
-        self.inputs()
-            .iter()
-            .filter_map(move |input| self.child_use(input.value))
     }
 
     /// EXPR-8: placeholders written as sequence entries or as parts of colon entries.
@@ -301,11 +162,6 @@ impl<'a> Written<'a> {
     /// A null literal through grouping (TYPE-14).
     pub(super) fn null(self) -> bool {
         matches!(self.ungrouped().term(), Term::Atom(Literal::Null))
-    }
-
-    /// Whether this occurrence is the operation itself and not a wrapper.
-    pub(super) fn direct(self) -> bool {
-        self.site().origin == self.body().term_site(self.own().used.term)
     }
 
     /// TYPE-7: a member without a receiver.
@@ -372,29 +228,7 @@ impl<'a> Written<'a> {
 
     /// ERR-13: an unqualified tag selects the result side through EXPR-1 grouping.
     pub(super) fn tagged_payload(self) -> Option<(bool, Self)> {
-        let Term::Apply {
-            head: Head::Callable(callee),
-            ..
-        } = self.term()
-        else {
-            return None;
-        };
-        if walk::written_callee(self.body(), self.used).is_some() {
-            return None;
-        }
-        let callee = self.to(*callee).ungrouped();
-        if callee.used.at != self.body().term_site(callee.used.term) {
-            return None;
-        }
-        let Term::Ref(NameKey::Lexical(path)) = callee.term() else {
-            return None;
-        };
-        let [tag] = path.as_slice() else { return None };
-        let success = match tag.text.as_ref() {
-            "ok" => true,
-            "err" => false,
-            _ => return None,
-        };
+        let success = crate::constant_terms::result_tag(self.body(), self.used)?;
         let mut arguments = self.arguments();
         let (name, payload) = arguments.next()?;
         (name.is_none() && arguments.next().is_none()).then_some((success, payload))
@@ -403,8 +237,24 @@ impl<'a> Written<'a> {
 
 impl Typer<'_> {
     /// UNIT-10, FN-14: use the resolved reference. A forbidden capture
-    /// has already been reported and supplies no local value.
+    /// has already been reported and supplies no local value. ERR-14: the
+    /// name of a `let` that holds a whole input is that input.
     pub(super) fn local_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
+        let local = self.name_use(node)?;
+        Some(self.held_input(local).unwrap_or(local))
+    }
+
+    /// The temporal input whose endpoint the `let` `local` holds (ERR-14).
+    pub(super) fn held_input(&self, local: crate::hir::LocalId) -> Option<crate::hir::LocalId> {
+        match self.flow.locals()[local].holds? {
+            crate::hir::Held::Input(input) => self.flow.declared().get(&input).copied(),
+            crate::hir::Held::Child => None,
+        }
+    }
+
+    /// The local whose name is written, a `let` that holds a whole input
+    /// among them ([`Typer::held_input`]).
+    pub(super) fn name_use(&self, node: Written<'_>) -> Option<crate::hir::LocalId> {
         let crate::program::Binding::Local { at, kind } =
             self.env.program.binding_of(node.owner, node.used)?
         else {

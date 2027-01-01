@@ -3,13 +3,13 @@
 //! golden `service_calls`.
 
 use hgl_analyser::hir::{
-    Callee, Expr, ExprKind, ReceivingForm, ServiceMember, Stmt, walk_statements,
+    Callee, Expr, ExprKind, ReceivingForm, ServiceMember, Stmt, ValueCategory, walk_statements,
 };
 use hgl_analyser::{Detail, Program, Scalar, Type};
 use hgl_diagnostics::Diagnostics;
 
 use super::service_plans::LIMITS;
-use super::{PASSES, body, declaration, program};
+use super::{PASSES, body, declaration, on_sized_stack, program};
 use crate::selection::Step;
 use crate::services::{AdaptorBody, BodyId, ChannelSite, ChannelWiring, Received, Sites};
 use crate::statement::Statement;
@@ -139,6 +139,36 @@ adaptor desk serves scaled {
             _ => None,
         });
     assert_eq!(captures, [bound.expect("a binding of the keys")]);
+}
+
+/// SVC-9, FN-6: a `let` of a lifted call whose function reads `keys` is a
+/// connection, which an output takes as it is (#2760).
+#[test]
+fn an_output_takes_a_let_of_a_call_whose_function_reads_a_member() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+subscribe scaled(key: i64) -> i64
+feed limit() -> i64
+const fn count(keys: set<i64>) -> i64 {
+    var n = 0
+    for key in keys { n += 1 }
+    return n
+}
+const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
+fn tenfold(keys: set<i64>) -> dict<i64, i64> { when { return {:} } }
+adaptor desk serves limit, scaled {
+    let n = apply(fn(x: i64) => x + count(scaled.keys), 3)
+    limit = n
+    scaled = tenfold(scaled.keys)
+}
+"#,
+    )]);
+    // In a debug build lowering checks its own values, and panics where an
+    // ordinary value stands for a connection.
+    let desk = graph(&program, "desk").expect("a graph");
+    let n = desk.body.locals.iter().find(|local| local.name == "n");
+    assert_eq!(n.expect("the local").category, ValueCategory::Connection);
 }
 
 /// The call of the channel `wire` in `statement`: the place of each
@@ -317,6 +347,28 @@ run m::read()
     let [(call, _)] = wiring(&lowered, "linked");
     assert_eq!(call.types.value, types.value);
     assert_eq!(call.types.result, types.result);
+}
+
+/// SVC-13, SVC-33: only the live call supplies both member parameters.
+#[test]
+fn skipped_calls_supply_no_member_inputs() {
+    for skipped in [
+        "while false { let unused = wire(1) }",
+        "for i in 0..<0 { let unused = wire(i) }",
+        "let unused = [for i in 0..<0: wire(i)]",
+    ] {
+        let adaptor = calling(&format!(
+            "{skipped}\n    let status = wire.status\n    let reason = wire.error\n    heard = wire(5)"
+        ));
+        assert_eq!(adaptor.calls.len(), 1, "{skipped}");
+        assert_eq!(
+            adaptor.calls[0].members,
+            [ServiceMember::Status, ServiceMember::Error]
+        );
+        walk_statements(&adaptor.body.statements, &mut |value| {
+            assert!(!matches!(value.kind, ExprKind::ServiceMember { .. }));
+        });
+    }
 }
 
 /// SVC-12, SVC-17, SVC-33: the graph of an adaptor that calls a channel is
@@ -624,10 +676,14 @@ fn many_channels_of_an_adaptor_are_named_in_one_pass() {
             sum.join(" + ")
         )
     };
+    // The sum nests a call for each channel, so its analysis needs the sized
+    // stack. The work is counted on that thread too.
     let units = |work: Work| {
-        [32, 64].map(|channels| {
-            let program = program(&[("m.hgl", &source(channels))]);
-            counted(work, || graph(&program, "all").expect("a graph")).1
+        on_sized_stack(|| {
+            [32, 64].map(|channels| {
+                let program = program(&[("m.hgl", &source(channels))]);
+                counted(work, || graph(&program, "all").expect("a graph")).1
+            })
         })
     };
     assert_eq!(units(Work::Alternative), [0, 0]);

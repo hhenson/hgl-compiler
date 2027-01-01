@@ -1,0 +1,37 @@
+module demo.nullable_atomics
+
+# eval-run: compiler, 2 tests: nullable atomic fields in generic structs (TYPE-5, TYPE-6, TYPE-9, TYPE-14)
+
+# TYPE-3, TYPE-5, TYPE-9, TYPE-14: a connected null gives the child a value.
+struct MarketDepth<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+abstract struct Quoted<T> {
+    bid: T
+    levels: atomic<list<i64>?>
+}
+struct VenueDepth : Quoted<f64> {}
+fn supplied(d: MarketDepth<f64>) -> bool { when modified(d) { return valid(d.levels) } }
+fn live_levels(bid: f64, levels: atomic<list<i64>?>) -> bool => supplied(MarketDepth<f64>(bid: bid, levels: levels))
+fn has_depth(d: VenueDepth) -> bool { when modified(d) { return valid(d.levels) } }
+fn inherited_given(bid: f64, levels: atomic<list<i64>?>) -> bool => has_depth(VenueDepth(bid: bid, levels: levels))
+fn written_null(bid: f64) -> bool => supplied(MarketDepth<f64>(bid: bid, levels: null))
+test connected_levels {
+    assert eval written_null([1.0]) == [true]
+    assert eval live_levels(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+    assert eval inherited_given(bid: [1.0, 2.0, 3.0], levels: [_, null, [1]]) == [false, true, true]
+}
+
+# TYPE-5, TYPE-6, TYPE-9: a single endpoint carries the rest of the chain.
+struct Node<T> {
+    value: T
+    next: atomic<Node<T>?> = null
+}
+fn echo(node: Node<i64>) -> Node<i64> => node
+test linked_nodes {
+    let end = Node<i64>(value: 2)
+    # LEX-1: start is reserved.
+    let head = Node<i64>(value: 1, next: end)
+    assert eval echo([end, head, end]) == [end, head, end]
+}

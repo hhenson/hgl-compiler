@@ -1,0 +1,15 @@
+# eval-run: compiler, 1 test: RED-2 and RED-3 nullable reduction tree wiring on the SDK.
+module demo.nullable_tree
+
+fn discard(left: i64?, right: i64?) -> i64? {
+    inject out
+    when { invalidate(out) }
+}
+
+fn tree(xs: list<i64, 3>) -> i64? => reduce{associative: true}(discard, xs)
+
+# RED-2, RED-3: the first pair ran on whole members and invalidated its
+# result. The next pair has only the third member to forward.
+test nullable_tree_forwards_the_surviving_member {
+    assert eval tree(xs: [[1, 2, 3]]) == [3]
+}

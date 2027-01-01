@@ -55,6 +55,13 @@ pub(super) struct Wanted<'w> {
 }
 
 impl Wanted<'_> {
+    /// GEN-5c.5: whether the operator's listed results admit this result.
+    pub(super) fn lists_result(&self, result: Option<&Type>) -> bool {
+        self.among
+            .as_ref()
+            .is_none_or(|among| result.is_some_and(|result| among.contains(result)))
+    }
+
     /// What the place says of the call's own result. GEN-5c condition 6: one
     /// that lifting serves says only what it binds of the connection.
     pub(super) fn place_of_result(&self) -> Option<&Type> {
@@ -231,7 +238,8 @@ impl Key {
             return None;
         };
         signature.generics.iter().position(|generic| {
-            matches!(generic.kind, GenericKind::Value(_)) && generic.name == *name
+            matches!(generic.kind, GenericKind::Value(_) | GenericKind::Plain)
+                && generic.name == *name
         })
     }
 

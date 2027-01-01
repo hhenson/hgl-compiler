@@ -442,7 +442,9 @@ fn eval_default(default: &DefaultExpr) -> EvalValue {
             ExprKind::Local(id) => env[*id]
                 .clone()
                 .unwrap_or_else(|| panic!("local {id} read before initialization")),
-            ExprKind::Block { statements, value } => {
+            ExprKind::Block {
+                statements, value, ..
+            } => {
                 for stmt in statements {
                     eval_stmt(stmt, env);
                 }
@@ -511,7 +513,10 @@ fn eval_default(default: &DefaultExpr) -> EvalValue {
                 env[*local] = Some(eval_expr(value, env));
             }
             Stmt::Expr(expr) => {
-                let ExprKind::Block { statements, value } = &expr.kind else {
+                let ExprKind::Block {
+                    statements, value, ..
+                } = &expr.kind
+                else {
                     panic!("unexpected statement expression: {expr:?}");
                 };
                 for inner in statements {
@@ -572,8 +577,11 @@ fn an_omitted_default_rereads_a_pack_key_loop() {
                 .as_ref()
                 .unwrap(),
             owner,
-            callee.generics(),
-            callee.type_packs(),
+            hgl_analyser::DefaultInputs {
+                generics: callee.generics(),
+                type_packs: callee.type_packs(),
+                ..Default::default()
+            },
             &signature.parameters[0],
             &mut diagnostics,
         );
@@ -1756,10 +1764,8 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
         "operator pick_required<T, C>(value: T, by: C = [1]) -> i64\n",
         "impl const fn pick_required(value: i64, by: list<f64>) -> i64 => 10\n",
         "impl const fn pick_required(value: str, by: str) -> i64 => 10\n",
-        // Known validation limit (#812, GEN-6b.2): `main` currently accepts
-        // narrowing `any?` to `list<f64>?`; this checks default specialization
-        // for that non-generic operator path rather than GEN-6b.2 conformance.
-        "operator pick_any(value: i64, by: any? = [1]) -> i64\n",
+        // Only the parameter with the default is generic (GEN-6b.3).
+        "operator pick_any<C>(value: i64, by: C? = [1]) -> i64\n",
         "impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { -1 } else { 10 }\n",
         "const fn generic_float_list() -> i64 => pick_list(7)\n",
         "const fn generic_empty_list() -> i64 => empty_list(7)\n",
@@ -1858,7 +1864,7 @@ fn inherited_operator_aggregate_defaults_specialize_against_candidate_parameter(
 }
 
 /// GEN-6b.4, TYPE-8, EXPR-5: a candidate that widens a concrete operator
-/// aggregate parameter to `any` or `any?` keeps the operator's concrete
+/// aggregate parameter, nullable or not, to `any` keeps the operator's concrete
 /// aggregate context when specializing an inherited default, rather than
 /// rereading under `any` (which would erase `[]` to `Unknown` or re-infer
 /// `[1]` as `list<i64>`) (#3058).
@@ -1867,16 +1873,16 @@ fn boxing_candidate_keeps_concrete_operator_aggregate_default() {
     let checked = module(concat!(
         "operator box_empty(value: i64, by: list<i64> = []) -> i64\n",
         "impl const fn box_empty(value: i64, by: any) -> i64 => value\n",
-        "operator box_empty_opt(value: i64, by: list<i64> = []) -> i64\n",
-        "impl const fn box_empty_opt(value: i64, by: any?) -> i64 => value\n",
+        "operator box_empty_opt(value: i64, by: list<i64>? = []) -> i64\n",
+        "impl const fn box_empty_opt(value: i64, by: any) -> i64 => value\n",
         "operator box_floats(value: i64, by: list<f64> = [1]) -> i64\n",
         "impl const fn box_floats(value: i64, by: any) -> i64 => value\n",
         "operator box_floats_opt(value: i64, by: list<f64>? = [1]) -> i64\n",
-        "impl const fn box_floats_opt(value: i64, by: any?) -> i64 => value\n",
+        "impl const fn box_floats_opt(value: i64, by: any) -> i64 => value\n",
         "operator box_gen_empty<T>(value: T, by: list<T> = []) -> i64\n",
         "impl const fn box_gen_empty(value: i64, by: any) -> i64 => value\n",
         "operator box_gen_floats<T>(value: T, by: list<T> = [1]) -> i64\n",
-        "impl const fn box_gen_floats(value: f64, by: any?) -> i64 => 10\n",
+        "impl const fn box_gen_floats(value: f64, by: any) -> i64 => 10\n",
         "const fn c_empty() -> i64 => box_empty(7)\n",
         "const fn c_empty_opt() -> i64 => box_empty_opt(7)\n",
         "const fn c_floats() -> i64 => box_floats(7)\n",
@@ -1955,10 +1961,8 @@ fn monomorphise_substitutes_generic_candidate_parameter_for_inherited_default() 
         "impl const fn pick_generic<U>(value: U, by: list<U>?) -> i64 => if by == null { -1 } else { 10 }\n",
         "operator reject_generic<T, C>(value: T, by: C? = [wrap(1)]) -> i64\n",
         "impl const fn reject_generic<U>(value: U, by: U?) -> i64 => if by == null { -1 } else { 10 }\n",
-        // Known validation limit (#812, GEN-6b.2): `main` currently accepts
-        // narrowing `any?` to `list<f64>?`; this exercises monomorphisation of
-        // a non-generic operator's specialized default rather than GEN-6b.2.
-        "operator pick_any(value: i64, by: any? = [tag(1)]) -> i64\n",
+        // Only the parameter with the default is generic (GEN-6b.3).
+        "operator pick_any<C>(value: i64, by: C? = [tag(1)]) -> i64\n",
         "impl const fn pick_any(value: i64, by: list<f64>?) -> i64 => if by == null { -1 } else { 10 }\n",
         "const fn picks() -> i64 => pick_generic(1.5) + pick_any(7)\n",
         "const fn falls_back() -> i64 => reject_generic(\"hi\")\n",
@@ -1995,6 +1999,309 @@ fn monomorphise_substitutes_generic_candidate_parameter_for_inherited_default() 
     let tag_instances = instances_of("tag");
     assert!(
         tag_instances.contains(&&hgl_analyser::Type::Scalar(hgl_analyser::Scalar::F64)),
-        "expected tag<f64> from non-generic pick_any(7), got {tag_instances:?}"
+        "expected tag<f64> from pick_any(7), got {tag_instances:?}"
     );
+}
+
+/// An operator whose test candidate gives 1, where production gives 0.
+const KIND: &str = concat!(
+    "operator kind<T>(value: T) -> i64\n",
+    "impl const fn kind<T>(value: T) -> i64 => 0\n",
+);
+
+/// A test that declares the candidate and asserts `call`.
+fn declaring(call: &str) -> String {
+    format!(
+        "test declares {{\n    impl const fn kind(value: i64) -> i64 => 1\n    assert {call} == 1\n}}\n"
+    )
+}
+
+/// Whether the default that `call` leaves its first parameter to calls a
+/// candidate that a test declares, or a function in the tests' view.
+fn takes_a_test_candidate(program: &hgl_analyser::Program, call: &Expr) -> bool {
+    let mut selects = false;
+    first_default(program, call).walk(&mut |value| {
+        if let ExprKind::Call { callee, .. } = &value.kind {
+            selects |= selects_a_test_candidate(program, callee);
+        }
+    });
+    selects
+}
+
+/// The default that `call` leaves its first parameter to.
+fn first_default<'a>(program: &'a hgl_analyser::Program, call: &'a Expr) -> DefaultValue<'a> {
+    let ExprKind::Call { callee, .. } = &call.kind else {
+        panic!("{call:?}");
+    };
+    let (module, declaration) = callee.declaration().unwrap();
+    let Some(hgl_analyser::Detail::Callable(signature)) =
+        program.modules[module].details.get(declaration)
+    else {
+        panic!("{callee:?}");
+    };
+    let Some(LeftOut::Default(default)) = left_out(program, callee, 0, &signature.parameters[0])
+    else {
+        panic!("no default: {callee:?}");
+    };
+    default
+}
+
+/// Whether `callee` is a test's candidate, or a function in the tests' view.
+fn selects_a_test_candidate(program: &hgl_analyser::Program, callee: &Callee) -> bool {
+    let (module, declaration) = callee.declaration().unwrap();
+    let declared = &program.modules[module].declarations[declaration];
+    match callee {
+        Callee::Candidate { .. } => declared.test_owner.is_some(),
+        _ => callee.test_candidates().is_some(),
+    }
+}
+
+/// The first call of a function or an operator named `name` in `body`.
+fn call_of(program: &hgl_analyser::Program, body: &hgl_analyser::hir::Body, name: &str) -> Expr {
+    let mut found = None;
+    walk_statements(&body.statements, &mut |value| {
+        if let ExprKind::Call { callee, .. } = &value.kind
+            && let Some((module, declaration)) = callee.declaration()
+            && program.modules[module].declarations[declaration].name == name
+        {
+            found.get_or_insert_with(|| value.clone());
+        }
+    });
+    found.unwrap_or_else(|| panic!("no call of `{name}`"))
+}
+
+/// TST-1: "a call inside a function or an operator a test calls" is one in a
+/// default too: it is part of the function (#771). An ordinary caller still
+/// takes the production candidate.
+#[test]
+fn a_default_selects_among_the_candidates_of_the_tests() {
+    for (declared, name) in [
+        ("const fn taken(k: i64 = kind(7)) -> i64 => k\n", "taken"),
+        ("const fn taken{k: i64 = kind(7)}() -> i64 => k\n", "taken"),
+        ("const fn taken<T>(k: T = kind(7)) -> T => k\n", "taken"),
+        (
+            "const fn inner(value: i64) -> i64 => kind(value)\n\
+             const fn taken(k: i64 = inner(7)) -> i64 => k\n",
+            "taken",
+        ),
+        ("const fn taken(k: any = kind(7)) -> i64 => 1\n", "taken"),
+        (
+            "operator taken(k: i64 = kind(7)) -> i64\nimpl const fn taken(k: i64) -> i64 => k\n",
+            "taken",
+        ),
+        (
+            "operator taken{k: i64 = kind(7)}() -> i64\nimpl const fn taken{k: i64}() -> i64 => k\n",
+            "taken",
+        ),
+    ] {
+        let call = if declared.contains("<T>(k") {
+            "taken<i64>()"
+        } else {
+            "taken()"
+        };
+        let source = format!(
+            "{KIND}{declared}const fn ordinary() -> i64 => {call}\n{}",
+            declaring(call)
+        );
+        let checked = module(&source);
+        assert!(checked.summary().is_empty(), "{source}\n{}", checked.report);
+        let program = &checked.program;
+        let unit = checked.modules()[0];
+        let tested = call_of(program, unit.test_bodies[0].as_ref().unwrap(), name);
+        assert!(takes_a_test_candidate(program, &tested), "{source}");
+        let ordinary = unit
+            .declarations
+            .iter()
+            .position(|item| item.name == "ordinary")
+            .unwrap();
+        let ordinary = call_of(program, unit.bodies[ordinary].as_ref().unwrap(), name);
+        assert!(!takes_a_test_candidate(program, &ordinary), "{source}");
+    }
+}
+
+/// TST-1, UNIT-13: a module constant's initialiser is no call inside what a
+/// test calls, so a default that names the constant has its one value.
+#[test]
+fn a_module_constant_keeps_the_production_candidate() {
+    let source = format!(
+        "{KIND}const K: i64 = kind(7)\nconst fn taken(k: i64 = K) -> i64 => k\n{}",
+        declaring("taken()")
+    );
+    let checked = module(&source);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let program = &checked.program;
+    let unit = checked.modules()[0];
+    let ExprKind::Call { callee, .. } = &unit
+        .constants
+        .iter()
+        .flatten()
+        .next()
+        .expect("the constant")
+        .value
+        .kind
+    else {
+        panic!("the constant calls the operator");
+    };
+    assert!(!selects_a_test_candidate(program, callee));
+    let taken = call_of(program, unit.test_bodies[0].as_ref().unwrap(), "taken");
+    assert!(matches!(
+        first_default(program, &taken),
+        DefaultValue::Declared(default)
+            if matches!(default.value.kind, ExprKind::Constant { .. })
+    ));
+}
+
+/// TST-1, GEN-6: a default that no longer selects one candidate with those of
+/// the tests is reported at the test's call: one that leaves it out, or one
+/// that reaches a body or an `expect` line that does (GEN-7, FN-20).
+#[test]
+fn a_default_ambiguous_among_the_tests_candidates_is_reported() {
+    let errors = |helpers: &str, call: &str| {
+        let checked = module(&format!(
+            "operator pair<A, B>(a: A, b: B) -> i64\n\
+             impl const fn pair<A, B>(a: A, b: B) -> i64 => 0\n\
+             const fn taken(k: i64 = pair(1, 2)) -> i64 => k\n\
+             {helpers}test ties {{\n    \
+             impl const fn pair<A>(a: A, b: i64) -> i64 => 1\n    \
+             impl const fn pair<B>(a: i64, b: B) -> i64 => 2\n    \
+             assert {call} == 1\n}}\n"
+        ));
+        let mut errors = checked.summary();
+        errors.retain(|line| !line.contains("warning/"));
+        errors
+    };
+    let outer = "const fn outer() -> i64 => taken()\n";
+    let farther = format!("{outer}const fn farther() -> i64 => outer()\n");
+    let lines =
+        "const fn lined() -> i64\n    expect taken() == 0 raises \"numeric.out_of_range\"\n=> 1\n";
+    for (helpers, call, at) in [
+        (outer, "taken()", "9:12"),
+        (outer, "outer()", "9:12"),
+        (&farther, "farther()", "10:12"),
+        (lines, "lined()", "11:12"),
+    ] {
+        assert_eq!(
+            errors(helpers, call),
+            [format!("m.hgl:{at} operator/operator.ambiguous GEN-5")],
+            "{helpers}{call}"
+        );
+    }
+    // A body that gives the argument leaves nothing out.
+    let given = "const fn outer() -> i64 => taken(1)\n";
+    assert!(errors(given, "outer()").is_empty());
+}
+
+/// UNIT-8, TST-1: a default that needs itself through a test's candidate is
+/// reported where it is written, as one through a production candidate is. One
+/// that the candidate gives its argument ends.
+#[test]
+fn a_default_that_needs_itself_through_a_tests_candidate_is_reported() {
+    let checked = |body: &str| {
+        module(&format!(
+            "{KIND}const fn taken(k: i64 = kind(7)) -> i64 => k\n\
+             const fn relay(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+             const fn farther(f: const fn(i64) -> i64) -> i64 => relay(f)\n\
+             const fn unused(f: const fn(i64) -> i64) -> i64 => 1\n\
+             const fn whole{{k: i64 = kind(7)}}(x: i64) -> i64 => x + k\n\
+             test t {{\n    \
+             impl const fn kind(value: i64) -> i64 => {body}\n    assert taken() == 1\n}}\n"
+        ))
+    };
+    // FN-17: a function given counts where the body called invokes it.
+    for (body, at) in [
+        ("taken()", "4:25"),
+        ("relay(fn(x) => taken())", "4:25"),
+        ("farther(fn(x) => taken())", "4:25"),
+        ("relay(fn(x) => relay(fn(y) => taken()))", "4:25"),
+        ("(fn(x: i64) -> i64 => taken())(1)", "4:25"),
+        // A named function given leaves out its own configuration.
+        ("relay(whole)", "8:25"),
+    ] {
+        let checked = checked(body);
+        assert_eq!(
+            checked.summary(),
+            [format!("m.hgl:{at} name/default.cycle UNIT-8")],
+            "{body}\n{}",
+            checked.report
+        );
+    }
+    for body in [
+        "taken(1)",
+        "relay(fn(x) => taken(x))",
+        "unused(fn(x) => taken())",
+    ] {
+        let checked = checked(body);
+        assert!(checked.summary().is_empty(), "{body}\n{}", checked.report);
+    }
+}
+
+/// UNIT-8, FN-17, TST-1: whether a body invokes the function it is given is
+/// read with the candidates that the tests see, not the production ones. Each
+/// instance of a generic relay selects its own (GEN-7), so one that invokes the
+/// function says nothing of another.
+#[test]
+fn a_tests_candidate_decides_whether_a_function_given_is_invoked() {
+    // What the production candidate and the test's `i64` one give, the argument
+    // that chooses between them for the recursive function, and another call.
+    for (production, tests, chosen, other, cycles) in [
+        ("f(1)", "1", "1", None, false),
+        ("1", "f(1)", "1", None, true),
+        ("1", "f(1)", "true", Some("1"), false),
+        ("1", "f(1)", "1", Some("true"), true),
+    ] {
+        let other = other.map_or(String::new(), |other| {
+            format!("    assert relay(fn(x) => x, {other}) == 1\n")
+        });
+        let source = format!(
+            "{KIND}operator apply<T>(f: const fn(i64) -> i64, x: T) -> i64\n\
+             impl const fn apply<T>(f: const fn(i64) -> i64, x: T) -> i64 => {production}\n\
+             const fn relay<T>(f: const fn(i64) -> i64, x: T) -> i64 => apply(f, x)\n\
+             const fn taken(k: i64 = kind(7)) -> i64 => k\n\
+             test t {{\n    \
+             impl const fn apply(f: const fn(i64) -> i64, x: i64) -> i64 => {tests}\n    \
+             impl const fn kind(value: i64) -> i64 => relay(fn(x) => taken(), {chosen})\n    \
+             assert taken() == 1\n{other}}}\n"
+        );
+        let checked = module(&source);
+        let expected: &[&str] = if cycles {
+            &["m.hgl:7:25 name/default.cycle UNIT-8"]
+        } else {
+            &[]
+        };
+        assert_eq!(checked.summary(), expected, "{source}\n{}", checked.report);
+    }
+}
+
+/// GEN-16, TST-1: a call that the `requires` answers has the answer that the
+/// tests' candidates give for the types of the call.
+#[test]
+fn a_required_call_of_a_default_has_the_tests_answer() {
+    let checked = module(concat!(
+        "operator mk<T>(value: T?) -> i64\n",
+        "impl const fn mk<T>(value: T?) -> i64 => 0\n",
+        "const fn taken<T>(k: i64 = mk<T>(null)) -> i64 requires mk(T?) -> i64 => k\n",
+        "test t {\n",
+        "    impl const fn mk(value: i64?) -> i64 => 1\n",
+        "    assert taken<i64>() == 1\n",
+        "    assert taken<str>() == 0\n",
+        "}\n",
+    ));
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+    let mut taken = Vec::new();
+    walk_statements(
+        &checked.modules()[0].test_bodies[0]
+            .as_ref()
+            .unwrap()
+            .statements,
+        &mut |value| {
+            if let ExprKind::Call {
+                callee: Callee::Function { .. },
+                ..
+            } = &value.kind
+            {
+                taken.push(takes_a_test_candidate(&checked.program, value));
+            }
+        },
+    );
+    assert_eq!(taken, [true, false]);
 }

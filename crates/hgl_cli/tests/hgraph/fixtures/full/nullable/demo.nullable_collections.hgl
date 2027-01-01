@@ -1,6 +1,6 @@
 module demo.nullable_collections
 
-# TYPE-9, TYPE-14, TIME-9: a temporal value of a nullable set, dictionary or growing list.
+# TYPE-9, TYPE-14, TIME-9: a temporal value of a nullable set, dictionary or list.
 
 fn nullable_set(row: set<i64>?) -> i64 { when { return 1 } }
 fn nullable_dict(row: dict<str, i64>?) -> i64 { when { return 1 } }
@@ -117,4 +117,74 @@ test a_null_is_dropped {
     assert eval present_list([[1, 2], null, [5, 6]]) == [[1, 2], _, [5, 6]]
 }
 
-# eval-run: compiler, 7 tests: The endpoint `NullOr<S>` of a nullable set, dictionary and growing list (#2587)
+# TYPE-9, TYPE-14, ERR-12 (#2351): widen and lift a fixed list.
+fn widen(value: list<i64, 2>) -> list<i64, 2>? => value
+const fn first_or_zero(value: list<i64, 2>?) -> i64 {
+    if value == null { return 0 }
+    return value[0]
+}
+fn read(value: list<i64, 2>) -> i64 => first_or_zero(widen(value))
+fn fixed_first(row: list<i64, 2>?) -> i64 => row[0]
+fn fixed_absent(row: list<i64, 2>?) -> bool => row == null
+fn fixed_complete(row: list<i64, 2>?) -> bool { when { return all_valid(row) } }
+fn fixed_tail(row: list<i64, 2>?) -> list<i64, 1> => row[1:]
+
+test a_nullable_fixed_list_connection {
+    assert eval read(value: [[1, 2]]) == [1]
+    # TIME-9, GEN-21h: a null withdraws both positions.
+    assert eval fixed_tail([[1, 2], null, [3, 4]]) == [[2], _, [4]]
+    assert eval fixed_first([[1, 2], null, [3, 4]]) == [1, _, 3]
+}
+
+# TIME-7, TIME-9: the first update after null sets only position zero.
+test a_partial_fixed_list_is_present {
+    assert eval fixed_absent([null,
+        delta<list<i64, 2>?>(value: delta<list<i64, 2>>(updated: {0: 7})),
+        null]) == [true, false, true]
+    assert eval fixed_complete([null,
+        delta<list<i64, 2>?>(value: delta<list<i64, 2>>(updated: {0: 7})),
+        delta<list<i64, 2>?>(value: delta<list<i64, 2>>(updated: {1: 8}))]) == [true, false, true]
+}
+
+# RED-2, RED-3, RED-5, TIME-1 (#2351). Same combiners as Core's mapping.hgl.
+const fn append_nullable_row(accumulated: i64, row: list<i64, 2>?) -> i64 {
+    if row == null { return accumulated * 10 + 5 }
+    return accumulated * 10 + row[0] + row[1]
+}
+
+const fn sum_nullable_rows(left: list<i64, 2>?, right: list<i64, 2>?) -> list<i64, 2>? {
+    let lhs: list<i64, 2> = if left == null { [5, 5] } else { left }
+    let rhs: list<i64, 2> = if right == null { [5, 5] } else { right }
+    return [lhs[0] + rhs[0], lhs[1] + rhs[1]]
+}
+
+fn ordered_rows(rows: list<list<i64, 2>, 3>) -> i64 => reduce(append_nullable_row, rows, 1)
+
+const fn row_or_zeros(row: list<i64, 2>?) -> list<i64, 2> {
+    if row == null { return [0, 0] }
+    return row
+}
+
+fn tree_rows(rows: list<list<i64, 2>, 3>) -> list<i64, 2> =>
+    row_or_zeros(reduce{associative: true}(sum_nullable_rows, rows))
+
+test fixed_nullable_reduction_takes_list_members {
+    assert eval ordered_rows(rows: [
+        delta<list<list<i64, 2>, 3>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 1, 1: 1}),
+            2: delta<list<i64, 2>>(updated: {0: 3}),
+        }),
+        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(updated: {1: 4})}),
+        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(removed: {0,})}),
+    ]) == [1255, 1257, 1255]
+    assert eval tree_rows(rows: [
+        delta<list<list<i64, 2>, 3>>(updated: {
+            0: delta<list<i64, 2>>(updated: {0: 1, 1: 1}),
+            2: delta<list<i64, 2>>(updated: {0: 3}),
+        }),
+        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(updated: {1: 4})}),
+        delta<list<list<i64, 2>, 3>>(updated: {2: delta<list<i64, 2>>(removed: {0,})}),
+    ]) == [[11, 11], [9, 10], [11, 11]]
+}
+
+# eval-run: compiler, 10 tests: Nullable sets, dictionaries and fixed and growing lists (#2587, #2351)

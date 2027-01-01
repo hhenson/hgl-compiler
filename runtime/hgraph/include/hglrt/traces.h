@@ -146,6 +146,25 @@ struct Recording {
     std::optional<Held<T>> held{};
 };
 
+/// CTRL-10, TST-4: keep the selected recording's start, publications and
+/// held values even when another branch has a different held type.
+template <class... Recordings>
+struct TraceChoice {
+    std::variant<Recordings...> recording;
+
+    TraceChoice() = default;
+
+    template <class Source>
+        requires std::is_constructible_v<std::variant<Recordings...>, Source>
+    TraceChoice(Source&& source) : recording(std::forward<Source>(source)) {}
+
+    template <class... Sources>
+    TraceChoice(const TraceChoice<Sources...>& source)
+        : recording(std::visit(
+              [](const auto& selected) -> std::variant<Recordings...> { return selected; },
+              source.recording)) {}
+};
+
 namespace detail {
 /// The held value and delta of a `Cell<T, D>`.
 template <class C>
@@ -242,13 +261,15 @@ std::vector<Seen<T, D>> relative(const Timed<T, D>& trace, const std::optional<d
 }
 
 template <class T, class D>
-std::vector<Seen<T, D>> relative(const Recording<T, D>& trace, const std::optional<datetime>&) {
+std::vector<Seen<T, D>> relative(const Recording<T, D>& trace, const std::optional<datetime>& start) {
     std::vector<Seen<T, D>> out;
     // The values held are in time order, as the publications are: each is
     // found walking the two together.
     std::size_t next_held = 0;
     for (const auto& [at, published] : trace.entries) {
-        Seen<T, D> seen{.key = at - trace.start, .published = &published, .holding = trace.held.has_value()};
+        Seen<T, D> seen{.key = relative_key(at, start),
+                        .published = &published,
+                        .holding = trace.held.has_value()};
         if (trace.held.has_value()) {
             const Held<T>& held = *trace.held;
             while (next_held < held.size() && std::get<0>(held[next_held]) < at) {
@@ -318,34 +339,43 @@ bool same_written(const Cell<T, D>& left, const Cell<T, D>& right) {
     }
 }
 
-/// Whether the cell written out `cell` is the publication `seen` of a
-/// recording (TST-5).
-template <class T, class D>
-bool matches(const Cell<T, D>& cell, const Seen<T, D>& seen) {
+/// Whether a written cell asks for the selected recording's publication
+/// or for a whole value of the recording's held type (TST-5).
+template <class T, class U, class D>
+bool matches(const Cell<T, D>& cell, const Seen<U, D>& seen) {
     if constexpr (publishes_whole<T>) {
         return eq__T_T(hglrt::detail::published_value<D>(cell), *seen.published);
     } else {
         if (cell.index() == 0) {
             return eq__T_T(std::get<0>(cell), *seen.published);
         }
-        if (!seen.holding) {
-            nothing_held();
+        if constexpr (std::is_same_v<T, U>) {
+            if (!seen.holding) {
+                nothing_held();
+            }
+            return seen.held != nullptr && seen.held->has_value() &&
+                   eq__T_T(std::get<1>(cell).value, **seen.held);
         }
-        return seen.held != nullptr && seen.held->has_value() &&
-               eq__T_T(std::get<1>(cell).value, **seen.held);
+        return false;
     }
 }
 
-/// Whether two publications are the same, keys apart.
-template <class T, class D>
-bool same_cell(const Seen<T, D>& left, const Seen<T, D>& right) {
-    if (left.written != nullptr && right.written != nullptr) {
+/// TST-4, TST-16: recordings compare published deltas even when their
+/// held types differ. Only a written expectation can ask for a whole value.
+template <class Left, class Right, class T, class U, class D>
+bool same_cell(const Seen<T, D>& left, const Seen<U, D>& right) {
+    constexpr bool left_recorded = std::is_same_v<Left, Recording<T, D>>;
+    constexpr bool right_recorded = std::is_same_v<Right, Recording<U, D>>;
+    if constexpr (left_recorded && right_recorded) {
+        return eq__T_T(*left.published, *right.published);
+    } else if constexpr (left_recorded) {
+        return matches<U>(*right.written, left);
+    } else if constexpr (right_recorded) {
+        return matches<T>(*left.written, right);
+    } else {
+        static_assert(std::is_same_v<T, U>, "two written traces must match the held type");
         return same_written<T, D>(*left.written, *right.written);
     }
-    if (left.published != nullptr && right.published != nullptr) {
-        return eq__T_T(*left.published, *right.published);
-    }
-    return left.written != nullptr ? matches(*left.written, right) : matches(*right.written, left);
 }
 
 // ---- The text of a publication holding a window (TST-4, TYPE-11) --------
@@ -497,30 +527,10 @@ std::string arrival_text(const D& delta) {
         return text_of(delta);
     } else if constexpr (hglrt::detail::is_list_delta<D>::value) {
         using E = typename D::list_type::value_type;
-        std::string updated;
-        for (const auto& [position, change] : delta.updated) {
-            updated += (updated.empty() ? "" : ", ") + text_of(position) + ": " +
-                       arrival_text<E, typename D::member_delta>(change);
-        }
-        std::string removed;
-        for (const i64 position : delta.removed) {
-            removed += (removed.empty() ? "" : ", ") + text_of(position);
-        }
-        std::string text = arrival_name<V, D>() + "(updated: [" + updated + "], removed: [" + removed + "]";
-        if (delta.size_modified.has_value()) {
-            text += ", size_modified: " + text_of(*delta.size_modified);
-        }
-        return text + ")";
+        return hglrt::detail::list_delta_text(arrival_name<V, D>(), delta, [](const auto& change) {
+            return arrival_text<E, typename D::member_delta>(change);
+        });
     } else if constexpr (is_dict_delta<D>::value) {
-        // In the order of their text, as a dictionary's are written.
-        const auto sorted = [](std::vector<std::string> parts) {
-            std::ranges::sort(parts);
-            std::string joined;
-            for (const std::string& part : parts) {
-                joined += (joined.empty() ? "" : ", ") + part;
-            }
-            return "[" + joined + "]";
-        };
         using W = typename D::dict_type::mapped_type;
         std::vector<std::string> updated;
         for (const auto& [key, change] : delta.updated) {
@@ -530,8 +540,12 @@ std::string arrival_text(const D& delta) {
         for (const auto& key : delta.removed) {
             removed.push_back(text_of(key));
         }
-        return arrival_name<V, D>() + "(updated: " + sorted(std::move(updated)) +
-               ", removed: " + sorted(std::move(removed)) + ")";
+        // In the order of their text, as a dictionary's are written.
+        std::ranges::sort(updated);
+        std::ranges::sort(removed);
+        return hglrt::detail::delta_literal(arrival_name<V, D>(),
+                                            {{"updated", hglrt::detail::dict_literal(updated)},
+                                             {"removed", hglrt::detail::set_literal(removed)}});
     } else if constexpr (struct_delta<V, D>()) {
         // As the struct's delta is written (collections.h, `value_form`):
         // each field that changed, by name.
@@ -610,7 +624,7 @@ std::string seen_text(const Seen<T, D>& seen) {
 }
 } // namespace detail
 
-/// Where two traces of one type first differ (TST-4: "compare presence,
+/// Where two traces of one delta type first differ (TST-4: "compare presence,
 /// exact present data, and shape/length ... A mismatch identifies the first
 /// differing cycle/time and expected/observed data"): none where they are
 /// the same. They are the same where they have the same publications, each
@@ -620,18 +634,16 @@ std::string seen_text(const Seen<T, D>& seen) {
 /// other trace is of, where it is one.
 template <class Left, class Right>
 std::optional<std::string> difference(const Left& left, const Right& right) {
-    using T = typename detail::trace_of<Left>::type;
-    static_assert(std::is_same_v<T, typename detail::trace_of<Right>::type>,
-                  "hglrt::testing::difference: two traces of one type");
     // The held C++ type alone loses the distinction between a window and a
     // list (TYPE-11): the two traces' deltas must be one type as well.
     static_assert(std::is_same_v<typename detail::trace_of<Left>::delta,
                                  typename detail::trace_of<Right>::delta>,
                   "hglrt::testing::difference: two traces of one delta type");
-    std::optional<datetime> start = detail::start_of(left);
-    if (!start.has_value()) {
-        start = detail::start_of(right);
-    }
+    // TST-4, TST-16: compare two recordings by their recorded instants.
+    // Only a written expectation needs the other operand's time origin.
+    const auto left_start = detail::start_of(left);
+    const auto right_start = detail::start_of(right);
+    const auto start = left_start && right_start ? std::nullopt : (left_start ? left_start : right_start);
     const auto ours = detail::relative(left, start);
     const auto theirs = detail::relative(right, start);
     std::string ours_name = detail::name_of(left);
@@ -642,7 +654,9 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
     }
     const auto differ = [&](const TraceKey& key, const std::string& ours_text,
                             const std::string& theirs_text) {
-        return "the traces differ at " + detail::key_text(key) + ": " + ours_name + " has " + ours_text +
+        // Retain a relative mismatch time when the runs have a common start.
+        const auto shown = left_start == right_start ? detail::relative_key(key, left_start) : key;
+        return "the traces differ at " + detail::key_text(shown) + ": " + ours_name + " has " + ours_text +
                ", and " + theirs_name + " has " + theirs_text;
     };
     const std::size_t both = std::min(ours.size(), theirs.size());
@@ -657,7 +671,7 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
             }
             return differ(other.key, "nothing", detail::seen_text(other));
         }
-        if (!detail::same_cell(mine, other)) {
+        if (!detail::same_cell<Left, Right>(mine, other)) {
             return differ(mine.key, detail::seen_text(mine), detail::seen_text(other));
         }
     }
@@ -668,6 +682,26 @@ std::optional<std::string> difference(const Left& left, const Right& right) {
         return differ(theirs[both].key, "nothing", detail::seen_text(theirs[both]));
     }
     return std::nullopt;
+}
+
+/// TST-4: compare the concrete recording of the branch taken.
+template <class... Left, class... Right>
+std::optional<std::string> difference(const TraceChoice<Left...>& left,
+                                      const TraceChoice<Right...>& right) {
+    return std::visit([](const auto& ours, const auto& theirs) { return difference(ours, theirs); },
+                      left.recording, right.recording);
+}
+
+template <class... Left, class Right>
+std::optional<std::string> difference(const TraceChoice<Left...>& left, const Right& right) {
+    return std::visit([&](const auto& selected) { return difference(selected, right); },
+                      left.recording);
+}
+
+template <class Left, class... Right>
+std::optional<std::string> difference(const Left& left, const TraceChoice<Right...>& right) {
+    return std::visit([&](const auto& selected) { return difference(left, selected); },
+                      right.recording);
 }
 
 /// Whether two traces are the same (TST-4), as `difference` has it.
@@ -1317,6 +1351,20 @@ Recorded<TargetDelta> replay_items_as(const Recording<T, D>& trace, datetime sta
     return items;
 }
 
+/// CTRL-10, CEVAL-2: replay the selected recording with the usual start check.
+template <class... Recordings>
+auto replay_items(const TraceChoice<Recordings...>& trace, datetime start) {
+    return std::visit([&](const auto& selected) { return replay_items(selected, start); },
+                      trace.recording);
+}
+
+/// TYPE-14: apply nullable widening to the selected recording.
+template <class TargetDelta, class... Recordings>
+Recorded<TargetDelta> replay_items_as(const TraceChoice<Recordings...>& trace, datetime start) {
+    return std::visit([&](const auto& selected) { return replay_items_as<TargetDelta>(selected, start); },
+                      trace.recording);
+}
+
 /// What a `const fn` is given for a trace (TST-16): "for a result type T a
 /// `list<tuple<datetime, delta<T>>>`, one tuple for each publication, in
 /// time order". An eval's trace gives what its run recorded. A trace
@@ -1326,6 +1374,12 @@ Recorded<TargetDelta> replay_items_as(const Recording<T, D>& trace, datetime sta
 template <class T, class D>
 Recorded<D> publications(const Recording<T, D>& trace) {
     return trace.entries;
+}
+
+/// TST-16: only the selected recording supplies publications.
+template <class... Recordings>
+auto publications(const TraceChoice<Recordings...>& trace) {
+    return std::visit([](const auto& selected) { return publications(selected); }, trace.recording);
 }
 
 template <class Trace>

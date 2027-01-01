@@ -13,11 +13,13 @@
 
 use std::fmt::Write;
 
-use hgl_analyser::formatting::{self, ChronoPart, Piece};
-use hgl_analyser::hir::{Argument, Callee, Expr, ExprKind, TextCall};
-use hgl_analyser::{Scalar, Signature, Type};
+use hgl_analyser::formatting::{self, ChronoPart};
+
+use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::calls::{LeftOut, left_out, runtime_arguments};
+use hgl_lower::code::{
+    Format, FormatConversion, FormatError, FormatFailure, FormatInput, FormatOption, FormatPart,
+};
 
 use super::Emitter;
 use super::names::{self, temporary};
@@ -30,51 +32,38 @@ impl Emitter<'_> {
     pub(super) fn format_call(
         &mut self,
         scope: &mut Scope,
-        callee: &Callee,
-        arguments: &[Argument],
-        text: Option<&TextCall>,
-        whole: &Expr,
+        plan: &Result<Box<Format>, FormatFailure>,
+        at: Location,
     ) -> String {
-        // No call inside it is the whole statement, or the one lifted.
-        scope.statement_call = false;
-        self.pending.selected.take();
-        let Some(renderer) = formatting::renderer(self.program, callee) else {
-            return self.missing_reason(whole.at, &reasons::VALUE_CALL);
+        let plan = match plan {
+            Ok(plan) => plan,
+            Err(failure) => {
+                let (at, reason) = match failure.reason {
+                    FormatError::Missing => (at, &reasons::FORMAT_PATTERN),
+                    FormatError::Unknown(site) => (site, &reasons::UNRESOLVED_FORMAT_PATTERN),
+                    FormatError::Pattern(site) => (site, &reasons::UNCHECKED_FORMAT_PATTERN),
+                    FormatError::Place(site) => (site, &reasons::UNCHECKED_FORMAT_PLACE),
+                    FormatError::NotValid => (at, &reasons::FORMAT_NOT_VALID_OPTION),
+                    FormatError::Ticked => (at, &reasons::FORMAT_TICKED_OPTION),
+                };
+                return self.missing_reason(at, reason);
+            }
         };
-        let signature = renderer.signature;
         let mut converts = true;
-        for (_, argument) in runtime_arguments(arguments) {
-            let slot = argument.parameter.filter(|_| argument.pack.is_none());
-            if let Some(parameter) = slot.and_then(|slot| signature.parameters.get(slot)) {
-                converts &= self.check_any_conversion(&parameter.ty, &argument.value);
+        for argument in &plan.arguments {
+            if let Some(expected) = &argument.expected {
+                converts &= self.accepts(expected, &argument.value);
             }
         }
         if !converts {
             return "0".to_string();
         }
-        let Some(pattern) = formatting::argument(signature, arguments, "fmt_str") else {
-            return self.missing_reason(whole.at, &reasons::FORMAT_PATTERN);
-        };
-        let Some(TextCall {
-            pattern: text,
-            conversions,
-        }) = text
-        else {
-            return self.missing_reason(pattern.value.at, &reasons::UNRESOLVED_FORMAT_PATTERN);
-        };
-        let Ok(parts) = formatting::places(text) else {
-            return self.missing_reason(pattern.value.at, &reasons::UNCHECKED_FORMAT_PATTERN);
-        };
         self.piece.formatting = true;
         scope.acted = true;
         let mut statements = String::new();
-        let mut held = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            if std::ptr::eq(argument, pattern) {
-                held.push(String::new());
-                continue;
-            }
-            let value = self.expression(scope, &argument.value);
+        let mut held = Vec::with_capacity(plan.arguments.len());
+        for argument in &plan.arguments {
+            let value = self.code_value(scope, &argument.value);
             let name = temporary("format_argument", self.temporary());
             // EXPR-2: hold the value. `auto` would keep the reference to its
             // bit that a place of a `list<bool>` gives (`hglrt::item`).
@@ -89,133 +78,103 @@ impl Emitter<'_> {
             );
             held.push(name);
         }
-        let Some(not_valid) = self.format_option(
-            &mut statements,
-            callee,
-            signature,
-            arguments,
-            &held,
-            "not_valid",
-        ) else {
-            return self.missing_reason(whole.at, &reasons::FORMAT_NOT_VALID_OPTION);
+        let Some(not_valid) = self.format_option(&mut statements, &held, &plan.not_valid) else {
+            return self.missing_reason(at, &reasons::FORMAT_NOT_VALID_OPTION);
         };
-        let Some(ticked) = self.format_option(
-            &mut statements,
-            callee,
-            signature,
-            arguments,
-            &held,
-            "ticked",
-        ) else {
-            return self.missing_reason(whole.at, &reasons::FORMAT_TICKED_OPTION);
+        let Some(ticked) = self.format_option(&mut statements, &held, &plan.ticked) else {
+            return self.missing_reason(at, &reasons::FORMAT_TICKED_OPTION);
         };
         let output = temporary("format_text", self.temporary());
         let _ = write!(statements, "::hglrt::str {output}; ");
         let mut wall_time = None;
         // The graph format node passes its injected Clock (CAP-3).
         // A lifted public format call has an output endpoint for that cycle.
-        let cycle_time = renderer
-            .clock_argument(arguments)
+        let cycle_time = plan
+            .clock
             .map(|index| format!("{}.evaluation_time()", held[index]))
             .or_else(|| {
                 (self.kind() == Some(Kind::Lifted)).then(|| format!("{OUT}.evaluation_time()"))
             });
         let mut engine_time = None;
-        let mut next_position = 0;
-        for part in parts {
+        for part in &plan.parts {
             match part {
-                Piece::Text(text) => append_text(&mut statements, &output, text),
-                Piece::Place(place) => {
-                    let clock_place = matches!(place.name, "wall_time" | "engine_time");
-                    let (held, ty, at, conversion) = if clock_place {
-                        // FMT-9: read each requested clock once.
-                        let (clock, source) = if place.name == "engine_time" {
-                            let Some(source) = cycle_time.as_ref() else {
-                                return self.missing_reason(
-                                    pattern.value.at,
-                                    &reasons::FORMAT_CYCLE_CONTEXT,
-                                );
-                            };
-                            (&mut engine_time, source.as_str())
-                        } else {
-                            (&mut wall_time, "::hglrt::format_wall_time()")
+                FormatPart::Text(text) => append_text(&mut statements, &output, text),
+                FormatPart::Clock { name, specifier } => {
+                    // FMT-9: read each requested clock once.
+                    let (clock, source) = if name == "engine_time" {
+                        let Some(source) = cycle_time.as_ref() else {
+                            return self.missing_reason(plan.at, &reasons::FORMAT_CYCLE_CONTEXT);
                         };
-                        let held = clock.get_or_insert_with(|| {
-                            let name = temporary(place.name, self.temporary());
-                            let _ = write!(statements, "const auto {name} = {source}; ");
-                            name
-                        });
-                        (
-                            held.as_str(),
-                            &Type::Scalar(Scalar::Datetime),
-                            pattern.value.at,
-                            None,
-                        )
+                        (&mut engine_time, source.as_str())
                     } else {
-                        let position = next_position;
-                        next_position += usize::from(place.name.is_empty());
-                        let Some(index) =
-                            formatting::argument_index(arguments, place.name, position)
-                        else {
-                            return self.missing_reason(
-                                pattern.value.at,
-                                &reasons::UNCHECKED_FORMAT_PLACE,
-                            );
-                        };
-                        (
-                            held[index].as_str(),
-                            &arguments[index].value.ty,
-                            arguments[index].value.at,
-                            conversions.get(index).and_then(Option::as_ref),
-                        )
+                        (&mut wall_time, "::hglrt::format_wall_time()")
                     };
-                    // FMT-7, FMT-9: a borrow supplies live metadata; an
-                    // ordinary Marked value carries the metadata as fields.
-                    let marked = match ty {
-                        Type::Endpoint(payload) => Some((
-                            payload.as_ref(),
+                    let held = clock.get_or_insert_with(|| {
+                        let name = temporary(name, self.temporary());
+                        let _ = write!(statements, "const auto {name} = {source}; ");
+                        name
+                    });
+                    self.format_field(
+                        scope,
+                        &mut statements,
+                        &output,
+                        held,
+                        (&Type::Scalar(Scalar::Datetime), plan.at, None),
+                        specifier,
+                    );
+                }
+                FormatPart::Field {
+                    argument,
+                    marked,
+                    specifier,
+                } => {
+                    let held = &held[*argument];
+                    let argument = &plan.arguments[*argument];
+                    let at = argument.value.at;
+                    let conversion = argument.conversion.as_deref();
+                    // FMT-7, FMT-9. Read live endpoint metadata or stored fields.
+                    let (payload, modified, valid, value) = match &argument.input {
+                        FormatInput::Whole => {
+                            self.format_field(
+                                scope,
+                                &mut statements,
+                                &output,
+                                held,
+                                (&argument.value.ty, at, conversion),
+                                specifier,
+                            );
+                            continue;
+                        }
+                        FormatInput::Endpoint(payload) => (
+                            payload,
                             format!("::hglrt::fn_modified({held})"),
                             format!("::hglrt::fn_valid({held})"),
                             format!("::hglrt::checked_whole({held})"),
-                        )),
-                        ordinary => {
-                            formatting::marked_payload(self.program, ordinary).map(|payload| {
-                                let ticked_field = names::identifier("ticked");
-                                let value_field = names::identifier("value");
-                                (
-                                    payload,
-                                    format!("{held}.{ticked_field}"),
-                                    format!("{held}.{value_field}"),
-                                    format!("(*{held}.{value_field})"),
-                                )
-                            })
+                        ),
+                        FormatInput::Marked(payload) => {
+                            let ticked_field = names::identifier("ticked");
+                            let value_field = names::identifier("value");
+                            (
+                                payload,
+                                format!("{held}.{ticked_field}"),
+                                format!("{held}.{value_field}"),
+                                format!("(*{held}.{value_field})"),
+                            )
                         }
                     };
-                    if let Some((payload, modified, valid, value)) = marked {
-                        if place.marked {
-                            let _ =
-                                write!(statements, "if ({modified}) {{ {output} += {ticked}; }} ");
-                        }
-                        let _ = write!(statements, "if ({valid}) {{ ");
-                        self.format_field(
-                            scope,
-                            &mut statements,
-                            &output,
-                            &value,
-                            (payload, at, conversion),
-                            place.specifier,
-                        );
-                        let _ = write!(statements, "}} else {{ {output} += {not_valid}; }} ");
-                    } else {
-                        self.format_field(
-                            scope,
-                            &mut statements,
-                            &output,
-                            held,
-                            (ty, at, conversion),
-                            place.specifier,
-                        );
+                    if *marked {
+                        let _ = write!(statements, "if ({modified}) {{ {output} += {ticked}; }} ");
                     }
+                    let _ = write!(statements, "if ({valid}) {{ ");
+                    self.format_field(
+                        scope,
+                        &mut statements,
+                        &output,
+                        &value,
+                        (payload, at, conversion),
+                        specifier,
+                    );
+                    let _ = write!(statements, "}} else {{ {output} += {not_valid}; }} ");
                 }
             }
         }
@@ -225,28 +184,18 @@ impl Emitter<'_> {
     fn format_option(
         &mut self,
         statements: &mut String,
-        callee: &Callee,
-        signature: &Signature,
-        arguments: &[Argument],
         held: &[String],
-        name: &str,
+        option: &FormatOption,
     ) -> Option<String> {
-        if let Some(given) = formatting::argument(signature, arguments, name) {
-            return arguments
-                .iter()
-                .zip(held)
-                .find_map(|(argument, held)| std::ptr::eq(argument, given).then(|| held.clone()));
-        }
-        let (index, parameter) = signature
-            .parameters
-            .iter()
-            .enumerate()
-            .find(|(_, parameter)| parameter.name == name)?;
-        let Some(LeftOut::Default(default)) = left_out(self.program, callee, index, parameter)
-        else {
-            return None;
+        let value = match option {
+            FormatOption::Given(index) => return Some(held[*index].clone()),
+            FormatOption::Default(default) => {
+                let (body, value) = default.as_ref();
+                self.alone(body, value.at, |emitter, scope| {
+                    emitter.code_value(scope, value)
+                })?
+            }
         };
-        let value = self.write_default(&default)?;
         let held = temporary("format_option", self.temporary());
         let _ = write!(statements, "[[maybe_unused]] const auto {held} = {value}; ");
         Some(held)
@@ -258,7 +207,7 @@ impl Emitter<'_> {
         text: &mut String,
         output: &str,
         value: &str,
-        (ty, at, conversion): (&Type, Location, Option<&Expr>),
+        (ty, at, conversion): (&Type, Location, Option<&FormatConversion>),
         specifier: &str,
     ) {
         match ty {
@@ -374,21 +323,18 @@ impl Emitter<'_> {
         value: &str,
         ty: &Type,
         at: Location,
-        conversion: Option<&Expr>,
+        conversion: Option<&FormatConversion>,
     ) -> String {
-        let Some(call) = conversion else {
+        let Some(conversion) = conversion else {
             return self.missing_reason(at, reasons::with(&reasons::TEXT_CONVERSION, &[&ty]));
-        };
-        let ExprKind::Call { arguments, .. } = &call.kind else {
-            unreachable!("text conversion is a call");
         };
         // A formatter formats the value it already evaluated. Bind the
         // synthetic conversion's input to the held C++ value, then write
         // the same selected call as an ordinary HGL `convert<str>` call.
         let previous = scope
             .read_as
-            .replace((arguments[0].value.clone(), value.to_string()));
-        let written = self.expression(scope, call);
+            .replace((conversion.input.clone(), value.to_string()));
+        let written = self.code_value(scope, &conversion.call);
         scope.read_as = previous;
         written
     }

@@ -184,4 +184,46 @@ test later_parent {
     assert eval changes(ticks: [{1: 0, 2: 7}, delta<dict<i64, i64>>(updated: {1: 4}), delta<dict<i64, i64>>(updated: {1: 5})]) == [7, 4, 5]
 }
 
-# eval-run: compiler, 19 tests: map slots before a child publishes (#2043)
+# MAP-6, MAP-7, MAP-9, MAP-10, TIME-7. A keyed row can grow while it has no values.
+fn row(x: i64) -> list<i64> {
+    when {
+        if x == 0 { return delta<list<i64>>(removed: {0, 1}) }
+        if x == 1 { return [10, 20] }
+        if x < 0 { return delta<list<i64>>(size_modified: -1) }
+        return delta<list<i64>>(size_modified: 2)
+    }
+}
+fn at_start(key: i64, x: i64) -> i64 {
+    when modified(key) && valid(key) { return key }
+}
+fn second(d: dict<i64, i64>) -> i64 => map(at_start, map(row, d)[1])[1]
+fn row_valid(xs: list<i64>, pulse: i64) -> bool {
+    # TIME-3, TIME-4, TIME-9: observe the row even while no child is valid.
+    when modified(pulse) && valid(pulse) { return valid(xs) }
+}
+fn holds_row(d: dict<i64, i64>) -> bool => row_valid(map(row, d)[1], d[1])
+
+# MAP-6, MAP-9: distinguish the list writer from the dictionary selection.
+fn direct_second(x: i64) -> i64 => map(at_start, row(x))[1]
+fn selected_second(rows: dict<i64, list<i64>>) -> i64 => map(at_start, rows[1])[1]
+
+test direct_vacant_positions {
+    assert eval direct_second([7, 1, 0, -1, 2]) == [1, _, _, _, 1]
+}
+
+test selected_vacant_positions {
+    assert eval selected_second([_, delta<dict<i64, list<i64>>>(updated: {
+        1: delta<list<i64>>(size_modified: 2)
+    })]) == [_, 1]
+}
+
+test vacant_row_positions {
+    assert eval second([{1: 7}]) == [1]
+    assert eval second([{1: 2}, {1: 1}, {1: 0}, {1: -1}, {1: 2}]) == [1, _, _, _, 1]
+}
+
+test vacant_row_validity {
+    assert eval holds_row([{1: 2}, {1: 1}, {1: 0}, {1: -1}, {1: 2}]) == [false, true, false, false, false]
+}
+
+# eval-run: compiler, 23 tests: map slots before a child publishes (#2043, #4818)

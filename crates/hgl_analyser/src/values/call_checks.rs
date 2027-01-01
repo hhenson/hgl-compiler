@@ -22,6 +22,19 @@ use crate::types::{Argument, ConstantValue, Detail, NamedKind, Parameter, Scalar
 use crate::{codes, error};
 
 impl<'e> Selected<'e> {
+    /// TIME-12, CAP-6: core's operations on the global store take the
+    /// capability itself. A user's helper taking it is not an operation.
+    pub(super) fn store_signature(&self, program: &Program) -> Option<&'e crate::Signature> {
+        let signature = self.signature?;
+        let store = program.capability_type("global_state")?;
+        (Some(self.module) == program.core()
+            && signature
+                .parameters
+                .iter()
+                .any(|parameter| parameter.ty == store))
+        .then_some(signature)
+    }
+
     /// The selected callee and the argument slots the call gives it.
     pub(super) fn of(program: &'e Program, kind: &'e ExprKind) -> Option<Self> {
         let ExprKind::Call {
@@ -471,17 +484,9 @@ impl<'a> Typer<'a> {
             let at = argument.value.at;
             // GEN-20: a place that is read-only is `binding.immutable`
             // before it is a connection: a capture's `.value` is one.
-            let read_only = parameter.var && Self::read_only_inside(&argument.value).is_some();
+            let read_only = parameter.var && self.read_only_inside(&argument.value).is_some();
             if !read_only && self.category(&argument.value) == ValueCategory::Connection {
-                reports.push(error(
-                    Category::Phase,
-                    codes::CONNECTION_AS_CONSTANT,
-                    at,
-                    format!(
-                        "`{callee}` has a `var` parameter and is not lifted: this is a connection, and it takes an ordinary value"
-                    ),
-                    "FN-15",
-                ));
+                reports.push(super::lifting::var_connection(callee, at));
                 continue;
             }
             if !parameter.var {
@@ -562,7 +567,7 @@ impl<'a> Typer<'a> {
                             )
                             .with_related(declared.at, "declared here"),
                         );
-                    } else if let Some((what, rule)) = Self::read_only_inside(&argument.value) {
+                    } else if let Some((what, rule)) = self.read_only_inside(&argument.value) {
                         // NATIVE-6, TYPE-16: a property of a native
                         // value or of a delta is read-only whatever
                         // holds the value, as an assignment has it.
@@ -634,24 +639,10 @@ impl<'a> Typer<'a> {
     /// store reads and writes it through those, so its own parameters
     /// are no keys. The same check reads keys known in a concrete instance.
     fn store_keys(&mut self, selected: &Selected) {
-        let &Selected {
-            module, arguments, ..
-        } = selected;
-        let Some(signature) = selected.signature else {
+        let Some(signature) = selected.store_signature(self.env.program) else {
             return;
         };
-        let Some(store) = self.env.program.capability_type("global_state") else {
-            return;
-        };
-        // An operation of the store is core's, and takes the store.
-        if Some(module) != self.env.program.core()
-            || !signature
-                .parameters
-                .iter()
-                .any(|parameter| parameter.ty == store)
-        {
-            return;
-        }
+        let arguments = selected.arguments;
         let reserved: Vec<Location> = arguments
             .iter()
             .filter(|argument| {
@@ -887,6 +878,8 @@ impl<'a> Typer<'a> {
             // A function given by its name; one written in place can read
             // what is around it.
             ExprKind::StaticCallable(callee) => self.calls_a_value_function(callee),
+            // ERR-2, UNIT-13: ok and err construct a result.
+            ExprKind::Tagged { payload, .. } => constant(payload),
             ExprKind::Construct { arguments, .. } => {
                 arguments.iter().all(|argument| constant(&argument.value))
             }
@@ -938,10 +931,13 @@ impl<'a> Typer<'a> {
 
     /// Whether `callee` is a value function or a value candidate.
     fn calls_a_value_function(&self, callee: &Callee) -> bool {
-        callee.declaration().is_some_and(|(module, declaration)| {
-            let declared = &self.env.program.modules[module].declarations[declaration];
-            declared.kind.role() == Some(Role::Value)
-        })
+        // GEN-16b: outside graph composition only value candidates
+        // answer a requirement. FN-1 checks fixed arguments here.
+        matches!(callee, Callee::Required { .. })
+            || callee.declaration().is_some_and(|(module, declaration)| {
+                let declared = &self.env.program.modules[module].declarations[declaration];
+                declared.kind.role() == Some(Role::Value)
+            })
     }
 
     /// True when `value` is a constant expression (FN-1): "of literals,

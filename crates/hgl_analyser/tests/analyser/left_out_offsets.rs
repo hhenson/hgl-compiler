@@ -494,6 +494,34 @@ fn a_generic_default_that_a_call_decides_is_reported_at_the_call() {
     );
 }
 
+/// GEN-2d.7, GEN-8c, GEN-15b: a required default rejects the use before
+/// a requirement can reject the struct or pass over a candidate.
+#[test]
+fn a_required_default_precedes_the_requirement() {
+    only_without_the_offset(
+        concat!(
+            "struct Shifted<const a: i64 = 1, const size: i64 = a + hour> ",
+            "requires !(size == 3) { x: i64 }\n",
+            "const fn read(s: Shifted) -> i64 => s.x\n",
+        ),
+        &["m.hgl:5:18 type/generic.argument_constant GEN-8"],
+    );
+    for fallback in ["", "impl const fn op<T>(x: T) -> i64 => 0\n"] {
+        only_without_the_offset(
+            &format!(
+                "operator op<T>(x: T) -> i64\n\
+                 impl const fn op<const a: i64, const size: i64 = a + hour>(x: list<i64, a>) -> i64 requires !(size == 3) => size\n\
+                 {fallback}const fn called() -> i64 => op([10])\n"
+            ),
+            &[if fallback.is_empty() {
+                "m.hgl:6:29 type/generic.argument_constant GEN-8"
+            } else {
+                "m.hgl:7:29 type/generic.argument_constant GEN-8"
+            }],
+        );
+    }
+}
+
 /// An operator with two candidates, of which the first has a default that adds
 /// `hour` to what the call gives, and `requires` as its requirement.
 fn wide(hour: &str, requires: &str) -> String {
@@ -1172,4 +1200,437 @@ fn a_box_in_a_skipped_side_is_compared_and_not_computed_with() {
         let checked = checked(&source);
         assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
     }
+}
+
+/// LEX-12, UNIT-13, EXPR-2. An unused list still evaluates its elements.
+#[test]
+fn required_operator_arguments_keep_zone_dependencies() {
+    says_to_write_the_offset(
+        "const fn width(xs: list<zoned_datetime>) -> i64 => 2\n\
+         const N: i64 = width([@2026-09-03T09:30[Europe/London]])\n\
+         const fn first(xs: list<i64, N>) -> i64 => xs[0]\n",
+        "m.hgl:4:30 type/list.size TYPE-10",
+    );
+    for (function, call) in [
+        ("(xs: list<zoned_datetime>) -> i64 => 2", "width([opens])"),
+        (
+            "(xs: list<zoned_datetime> = [opens]) -> i64 => 2",
+            "width()",
+        ),
+        ("() -> i64 { let xs = [opens]\n return 2 }", "width()"),
+    ] {
+        let source = format!(
+            "const opens: zoned_datetime = @2026-09-03T09:30[Europe/London]\nconst fn width{function}\nconst N: i64 = {call}\nfn f(xs: list<i64, N>) -> i64 => xs[0]\n"
+        );
+        says_to_write_the_offset(
+            &source,
+            &format!(
+                "m.hgl:{}:20 type/list.size TYPE-10",
+                source.lines().count() + 1
+            ),
+        );
+    }
+}
+
+/// GEN-4, GEN-6a: an option and a label of a call are the operator's, and
+/// the candidate they leave is asked for the literal (LEX-12).
+#[test]
+fn an_option_and_a_label_select_by_the_names_of_the_operator() {
+    let used = "const fn pick<const n: i64>() -> i64 => n\n\
+                const fn use_it() -> i64 => pick<H>()\n";
+    let option = |call: &str| {
+        format!(
+            "operator op<T, X>{{mode: T}}(x: X) -> i64\n\
+             impl const fn op{{mode: i64}}(x: i64) -> i64 => 1\n\
+             impl const fn op{{mode: str}}(x: f64) -> i64 => {AT}.hour\n\
+             const H: i64 = {call}\n{used}"
+        )
+    };
+    // The second candidate has the operator's `x` under another name, and an
+    // `x` of its own in another place.
+    let label = |call: &str| {
+        format!(
+            "operator step<A, B>(x: A, y: B) -> i64\n\
+             impl const fn step(prev: i64, x: i64) -> i64 => 1\n\
+             impl const fn step(prev: str, x: i64) -> i64 => {AT}.hour\n\
+             const H: i64 = {call}\n{used}"
+        )
+    };
+    for source in [
+        option("op{mode: \"a\"}(1)"),
+        label("step(\"a\", 1)"),
+        label("step(x: \"a\", y: 1)"),
+        label("step(y: 1, x: \"a\")"),
+        label("step(\"a\", y: 1)"),
+    ] {
+        says_to_write_the_offset(&source, "m.hgl:7:34 type/generic.argument_constant GEN-8");
+    }
+    // Only the candidate that is not selected reads it.
+    for source in [
+        option("op{mode: 1}(1)"),
+        label("step(1, 1)"),
+        label("step(x: 1, y: 1)"),
+        label("step(y: 1, x: 1)"),
+    ] {
+        let checked = checked(&source);
+        assert_eq!(checked.summary(), NONE, "{source}{}", checked.report);
+    }
+}
+
+/// GEN-6g, LEX-12: move the literal between the two implementations.
+/// Only the selected one should make H unavailable to pick.
+fn check_option_selection(public: &str, first: &str, second: &str, first_runs: bool, extra: &str) {
+    let hour = format!("{AT}.hour");
+    let source = |one: &str, two: &str| {
+        format!(
+            "operator op{public}(x: i64) -> i64\n\
+             impl const fn op{{{first}}}(x: i64) -> i64 => {one}\n\
+             impl const fn op{{{second}}}(x: i64) -> i64 => {two}\n\
+             const H: i64 = op{{mode: 1}}(1)\n\
+             const fn pick<const n: i64>() -> i64 => n\n\
+             const fn use_it() -> i64 => pick<H>()\n{extra}"
+        )
+    };
+    let read_first = source(&hour, "1");
+    let read_second = source("1", &hour);
+    let (reads, skips) = match first_runs {
+        true => (read_first, read_second),
+        false => (read_second, read_first),
+    };
+    says_to_write_the_offset(&reads, "m.hgl:7:34 type/generic.argument_constant GEN-8");
+    let checked = checked(&skips);
+    assert_eq!(checked.summary(), NONE, "{skips}{}", checked.report);
+}
+
+/// GEN-6f.3, GEN-6g, FN-18: a candidate with an option that the call does not
+/// give, and that has no default, takes no part in the selection.
+#[test]
+fn a_candidate_that_misses_an_option_is_not_selected() {
+    for (public, first, second, first_runs) in [
+        // Only the second can run.
+        ("<T>{mode: T}", "mode: i64, extra: bool", "mode: f64", false),
+        (
+            "<T, E>{mode: T, extra: E = \"a\"}",
+            "mode: i64, extra: bool",
+            "mode: f64, extra: str",
+            false,
+        ),
+        // The first can, and is the more specific.
+        ("<T>{mode: T}", "mode: i64", "mode: f64", true),
+        (
+            "<T>{mode: T}",
+            "mode: i64, extra: bool = true",
+            "mode: f64",
+            true,
+        ),
+        // UNIT-8: a `T?` has the default `null`.
+        ("<T>{mode: T}", "mode: i64, extra: bool?", "mode: f64", true),
+        (
+            "<T>{mode: T, extra: bool = true}",
+            "mode: i64, extra: bool",
+            "mode: f64, extra: bool",
+            true,
+        ),
+    ] {
+        check_option_selection(public, first, second, first_runs, "");
+    }
+}
+
+/// GEN-6f, GEN-6g.3, LEX-12: only the second candidate admits XS.
+/// Move the literal between them so both a missed read and an extra read fail.
+/// EXPR-9: the singleton set needs its comma to supply a set as XS.
+#[test]
+fn an_inherited_option_checks_the_type_of_the_whole_constant() {
+    for (other, actual, value) in [
+        ("list<i64>", "list<str>", "[\"a\"]"),
+        ("set<i64>", "set<str>", "{\"a\",}"),
+        ("dict<str, i64>", "dict<str, str>", "{\"k\": \"a\"}"),
+        ("tuple<i64, i64>", "tuple<i64, str>", "(1, \"a\")"),
+        ("Box<i64>", "Box<str>", "Box<str>(v: \"a\")"),
+    ] {
+        let mut extra = format!("const XS: {actual} = {value}\n");
+        if actual == "Box<str>" {
+            extra.push_str("struct Box<T> { v: T }\n");
+        }
+        check_option_selection(
+            "<T, E>{mode: T, extra: E = XS}",
+            &format!("mode: i64, extra: {other}"),
+            &format!("mode: f64, extra: {actual}"),
+            false,
+            &extra,
+        );
+    }
+}
+
+/// EXPR-6, GEN-2d.8: the side that a default skips may be a call.
+#[test]
+fn a_default_may_skip_a_call_that_reads_the_literal() {
+    let late = "const fn late(at: zoned_datetime) -> bool => true\n";
+    for value in [
+        format!("true || late({AT})"),
+        format!("false && late({AT})"),
+        format!("true || !late({AT})"),
+    ] {
+        let source = format!(
+            "{}const fn given() -> bool => n<false>()\nconst fn left() -> bool => n()\n",
+            defaulted(late, &value)
+        );
+        let checked = checked(&source);
+        assert_eq!(checked.summary(), NONE, "{value}: {}", checked.report);
+    }
+    // One that is read, and one that is no `bool`.
+    let text = "const fn late(at: zoned_datetime) -> str => \"a\"\n";
+    for (declared, value) in [
+        (late, format!("false || late({AT})")),
+        (late, format!("true && late({AT})")),
+        (text, format!("true || late({AT})")),
+    ] {
+        says_to_write_the_offset(
+            &defaulted(declared, &value),
+            "m.hgl:3:29 type/generic.argument_constant GEN-8",
+        );
+    }
+}
+
+/// LEX-12, NUM-3, ERR-9. A known zero divisor does not bring the
+/// numerator's run-time zone lookup forward to the declaration.
+#[test]
+fn configured_division_waits_for_the_offset() {
+    let source = "const fn width(xs: list<zoned_datetime>) -> i64 => 2\n\
+                  const N: i64 = width([@2026-09-03T09:30[Europe/London]])\n\
+                  const D: f64 = N /{zero: .fail} 0.0\n";
+    let without = checked(source);
+    assert_eq!(without.summary(), NONE, "{}", without.report);
+    let with = checked(&source.replace("09:30[", "09:30+01:00["));
+    assert_eq!(
+        with.summary(),
+        ["m.hgl:4:16 type/constant.failure UNIT-13"],
+        "{}",
+        with.report
+    );
+}
+
+/// LEX-12, OPS-1, ERR-9. The text must be available before a negative
+/// count can fail at the declaration, in either operand order.
+#[test]
+fn negative_repetition_waits_for_the_offset() {
+    let source = "const fn text(xs: list<zoned_datetime>) -> str => \"x\"\n\
+                  const S: str = text([@2026-09-03T09:30[Europe/London]])\n\
+                  const A: str = S * -1\n\
+                  const B: str = -1 * S\n";
+    let without = checked(source);
+    assert_eq!(without.summary(), NONE, "{}", without.report);
+    let with = checked(&source.replace("09:30[", "09:30+01:00["));
+    assert_eq!(
+        with.summary(),
+        [
+            "m.hgl:4:16 type/constant.failure UNIT-13",
+            "m.hgl:5:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        with.report
+    );
+}
+
+/// EXPR-2, CTRL-10, LEX-12, ERR-9. Only the selected arm can make
+/// evaluation depend on a run-time offset lookup.
+#[test]
+fn an_unselected_zone_lookup_does_not_hide_a_call_failure() {
+    let source = r#"const fn label(z: zoned_datetime) -> str => "y"
+const fn supplied(xs: list<str>, n: i64) -> i64 => 1 // n
+const A: i64 = supplied([(if true { "x" * 2 } else { label(@2026-09-03T09:30[Europe/London]) })], 0)
+const B: i64 = supplied([(if false { "x" * 2 } else { label(@2026-09-03T09:30[Europe/London]) })], 0)
+"#;
+    let read = checked(source);
+    assert_eq!(
+        read.summary(),
+        ["m.hgl:4:16 type/constant.failure UNIT-13"],
+        "{}",
+        read.report
+    );
+}
+
+/// EXPR-7, LEX-12, NUM-3. Every index in a chain is evaluated before
+/// division, even when the list itself needs no zone lookup.
+#[test]
+fn division_waits_for_offsets_in_projected_keys() {
+    let source = "const fn width(xs: list<zoned_datetime>) -> i64 => 2\n\
+                  const N: i64 = width([@2026-09-03T09:30[Europe/London]])\n\
+                  const XS: list<i64> = [1, 2, 3]\n\
+                  const ROWS: list<list<i64>> = [XS, XS, XS]\n\
+                  const A: f64 = XS[N] /{zero: .fail} 0.0\n\
+                  const B: f64 = ROWS[N][0] /{zero: .fail} 0.0\n\
+                  const C: f64 = ROWS[0][N] /{zero: .fail} 0.0\n";
+    let without = checked(source);
+    assert_eq!(without.summary(), NONE, "{}", without.report);
+    let with = checked(&source.replace("09:30[", "09:30+01:00["));
+    assert_eq!(
+        with.summary(),
+        [
+            "m.hgl:6:16 type/constant.failure UNIT-13",
+            "m.hgl:7:16 type/constant.failure UNIT-13",
+            "m.hgl:8:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        with.report
+    );
+}
+
+/// CTRL-10, LEX-12, OPS-1, ERR-9. Naming a selected but uncomputed
+/// product must not introduce a dependency from the skipped arm.
+#[test]
+fn named_products_keep_only_the_selected_offset_dependency() {
+    let source = r#"const fn label(z: zoned_datetime) -> str => "y"
+const S: str = if true { "x" * 2 } else { label(@2026-09-03T09:30[Europe/London]) }
+const T: str = if false { "x" * 2 } else { label(@2026-09-03T09:30[Europe/London]) }
+const A: str = S * -1
+const B: str = -1 * T
+"#;
+    let read = checked(source);
+    assert_eq!(
+        read.summary(),
+        ["m.hgl:5:16 type/constant.failure UNIT-13"],
+        "{}",
+        read.report
+    );
+}
+
+/// EXPR-2, UNIT-8, LEX-12, OPS-1. An uncomputed string does not
+/// prevent a later argument or default from reading its zone.
+#[test]
+fn uncomputed_arguments_keep_later_zone_dependencies() {
+    let source = r#"const fn text(s: str, z: zoned_datetime) -> str => s
+const fn defaults(s: str = "x" * 2, z: zoned_datetime = @2026-09-03T09:30[Europe/London]) -> str => s
+const S: str = text("x" * 2, @2026-09-03T09:30[Europe/London])
+const T: str = defaults()
+const U: str = defaults("x" * 2)
+const A: str = S * -1
+const B: str = T * -1
+const C: str = U * -1
+"#;
+    let without = checked(source);
+    assert_eq!(without.summary(), NONE, "{}", without.report);
+    let with = checked(&source.replace("09:30[", "09:30+01:00["));
+    assert_eq!(
+        with.summary(),
+        [
+            "m.hgl:7:16 type/constant.failure UNIT-13",
+            "m.hgl:8:16 type/constant.failure UNIT-13",
+            "m.hgl:9:16 type/constant.failure UNIT-13",
+        ],
+        "{}",
+        with.report
+    );
+}
+
+/// CTRL-10, EXPR-2, ERR-9. A call with an uncomputed argument still
+/// follows only the selected arm of the body.
+#[test]
+fn uncomputed_arguments_keep_the_selected_body_dependency() {
+    let lookup = "label(@2026-09-03T09:30[Europe/London])";
+    for (body, line) in [
+        ("=> if keep { s } else { LOOKUP }", 6),
+        (
+            "{ let copy = s\n return if keep { copy } else { LOOKUP } }",
+            7,
+        ),
+    ] {
+        let body = body.replace("LOOKUP", lookup);
+        let source = format!(
+            r#"const fn label(z: zoned_datetime) -> str => "y"
+const fn text(s: str, keep: bool) -> str {body}
+const S: str = text("x" * 2, true)
+const T: str = text("x" * 2, false)
+const A: str = S * -1
+const B: str = T * -1
+"#
+        );
+        let read = checked(&source);
+        assert_eq!(
+            read.summary(),
+            [format!("m.hgl:{line}:16 type/constant.failure UNIT-13")],
+            "{}",
+            read.report
+        );
+    }
+}
+
+/// EXPR-6, GEN-2d, LEX-12: a skipped call needs a type, even where the
+/// constant reader cannot follow the function or compute a property.
+#[test]
+fn skipped_calls_in_arguments_and_defaults_keep_their_boolean_type() {
+    for (declared, call) in [
+        (
+            "const fn plain(at: i64) -> bool => true\n",
+            format!("plain({AT}.hour)"),
+        ),
+        (
+            "const fn wide<T>(at: T) -> bool => true\n",
+            format!("wide({AT})"),
+        ),
+        (
+            "operator asked<T>(at: T) -> bool\nimpl const fn asked<T>(at: T) -> bool => true\n",
+            format!("asked({AT})"),
+        ),
+    ] {
+        let line = declared.lines().count() + 2;
+        for side in [&call, &format!("!{call}")] {
+            for expression in [format!("true || {side}"), format!("false && {side}")] {
+                for source in [
+                    defaulted(declared, &expression),
+                    given(declared, &expression),
+                ] {
+                    let result = checked(&source);
+                    assert_eq!(result.summary(), NONE, "{source}{}", result.report);
+                }
+            }
+            let read = format!("false || {side}");
+            says_to_write_the_offset(
+                &defaulted(declared, &read),
+                &format!("m.hgl:{line}:29 type/generic.argument_constant GEN-8"),
+            );
+            says_to_write_the_offset(
+                &given(declared, &read),
+                &format!("m.hgl:{}:32 type/generic.argument_constant GEN-8", line + 1),
+            );
+        }
+    }
+}
+
+/// GEN-2d, EXPR-6: substituting g decides whether x reads the literal.
+#[test]
+fn a_struct_default_may_skip_a_call_after_substitution() {
+    let source = |guard: bool| {
+        format!(
+            "const fn late(at: zoned_datetime) -> bool => true\n\
+         struct H<const g: bool = {guard}, const x: bool = g || late({AT})> {{ v: i64 }}\n\
+         const fn read(h: H) -> i64 => h.v\n"
+        )
+    };
+    let skipped = checked(&source(true));
+    assert_eq!(skipped.summary(), NONE, "{}", skipped.report);
+    says_to_write_the_offset(
+        &source(false),
+        "m.hgl:4:18 type/generic.argument_constant GEN-8",
+    );
+}
+
+/// LEX-12, EXPR-6: only a field whose guard reaches the zone lookup
+/// needs the offset when the enclosing constant is given to a generic.
+#[test]
+fn a_named_struct_keeps_the_offset_status_of_its_evaluated_fields() {
+    let source = |guard: bool| {
+        format!(
+            "struct Flag {{ b: bool }}\n\
+             const F: Flag = Flag(b: {guard} && @2026-09-03T09:30[Europe/London].hour == 9)\n\
+             const fn take<const X: Flag>() -> bool => X.b\n\
+             const fn called() -> bool => take<F>()\n"
+        )
+    };
+    let skipped = checked(&source(false));
+    assert_eq!(skipped.summary(), NONE, "{}", skipped.report);
+    says_to_write_the_offset(
+        &source(true),
+        "m.hgl:5:35 type/generic.argument_constant GEN-8",
+    );
 }

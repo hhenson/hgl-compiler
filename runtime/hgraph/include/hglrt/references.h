@@ -441,6 +441,44 @@ void select_element(const List& list, const Index& index, const Out& out) {
     detail::select_element(view, index.value(), out);
 }
 
+/// The names of the nodes that select an entry of a dictionary and an element of
+/// a growing list. A capture knows by them a node that designates an element of
+/// its first input (`capture.cpp`).
+inline constexpr auto selected_entry_name = "hgl.selected_entry";
+inline constexpr auto selected_element_name = "hgl.selected_element";
+
+/// The node of `dictionary[key]` in a graph (`select_entry`). `Key` is the
+/// form of the connection the key is given as, and `Entry` of what is read.
+/// It is one type wherever the selection is written, so equal selections in
+/// one graph are one node (FN-3).
+template <class Dictionary, class Key, class Entry>
+struct SelectedEntry {
+    static constexpr auto name = selected_entry_name;
+
+    static void start(hgraph::State<EntryWatch> state) { state.set(EntryWatch{}); }
+
+    static void eval(hgraph::In<"dictionary", Dictionary, hgraph::InputActivity::Structural,
+                                hgraph::InputValidity::Unchecked>
+                         dictionary,
+                     hgraph::In<"key", Key, hgraph::InputValidity::Unchecked> key, hgraph::State<EntryWatch> state,
+                     hgraph::Out<hgraph::REF<Entry>> out) {
+        ::hglrt::select_entry(dictionary, key, state.modify(), out);
+    }
+};
+
+/// The node of `values[index]` of a growing list in a graph
+/// (`select_element`), one type wherever it is written, as `SelectedEntry`.
+template <class List, class Index, class Element>
+struct SelectedElement {
+    static constexpr auto name = selected_element_name;
+
+    static void eval(hgraph::In<"list", List, hgraph::InputValidity::Unchecked> list,
+                     hgraph::In<"index", Index, hgraph::InputValidity::Unchecked> index,
+                     hgraph::Out<hgraph::REF<Element>> out) {
+        ::hglrt::select_element(list, index, out);
+    }
+};
+
 /// A call made as the scope it is held in ends, unless that is by a failure
 /// leaving it: a node's refresh of the designation it follows, which runs
 /// after any handler of the same wake has written its own, so that a reader
