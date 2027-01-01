@@ -211,3 +211,20 @@ test an_empty_book_replaces_all_bids {
     let empty = Bids<i64>(levels: [])
     assert eval bid_levels([full, empty]) == [[102, 101], []]
 }
+
+# GEN-2, CTRL-13. The live bid fixes the price type on both ask branches.
+operator quoting<T>(input: T) -> bool
+impl const fn quoting<T>(input: T) -> bool => true
+impl fn quoting(input: i64) -> bool { when { return input > 0 } }
+struct Level<T> { price: T }
+const fn level<T>(price: T) -> Level<T> => Level(price: price)
+struct Market<T> {
+    bid: T
+    ask: T
+}
+fn quoted_spread<T>(const input: T, const tight: bool) -> f64 {
+    let bid = if quoting(input) { 99.5 }
+    let book = Market(bid: level(bid), ask: if tight { level(99.75) } else { level(100) })
+    return book.ask.price - book.bid.price
+}
+fn opening_spread() -> f64 => quoted_spread(1, false)
