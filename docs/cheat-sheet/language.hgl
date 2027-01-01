@@ -364,9 +364,10 @@ const fn rows_by_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tu
 }
 
 # FN-8b. The callback needs its bid.
-# expect-error(type, "argument.missing")
-const fn without_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 =>
-    give_named(gap, ask: asks[0])
+const fn without_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 {
+    # expect-error(type, "argument.missing")
+    return give_named(gap, ask: asks[0])
+}
 
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
