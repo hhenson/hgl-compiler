@@ -998,8 +998,9 @@ const TESTS_REJECTED: &str = concat!(
 );
 
 /// TST-1, TST-14: what only the tests' view rejects rejects `hgl check`
-/// and runs no case of `hgl test`, but not a production build, which
-/// reads no test: it gets as far as its build, here with no SDK.
+/// and runs no case of `hgl test`, but not a production build. That reads
+/// the bodies of the named tests (TST-24), but not in the tests' view, with
+/// the candidates they declare: it gets as far as its build, here with no SDK.
 #[test]
 fn a_production_build_is_not_rejected_by_its_tests_view() {
     let root = scratch("tests_view_rejected");

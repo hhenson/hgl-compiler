@@ -1262,30 +1262,31 @@ fn evaluate_deferred_declared(
 /// The type of a `type(e)` for an instance.
 #[ext(InstanceQueries)]
 impl Program {
+    /// The written operand of a deferred value, whatever owns it: a
+    /// declaration, a test or an instantiate item.
+    pub(crate) fn deferred_source(&self, at: Location) -> Option<SourceUse> {
+        let site = self.retained_operand(at)?;
+        let root = Site {
+            owner: site.owner,
+            origin: self.body_tree.owner(site.owner).at,
+        };
+        let site = self.body_tree.outer_site(root, site);
+        Some(self.at_site(site)?.retain())
+    }
+
     /// The declaration of a deferred value, when it has one. A test
     /// or an instantiate item is read only under its own owner.
     pub(crate) fn declared_query(
         &self,
         at: Location,
     ) -> Option<(&crate::Module, usize, SourceUse)> {
-        let source = self.retained_operand(at).and_then(|site| {
-            let index = self
-                .module_of(site.owner)?
-                .declarations
-                .iter()
-                .position(|decl| decl.owner == Some(site.owner))?;
-            let root = Site {
-                owner: site.owner,
-                origin: self.body_tree.owner(site.owner).at,
-            };
-            Some((index, self.body_tree.outer_site(root, site)))
-        });
-        let (index, site) = source?;
-        Some((
-            self.module_of(site.owner)?,
-            index,
-            self.at_site(site)?.retain(),
-        ))
+        let source = self.deferred_source(at)?;
+        let module = self.module_of(source.owner)?;
+        let index = module
+            .declarations
+            .iter()
+            .position(|decl| decl.owner == Some(source.owner))?;
+        Some((module, index, source))
     }
 
     /// Whether the query at `at` is written in the body, or an `expect`
