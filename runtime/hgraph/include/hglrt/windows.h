@@ -247,16 +247,17 @@ inline void window_invalidate(const hgraph::TSWOutputView& window) {
 }
 
 namespace detail {
-/// TYPE-11, TYPE-16: `window`, which its evaluation dropped and fills again, holds none
-/// of the values it held, and none of them leaves it later. What takes its place is the
-/// one change that a reader sees.
-inline void window_restart(const hgraph::TSWOutputView& window) {
-    if (window.modified()) {
-        // One that is due to leave in this cycle has used the window's write.
-        window_invalidate(window);
-    } else if (!window.empty()) {
-        window.begin_mutation(window.evaluation_time()).clear();
-    }
+/// TYPE-11, TYPE-16: `value` arrives at `window`, which its evaluation dropped and
+/// fills again: it holds none of the values it held, and none of them leaves it later,
+/// one due to leave in this cycle among them. hgraph takes one change of a window in a
+/// cycle, so both are one mutation, of the storage that a link leads to.
+template <class O>
+void window_refill(const O& window, const typename schema_of<O>::value_type& value) {
+    const hgraph::Value arrival{value};
+    const auto owner = hgraph::resolve_forwarding_source(window.base().borrowed_ref());
+    auto mutation = owner.as_window().begin_mutation(window.evaluation_time());
+    mutation.clear();
+    mutation.push(arrival.view());
 }
 } // namespace detail
 

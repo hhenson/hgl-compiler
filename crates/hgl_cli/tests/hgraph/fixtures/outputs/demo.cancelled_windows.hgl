@@ -153,7 +153,11 @@ fn departing_prices(d: i64, refill: bool) -> i64 => price_departure(capture(temp
 test a_cancelled_write_keeps_a_real_expiry {
     assert eval price_changes([3, 2, 0, 0, 1], [false]) == ["update", "update", _, "empty", "update", _, _, "empty"]
     assert eval price_failures([3, 2, 0, 0, 1], [false]) == [_, _, "numeric.division_by_zero", "numeric.division_by_zero"]
-    assert eval departing_prices([3, 2, 0, 0, 1], [false]) == [_, _, _, 4, 6, _, _, 12]
+    # The new part at 4us has a window of its own, so 6 is not seen to leave (ERR-8).
+    assert eval departing_prices([3, 2, 0, 0, 1], [false]) == [_, _, _, 4, _, _, _, 12]
+    # The one failure is in the cycle in which 4 leaves.
+    assert eval price_changes([3, 2, _, 0], [false]) == ["update", "update", _, "empty", "empty"]
+    assert eval departing_prices([3, 2, _, 0], [false]) == [_, _, _, 4, 6]
 }
 
 fn prices_after_failure(w: rolling_window<i64, 2us, 0s>) -> list<i64> {
@@ -167,9 +171,11 @@ fn refilled_prices(d: i64, refill: bool) -> list<i64> =>
     prices_after_failure(capture(temporary_price, d, refill).value[0])
 
 test a_completed_refill_survives_the_failure {
-    assert eval refilled_prices([3, 2, _, 0, 1], [true]) == [[4], [4, 6], _, [30], [30, 12], _, [12], []]
+    assert eval refilled_prices([3, 2, _, 0], [true]) == [[4], [4, 6], _, [30], _, _, []]
+    assert eval departing_prices([3, 2, _, 0], [true]) == [_, _, _, _, _, _, 30]
+    assert eval refilled_prices([3, 2, _, 0, 1], [true]) == [[4], [4, 6], _, [30], [12], _, _, []]
     assert eval price_failures([3, 2, _, 0, 1], [true]) == [_, _, _, "numeric.division_by_zero"]
-    assert eval departing_prices([3, 2, _, 0, 1], [true]) == [_, _, _, _, _, _, 30, 12]
+    assert eval departing_prices([3, 2, _, 0, 1], [true]) == [_, _, _, _, _, _, _, 12]
 }
 
 # The time of a list and of a window in it follows the exit, and no cancelled write.

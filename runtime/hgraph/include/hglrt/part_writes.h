@@ -1333,15 +1333,11 @@ struct KeyedWrites<S> {
 
     template <class O>
     void publish_to(const O& out) const {
-        if (!has_change()) {
-            return;
-        }
-        if (restart) {
-            detail::window_restart(out);
-        }
         if (samples.has_value()) {
             publisher<S>::whole(out, *samples, std::source_location::current());
-        } else {
+        } else if (arrival.has_value() && restart) {
+            detail::window_refill(out, detail::window_arrival<typename S::value_type>::value(*arrival));
+        } else if (arrival.has_value()) {
             publisher<S>::change(out, *arrival, std::source_location::current());
         }
     }

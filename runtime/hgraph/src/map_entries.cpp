@@ -55,6 +55,16 @@ bool has_departure(const hgraph::TSWInputView& source, hgraph::DateTime now) {
 /// quietly into the fresh slot before publishing the one arrival. Replaying
 /// the source delta alone would assume the dictionary still had its history.
 void publish_arrival(const hgraph::TSOutputView& target, const hgraph::TSWInputView& source) {
+    if (source.size() == 1 && target.data_view().modified(target.evaluation_time())) {
+        // ERR-8.5, END-9: a value of the window that `target` held until now has left
+        // it in this cycle, by age. hgraph takes one change of a window in a cycle, so
+        // what is left of that one goes with the arrival.
+        const auto owner = hgraph::resolve_forwarding_source(target.borrowed_ref());
+        auto mutation = owner.as_window().begin_mutation(target.evaluation_time());
+        mutation.clear();
+        mutation.push(source.delta_value());
+        return;
+    }
     restore_prior(target, source, false);
     target.as_window().begin_mutation(target.evaluation_time()).push(source.delta_value());
 }

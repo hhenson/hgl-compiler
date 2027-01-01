@@ -30,7 +30,7 @@ What holds a list that keeps positions is not invalidated whole when its last va
 
 ## A window in a part
 
-The record has the last value that arrives (TYPE-11), and whether the evaluation dropped what the window held: by a removal, a shrink, a clear or the removal of its entry. A dropped window that is filled again is cleared, with every exit to come, before its one arrival. A value that leaves by age is hgraph's own change: a cancelled write neither makes nor hides it (END-9).
+The record has the last value that arrives (TYPE-11), and whether the evaluation dropped what the window held: by a removal, a shrink, a clear or the removal of its entry. A dropped window that is filled again is cleared, with every exit to come, in the one mutation that gives it its arrival: hgraph takes one change of a window in a cycle. A value that leaves by age is hgraph's own change: a cancelled write neither makes nor hides it (END-9).
 
 ## A `ref` result
 

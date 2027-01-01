@@ -1,7 +1,8 @@
 module demo.window_exits
 
 # eval-run: compiler, 5 tests: the last arrival at each window on a normal and a failing exit
-# ERR-8, TIME-7: three writes, the last of which can fail.
+# ERR-8, TIME-7: three writes, the last of which can fail. A failure ends the part, and
+# the next input starts a new one, whose window takes the place of the one held.
 fn prices(d: i64) -> list<rolling_window<i64, 3, 1>> {
     inject out
     when {
@@ -47,12 +48,12 @@ test three_writes {
 test both_exits {
     assert eval observed([0, 3, 0, 2, 0]) == ["first", "ok", "later", "ok", "later"]
 }
-test later_history {
-    assert eval first([3, 0, 2, 1, 0]) == [[4], [4, 9], [4, 9, 6], [9, 6, 12], [6, 12, 9]]
+test a_new_part_has_a_window_of_its_own {
+    assert eval first([3, 0, 2, 1, 0]) == [[4], [4, 9], [6], [6, 12], [6, 12, 9]]
 }
 test kept_sibling {
-    assert eval other([0, 3, 0, 2]) == [[7], [7, 7], [7, 7, 7], [7, 7, 7]]
+    assert eval other([0, 3, 0, 2]) == [[7], [7], [7, 7], [7]]
 }
 test one_exit_per_arrival {
-    assert eval displaced([3, 0, 2, 1, 0]) == [_, _, _, 4, 9]
+    assert eval displaced([3, 2, 1, 4, 0]) == [_, _, _, 4, 6]
 }

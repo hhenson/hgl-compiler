@@ -212,6 +212,7 @@ struct WriteGrown {
     static constexpr auto name = "test::write_grown";
 
     static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Grown> out) {
+        struct Failed {};
         const auto write = [&](auto& out_) {
             const auto shrink = [&](i64 by) { hglrt::publish(out_, GrownDelta{.size_modified = -by}); };
             switch (step.value()) {
@@ -220,7 +221,8 @@ struct WriteGrown {
                 hglrt::publish(out_, GrownDelta{.removed = {2}});
                 CHECK(out_.size() == 3);
                 CHECK_FALSE(hglrt::fn_valid(out_));
-                break;
+                // ERR-8: the length is given also where the evaluation fails.
+                throw Failed{};
             case 1:
                 hglrt::publish(out_, hglrt::list<i64>{1});
                 hglrt::publish(out_, hglrt::list<i64>{10, 20});
@@ -259,7 +261,10 @@ struct WriteGrown {
                 CHECK(out_.size() == 1);
             }
         };
-        hglrt::PartsEvaluation<decltype(out)>{out}.run(write);
+        try {
+            hglrt::PartsEvaluation<decltype(out)>{out}.run(write);
+        } catch (const Failed&) {
+        }
         lists_left.push_back({out.size(), hglrt::fn_last_modified(out)});
     }
 };

@@ -2,6 +2,7 @@ module demo.window_refills
 
 # eval-run: compiler, 12 tests: a dropped window that is filled again on both exits
 # ERR-8, TYPE-16: a window dropped and filled again before a failure.
+# At 3us 30 starts a new part, whose window takes the place of the one held, with its exits.
 fn prices(x: i64, kind: i64, d: i64) -> list<rolling_window<i64, 2us, 0s>> {
     inject out
     when {
@@ -58,9 +59,9 @@ test remove_error { assert eval pair([10, 20], [2], [0]) == ["ok", "refill", _, 
 test append_live { assert eval held([10, 20], [0], [0]) == [[10], [10, 20], _, [20], []] }
 test shrink_live { assert eval held([10, 20], [1], [0]) == [[10], [20], _, _, []] }
 test remove_live { assert eval held([10, 20], [2], [0]) == [[10], [20], _, _, []] }
-test append_next { assert eval seen([10, 20, _, 30], [0], [0]) == [(null, null), (20, null), _, (30, 10), (null, 20), _, (null, 30)] }
-test shrink_next { assert eval seen([10, 20, _, 30], [1], [0]) == [(null, null), (20, null), _, (30, null), (null, 20), _, (null, 30)] }
-test remove_next { assert eval seen([10, 20, _, 30], [2], [0]) == [(null, null), (20, null), _, (30, null), (null, 20), _, (null, 30)] }
+test append_next { assert eval seen([10, 20, _, 30], [0], [0]) == [(null, null), (20, null), _, (30, null), _, _, (null, 30)] }
+test shrink_next { assert eval seen([10, 20, _, 30], [1], [0]) == [(null, null), (20, null), _, (30, null), _, _, (null, 30)] }
+test remove_next { assert eval seen([10, 20, _, 30], [2], [0]) == [(null, null), (20, null), _, (30, null), _, _, (null, 30)] }
 test append_success { assert eval held([10, 20], [0], [3]) == [[10], [10, 20], _, [20], []] }
 test shrink_success { assert eval held([10, 20], [1], [3]) == [[10], [20], _, _, []] }
 test remove_success { assert eval held([10, 20], [2], [3]) == [[10], [20], _, _, []] }
