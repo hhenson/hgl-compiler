@@ -216,6 +216,11 @@ test an_operator_takes_a_place {
     assert n == 9
 }
 
+# LEX-9, GEN-16: before settings and a call, `const` is a name and no modifier.
+operator const<T>{by: i64}(value: T) -> T
+# expect-error(constraint, "requirement.operand")
+const fn raise_by_call<T>(by: T) -> i64 requires raise_by(const{by: 1}(1), T) => 1
+
 # EXPR-2, FN-15. The next operand reads the updated local.
 test a_call_in_an_expression {
     var n = 5
@@ -293,6 +298,21 @@ fn plot_origin(point: tuple<f64, f64>) -> tuple<f64, f64> => origin(point)
 
 test default_coordinates {
     assert eval plot_origin(point: [(1.5, 2.5)]) == [(0.0, 0.0)]
+}
+
+# GEN-10c, UNIT-8: a call that leaves the default out counts the pack in it.
+struct QuotePair<A, B> {
+    bid: A
+    ask: B
+}
+const fn count_kind<T>() -> i64 => 1
+const fn quote_kinds<...Ts>(row: tuple<...Ts>, n: i64 = count_kind<QuotePair<...Ts>>()) -> i64 => n
+# expect-error(type, "generic.argument_count")
+const fn short_quote() -> i64 => quote_kinds((1,))
+
+test a_pack_in_a_default {
+    assert quote_kinds((1, 2.0)) == 1
+    assert quote_kinds((1,), 7) == 7
 }
 
 # GEN-10, GEN-13a, EXPR-5: the point supplies the pack for a forwarded constant.
