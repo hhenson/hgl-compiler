@@ -74,7 +74,7 @@ export fn probe(ids: set<str>, id: str) -> bool {
         .iter()
         .find(|file| file.path == "crates/core_/src/lib.rs")
         .unwrap();
-    holds(&core.text, &["temp3.has(&temp4)", "temp3.contains(&temp4)"]);
+    assert_eq!(core.text.matches("temp3.has(&temp4)").count(), 2);
 }
 
 /// TIME-7, TYPE-16, END-11: an entry, a whole value, a change and an `invalidate`. An
@@ -107,7 +107,7 @@ fn cleared(x: i64) -> dict<i64, i64> {
              removed: ::std::vec::Vec::new() }",
             "temp0.apply(temp2, crate::at(6))?;",
             "::hgl_engine::collections::set::<::hgl_engine::types::Str>(::std::vec![",
-            "temp0.replace(temp2, crate::at(7))?;",
+            "temp0.replace(temp2.into_vec(), crate::at(7))?;",
             "if let Some(temp2) = book.delta() {",
             "let _ = temp0.invalidate();",
             "::hgl_engine::collections::DictDelta { updated: ::std::vec::Vec::new(), \
@@ -332,8 +332,8 @@ fn copied(rows: dict<str, list<f64, 2>>) -> dict<str, list<f64, 2>> {
         &text,
         &[
             &format!(
-                "let snapshot: ::std::vec::Vec<(::hgl_engine::types::Str, {plain})> = \
-                 (book.wholes()).ok_or_else("
+                "let snapshot: ::hgl_engine::collections::Entries<::hgl_engine::types::Str, {plain}> = \
+                 ::hgl_engine::collections::dict((book.wholes()).ok_or_else("
             ),
             "for (k, q) in (snapshot.clone()) {",
             &format!("::hgl_engine::collections::dict::<::hgl_engine::types::Str, {plain}>("),
@@ -482,11 +482,12 @@ fn withdrawn(book: dict<str, Quote>) -> i64 {
         &text,
         &[
             "(book.delta()).ok_or_else(",
-            "?).removed; let temp4",
+            "?).removed); let temp4",
             "let temp3 = &change.updated; ",
+            "::hgl_engine::collections::delta_entry(temp3, &temp4).cloned()",
             "\"value.missing_key\"",
             "(ids.delta()).ok_or_else(",
-            "?).added;",
+            "?).added);",
             "(book.changes()).ok_or_else(",
         ],
     );
@@ -517,11 +518,11 @@ fn quoted(book: dict<str, Quote>) -> bool => has(book, \"VOD\")
     holds(
         &text,
         &[
-            "let Some(p0) = p0.value().map(|held| held.entries().collect::<::std::vec::Vec<_>>())",
-            "let Some(p0) = p0.value().map(|held| held.members().collect::<::std::vec::Vec<_>>())",
+            "let Some(p0) = p0.value().map(|held| held.entries().collect::<::hgl_engine::collections::Entries<::hgl_engine::types::Str, f64>>())",
+            "let Some(p0) = p0.value().map(|held| held.members().collect::<::hgl_engine::collections::Members<::hgl_engine::types::Str>>())",
             "let Some(p0) = p0.wholes()",
-            "out.replace(crate::same(p0)?, Self::DESC.at)?;",
-            "out.replace_wholes(crate::kept(p0)?, Self::DESC.at)?;",
+            "out.replace((crate::same(p0)?).into_vec(), Self::DESC.at)?;",
+            "out.replace_wholes((crate::kept(p0)?).into_vec(), Self::DESC.at)?;",
             "if let Some(p0) = p0.value() {",
             "out.write(i64::try_from(p0.size()).unwrap_or(i64::MAX));",
             "out.write(p0.has(&p1));",
@@ -562,10 +563,10 @@ fn named(book: dict<str, i64>) -> i64 { when { return len(keys(book)) } }
     holds(
         &text,
         &[
-            "let temp3 = &mut rest; temp3.retain(|temp5| *temp5 != temp4) };",
+            "let temp3 = &mut rest; temp3.remove_member(&temp4) };",
             "let temp3 = &mut xs; temp3.push(temp4) };",
             "let temp3 = &mut xs; temp3.extend(temp4) };",
-            "let temp3 = &mut rest; temp3.retain(|temp5| temp5.0 != temp4) };",
+            "let temp3 = &mut rest; temp3.remove_entry(&temp4) };",
             "(rest).iter().map(|temp5| temp5.0.clone()).collect::<",
             "?.valid_keys().collect::<",
         ],
@@ -611,7 +612,7 @@ const fn cut(books: dict<str, set<str>>, desk: str, id: str) -> dict<str, set<st
             "let temp3 = &mut desk; let temp3 = &mut temp3.rest.first; temp3.push(temp4) };",
             "(::hgl_engine::collections::entry_mut(temp3, &temp10)).ok_or_else(",
             "\"value.missing_key\"",
-            "temp3.retain(|temp5| *temp5 != temp4) };",
+            "temp3.remove_member(&temp4) };",
         ],
     );
 }
@@ -631,6 +632,7 @@ fn a_node_reads_the_change_of_an_entry_with_parts() {
             "let bid: ::std::option::Option<i64> = change.first.update();",
             "let change: ::hgl_engine::collections::DictDelta<::hgl_engine::types::Str, <",
             "let temp3 = &change.updated; ",
+            "::hgl_engine::collections::delta_entry(temp3, &temp4).cloned()",
             "temp3.first.update()",
             "Some((temp5 as i64, temp6.update()?))",
         ],
@@ -736,9 +738,9 @@ const fn held(venue: str) -> i64 {
     holds(
         &text,
         &[
-            &format!("let book: ::std::vec::Vec<({key}, i64)> = "),
+            &format!("let book: ::hgl_engine::collections::Entries<{key}, i64> = "),
             &format!("::hgl_engine::collections::set::<{key}>("),
-            "temp5.0 == temp4",
+            "::hgl_engine::collections::entry(temp3, &temp4)",
         ],
     );
 }
@@ -846,4 +848,57 @@ test t { eval kept([@1970-01-01T00:00Z: {1 // 0,}]) }
 ",
     );
     assert_eq!(said, ["3: a cell of a trace that is no literal"]);
+}
+
+/// EXPR-3, COLL-1 to COLL-4, IDX-4. State and cache use the same index as
+/// locals. A fallback read borrows the cache across its two scalar arguments.
+#[test]
+fn growing_state_and_editing_cache_use_indexed_values() {
+    let source = include_str!("../../../hgl_cli/tests/hgraph/fixtures/collections/w1.hgl");
+    let (output, said) = written(&[("w1.hgl", source)]);
+    assert!(said.is_empty(), "{said:?}");
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    holds(
+        &text,
+        &[
+            "::hgl_engine::collections::Entries<i64, i64>",
+            "::hgl_engine::collections::Members<i64>",
+            "::hgl_engine::collections::put(temp3, temp10, temp4)",
+            "::hgl_engine::collections::entry(temp3, &temp4)",
+            "::hgl_engine::collections::get(temp3, temp4, temp5)",
+            "temp3.remove_member(&temp4)",
+            "temp3.remove_entry(&temp4)",
+        ],
+    );
+    assert!(!text.contains("self.m.clone()"), "{text}");
+}
+
+/// TYPE-10, TIME-1, TIME-7. Removing a key (COLL-4) forces a whole snapshot
+/// and publication. An unchanged input would forward its delta directly.
+#[test]
+fn a_dictionary_converts_rows_outside_the_index() {
+    let (text, said) = module(
+        "module m
+struct Book { levels: list<i64, 2> }
+fn filtered(books: dict<i64, Book>) -> dict<i64, Book> {
+    when {
+        var snapshot: dict<i64, Book> = books
+        remove(snapshot, 0)
+        return snapshot
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    holds(
+        &text,
+        &[
+            "let mut snapshot: ::hgl_engine::collections::Entries<i64, ",
+            "::hgl_engine::collections::dict(::hgl_engine::composite::ordinary::<::std::vec::Vec<(i64, ",
+            "let temp3 = &mut snapshot; temp3.remove_entry(&temp4)",
+            "::hgl_engine::composite::engine::<::std::vec::Vec<(i64, ",
+            "(snapshot.clone()).into_vec()",
+            "temp0.replace_wholes(temp2, ",
+        ],
+    );
 }

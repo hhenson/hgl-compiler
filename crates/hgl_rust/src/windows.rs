@@ -107,12 +107,16 @@ fn element_type(program: &Program, ty: &Type) -> Option<String> {
     let scalar = |ty| scalar_type(ty).filter(|&name| name != CMP);
     Some(match ty {
         Type::Nullable(inner) => scalar(inner).and_then(|_| nullable_scalar(ty))?,
-        Type::List { element, .. } | Type::Set(element) => {
+        Type::List { element, .. } => {
             format!("::std::vec::Vec<{}>", scalar(element)?)
         }
-        Type::Dict { key, value } => {
-            format!("::std::vec::Vec<({}, {})>", scalar(key)?, scalar(value)?)
+        Type::Set(element) if scalar(element).is_some() => {
+            crate::nodes::ordinary_type(program, ty)?
         }
+        Type::Dict { key, value } if scalar(key).is_some() && scalar(value).is_some() => {
+            crate::nodes::ordinary_type(program, ty)?
+        }
+        Type::Set(_) | Type::Dict { .. } => return None,
         _ if let Some(ty) = scalar(ty) => ty.to_owned(),
         // What is read of a window is a list of its elements as they lie there.
         _ if converts(program, ty) => return None,
