@@ -5,6 +5,7 @@
 use hgl_analyser::{Scalar, Type};
 
 use crate::composites::{Shape, member, together};
+use crate::tests::traces::in_order;
 use crate::tests::{lowered, module};
 
 /// Each of `parts` is in `text`.
@@ -618,4 +619,169 @@ test empty_child_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book
         &["fn null_field_case(", "Moved::Kept", "Moved::Given(2)"],
     );
     assert!(!text.contains("fn empty_child_case("));
+}
+
+/// TST-5, TYPE-16i: only the leaf that a trace takes away is replayed by what becomes of it.
+/// A loss inside a part is not compared, as the cell does not say what else that part holds.
+#[test]
+fn a_trace_takes_a_part_away() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Book { main: Quote }
+fn same(q: Quote) -> Quote => q
+fn book(b: Book) -> Book => b
+test parts {
+    assert eval same([Quote(bid: 1, ask: 2), delta<Quote>(removed: {\"ask\",})])
+        == [Quote(bid: 1, ask: 2), delta<Quote>(removed: {\"ask\",})]
+}
+test inside { eval book([delta<Book>(removed: {\"main\",})]) }
+test compared { assert eval book([]) == [delta<Book>(main: delta<Quote>(removed: {\"ask\",}))] }
+",
+    );
+    assert_eq!(
+        said,
+        ["14: a loss inside a part that has parts itself in a trace expectation"]
+    );
+    holds(
+        &text,
+        &[
+            "wiring.replay::<i64>(vec![(0, 1)])",
+            "wiring.replay_moves::<i64>(vec![(0, ::hgl_engine::composite::Moved::Given(2)), \
+             (1, ::hgl_engine::composite::Moved::Lost)])",
+            "PartsRecord::delta(::hgl_engine::composite::Both { first: \
+             ::hgl_engine::composite::Moved::Kept, rest: ::hgl_engine::composite::Both { first: \
+             ::hgl_engine::composite::Moved::Lost, rest: () } })",
+            "wiring.replay_moves::<i64>(vec![(0, ::hgl_engine::composite::Moved::Lost)])",
+        ],
+    );
+}
+
+/// END-3, ERR-14, ERR-15, TYPE-16g: what an input published is read where it published
+/// something. A place that takes a `T?` or a `result` is told where it did not.
+#[test]
+fn a_node_reads_what_an_input_published() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn scalar(x: i64) -> i64 { when { return delta_value(x) } }
+fn noted(x: i64?) -> i64? { when { return delta_value(x).value } }
+fn quoted(q: Quote) -> Quote { when { return delta_value(q) } }
+fn lost(xs: list<i64, 2>) -> bool {
+    when modified(xs) { return delta_value(xs).removed == {1,} }
+}
+fn maybe(x: i64, t: i64) -> i64 {
+    when modified(t) && valid(x) {
+        let got: i64? = delta_value(x)
+        if got == null { return 0 }
+        return got
+    }
+}
+fn checked(x: i64, t: i64) -> bool {
+    when modified(t) && valid(x) {
+        let got: result<i64, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let quote = "::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<i64>, \
+                 ::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<i64>, ()>>";
+    holds(
+        &text,
+        &[
+            "(if x.modified() { Some((x.value().copied()).ok_or_else(",
+            "else { None })).ok_or_else(|| ::hgl_engine::Fault::new(\"value.unset_read\", ",
+            &format!("(::hgl_engine::composite::delta::<{quote}>(&q)).ok_or_else("),
+            "::hgl_engine::composite::lost::<",
+            "let got: ::std::option::Option<i64> = (if x.modified() {",
+            "::hgl_engine::Outcome::from(((if x.modified() {",
+        ],
+    );
+}
+
+/// TYPE-16d, TYPE-16f, EXPR-2: the values of a change are evaluated in the order written, and
+/// then its positions are looked up. Null in a field that `removed` names is no update.
+#[test]
+fn a_node_writes_a_change_with_computed_positions() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn placed(slot: i64, x: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(removed: {slot,}, updated: {slot + 1: x}) }
+}
+fn cut(name: str, x: i64?) -> Quote {
+    when { return delta<Quote>(removed: {name,}, bid: x) }
+}
+fn voided(slot: i64) -> list<i64?, 2> {
+    when { return delta<list<i64?, 2>>(updated: {slot: delta<i64?>()}) }
+}
+fn held(x: i64) -> tuple<i64, i64> {
+    when {
+        let change = delta<tuple<i64, i64>>(updated: (x, null), removed: {1,})
+        return change
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    in_order(
+        &text,
+        &[
+            "let temp3: ::hgl_engine::collections::Members<i64> = ",
+            "let temp6: i64 = ",
+            "let mut temp2 = <",
+            "temp2.0[(::hgl_engine::composite::slot(2, temp6)).ok_or_else(",
+            "for temp6 in temp3.iter() { let temp6: usize = (::hgl_engine::composite::slot(2, *temp6))",
+            "::take_part(&mut temp2, temp6); } temp2 }",
+            "([\"bid\", \"ask\"].iter().position(|temp5| *temp5 == &**temp6)).ok_or_else(",
+            "\"value.no_field\"",
+            "<::std::option::Option<i64> as ::std::default::Default>::default()",
+            "let change: <",
+        ],
+    );
+}
+
+/// TYPE-16f, END-3: a change that is not written where it stands does not fail there, so a
+/// computed position is refused in it. The change of a list that grows has no form.
+#[test]
+fn every_other_form_of_a_delta_is_named() {
+    let (_, said) = module(
+        "module m
+struct Inner { a: i64 }
+struct Outer {
+    inner: Inner
+    b: i64
+}
+fn kept(slot: i64) -> list<i64, 2> {
+    when {
+        let change = delta<list<i64, 2>>(removed: {slot,})
+        return change
+    }
+}
+fn deep(o: Outer) -> i64 {
+    when {
+        let change = delta_value(o)
+        return 1
+    }
+}
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "9: a computed position in a change that is not written at once",
+            "15: the local type `delta<Outer>`",
+        ]
+    );
 }

@@ -553,6 +553,16 @@ fn collection_changes_on_the_sdk() {
     }
 }
 
+/// END-3, ERR-14, TYPE-16, TST-5. Same record as the generated Rust runner's
+/// `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn composite_deltas_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("deltas", "", 0);
+    }
+}
+
 /// FN-15, LIST-1, COLL-4, TYPE-16c. Same record as the generated Rust runner's
 /// `record_fixtures_match_hgraph`.
 #[test]

@@ -184,13 +184,18 @@ impl Writer<'_> {
             if self.shape(of).as_ref() != Some(shape) {
                 return self.unheld_entry(value);
             }
-            return match &value.make {
-                Some(make) => self.make_change(make, shape, depth),
+            return match (&value.make, value.collection.as_deref()) {
+                (Some(make), _) => self.make_change(make, shape, depth),
+                (None, Some(Collection::Moves(moves))) => {
+                    self.moves(moves, shape, value, true, depth)
+                }
+                // END-3. What an input published, whatever its parts are.
+                (None, Some(Collection::Received(_))) => self.value(value, depth),
                 // The change of an entry that a local holds.
-                None if self.repr(&value.ty) == Some(Repr::Moved(shape.clone())) => {
+                _ if self.repr(&value.ty) == Some(Repr::Moved(shape.clone())) => {
                     self.value(value, depth)
                 }
-                None => {
+                _ => {
                     let what = format!("this value of the type `{}`", value.ty);
                     self.missing(value.at, what)
                 }
@@ -227,34 +232,7 @@ impl Writer<'_> {
             let Some(shape) = members.get(*nth) else {
                 return self.missing(part.at, "this part of a value");
             };
-            let from = if let Shape::Leaf(ty) = shape {
-                let given = self.fitted(
-                    part,
-                    Some(&Repr::Optional(Box::new(Repr::Scalar(ty)))),
-                    depth,
-                );
-                format!("{PATH}::Moved::<{ty}>::from({given})")
-            } else if let Shape::Nullable(_) = shape {
-                // TYPE-16g. Null is no update there, and the change of a nullable is the
-                // `T?` that it publishes. Only a value that is no null is told apart here, and
-                // a null that is written out: any other is evaluated, which can fail (EXPR-2).
-                let mut given = part;
-                while let ValueKind::Convert(of) = &given.kind {
-                    given = of;
-                }
-                if matches!(self.repr(&given.ty), Some(Repr::Scalar(_))) && !given.null_only {
-                    self.entry_change(shape, given, depth)
-                } else if matches!(
-                    given.kind,
-                    ValueKind::Literal(Constant::PlacedNull | Constant::Written(Literal::Null))
-                ) {
-                    "::std::default::Default::default()".to_owned()
-                } else {
-                    return self.missing(part.at, "this change of a nullable field");
-                }
-            } else {
-                self.entry_change(shape, part, depth)
-            };
+            let from = self.part_update(part, shape, depth);
             let name = format!("temp{}", nth + 3);
             let ty = shape.entry_parts();
             let _ = write!(text, "let {name}: {ty}::Change = {from}; ");
@@ -266,9 +244,48 @@ impl Writer<'_> {
         format!("{text}let temp2: {ty}::Change = {made}; temp2 }}")
     }
 
-    /// EXPR-9, TYPE-16, END-3. A dictionary of such entries that is written out, a
-    /// change of one and the change that an input published. `None` for any other
-    /// collection.
+    /// TYPE-16c. What the property `part` of a change of a struct or a tuple does to that
+    /// field or position, which has the shape `shape`. Null is no update.
+    pub(super) fn part_update(&mut self, part: &Value, shape: &Shape, depth: usize) -> String {
+        let null = |value: &Value| {
+            matches!(
+                value.kind,
+                ValueKind::Literal(Constant::PlacedNull | Constant::Written(Literal::Null))
+            )
+        };
+        match shape {
+            Shape::Leaf(ty) => {
+                let given = Repr::Optional(Box::new(Repr::Scalar(ty)));
+                let given = self.fitted(part, Some(&given), depth);
+                format!("{PATH}::Moved::<{ty}>::from({given})")
+            }
+            Shape::Nullable(_) => {
+                // TYPE-16g. The change of a nullable is the `T?` that it publishes. Only that
+                // and a value that is no null are told apart here, and a null that is written
+                // out: any other is evaluated, which can fail (EXPR-2).
+                let mut given = part;
+                while let ValueKind::Convert(of) = &given.kind {
+                    given = of;
+                }
+                let published = match self.repr(&given.ty) {
+                    Some(Repr::Scalar(_)) => !given.null_only,
+                    Some(repr) => matches!(given.ty, Type::Delta(_)) && repr == Repr::part(shape),
+                    None => false,
+                };
+                if published {
+                    self.entry_change(shape, given, depth)
+                } else if null(given) {
+                    "::std::default::Default::default()".to_owned()
+                } else {
+                    self.missing(part.at, "this change of a nullable field")
+                }
+            }
+            _ => self.entry_change(shape, part, depth),
+        }
+    }
+
+    /// EXPR-9, TYPE-16. A dictionary of such entries that is written out and a change of
+    /// one. `None` for any other collection.
     pub(super) fn entries_written(
         &mut self,
         of: &Collection,
@@ -300,10 +317,6 @@ impl Writer<'_> {
                 if let Some(entries) = self.entries(of) =>
             {
                 Some(self.entries_change(&entries, properties, depth))
-            }
-            (Collection::Received(input), _) if self.entries_of(*input).is_some() => {
-                let changes = format!("{}.changes()", self.view(*input));
-                Some(self.take(changes, "value.unset_read", value.at))
             }
             _ => None,
         }

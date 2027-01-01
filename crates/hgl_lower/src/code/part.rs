@@ -177,6 +177,8 @@ impl Values<'_> {
     fn property(&self, of: &Type, nth: usize) -> Option<Step> {
         let nth = match of {
             Type::Set(_) | Type::Dict { .. } | Type::Tuple(_) | Type::List { .. } => nth,
+            // TYPE-16g: `value` alone.
+            Type::Nullable(_) | Type::Atomic(_) => 0,
             ty if is_struct(ty) => match nth.checked_sub(fields_of(self.program, ty)?.len()) {
                 None => return Some(Step::Member(nth)),
                 // It has no `updated` before its `removed`.
@@ -271,7 +273,7 @@ impl Values<'_> {
     /// every part written, or the change of a struct or a tuple with the parts
     /// that it sets, each null where it has no update (TYPE-16c). `None` where a
     /// field takes its default, whose value has a scope of its own (TYPE-5), and for a
-    /// change that names what it removes.
+    /// change that names what it removes, which is a [`Moves`](super::Collection::Moves).
     pub(super) fn make(&self, whole: &Expr) -> Option<Make> {
         let parts = match (&whole.kind, &whole.ty) {
             (ExprKind::Construct { arguments, .. }, ty) => {
@@ -292,7 +294,10 @@ impl Values<'_> {
                 };
                 arguments.iter().map(part).collect::<Option<_>>()?
             }
-            (ExprKind::Delta { arguments }, Type::Delta(of)) if matches!(**of, Type::Tuple(_)) => {
+            (ExprKind::Delta { arguments }, Type::Delta(of))
+                if matches!(**of, Type::Tuple(_))
+                    && !arguments.iter().any(|given| given.parameter == Some(1)) =>
+            {
                 self.entries(crate::simple::updated_positions(arguments)?)
             }
             (ExprKind::Tuple(entries), Type::Tuple(positions))

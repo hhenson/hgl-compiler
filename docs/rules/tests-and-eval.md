@@ -164,7 +164,8 @@ hgl-rust: partial
 - A nullable scalar cell publishes or expects a value or null. A fixed list, tuple or concrete struct of supported scalars compares a literal whole with the held value and a literal delta with the exact change (#4692).
 - A null property in a struct delta omits that update. An expectation with an explicitly empty nested delta is declined because leaf updates cannot distinguish it from an omitted child.
 - A cell, or a member, a key, a value or a field of one, can be any ordinary value of its type: a local, a constant or a call. It is worked out once, in the order written. That of an input is worked out as the run is wired, after its bounds are checked, and its failure is the run's (RUN-4). A whole set, dictionary, list, struct or tuple can be such a value.
-- Left: a change (`delta<T>`) that is not written out, removal literals, nullable parts and nullable composites.
+- A change takes parts of a struct, a tuple or a fixed list away by their written names or positions, in the same cycle as what it gives (TYPE-16i, #5307). An expectation with a loss inside a part that has parts itself is declined.
+- Left: a change (`delta<T>`) that is not written out, nullable parts and nullable composites.
 
 ## TST-6
 

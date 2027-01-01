@@ -8,17 +8,180 @@
 //! change.updated          of a list: each position that was given, with its value
 //! change.removed          lost::<P>(&change): the names of the fields, or the positions
 //! ```
+//!
+//! Beside that, what an input of any type published in this cycle (END-3), and a change
+//! that names positions or what it takes away (TYPE-16d, TYPE-16i):
+//!
+//! ```text
+//! delta_value(x)                          (if x.modified() { Some(..) } else { None })..?
+//! delta_value(quote)                      delta::<P>(&quote)..?
+//! delta<list<i64, 2>>(updated: {i: x})    let mut temp2 = ..default(); temp2.0[slot(2, i)..?] = ..;
+//! delta<Quote>(removed: {"ask",})         take_part(&mut temp2, 1)
+//! ```
 
+use std::fmt::Write as _;
+
+use hgl_analyser::hir::LocalId;
 use hgl_analyser::{NamedKind, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Changes, Value};
+use hgl_lower::code::{Changes, Collection, Move, Value};
 use hgl_lower::types::fields_of;
 
 use super::Writer;
-use crate::composites::{PATH, Shape, member, together};
-use crate::graphs::STR;
+use super::parts::literal;
+use super::repr::Repr;
+use crate::collections::PATH as COLLECTIONS;
+use crate::composites::{OUTCOME, PATH, Shape, member, nullable_scalar, together};
+use crate::graphs::{STR, single_type};
+use crate::program::place;
 
 impl Writer<'_> {
+    /// END-3, ERR-14. `value`, the `delta_value` of `input`. Where that published nothing the
+    /// read fails, or is a failure as data in a place that takes a `result`.
+    pub(super) fn received(&mut self, input: LocalId, value: &Value) -> String {
+        let Some(read) = self.published(input, value.at) else {
+            return self.no_delta(input, value.at);
+        };
+        let result = |ty: &Type| matches!(ty, Type::Result { .. });
+        if !result(&value.ty) || result(&self.bindings[input].ty) {
+            return self.take(read, "value.unset_read", value.at);
+        }
+        let at = place(self.lowered, self.module, value.at);
+        format!(
+            "{OUTCOME}::from(({read}).ok_or_else(|| \
+             ::hgl_engine::Fault::new(\"value.unset_read\", {at})))"
+        )
+    }
+
+    /// ERR-15. The same where a `T?` is expected: null where the input published nothing.
+    pub(super) fn received_or_null(&mut self, input: LocalId, at: Location) -> String {
+        match self.published(input, at) {
+            Some(read) => read,
+            None => self.no_delta(input, at),
+        }
+    }
+
+    fn no_delta(&mut self, input: LocalId, at: Location) -> String {
+        let what = format!(
+            "the `delta_value` of an input of the type `{}`",
+            self.bindings[input].ty
+        );
+        self.missing(at, what)
+    }
+
+    /// END-3. An `Option` of what `input` published in this cycle. `None` for a type whose
+    /// change is not written.
+    fn published(&mut self, input: LocalId, at: Location) -> Option<String> {
+        let view = self.view(input).to_owned();
+        if self.keyed(input).is_some() {
+            return Some(format!("{view}.delta()"));
+        }
+        if self.entries_of(input).is_some() {
+            return Some(format!("{view}.changes()"));
+        }
+        if let Some(shape) = self.composite(input) {
+            return shape
+                .is_kept()
+                .then(|| format!("{PATH}::delta::<{}>(&{view})", shape.places()));
+        }
+        // What it published is its whole value.
+        let ty = &self.bindings[input].ty;
+        let whole = single_type(ty).is_some()
+            || nullable_scalar(ty).is_some()
+            || matches!(ty, Type::Atomic(_));
+        whole.then(|| {
+            let read = self.read(input, at);
+            format!("(if {view}.modified() {{ Some({read}) }} else {{ None }})")
+        })
+    }
+
+    /// TYPE-16d, TYPE-16i. `value`, the change of what has the shape `shape` that does
+    /// `moves`. Each value is evaluated once, in the order written (EXPR-2), and then the
+    /// positions are looked up. A computed one that the type does not have fails the write
+    /// of the change (TYPE-16f), so it is refused where the change is not `written` at once.
+    pub(super) fn moves(
+        &mut self,
+        moves: &[Move],
+        shape: &Shape,
+        value: &Value,
+        written: bool,
+        depth: usize,
+    ) -> String {
+        const COMPUTED: &str = "a computed position in a change that is not written at once";
+        let whole = shape.entry_parts();
+        let length = match shape {
+            Shape::Members(members) => members.len(),
+            Shape::List(_, length) => *length,
+            Shape::Leaf(_) | Shape::Nullable(_) => {
+                return self.missing(value.at, "the change of a scalar");
+            }
+        };
+        let (mut text, mut given, mut lost) = (String::from("{ "), String::new(), String::new());
+        for (nth, part) in moves.iter().enumerate() {
+            let (held, at) = (
+                format!("temp{}", 2 * nth + 3),
+                format!("temp{}", 2 * nth + 4),
+            );
+            match (part, shape) {
+                (Move::Part(place, change), Shape::Members(members)) if *place < length => {
+                    let part = &members[*place];
+                    let change = self.part_update(change, part, depth);
+                    let ty = part.entry_parts();
+                    let _ = write!(text, "let {held}: {ty}::Change = {change}; ");
+                    let _ = write!(given, "temp2{} = {held}; ", member(*place));
+                }
+                (Move::Element(position, change), Shape::List(element, _)) => {
+                    if !written && !literal(position) {
+                        return self.missing(position.at, COMPUTED);
+                    }
+                    let found = format!("{PATH}::slot({length}, {at})");
+                    let found = self.take(found, "value.index_out_of_range", position.at);
+                    let position = self.fitted(position, Some(&Repr::Scalar("i64")), depth);
+                    let change = self.entry_change(element, change, depth);
+                    let ty = element.entry_parts();
+                    let _ = write!(
+                        text,
+                        "let {at}: i64 = {position}; let {held}: {ty}::Change = {change}; "
+                    );
+                    let _ = write!(given, "temp2.0[{found}] = {held}; ");
+                }
+                (Move::Lost(parts), _) => {
+                    if !written && !written_out(parts) {
+                        return self.missing(parts.at, COMPUTED);
+                    }
+                    let (ty, found) = match self.field_names(&value.ty) {
+                        Some(names) => {
+                            let found =
+                                format!("{names:?}.iter().position(|temp5| *temp5 == &**temp6)");
+                            (STR, self.take(found, "value.no_field", parts.at))
+                        }
+                        None => {
+                            let found = format!("{PATH}::slot({length}, *temp6)");
+                            let found = self.take(found, "value.index_out_of_range", parts.at);
+                            ("i64", found)
+                        }
+                    };
+                    let members = Repr::Members(Box::new(Repr::Scalar(ty)));
+                    let parts = self.fitted(parts, Some(&members), depth);
+                    let _ = write!(text, "let {held}: {COLLECTIONS}::Members<{ty}> = {parts}; ");
+                    let _ = write!(
+                        lost,
+                        "for temp6 in {held}.iter() {{ let temp6: usize = {found}; \
+                         {whole}::take_part(&mut temp2, temp6); }} "
+                    );
+                }
+                _ => return self.missing(value.at, "this part of a change"),
+            }
+        }
+        // TYPE-16g. A null that is no update leaves a part that `removed` names lost.
+        let edits = given + &lost;
+        let variable = if edits.is_empty() { "" } else { "mut " };
+        format!(
+            "{text}let {variable}temp2 = <{whole}::Change as ::std::default::Default>::default(); \
+             {edits}temp2 }}"
+        )
+    }
+
     /// The value that the change `of` of a struct gives the field at `place`, null where
     /// it gives none.
     pub(super) fn moved_field(&mut self, of: &Value, place: usize, depth: usize) -> String {
@@ -76,4 +239,15 @@ impl Writer<'_> {
         let fields = fields_of(self.lowered.program, of)?.into_iter();
         Some(fields.map(|(field, _)| field.name.clone()).collect())
     }
+}
+
+/// Whether `parts`, the names or the positions that a change takes away, are written out, so
+/// that the analyser has checked each.
+fn written_out(parts: &Value) -> bool {
+    use hgl_lower::code::ValueKind;
+    let Some(Collection::Set(parts)) = parts.collection.as_deref() else {
+        return false;
+    };
+    let constant = |part: &Value| matches!(part.kind, ValueKind::Literal(_));
+    parts.iter().all(constant)
 }
