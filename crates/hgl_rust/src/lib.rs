@@ -170,7 +170,7 @@ impl Test {
 
 /// Writes the lowered program as Rust.
 ///
-/// `lowered` is made under [`CALLABLE_LIMITS`] and [`RETURNING_PASSES`]. Each
+/// `lowered` is made under the limits that its caller gives ([`Lowered::limits`]). Each
 /// form that is not written is reported to `diagnostics` where it stands, and
 /// blocks the tests that reach it. One in a function of core is reported at the
 /// call that a program or a test of core makes (UNIT-11).
