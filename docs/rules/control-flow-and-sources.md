@@ -382,6 +382,7 @@ lowering: partial
 
 - A value `if` keeps each arm’s statements, tail and exits from the enclosing hook (#3556).
 - A statement `if` of a hook (#3296) or a value function (#3782) lowers each arm to its own block, dropping the tail value.
+- The plan of a block that stands as a statement of a hook or a value function says whether a path in it returns from the owner, as that of a value block does (#5305, #5860). Tests: `a_block_of_a_value_function_has_a_plan`.
 - In a graph, a block with no statements gives its tail as a connection. A block
   with a temporal exit follows CTRL-5 above. Other blocks with statements are
   `Block` steps.

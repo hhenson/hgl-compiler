@@ -580,7 +580,8 @@ libraries are read, and of those that they name, except for a library whose
 `rev` or `path` the project gives itself (LIB-9). A directory that is not there
 is passed over, and an `hgl.toml` that is no file is none. A manifest that is
 there and cannot be read stops the command before any file is changed, also for
-a library outside `source`: it may name one inside. Giving a path reads no library's manifest for this.
+a library outside `source`: it may name one inside. One in the library cache is
+not read, as a fetched library names no directory (LIB-7). Giving a path reads no library's manifest for this.
 
 - The name of each file that changes is printed.
 - `--check` writes nothing. It names each file that would change, and counts

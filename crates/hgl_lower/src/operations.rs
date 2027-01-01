@@ -14,7 +14,8 @@
 mod list;
 
 use hgl_analyser::{
-    DeclarationKind, Detail, Parameter, Program, Role, Signature, is_private_collection_length,
+    DeclarationKind, Detail, GenericKind, GenericParameter, Parameter, Program, Role, Signature,
+    is_private_collection_length,
 };
 use std::collections::HashMap;
 
@@ -36,6 +37,10 @@ pub struct Operation {
     /// position. Other candidates retain their written type spellings, which
     /// distinguish rows such as core's two generic `compare_` declarations.
     pub generics: &'static [&'static str],
+    /// The generic parameters that no parameter or result type names, such as
+    /// a policy, as [`Declared::unnamed`] has them. A call gives them to the
+    /// provider too, so one that the row lacks is another operation.
+    pub unnamed: &'static [&'static str],
     /// The declared parameter types in their canonical spelling, in the order
     /// a provider takes them ([`provider_order`]).
     pub parameters: &'static [&'static str],
@@ -70,6 +75,7 @@ impl Operation {
             name,
             form,
             generics: &[],
+            unnamed: &[],
             parameters,
             var_parameters: None,
             result,
@@ -80,6 +86,12 @@ impl Operation {
     /// The function's types name these generic parameters.
     const fn of(mut self, generics: &'static [&'static str]) -> Self {
         self.generics = generics;
+        self
+    }
+
+    /// The provider takes these generic parameters after those that the types name.
+    const fn taking(mut self, unnamed: &'static [&'static str]) -> Self {
+        self.unnamed = unnamed;
         self
     }
 
@@ -104,6 +116,7 @@ impl Operation {
         self.name == declared.name
             && self.form == declared.form
             && self.generics.len() == declared.generics.len()
+            && self.unnamed == declared.unnamed
             && self.parameters.len() == declared.parameters.len()
             && self
                 .var_parameters
@@ -159,7 +172,7 @@ impl Operations {
                 .position(|(index, row)| !taken[index] && row.declares(&declared));
             if let Some(row) = row {
                 // COLL-1, CORE-11: registration also checks the full typed
-                // contract, including parameter modes and unused binders.
+                // contract, including parameter modes.
                 if matches!(
                     declared.name.as_str(),
                     "_list_len" | "_set_len" | "_dict_len"
@@ -192,6 +205,10 @@ pub struct Declared {
     pub form: Form,
     /// The generic parameters, as [`Operation::generics`] has them.
     pub generics: Vec<String>,
+    /// The generic parameters from the first that no parameter or result type
+    /// names: the type of a constant, `type` for a type or a pack, and its own
+    /// name for a later one that a type does name, which no row has.
+    pub unnamed: Vec<String>,
     /// The parameter types, in the order of [`Operation::parameters`].
     pub parameters: Vec<String>,
     /// Positions of mutable parameters, in provider order (FN-15).
@@ -225,18 +242,32 @@ impl Declared {
             || OPERATIONS.iter().any(|row| {
                 row.form == form && row.name == declared.name && !row.generics.is_empty()
             });
-        let named = |name: &String| {
-            match_generics
-                && parameters
-                    .iter()
-                    .chain(&result)
-                    .any(|ty| words(ty).any(|word| word == name))
+        let named = |generic: &&GenericParameter| {
+            parameters
+                .iter()
+                .chain(&result)
+                .any(|ty| words(ty).any(|word| word == generic.name))
         };
-        let generics = signature.generics.iter().map(|generic| &generic.name);
+        let generics = signature.generics.iter();
+        let unnamed = generics.clone().skip_while(named).map(|generic| {
+            if named(&generic) {
+                return generic.name.clone();
+            }
+            match &generic.kind {
+                GenericKind::Value(ty) => ty.to_string(),
+                GenericKind::Plain | GenericKind::Type | GenericKind::Pack { .. } => "type".into(),
+            }
+        });
+        let unnamed = unnamed.collect();
+        let generics = generics
+            .filter(|generic| match_generics && named(generic))
+            .map(|generic| generic.name.clone())
+            .collect();
         Some(Self {
             name: declared.name.clone(),
             form,
-            generics: generics.filter(|name| named(name)).cloned().collect(),
+            generics,
+            unnamed,
             parameters,
             var_parameters,
             result,

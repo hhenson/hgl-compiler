@@ -3,6 +3,8 @@
 #![cfg(unix)]
 
 use std::fs;
+#[cfg(target_os = "linux")]
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
@@ -521,13 +523,15 @@ fn the_reuse_is_not_tested_in_a_folder_that_it_leaves_out() {
 
 #[cfg(target_os = "linux")]
 impl Steps {
-    /// `None`, which it says, where no folder for temporary files has a path
-    /// that the reuse takes.
-    fn new() -> Option<Self> {
+    /// The steps of the test `case`. `None` where no folder for temporary files
+    /// has a path that the reuse takes: the test is then left out by its name.
+    fn new(case: &str) -> Option<Self> {
         let given = std::env::temp_dir();
         let places = [given.as_path(), Path::new("/tmp"), Path::new("/var/tmp")];
         let Some(root) = plain_folder(&places) else {
-            eprintln!("left out: no folder for temporary files has a plain path: {places:?}");
+            // Not by `eprintln!`, which a test that passes does not show.
+            let why = "no folder for temporary files has a plain path";
+            writeln!(std::io::stderr(), "left out: {case}: {why}: {places:?}").unwrap();
             return None;
         };
         let path = root.path();
@@ -631,7 +635,9 @@ struct Ran {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_later_step_takes_the_objects_of_an_earlier_one() {
-    let Some(steps) = Steps::new() else { return };
+    let Some(steps) = Steps::new("a_later_step_takes_the_objects_of_an_earlier_one") else {
+        return;
+    };
     let first = steps.run("first", "int x;\n", "header\n", "-O0", &[]);
     assert_eq!(first.calls, 1);
     let entries = steps.entries();
@@ -719,7 +725,9 @@ fn a_later_step_takes_the_objects_of_an_earlier_one() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_step_compiles_what_it_cannot_reuse() {
-    let Some(steps) = Steps::new() else { return };
+    let Some(steps) = Steps::new("a_step_compiles_what_it_cannot_reuse") else {
+        return;
+    };
     let run =
         |name: &str, set: &[(&str, &str)]| steps.run(name, "int x;\n", "header\n", "-O0", set);
     // The object would show the path of another step.
@@ -778,7 +786,10 @@ fn a_step_compiles_what_it_cannot_reuse() {
 #[test]
 fn a_step_keeps_no_object_that_read_a_file_outside_the_key() {
     for way in ["include", "precompiled"] {
-        let Some(steps) = Steps::new() else { return };
+        let Some(steps) = Steps::new("a_step_keeps_no_object_that_read_a_file_outside_the_key")
+        else {
+            return;
+        };
         let run = |name: &str, config: &str| {
             let sdk = steps.root.path().join(name).join("sdk");
             fs::create_dir_all(&sdk).unwrap();
@@ -800,11 +811,39 @@ fn a_step_keeps_no_object_that_read_a_file_outside_the_key() {
     }
 }
 
+/// #5860: a link beside the searched folder leads into it, to another header in
+/// each step. The folder is the same in both, so the key is too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_step_keeps_no_object_that_read_a_header_by_an_outside_link() {
+    let case = "a_step_keeps_no_object_that_read_a_header_by_an_outside_link";
+    let Some(steps) = Steps::new(case) else {
+        return;
+    };
+    let run = |name: &str, target: &str| {
+        let sdk = steps.root.path().join(name).join("sdk");
+        fs::create_dir_all(sdk.join("include")).unwrap();
+        for header in ["one", "two"] {
+            fs::write(sdk.join("include").join(header), format!("{header}\n")).unwrap();
+        }
+        let target = Path::new("include").join(target);
+        std::os::unix::fs::symlink(target, sdk.join("config.h")).unwrap();
+        let set = [("BESIDE", "include")];
+        steps.run(name, "int x;\n", "header\n", "-O0", &set)
+    };
+    assert_eq!(run("first", "one").object, "int x;\nheader\none\n");
+    let second = run("second", "two");
+    assert_eq!(second.object, "int x;\nheader\ntwo\n");
+    assert_eq!((second.calls, steps.entries().len()), (1, 0));
+}
+
 /// #5860: a list of paths cannot hold a folder with a colon in its name.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_cache_with_a_colon_in_its_path_is_left_out() {
-    let Some(steps) = Steps::new() else { return };
+    let Some(steps) = Steps::new("a_cache_with_a_colon_in_its_path_is_left_out") else {
+        return;
+    };
     let cache = steps.root.path().join("native:cache");
     let set = [("HGL_NATIVE_CACHE", cache.to_str().unwrap())];
     let ran = steps.run("colon", "int x;\n", "header\n", "-O0", &set);

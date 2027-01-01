@@ -1266,7 +1266,8 @@ Without the directory each unit is compiled.
   step that takes it. A damaged file or list is a miss.
 - An object is kept only where every file that its dependency file names is in
   a directory that the key covers, or is generated text (#5860). A header that
-  includes `"../config.h"` from outside them would change unseen.
+  includes `"../config.h"` from outside them would change unseen. No path with a
+  `..` counts as covered: it can pass through a link that is in no key.
 - A test with an `HGL_NATIVE_CACHE` of its own neither takes nor keeps. Nor does
   a gate whose folders have a colon in their path, and its log says so.
 

@@ -46,7 +46,7 @@ use crate::instance_set::{
 };
 use crate::known_constants::{Outcome, Reader, ValueCalls, constant_argument, null_value};
 use crate::ordinary::{self, Ask};
-use crate::program::{DeclarationKind, LocalKind, Program, Role};
+use crate::program::{DeclarationKind, Home, LocalKind, Program, Role, Typed};
 use crate::types::{Detail, Parameter, Type};
 use crate::values::{
     BranchTables, CallPackInputs, InstanceRequests, MakingCall, emit_labeled_instance_report,
@@ -96,11 +96,15 @@ pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
         for index in 0..unit.declarations.len() {
             check.declaration((module, index), &mut calls);
         }
-        for body in unit.statement_bodies() {
-            walk_body_calls(body, &mut |call| calls.push(call.clone()));
-        }
-        if let Some(run) = &unit.run_body {
-            walk_value(&run.call, &mut calls);
+        for (home, typed) in unit.typed() {
+            match typed {
+                Typed::Body(body) if !matches!(home, Home::Declaration(_)) => {
+                    walk_body_calls(body, &mut |call| calls.push(call.clone()));
+                }
+                Typed::Run(run) => walk_value(&run.call, &mut calls),
+                // `Check::declaration` has read what a declaration holds.
+                Typed::Body(_) | Typed::Value(_) | Typed::Expectations(_) => {}
+            }
         }
         // GEN-7 I2: such a body has no declaration of its own to ask.
         let selected: HashSet<Location> = (0..unit.declarations.len())
@@ -678,7 +682,7 @@ impl Check<'_> {
             &|part| {
                 matches!(
                     part,
-                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                    Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
                 )
             },
             &|_| false,

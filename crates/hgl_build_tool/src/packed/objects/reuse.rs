@@ -422,25 +422,18 @@ impl Covered {
         named(deps).is_some_and(|files| files.iter().all(|file| self.holds(Path::new(file))))
     }
 
+    /// The digest of a tree follows its links, so a path that only goes down
+    /// from the directory is in it, wherever its links lead. One with a `..`
+    /// can pass through a link that no key holds, and that leads elsewhere in
+    /// a later step. So it is not held, even where it ends inside today.
     fn holds(&self, file: &Path) -> bool {
-        // The digest of a tree follows its links, so a path that only goes
-        // down from the directory is in it, wherever its links lead.
-        let below = |directory: &PathBuf| {
-            file.strip_prefix(directory).is_ok_and(|rest| {
-                rest.components()
-                    .all(|part| matches!(part, Component::Normal(_)))
+        self.texts.contains(file)
+            || self.directories.iter().any(|directory| {
+                file.strip_prefix(directory).is_ok_and(|rest| {
+                    rest.components()
+                        .all(|part| matches!(part, Component::Normal(_)))
+                })
             })
-        };
-        if self.texts.contains(file) || self.directories.iter().any(below) {
-            return true;
-        }
-        // One with a `..` in it can still end inside.
-        let Ok(real) = file.canonicalize() else {
-            return false;
-        };
-        let is = |path: &PathBuf| path.canonicalize().is_ok_and(|path| path == real);
-        let has = |path: &PathBuf| path.canonicalize().is_ok_and(|path| real.starts_with(path));
-        self.texts.iter().any(is) || self.directories.iter().any(has)
     }
 }
 
@@ -738,7 +731,9 @@ mod tests {
         for file in ["sdk/config.h", "sdk/include/a.h", "unit.cpp"] {
             fs::write(at(file), "").unwrap();
         }
-        std::os::unix::fs::symlink(at("sdk/config.h"), at("sdk/include/link.h")).unwrap();
+        let link = |to: &str, from: &str| std::os::unix::fs::symlink(at(to), at(from)).unwrap();
+        link("sdk/config.h", "sdk/include/link.h");
+        link("sdk/include/a.h", "sdk/alias.h");
         let covered = Covered {
             directories: vec![at("sdk/include")],
             texts: HashSet::from([at("unit.cpp")]),
@@ -746,8 +741,9 @@ mod tests {
         for (file, held) in [
             ("unit.cpp", true),
             ("sdk/include/a.h", true),
-            ("sdk/include/deep/../a.h", true),
             ("sdk/include/link.h", true),
+            ("sdk/include/deep/../a.h", false),
+            ("sdk/include/../alias.h", false),
             ("sdk/include/../config.h", false),
             ("sdk/config.h", false),
             ("sdk/include/../none.h", false),

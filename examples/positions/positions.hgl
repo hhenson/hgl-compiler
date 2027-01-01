@@ -186,6 +186,23 @@ test a_quiet_venue_sends_an_empty_batch {
     assert by_instrument(joined(batches)) == {"AAPL": [100]}
 }
 
+# EXPR-9, CTRL-10, TYPE-14: a closed venue sends null. The other arm says what
+# the empty batch holds.
+const fn batches_sent(batch: list<Fill>, closed: bool) -> i64 {
+    let batches = [nothing(), if closed { null } else { batch }]
+    var sent = 0
+    for each_batch in batches {
+        if each_batch != null { sent += 1 }
+    }
+    return sent
+}
+
+test a_closed_venue_sends_no_batch {
+    let fills = [Fill(instrument: "AAPL", quantity: 100)]
+    assert batches_sent(fills, false) == 2
+    assert batches_sent(fills, true) == 1
+}
+
 test a_change_says_what_moved_and_what_left {
     assert eval moved_position(
         book: [{"AAPL": 100}, delta<dict<str, i64>>(updated: {"MSFT": 50}), {"AAPL": 60}],

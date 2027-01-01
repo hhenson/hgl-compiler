@@ -57,6 +57,10 @@ impl Typer<'_> {
                 let ty = result.clone();
                 return (Expr { ty, ..value }, Publication::Whole);
             }
+            // TIME-9a.3: an arrival is a whole value.
+            if self.reject_abstract_read(&value) {
+                return (value, Publication::Whole);
+            }
             // TIME-7: "One of a nullable V takes its delta as well,
             // `delta<f64?>(value: 1.0)` or `delta<f64?>()`, as the arrival
             // it holds"; a generic `rolling_window<T, ...>` takes its
@@ -220,7 +224,7 @@ impl Typer<'_> {
             Type::Result { value, error } if **error == Type::Error => value.as_ref(),
             other => other,
         };
-        if *bare != Type::Unknown {
+        if !bare.is_untold() {
             return false;
         }
         let Some(span) = node

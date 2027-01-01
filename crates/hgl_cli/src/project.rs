@@ -163,8 +163,9 @@ pub(super) fn cache_directory() -> Option<PathBuf> {
 /// The directories of the project's `path` libraries, those for its tests and
 /// those that only a library names included (LIB-7, LIB-10). Links are
 /// resolved. No lock is asked for. A directory that is not there is left out,
-/// and one with no manifest names no other. Any other fault of either is
-/// refused, as the libraries it may name are not known.
+/// and so is one in the library cache, unless the project is there too. One
+/// with no manifest names no other. Any other fault of either is refused, as
+/// the libraries it may name are not known.
 pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, String> {
     // `chain` goes over both tables. A library's own test table is not read:
     // it is for that library's tests only.
@@ -180,6 +181,8 @@ pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, St
             .requirement(name)
             .is_some_and(|own| !matches!(own, Requirement::Release { .. }))
     };
+    // LIB-11. A project that is itself in the cache has its libraries there too.
+    let cache = cache_directory().filter(|_| !in_cache(project.directory()));
     let mut found = BTreeSet::new();
     while let Some(written) = next.pop() {
         let directory = match written.canonicalize() {
@@ -187,6 +190,14 @@ pub(super) fn path_libraries(project: &Manifest) -> Result<BTreeSet<PathBuf>, St
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("{}: {error}", written.display())),
         };
+        // The caller leaves out the whole cache. A fetched library names no
+        // directory (LIB-7), so its manifest leads to no other library.
+        if cache
+            .as_ref()
+            .is_some_and(|cache| directory.starts_with(cache))
+        {
+            continue;
+        }
         // `insert` is false for one that was found before, as in a cycle.
         if !found.insert(directory.clone()) {
             continue;
