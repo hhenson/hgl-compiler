@@ -4123,8 +4123,8 @@ fn a_mismatch_of_types_that_print_the_same_says_what_differs() {
             "`Price` is of module `m` in the first type and of module `lib` in the second",
         ),
     ] {
-        let text = format!("module m\nuse lib\n{body}");
-        let checked = check_broken(&[("lib.hgl", library), ("m.hgl", &text)]);
+        let text = format!("module m\nuse lib as lib\n{body}");
+        let checked = check(&[("lib.hgl", library), ("m.hgl", &text)]);
         let [finding] = &checked.findings[..] else {
             panic!("one finding: {}", checked.report);
         };

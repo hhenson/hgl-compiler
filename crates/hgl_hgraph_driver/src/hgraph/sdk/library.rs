@@ -22,12 +22,12 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use hgl_driver::digest::{field, file, tree, tree_digest};
 use walkdir::WalkDir;
 
 use super::key::dependency_library;
 use super::toolchain::Toolchain;
 use crate::hgraph::build::quoted;
-use crate::hgraph::stamp::file_digest;
 
 /// The variable that names the directory of the kept libraries. Nothing
 /// is kept where it is not set.
@@ -254,59 +254,6 @@ pub(super) fn dependency_headers(
         }
     }
     Ok(())
-}
-
-/// Adds `bytes` with their length, so that two fields never read as one.
-fn field(hash: &mut blake3::Hasher, bytes: &[u8]) {
-    hash.update(&(bytes.len() as u64).to_le_bytes());
-    hash.update(bytes);
-}
-
-/// Adds the contents of the file `path`, and not its name.
-fn file(hash: &mut blake3::Hasher, path: &Path) -> Result<(), String> {
-    let digest = file_digest(path)
-        .map_err(|error| format!("{} could not be read: {error}", path.display()))?;
-    field(hash, digest.as_bytes());
-    Ok(())
-}
-
-/// Adds every file under `root`, by its path there and its contents. Links
-/// are followed, as the compiler follows them. One that leads nowhere is
-/// added by its name, and one that leads back to `root` is an error.
-fn tree(hash: &mut blake3::Hasher, root: &Path) -> Result<(), String> {
-    let inside = |path: &Path| -> Vec<u8> {
-        let inside = path.strip_prefix(root).unwrap_or(path);
-        inside.as_os_str().as_encoded_bytes().to_vec()
-    };
-    for entry in WalkDir::new(root).follow_links(true).sort_by_file_name() {
-        match entry {
-            Ok(entry) if entry.file_type().is_file() => {
-                field(hash, &inside(entry.path()));
-                file(hash, entry.path())?;
-            }
-            Ok(_) => {}
-            Err(error) => {
-                let gone = error
-                    .io_error()
-                    .is_some_and(|error| error.kind() == ErrorKind::NotFound);
-                match error.path() {
-                    Some(path) if gone && error.depth() > 0 => {
-                        field(hash, &inside(path));
-                        field(hash, b"");
-                    }
-                    _ => return Err(format!("{} could not be read: {error}", root.display())),
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The digest of the files under `root`.
-pub(super) fn tree_digest(root: &Path) -> Result<String, String> {
-    let mut hash = blake3::Hasher::new();
-    tree(&mut hash, root)?;
-    Ok(hash.finalize().to_hex().to_string())
 }
 
 /// Copies the files under `from` to `to`, which is not there yet, each link
