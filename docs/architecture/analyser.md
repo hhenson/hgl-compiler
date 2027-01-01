@@ -122,9 +122,13 @@ current program.
 
 The first complete, unchanged bundle resolves in isolation through FN-2
 classification. A report, an import or a second module disables reuse.
-The process keeps the selected GEN-14 owners and the frozen declaration
-scope, name bindings, decisions and phases. Assembly still runs on every
-input. A changed attachment, restored core item or colliding core module
+A `Kept` holds the selected GEN-14 owners and the frozen declaration
+scope, name bindings, decisions and phases. Its caller owns it. The
+driver owns one for each program it reads (`Parsed::kept`), which that
+program's rejection cases and replacement reads share. The test helpers that
+analyse many programs each hold theirs in a static, for all the programs of
+the test target. `analyse` uses a new one for each call. Assembly still runs
+on every input. A changed attachment, restored core item or colliding core module
 takes the ordinary path. A user-only TST-13 restoration can reuse the same
 scope. Each program copies the tables, adjusting core's module index in
 both forms of name bindings and GEN-4 operator references.
@@ -1016,7 +1020,8 @@ after the analyser read; the syntax tree stays for the formatter.
 
 It is the module `values` (`crates/hgl_analyser/src/values.rs`, the
 driver): its `Typer` reads one body. `values/typer` holds the reader's
-state and its undo (`Typer::mark`, `Typer::take_back`), and each part of
+state and its undo (`Typer::mark`, `Typer::take_back`), `values/trial`
+runs one tentative reading and takes it back (`Typer::trial`), and each part of
 what it reads is a module of `values/`: `statements`, `expressions`, `symbols`, `calls`,
 `arguments`, `inference`, `operators`, `candidates`, `selected_calls`, `requirements`,
 `call_checks`, `constants`, `lifting`, `control`, `members`, `deltas`,
