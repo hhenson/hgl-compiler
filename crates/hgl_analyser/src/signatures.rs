@@ -673,6 +673,19 @@ fn constant_failures(program: &Program, store: &BodyStore, diagnostics: &mut Dia
     }
 }
 
+/// GEN-3c, TYPE-8, OPS-2: whether `==` takes a constant of the type `other`
+/// beside a parameter of the type `ty` without assigning it to that type. It
+/// can box the parameter, or compare mixed numbers.
+fn equal_without_fit(ty: &Type, other: Option<&Type>) -> bool {
+    let number = |ty: &Type| {
+        matches!(
+            crate::constant::non_null(ty),
+            Type::Scalar(crate::types::Scalar::I64 | crate::types::Scalar::F64)
+        )
+    };
+    other.is_some_and(|other| other.is_any_box() || (number(ty) && number(other)))
+}
+
 fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     let constants = Constants::default();
     for module in &program.modules {
@@ -744,18 +757,8 @@ fn generic_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diag
                         return;
                     }
                 };
-                // GEN-3c, TYPE-8, OPS-2: equality can box the subject or
-                // compare mixed numbers without assigning the operand to it.
-                if comparison && let Some(other) = read.ty() {
-                    let number = |t: &Type| {
-                        matches!(
-                            crate::constant::non_null(t),
-                            Type::Scalar(crate::types::Scalar::I64 | crate::types::Scalar::F64)
-                        )
-                    };
-                    if other.is_any_box() || (number(ty) && number(other)) {
-                        return;
-                    }
+                if comparison && equal_without_fit(ty, read.ty()) {
+                    return;
                 }
                 match crate::constant::fit(read.clone(), Some(ty), program) {
                     Err(Fault::Mismatch(_)) => {
