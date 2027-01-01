@@ -118,11 +118,10 @@ hgraph: partial
   Tests: `whole_forms::a_leaf_behind_modules_of_types_is_registered_where_it_is_linked`,
   `demo.parent_nodes`.
 - Writes a plain (non-atomic) abstract struct as a connection of the fields it declares,
-  and takes a concrete child for it (TIME-9a). A child with a nullable struct field, its
-  own or a parent's, is one too: its separate bundle names its parents
-  (`hglrt::parted`, #5343). Tests: `fixtures/struct_connections`, `given.nullable_fields`.
-- Left: Reports self-containing structs (TYPE-6), a plain connection of a struct with a
-  nullable tuple field (#5464), unsupported fields or bases, and
+  and takes a concrete child for it (TIME-9a). A child with a nullable struct or tuple
+  field, its own or a parent's, is one too: its separate bundle names its parents
+  (`hglrt::parted`, #5343, #5464). Tests: `fixtures/struct_connections`, `given.nullable_fields`.
+- Left: Reports self-containing structs (TYPE-6), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
   An argument that holds an atomic is declined where the struct has the parameter
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
@@ -571,7 +570,12 @@ hgraph: partial
   through a supported parent. Nested list and dictionary fields, atomic
   tuples (including fixed lists) and nullable atomic tuple entries in
   dictionaries preserve a field's concrete leaf.
-- Left: Reports plain connections of structs with a nullable tuple field (#5464), structs with unsupported generic value
+- Writes a struct with a nullable tuple field, `cells: tuple<i64, str>?`, as a plain
+  connection and as an atomic: the field is a null mark beside the tuple's positions
+  (TYPE-14, #5464). Tests: `nullable_structs`, `given.nullable_fields`.
+- Left: Reports plain connections of structs with a nullable tuple field that TYPE-14 does
+  not write alone, and a nullable of a generic struct applied to an atomic collection,
+  `Own<atomic<list<i64>>>?` (#5956), structs with unsupported generic value
   argument kinds (such as `str`, a struct, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's element, or as that of a window inside a field's tuple, list or
@@ -943,7 +947,7 @@ hgraph: partial
 - Left: a `Shape?` connection beside the selector of a `dispatch` on a round, or in a fold that
   gives gaps as null (#5387), and the nullable of an abstract struct with no field;
   a standalone nullable tuple with service ID positions, a nullable
-  of a struct with a tuple field other than the request key,
+  of a struct with a tuple field other than the request key, nullable or not,
   an optional struct field (deferred in
   `nullable_struct_field`; a struct with one is written, TYPE-9, #1894) or a list field (at any depth,
   including behind an atomic field) are declined, also where a connection of the

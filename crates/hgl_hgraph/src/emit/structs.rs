@@ -27,6 +27,7 @@
 //! | A cell of a trace of one (TST-5) | a `hglrt::testing::Cell<T>`: its delta, or its whole value (`Whole<T>`); a trace of an atomic struct one of `hglrt::atomic_trace<S>`, whose cell, the whole struct, is its delta |
 //! | A tuple field, `cells: tuple<str, i64>`, of a concrete struct or a pack's (TYPE-9, GEN-10) | the tuple's own form, this family's `UnNamedTSB`; the struct's nominal bundle holds the field as that form's value, hgraph's structural bundle of its positions, `::hglrt::tuple_value<::hgraph::Str, ::hgraph::Int>`, and a pack struct's bundle takes each of the pack's types as an argument, `::hglrt::bundle_value<Ts_p_>...` |
 //! | An ordinary struct wired into an `atomic` of it (FN-3) | `::hglrt::constant<S, ::hgraph::TS<S>>`, one publication of the whole struct |
+//! | A nullable tuple field, `cells: tuple<i64, str>?` (TYPE-9, TYPE-14) | the `nullables` family's `::hglrt::null_or` of the tuple's form, in a bundle of the struct's own (`::hglrt::parted`); its nominal bundle holds hgraph's `Optional` of the tuple's value |
 //! | A window field of a nullable, a collection or a tuple, `prices: rolling_window<f64?, 3>` (TYPE-11) | the window's own form; the struct's nominal bundle holds its samples whole, `::hglrt::window_value<::std::optional<::hgraph::Float>>` |
 //! | A field `of: atomic<Order?>` of a struct with no parent, child or parameter (TYPE-9) | the `wholes` family's `TS<::std::optional<Order>>`; the bundle holds the same value, `::hglrt::whole_value<::std::optional<Order>>` |
 //! | A field `levels: atomic<list<i64>?>?` or `prices: rolling_window<f64, 5>?` including generic and inherited fields (TYPE-5, TYPE-14) | the form of what is under the `?`; the bundle holds it as `::hglrt::omitted_value<...>`, and a null leaves the child with no value |
@@ -741,6 +742,19 @@ fn bundle_field(
             ) || enumeration(program, inner)
                 || id(program, inner)
                 || is_native_value(program, inner) =>
+        {
+            let payload = bundle_field(program, inner, depth, checked)?;
+            Some(format!("::hgraph::Optional<{payload}>"))
+        }
+        // TYPE-9, TYPE-14: a nullable tuple holds the tuple's own schema, or
+        // nothing, as `hglrt::bundle_value` maps the member of a generic struct.
+        // Its child is the mark beside the tuple's form (`nullables`). One whose
+        // `?` marks omission, and one with a part that has a held form of its own
+        // ([`held_form`]), are not written.
+        Type::Nullable(inner)
+            if matches!(**inner, Type::Tuple(_))
+                && ty.omission_removed() == ty
+                && !held_form(program, inner) =>
         {
             let payload = bundle_field(program, inner, depth, checked)?;
             Some(format!("::hgraph::Optional<{payload}>"))
