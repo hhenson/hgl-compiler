@@ -49,7 +49,16 @@ struct EndedEndpoint {
     bool outside = false;
     // Whether the endpoint held a value then. No designation is none.
     bool valued = false;
+    // The failing pass binds `.value` to the same endpoint by another route.
+    // hgraph shows that as a tick, which the endpoint did not have.
+    bool silent = false;
     std::vector<EndedEndpoint> parts;
+};
+
+/// A designation as it outlasts the part, with what it names.
+struct Settled {
+    hgraph::TimeSeriesReference reference;
+    EndedEndpoint end;
 };
 
 struct Attempt {
@@ -75,9 +84,9 @@ struct Attempt {
     bool designated = false;
     // The final designation, read while the part still owns its nodes.
     EndedEndpoint end;
-    // What `designation` names, read as the part returned it. A branch that
-    // gave it can be gone when the part fails.
-    EndedEndpoint returned;
+    // `designation` settled as the part returned it. A branch that gave it can
+    // be gone when the part fails.
+    std::optional<Settled> settled;
     // CTRL-6: when the selection that gives the result last matched no case.
     hgraph::DateTime unmatched_at = hgraph::MIN_DT;
     std::optional<hgraph::NodePtr> reader;
@@ -167,6 +176,37 @@ EndedEndpoint ended_endpoint(const hgraph::TimeSeriesReference& reference, const
     return end;
 }
 
+/// ERR-8.5: `reference`, a designation of the part at `graph_data`, as it goes
+/// on without it. What a selection gives of an argument is designated through an
+/// endpoint in the part that forwards to the one outside. That route ends with the
+/// part, so the reference then names the endpoint outside itself.
+Settled settle(hgraph::TimeSeriesReference reference, const void* graph_data, hgraph::DateTime now) {
+    static_cast<void>(reference.release_expired_peers());
+    Settled settled{.reference = reference, .end = ended_endpoint(reference, graph_data, now)};
+    if (!reference.is_peered() || settled.end.outside) {
+        return settled;
+    }
+    const auto target = reference.target_output().view(now);
+    if (!target.bound()) {
+        return settled;
+    }
+    auto source = hgraph::resolve_forwarding_source(target.borrowed_ref());
+    if (source.bound() && !produced_inside(source.owner_node(), graph_data)) {
+        settled.end.outside = true;
+        settled.reference = hgraph::TimeSeriesReference{source};
+    }
+    return settled;
+}
+
+/// Whether `reference` names an endpoint that has not ticked in this cycle.
+bool names_silent(const hgraph::TimeSeriesReference& reference, hgraph::DateTime now) {
+    if (!reference.is_peered()) {
+        return false;
+    }
+    const auto target = reference.target_output().view(now);
+    return target.bound() && !target.data_view().modified(now);
+}
+
 /// Whether `reference` names nothing that holds a value, as the result of a
 /// selection does once it has left its branch for one that matches no case.
 bool names_nothing(const hgraph::TimeSeriesReference& reference, const void* graph_data, hgraph::DateTime now) {
@@ -219,24 +259,47 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
             const auto returned = hgraph::NodeView{*attempt.reader}.input(now).indexed_child_at(0);
             const auto held = hgraph::NodeView{*attempt.holder}.output(now);
             attempt.end = EndedEndpoint{};
+            const void* inside = part->view().data();
+            // Gives the holder, which runs after this host, the settled designation.
+            // `published` is whether the part moved it in this pass, which ticks.
+            const auto hold = [&](Settled settled, bool published) {
+                attempt.end = std::move(settled.end);
+                if (!attempt.designation || !(*attempt.designation == settled.reference)) {
+                    attempt.end.silent = !published && names_silent(settled.reference, now);
+                    attempt.designation = std::move(settled.reference);
+                    const hgraph::NodeView holder{*attempt.holder};
+                    holder.graph().schedule_node(holder.node_index(), now);
+                }
+            };
             if (attempt.unmatched_at == now &&
                 (!returned.valid() ||
-                 names_nothing(returned.value().checked_as<hgraph::TimeSeriesReference>(), part->view().data(), now))) {
+                 names_nothing(returned.value().checked_as<hgraph::TimeSeriesReference>(), inside, now))) {
                 // ERR-8.5, CTRL-6: the switch left its branch and then failed, so
-                // nothing took the place of the result. The designation held
-                // stays, and `.value` goes on with what it observed.
+                // nothing took the place of the result. `.value` goes on with
+                // what the part designated before.
                 if (attempt.designated) {
-                    attempt.end = keeping_values(attempt.returned);
+                    auto last = settle(*attempt.designation, inside, now);
+                    if (!last.end.outside) {
+                        last = *attempt.settled;
+                    }
+                    last.end = keeping_values(std::move(last.end));
+                    hold(std::move(last), false);
                 }
             } else if (returned.valid()) {
                 // ERR-8.5: a withdrawal must clear the copy (END-4). Losing a
                 // local target at teardown must leave the copy intact.
                 const auto value = returned.value();
-                attempt.end = ended_endpoint(value.checked_as<hgraph::TimeSeriesReference>(),
-                                             part->view().data(), now);
+                auto last = settle(value.checked_as<hgraph::TimeSeriesReference>(), inside, now);
                 if (returned.modified()) {
                     hgraph::forward_delta(held, returned);
                     attempt.designated = true;
+                }
+                // An attempt that fails before it returned a designation has none
+                // to hold.
+                if (attempt.designated) {
+                    hold(std::move(last), returned.modified());
+                } else {
+                    attempt.end = std::move(last.end);
                 }
             } else if (attempt.designated) {
                 // A withdrawal in that pass stands too (END-4).
@@ -273,7 +336,8 @@ void finish(const hgraph::NodeView& selector, error raised, hgraph::DateTime now
 constexpr const char* result_name = capture_result_name;
 
 /// ERR-8.5: bring `held` in step with `observed`, the endpoint of a part that
-/// ended as `end` says. One outside the part goes on. One of the part's own
+/// ended as `end` says. One outside the part goes on, and is not sampled where the
+/// failing pass only binds it again (`silent`). One of the part's own
 /// counts only in the `failing` pass, whose writes and withdrawals stand
 /// (ERR-8.1, END-4). After it, that endpoint is gone and `held` stays.
 void follow_ended(const hgraph::TSOutputView& held, const hgraph::TSInputView& observed,
@@ -284,7 +348,7 @@ void follow_ended(const hgraph::TSOutputView& held, const hgraph::TSInputView& o
         }
         return;
     }
-    if (!end.outside && !failing) {
+    if (failing ? end.silent && observed.valid() : !end.outside) {
         return;
     }
     if (observed.valid() ? observed.modified() : (end.outside || !end.valued)) {
@@ -539,7 +603,10 @@ void return_designation(const hgraph::NodeView& reader, std::optional<hgraph::Ti
         return;
     }
     attempt.designated = found.has_value();
-    attempt.returned = found ? ended_endpoint(*found, reader.graph().data(), now) : EndedEndpoint{};
+    attempt.settled.reset();
+    if (found) {
+        attempt.settled = settle(*found, reader.graph().data(), now);
+    }
     attempt.designation = std::move(found);
     // The holder is wired out where nothing reads the designation.
     if (attempt.holder) {

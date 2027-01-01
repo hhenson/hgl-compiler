@@ -38,6 +38,8 @@ hgraph: partial
   (CTRL-13, `review.capture_results`).
 - A switch whose selector then matches no case leaves what its last branch gave:
   an outside endpoint goes on, and a value of the part's own stays (CTRL-6, #5887).
+  The designation that a selection in the part gives names the endpoint outside
+  itself once the part has ended, also where another node of the part failed.
   An ordinary argument that the part returns with no selection and no `ref` is not
   observed through a reference, so `.value` keeps its last value (#4492).
 - On restart, the captured part samples its ordinary input bindings with

@@ -889,6 +889,22 @@ test an_unmatched_switch_leaves_the_outside_price {
     assert eval last_case_branch([1, 2, _], [true], [7, _, 8], [5, _, 4]) == [7, _, 8]
 }
 
+# The same where another node of the part fails, and the selection stands.
+fn side_then_fail(n: i64, side: bool, bid: i64, ask: i64) -> i64 {
+    check_share(n)
+    return if side { bid } else { ask }
+}
+
+fn last_side(n: i64, side: bool, bid: i64, ask: i64) -> i64 {
+    let seen = capture{restart: false}(side_then_fail, n, side, bid, ask)
+    return seen.value
+}
+
+test a_failure_beside_a_selection_leaves_the_outside_price {
+    assert eval last_side([1, 0, _], [true], [7, _, 8], [5, _, 4]) == [7, _, 8]
+    assert eval last_side([1, _, 0, _], [true, false], [7, _, _, 8], [5, _, _, 4]) == [7, 5, _, 4]
+}
+
 # ERR-8.3, CTRL-13: a part that starts on the same key fails before it has a
 # result, and leaves the price observed. One that has a result takes over.
 test a_second_unmatched_switch_leaves_the_outside_price {
@@ -1162,4 +1178,4 @@ fn saved_inside(show: bool, side: i64, bid: i64, ask: i64, take: bool) -> i64 {
 
 test a_reference_reader_inside { assert eval saved_inside([true], [1, _, 2, _], [7, _, 8, 9], [7, _, 11, 12], [true]) == [7, _, 8, 9] }
 
-# eval-run: compiler, 62 tests: the designation an Hgraph capture child returns beside its value, also in assembled connections, and a capture's connections as inputs of a switch branch (#2111, #4118, #2134, #4492, #5887)
+# eval-run: compiler, 63 tests: the designation an Hgraph capture child returns beside its value, also in assembled connections, and a capture's connections as inputs of a switch branch (#2111, #4118, #2134, #4492, #5887)
