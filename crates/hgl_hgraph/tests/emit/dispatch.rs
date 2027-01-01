@@ -340,6 +340,34 @@ test quoted { assert eval book([Share(id: "a")]) == [3] }
     );
 }
 
+/// GEN-6, GEN-39b, TYPE-14, TYPE-9 (#2501): a candidate's struct is given for the
+/// public nullable beside a null mark. `demo.nullable_widened.hgl` runs one.
+#[test]
+fn a_candidates_struct_is_widened_to_the_public_nullable() {
+    let code = super::module(
+        r#"module m
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+struct Bond : Instrument {}
+struct Fill {
+    bought: i64
+    sold: i64
+}
+dispatch fill(what: atomic<Instrument>) -> Fill?
+impl fn fill(what: atomic<Share>) -> Fill { when { return delta<Fill>(bought: 1) } }
+impl fn fill(what: atomic<Bond>) -> Fill? { when { return null } }
+fn book(what: atomic<Instrument>) -> Fill? => fill(what)
+test filled { assert eval book([Share(id: "a"), Bond(id: "b")]) == [delta<Fill>(bought: 1), null] }
+"#,
+    );
+    assert_eq!(
+        code.matches("::hglrt::as_nullable<::hgraph::NativeTSB<")
+            .count(),
+        1,
+        "{code}"
+    );
+}
+
 /// TIME-9a.1: a dispatch switch cannot erase a plain abstract input.
 #[test]
 fn a_plain_abstract_argument_needs_its_source() {

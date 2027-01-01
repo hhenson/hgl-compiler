@@ -35,7 +35,10 @@ impl Writer<'_> {
     /// a change.
     fn cell_form(&self, cell: &Cell) -> Option<(Option<Repr>, String)> {
         let form = self.local_form(&cell.ty)?;
-        let held = !matches!(form.0, Some(Repr::Delta(_) | Repr::Checked(_)));
+        let held = !matches!(
+            form.0,
+            Some(Repr::Delta(_) | Repr::Moves(_) | Repr::Moved(_) | Repr::Checked(_))
+        );
         (cell.initial.is_some() && held).then_some(form)
     }
 

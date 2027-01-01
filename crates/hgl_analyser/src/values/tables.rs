@@ -204,8 +204,6 @@ thread_local! {
 impl InstanceSites {
     /// Index the lexical records of a module once.
     pub(super) fn new(module: &Module, store: &BodyStore) -> Self {
-        hgl_program::probe::tick();
-        hgl_program::probe::count("module index");
         #[cfg(test)]
         INDEX_BUILDS.set(INDEX_BUILDS.get() + 1);
         let mut variables = HashMap::<_, Vec<_>>::new();
