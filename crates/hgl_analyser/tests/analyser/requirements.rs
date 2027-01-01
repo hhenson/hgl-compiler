@@ -2268,6 +2268,57 @@ fn a_candidates_condition_the_body_states_holds() {
     }
 }
 
+/// GEN-7c: a part of a callee's `requires` fails for everything the caller
+/// admits where the caller states its opposite, so the whole is told from
+/// it. A caller that states less is rejected where it is declared (#5244).
+#[test]
+fn a_part_the_caller_states_the_opposite_of_fails_in_a_direct_call() {
+    const SIZES: &str = "<const N: i64, const M: i64>(xs: list<i64, N>, ys: list<i64, M>)";
+    const KIND: &str = "<T>(x: T)";
+    let either = "!(T in struct || T in abstract struct)";
+    for (parameters, arguments, condition, stated, met) in [
+        (SIZES, "xs, ys", "!(N == 0 && M == 0)", "N != 0", true),
+        (SIZES, "xs, ys", "!(N == 0 && M == 0)", "!(M == 0)", true),
+        (
+            SIZES,
+            "xs, ys",
+            "!(N == 0 || M == 0)",
+            "N != 0 && M != 0",
+            true,
+        ),
+        (SIZES, "xs, ys", "!(N == 0 && M == 0)", "N != 1", false),
+        (SIZES, "xs, ys", "!(N == 0 || M == 0)", "N != 0", false),
+        (SIZES, "xs, ys", "N == 0", "N != 0", false),
+        // GEN-3: the two memberships are also asked as one.
+        (
+            KIND,
+            "x",
+            either,
+            "!(T in struct) && !(T in abstract struct)",
+            true,
+        ),
+        (KIND, "x", either, "!(T in struct)", false),
+    ] {
+        let checked = module(&format!(
+            "const fn callee{parameters} -> i64 requires {condition} => 1\n\
+             const fn caller{parameters} -> i64 requires {stated} => callee({arguments})\n"
+        ));
+        let errors: Vec<_> = (checked.judging())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        let expected: &[&str] = if met {
+            &[]
+        } else {
+            &["constraint/requires.unmet"]
+        };
+        assert_eq!(
+            errors, expected,
+            "{condition} under {stated}: {}",
+            checked.report
+        );
+    }
+}
+
 /// GEN-3, ERR-9: the second application of the annotation is rejected for
 /// a constant this compiler does not work out, `C`, as it is alone: its
 /// report is left out as a repeat, and it makes no instance. One that takes

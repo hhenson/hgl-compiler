@@ -803,6 +803,46 @@ fn category_membership(
     category_holds(of.program, &raw, category).or_else(|| (of.field_category)(&raw, category))
 }
 
+/// GEN-3, GEN-7c: `node`, which asks whether `left` is in any of `categories`,
+/// with what the caller's `requires` settles of each membership in it. One
+/// that holds settles the whole. One that fails leaves the others, still
+/// asked together.
+fn category_disjunction_holds(
+    node: &SourceUse,
+    (left, categories): (&SourceUse, Categories),
+    of: &Condition,
+    scope: Option<&PackScope<'_>>,
+    keys: &[ConstraintKey<'_>],
+) -> Option<bool> {
+    let mut terms = vec![node.condition_term()];
+    let mut open: Option<Categories> = None;
+    let mut fails = false;
+    while let Some(term) = terms.pop() {
+        match stated_in(&term, of, scope) {
+            Some(true) => return Some(true),
+            Some(false) => fails = true,
+            None if term.predicate() == Some(Predicate::Or) => {
+                terms.extend(term.parts().map(|side| side.condition_term()));
+            }
+            None => {
+                let (_, category) = term.predicate_pair()?;
+                let category = Categories::written(&category);
+                open = Some(open.map_or(category, |open| open.union(category)));
+            }
+        }
+    }
+    let within = |categories| category_membership(left, categories, of, scope, keys);
+    match open {
+        None => Some(false),
+        Some(open) => within(categories).or_else(|| within(open).filter(|_| fails)),
+    }
+}
+
+/// What the caller's `requires` settles of `node` (GEN-7b, GEN-7c).
+fn stated_in(node: &SourceUse, of: &Condition, scope: Option<&PackScope<'_>>) -> Option<bool> {
+    stated_answer(of.stated, node.site()).or_else(|| stated_answer(scope?.stated, node.site()))
+}
+
 /// The verdict for a condition with any resolved type packs in scope.
 pub(super) fn holds_with_packs(
     node: &SourceUse,
@@ -850,8 +890,7 @@ fn holds_subtree(
     keys: &[ConstraintKey<'_>],
 ) -> Option<bool> {
     let node = &node.condition_term();
-    let settled =
-        stated_answer(of.stated, node.site()).or_else(|| stated_answer(scope?.stated, node.site()));
+    let settled = stated_in(node, of, scope);
     if settled.is_some() {
         return settled;
     }
@@ -902,7 +941,7 @@ fn holds_subtree(
                 if let Some(reads) = scope.and_then(|scope| scope.reads) {
                     reads.record(&left, keys);
                 }
-                return category_membership(&left, categories, of, scope, keys);
+                return category_disjunction_holds(node, (&left, categories), of, scope, keys);
             }
             // Recovery can leave either side missing. The first written
             // operand can still settle the connective on its own.
