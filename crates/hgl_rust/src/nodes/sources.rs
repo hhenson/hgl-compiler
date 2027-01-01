@@ -703,7 +703,7 @@ impl Writer<'_> {
     ) -> String {
         let delta = publication.is_delta();
         match publishes {
-            Publishes::Parts(shape) => self.entry_change(shape, value, DEPTH),
+            Publishes::Parts(shape) => self.entry_change(shape, value, true, DEPTH),
             Publishes::Keyed(keyed) => {
                 let held = |ty| Box::new(Repr::Scalar(ty));
                 let (form, repr) = match *keyed {

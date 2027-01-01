@@ -470,6 +470,23 @@ fn a_candidate_with_another_parameter_type_rejects_where_it_is_declared() {
             "operator only<const v: T, const w: T, T>(x: i64) -> i64\nimpl const fn only<const v: i64, const w: f64>(x: i64) -> i64 => 1\n",
             "3:40",
         ),
+        // A generic value of a type that the operator writes (#5423).
+        (
+            "operator only<const v: i64>(x: i64) -> i64\nimpl const fn only<const v: f64>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: list<i64>>(x: i64) -> i64\nimpl const fn only<const v: list<str>>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
+        (
+            "operator only<const v: bool>(x: i64) -> i64\nimpl const fn only<U, const v: U>(x: i64) -> i64 => 1\n",
+            "3:29",
+        ),
+        (
+            "operator only<const v: i64>(x: i64) -> i64\nimpl const fn only<const v: i64?>(x: i64) -> i64 => 1\n",
+            "3:26",
+        ),
         // A nullable that the operator does not declare.
         (
             "operator p(value: i64) -> i64\nimpl const fn p(value: i64?) -> i64 => 1\n",
@@ -757,6 +774,24 @@ fn a_generic_value_binds_the_type_parameter_it_names() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-6b.1, GEN-6b.4, GEN-6e (#5423): a generic value of a type that the
+/// operator writes is taken as that type, as required, or as `any`. An option
+/// of the candidate alone has no other to agree with.
+#[test]
+fn a_generic_value_keeps_the_type_its_operator_writes() {
+    let checked = module(concat!(
+        "operator same<const v: i64, const w: list<str>>(x: i64) -> i64\n",
+        "impl const fn same<const w: list<str>, const v: i64>(x: i64) -> i64 => v\n",
+        "operator required<const v: i64?>(x: i64) -> i64\n",
+        "impl const fn required<const v: i64>(x: i64) -> i64 => v\n",
+        "operator boxed<const v: i64>(x: i64) -> i64\n",
+        "impl const fn boxed<const v: any>(x: i64) -> i64 => 1\n",
+        "operator left_out<const v: i64>(x: i64) -> i64\n",
+        "impl const fn left_out<const own: f64 = 1.0>(x: i64) -> i64 => x\n",
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// GEN-6b.1, GEN-6b.4, TYPE-14: a `T?` taken as `i64` beside a `T` taken as

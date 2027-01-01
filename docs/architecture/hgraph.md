@@ -1166,11 +1166,12 @@ number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
-On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
+The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
-leave out, with a longer limit and the same two failures. It and
-`run-changed-fixtures` unpack the SDK only if the change leaves them a file, which
-can be a companion module with no case.
+leave out, with a longer limit and the same two failures. It is paused on
+the landing train, whose groups only compile for now, and runs only when it
+is dispatched. It and `run-changed-fixtures` unpack the SDK only if the
+change leaves them a file, which can be a companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core
