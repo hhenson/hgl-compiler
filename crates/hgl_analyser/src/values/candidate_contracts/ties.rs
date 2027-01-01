@@ -1980,7 +1980,7 @@ fn guarded_options(
             signature,
             (&proposal, &[]),
             &typer.constants,
-            |scope| super::declared_condition(scope, owner, (&proposal, &[]), condition),
+            |scope| super::declared_condition(scope, owner, (&proposal, &[]), condition, &[]),
         ) == Some(false)
     {
         return None;

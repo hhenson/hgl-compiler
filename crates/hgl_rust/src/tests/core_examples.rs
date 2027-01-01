@@ -223,8 +223,8 @@ fn every_example_of_core_is_a_test_where_its_source_is_given() {
         let core = &program.modules[program.core().unwrap()];
         assert!(core.tests.iter().any(|test| test.documentation_example));
         let mut diagnostics = Diagnostics::new();
-        let passes = RETURNING_PASSES;
-        let lowered = hgl_lower::lower(&program, CALLABLE_LIMITS, passes, &mut diagnostics);
+        let limits = hgl_lower::Limits::default();
+        let lowered = hgl_lower::Lowered::of(&program, &limits, &mut diagnostics);
         let output = transpile(&lowered, &mut diagnostics);
         let names = output.tests.iter().map(|test| &test.name);
         assert!(names.eq(core.tests.iter().map(|test| &test.name)));

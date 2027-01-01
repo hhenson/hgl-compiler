@@ -584,9 +584,7 @@ fn transpile_with(
     // A piece of the program that reaches a piece of core's that is not
     // written is reported with what that piece lacks, once.
     for diagnostic in blocking {
-        if unwritten_in_core.as_slice().contains(&diagnostic)
-            && !diagnostics.as_slice().contains(&diagnostic)
-        {
+        if unwritten_in_core.contains(&diagnostic) {
             diagnostics.emit(diagnostic);
         }
     }

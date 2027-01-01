@@ -582,7 +582,10 @@ impl<'a> Typer<'a> {
         );
         // EXPR-7: an index that this call puts outside a tuple selects no
         // type. What it leaves unresolved follows from that (ERR-9).
-        if judged && let Some(report) = self.outside_written_tuple(at, callee, generics, found) {
+        if judged
+            && let Some(report) =
+                self.outside_written_tuple(at, callee, generics, (found, &packs.known))
+        {
             if let Some(report) = report {
                 self.results.diagnostics.emit(report);
             }

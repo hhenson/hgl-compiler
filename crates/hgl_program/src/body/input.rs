@@ -4,6 +4,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use hgl_diagnostics::{Diagnostics, Location};
 use hgl_parser::SyntaxNode;
 use hgl_parser::documentation::RunnableExample;
 use hgl_source::{FileId, Span};
@@ -205,6 +206,24 @@ impl body::BodyStore {
         }
         store
     }
+}
+
+/// The tests that `files` declare, documentation examples among them (SDOC-9):
+/// the path of each one's module, its name and its place. Names alone are
+/// read, so a program with errors gives its tests too.
+pub fn declared_tests(files: &[ParsedFile]) -> Vec<(String, String, Location)> {
+    let store = body::build(files);
+    let omitted: Vec<&[Span]> = files.iter().map(|file| file.omit.as_slice()).collect();
+    // What is wrong with the program is for its analysis to report.
+    let mut unreported = Diagnostics::new();
+    let program = crate::assemble::assemble(&store, &[], &mut unreported);
+    let mut found = Vec::new();
+    for mut module in program.modules {
+        crate::declare::declare(&mut module, &store, &omitted, &mut unreported);
+        let tests = module.tests.iter();
+        found.extend(tests.map(|test| (module.path.clone(), test.name.clone(), test.at)));
+    }
+    found
 }
 
 /// Test instrumentation: the body tree of `files` as text (#1437). The

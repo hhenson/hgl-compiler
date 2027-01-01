@@ -873,8 +873,9 @@ impl<'a> Sets<'a> {
             (arguments, &[]),
             constants,
             |scope| {
-                let told =
-                    |node: &SourceUse| declared_condition(scope, owner, (arguments, &[]), node);
+                let told = |node: &SourceUse| {
+                    declared_condition(scope, owner, (arguments, &[]), node, &[])
+                };
                 fixed_answer(program, signature, &told, &claim.node)
             },
         )
