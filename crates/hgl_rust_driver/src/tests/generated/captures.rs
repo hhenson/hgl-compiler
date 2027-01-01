@@ -150,22 +150,22 @@ fn one(a: i64) -> One { when { return One(x: 12 // a) } }
 fn quote(a: i64) -> Quote { when { return Quote(x: 12 // a, y: a) } }
 fn three(a: i64) -> Three { when { return Three(x: 12 // a, y: a, z: a + 1) } }
 fn four(a: i64) -> Four { when { return Four(x: 12 // a, y: a, z: a + 1, w: a + 2) } }
-fn pair(a: i64) -> (i64, i64) { when { return (12 // a, a) } }
+fn pair(a: i64) -> tuple<i64, i64> { when { return (12 // a, a) } }
 fn listed(a: i64) -> list<i64, 2> { when { return [12 // a, a] } }
 fn quoted(a: i64) -> Quote => quote(a)
-fn swapped(q: Quote) -> Quote { when { return Quote(x: q.y, y: q.x) } }
+fn swapped(q: Quote) -> Quote { when all_valid(q) { return Quote(x: q.y, y: q.x) } }
 
 fn of_one(a: i64) -> One => capture(one, a).value
 fn of_quote(a: i64) -> Quote => capture(quote, a).value
 fn of_graph(a: i64) -> Quote => capture(quoted, a).value
 fn of_three(a: i64) -> Three => capture(three, a).value
 fn of_four(a: i64) -> Four => capture(four, a).value
-fn of_pair(a: i64) -> (i64, i64) => capture(pair, a).value
+fn of_pair(a: i64) -> tuple<i64, i64> => capture(pair, a).value
 fn of_list(a: i64) -> list<i64, 2> => capture(listed, a).value
 fn of_field(a: i64) -> i64 => capture(quote, a).value.y
 fn of_two(a: i64) -> Quote => capture(swapped, capture(quote, a).value).value
 fn both(q: Quote, failure: error) -> i64 {
-    when valid(q) {
+    when all_valid(q) {
         if modified(failure) { return -1 }
         return q.x * 100 + q.y
     }
@@ -206,7 +206,7 @@ fn a_captured_composite_gives_all_its_parts() {
     record(directory.path(), &[("m.hgl", COMPOSITES)]);
 }
 
-/// LEX-5. The program of the test before this one checks, and the target writes it.
+/// LEX-5, TYPE-5, TIME-1. The program of the test before this one checks, and the target writes it.
 #[test]
 fn a_captured_composite_is_written() {
     let directory = scratch();

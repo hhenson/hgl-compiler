@@ -297,7 +297,9 @@ it may print twice. In every text:
   comes before `:`. The positions a list's
   or a tuple's delta names are in the order of their numbers, and the fields of
   a struct in the order of its declaration.
-- A backslash, a line feed and a carriage return are `\\`, `\n` and `\r`.
+- A backslash, a line feed and a carriage return are `\\`, `\n` and `\r`. That is
+  done to the whole text, after a `str` is written as its literal: the `str` of the
+  three characters `"a"` is `"\\"a\\""`.
 - A `requestor_id` and a `request_id` are decimal numbers: the clients of a
   run are 1, 2 and so on, and so are its requests, in the order they are made.
   The rules give an id's text no form (CSVC-23): this one is the record's.
