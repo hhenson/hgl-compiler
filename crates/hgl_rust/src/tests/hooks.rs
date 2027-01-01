@@ -115,7 +115,7 @@ fn an_expect_line_reads_a_list_that_grows() {
     let (text, said) = module(
         "module m
 fn counted(xs: list<i64>) -> i64
-    expect len(xs) > 0 raises \"lots.empty\"
+    expect len(xs) > 0 raises \"numeric.out_of_range\"
 {
     when { return len(xs) }
 }
@@ -131,7 +131,7 @@ fn counted(xs: list<i64>) -> i64
     let steps = [
         "xs.valid()",
         "let xs: ::std::vec::Vec<i64> = (xs.value().and_then(|temp3| temp3.listed(None))).ok_or_else(",
-        "return Err(::hgl_engine::Fault::new(\"lots.empty\", crate::at(3))\
+        "return Err(::hgl_engine::Fault::new(\"numeric.out_of_range\", crate::at(3))\
          .with_message(&\"expect len(xs) > 0\").called_at(temp1._called));",
         "temp0.write(temp2);",
     ];

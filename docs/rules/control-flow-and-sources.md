@@ -573,6 +573,8 @@ hgl-rust: partial
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
 - A branch gives the nullable of a struct or of a collection of scalars (`nullables.hgl`, #5215).
+- Selecting a map with neither keys nor a value leaves the result invalid.
+  A second map waits for the first publication (`demo.map_before_publication`, MAP-10, #5361).
 - Left: a result that is the nullable of a tuple or a fixed list, a window or a reference.
 
 ## CTRL-14

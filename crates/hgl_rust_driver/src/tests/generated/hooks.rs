@@ -39,14 +39,14 @@ fn the_order_validation_example_checks_its_desk_cap() {
 fn a_check_reads_a_list_that_grows() {
     let source = "module m
 fn counted(xs: list<i64>) -> i64
-    expect len(xs) > 0 raises \"lots.empty\"
+    expect len(xs) > 0 raises \"numeric.out_of_range\"
 {
     when { return len(xs) }
 }
 fn calls(xs: list<i64>) -> i64 => counted(xs)
 test holds { assert eval calls([[1], [1, 2]]) == [1, 2] }
 test fails {
-    assert raises(\"lots.empty\") { eval calls([[1], []]) }
+    assert raises(\"numeric.out_of_range\") { eval calls([[1], []]) }
     assert raises(\"value.unset_read\") {
         eval calls([[1], delta<list<i64>>(updated: {2: 3})])
     }

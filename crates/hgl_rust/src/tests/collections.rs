@@ -447,7 +447,6 @@ const fn grown(x: i64) -> i64 {
             "6: the type `dict<str, list<f64>>` of the input `rows`",
             "9: the type `set<tuple<str, i64>>` of the input `ids`",
             "11: the argument type `dict<str, delta<Line>>` of `len`",
-            "12: the field `sizes: list<i64>` of the struct `Desk`",
             "15: this place in a call of `append`",
         ]
     );
@@ -601,11 +600,7 @@ const fn cut(books: dict<str, set<str>>, desk: str, id: str) -> dict<str, set<st
 }
 ",
     );
-    // Value code has the struct. A connection of it is what is not written.
-    assert_eq!(
-        said,
-        ["2: the field `sizes: list<i64>` of the struct `Desk`"]
-    );
+    assert_eq!(said, [""; 0]);
     holds(
         &text,
         &[
@@ -627,10 +622,7 @@ const fn cut(books: dict<str, set<str>>, desk: str, id: str) -> dict<str, set<st
 fn a_node_reads_the_change_of_an_entry_with_parts() {
     let source = include_str!("../../../hgl_rust_driver/tests/goldens/places.hgl");
     let (output, said) = written(&[("places.hgl", source)]);
-    assert_eq!(
-        said,
-        ["5: the field `sizes: list<i64>` of the struct `Desk`"]
-    );
+    assert_eq!(said, [""; 0]);
     let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
     holds(
         &text,
