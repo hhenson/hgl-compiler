@@ -12,7 +12,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Generated code has the keyed form over dictionaries of scalars, with a scalar result: one child graph, wired once (`hgl_rust`'s `graphs::maps`, #4736). Tests: `maps_tests` and `generated::maps`.
+- Generated code has the keyed form over dictionaries of scalars, with a scalar result: one child graph, wired once (`hgl_rust`'s `graphs::maps`, #4736). Tests: `tests::maps` and `generated::maps`.
 - Left: the forms by position, over a set, and of a function with no result. A struct or a collection as a value or a result.
 
 ## MAP-2

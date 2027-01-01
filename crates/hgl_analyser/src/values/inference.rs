@@ -37,7 +37,7 @@ use super::forms::Taken;
 use super::held::{publications, trace_input_type, trace_pack_type};
 use super::operands::{
     branch_has_tail, constant_text, contextual_leaf, field_needs_argument_place, generic_default,
-    has_ordered_block, needs_argument_place, takes_its_type,
+    has_ordered_block, needs_argument_place, takes_its_type, ungrouped,
 };
 use super::requirements::Omitted;
 use super::shared_packs::{
@@ -3465,10 +3465,11 @@ impl<'a> Typer<'a> {
         Some(ty)
     }
 
-    /// GEN-2e, GEN-7, TYPE-14: the block `node` was read as `ty`, the struct
-    /// found so far. Keeps each tail whose own generic arguments only that
-    /// struct gives, as of `Box(value: null)`, for the instance to report where
-    /// the field is widened to a struct that does not give them.
+    /// GEN-2e, GEN-7, EXPR-5: the block `node` was read as `ty`, the struct
+    /// found so far. Keeps each tail whose type turns on that struct, as of
+    /// `Box(value: 1)`, with what is known there, for the instance to read
+    /// again where the field is widened ([`Typer::replay_widened_tails`]). One
+    /// that only that struct gives a type, as `Box(value: null)`, then rejects.
     fn retain_placed_tails(&mut self, node: &SourceUse, ty: &Type) {
         let generic = matches!(not_null(Some(ty)), Some(Type::Named { arguments, .. })
             if !arguments.is_empty());
@@ -3497,13 +3498,30 @@ impl<'a> Typer<'a> {
         self.take_back(mark, false);
         for tail in tails {
             let own = tail.span();
-            if lacking
+            let lacks = lacking
                 .iter()
-                .any(|span| own.start <= span.start && span.end <= own.end)
+                .any(|span| own.start <= span.start && span.end <= own.end);
+            if (lacks || reads_by_place(self.env.program, &tail))
+                && let Some(facts) = self.tail_facts.get(&tail.at()).cloned()
             {
                 self.retain_read(super::Read::Leaf, tail.at(), tail.view());
+                self.keep_facts(&tail, facts);
             }
         }
+    }
+
+    /// ERR-3, ERR-12, GEN-7: notes what is known where the block tail `node` of
+    /// a generic graph is about to be read. Its block's scope has ended by the
+    /// time [`Self::retain_placed_tails`] keeps the tail.
+    pub(super) fn note_tail_facts(&mut self, node: &SourceUse) {
+        if !self.modes.graph() || self.env.signature.generics.is_empty() {
+            return;
+        }
+        let facts = self.argument_facts();
+        self.tail_facts
+            .entry(ungrouped(node.clone()).at())
+            .and_modify(|known| known.retain(|fact| facts.contains(fact)))
+            .or_insert(facts);
     }
 
     /// GEN-1c, GEN-2e: whether a field read as `value`, to see if it widens
@@ -3738,6 +3756,12 @@ impl Typer<'_> {
         }
         let facts = self.argument_facts();
         self.retain_read(super::Read::Contextual, node.at(), node.view());
+        self.keep_facts(node, facts);
+    }
+
+    /// GEN-7: keeps the `facts` known at the retained `node` for its replay.
+    /// Two readings of it keep what both know.
+    fn keep_facts(&mut self, node: &SourceUse, facts: Vec<hir::ArgumentFact>) {
         let entries = self.sources.entries.get_or_insert_default();
         std::sync::Arc::make_mut(entries)
             .entry((node.view().site().owner, node.at()))
