@@ -712,8 +712,10 @@ impl<'a> Typer<'a> {
             ty
         };
         let fit = self.candidate_fit(lifted);
-        let tried = self.operand_fit(source, Some(&given.value), ty, fit).value;
-        tried.admitted(widening)
+        let tried = self
+            .operand_fit(source, Some(&given.value), ty, fit, widening)
+            .value;
+        tried.admitted()
             && tried.value.as_ref().is_none_or(|read| {
                 !super::super::braces::contains_braced_literal(node)
                     || super::super::braces::keeps_struct_fields(node, &given.value, read)
@@ -723,7 +725,8 @@ impl<'a> Typer<'a> {
     /// The expression at `node`, read as an operand in a place of `ty`
     /// (GEN-5, EXPR-5). The reading and what it reports are taken back: the
     /// caller asks, and reports for itself. `first` is its first reading,
-    /// where the caller has it.
+    /// where the caller has it. With `widening` the place takes a widened
+    /// entry, so none is looked for: that can walk the whole operand.
     ///
     /// The expression has been read once already, with nothing expected
     /// of it, so a reading here changes nothing but the diagnostics.
@@ -733,6 +736,7 @@ impl<'a> Typer<'a> {
         first: Option<&Expr>,
         ty: &Type,
         fit: ExpressionFit,
+        widening: bool,
     ) -> Trial<OperandFit> {
         let tried = self.trial(|typer| {
             let (value, clean) = typer.trial_reading(node, ty, fit)?;
@@ -756,7 +760,9 @@ impl<'a> Typer<'a> {
                 let program = self.env.program;
                 OperandFit {
                     fits,
-                    widened: fits && literals::widens_an_entry(program, node, first, &value),
+                    widened: fits
+                        && !widening
+                        && literals::widens_an_entry(program, node, first, &value),
                     value: Some(value),
                 }
             }
@@ -781,14 +787,15 @@ pub(in crate::values) struct OperandFit {
     /// Whether it is a value of the place, read with no report.
     pub(in crate::values) fits: bool,
     /// Whether it fits only with an integer literal among its entries
-    /// widened: `[1]` is then a `list<f64>` only by widening (GEN-5h).
+    /// widened, as `[1]` is a `list<f64>` (GEN-5h). Always false where the
+    /// caller allows widening.
     pub(in crate::values) widened: bool,
 }
 
 impl OperandFit {
-    /// Whether the place takes the operand. Without `widening`, one that
-    /// fits only by widening an entry is refused (GEN-5h).
-    pub(in crate::values) fn admitted(&self, widening: bool) -> bool {
-        self.fits && (widening || !self.widened)
+    /// Whether the place takes the operand: it fits, and by no widening
+    /// that the caller refuses (GEN-5h).
+    pub(in crate::values) fn admitted(&self) -> bool {
+        self.fits && !self.widened
     }
 }

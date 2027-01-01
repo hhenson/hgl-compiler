@@ -707,8 +707,9 @@ impl Typer<'_> {
                 supplied = !argument.retried && *operand == argument.value.ty
                     || (argument.retried || argument.alone.is_some())
                         && argument.node.as_ref().is_some_and(|node| {
-                            let tried = self.operand_fit(node, None, operand, ExpressionFit::Value);
-                            tried.value.admitted(false)
+                            let tried =
+                                self.operand_fit(node, None, operand, ExpressionFit::Value, false);
+                            tried.value.admitted()
                         });
                 if !supplied {
                     break;

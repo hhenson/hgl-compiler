@@ -851,8 +851,8 @@ impl Typer<'_> {
                     .default_operator_error(default, expected, None)
                     .is_none()
             } else {
-                let tried = reader.operand_fit(default, None, expected, ExpressionFit::Value);
-                tried.value.admitted(true)
+                let tried = reader.operand_fit(default, None, expected, ExpressionFit::Value, true);
+                tried.value.admitted()
             }
         })
     }

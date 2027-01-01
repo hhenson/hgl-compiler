@@ -301,8 +301,8 @@ impl<'a> Typer<'a> {
         }
         match &given.node {
             Some(node) if typed_by_place(node) || is_integer_written(node) => {
-                let tried = self.operand_fit(node, None, ty, ExpressionFit::Value);
-                tried.value.admitted(true)
+                let tried = self.operand_fit(node, None, ty, ExpressionFit::Value, true);
+                tried.value.admitted()
             }
             _ => !whole(given.ty()),
         }

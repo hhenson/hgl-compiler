@@ -727,8 +727,8 @@ impl<'a> Typer<'a> {
                 lists.push(Reading { source, ty });
                 continue;
             }
-            let tried = self.operand_fit(&source, None, &any, ExpressionFit::Value);
-            if tried.value.admitted(true)
+            let tried = self.operand_fit(&source, None, &any, ExpressionFit::Value, true);
+            if tried.value.admitted()
                 && let Some(ty @ Type::List { .. }) = tried.value.value.map(|read| read.ty)
                 && whole(&ty)
             {
