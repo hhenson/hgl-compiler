@@ -2,7 +2,7 @@
 
 hgraph: partial
 
-- Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Exact-member growing-list trees, set and dictionary reduction await #370.
+- Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Scalar sets take lifted value callbacks. Exact-member growing-list trees, temporal set callbacks and dictionary reduction await #370.
 
 hgl-rust: partial
 
@@ -47,9 +47,10 @@ analyser: done
 
 - A set or dictionary candidate requires both laws. An ordered function does not admit a dictionary reduction.
 
-hgraph: planned
+hgraph: partial
 
-- #370.
+- `set_reduce` groups scalar set members from the left for a lifted value callback. The first member starts the tree. An empty set gives the supplied identity or has no valid result if none is supplied. See `reductions` in `docs/cheat-sheet/options.hgl`.
+- Temporal callbacks, composite members and dictionary trees remain open (#370).
 
 hgl-rust: partial
 
@@ -95,9 +96,9 @@ hgl-rust: partial
 
 ## RED-7
 
-hgraph: planned
+hgraph: partial
 
-- #367.
+- `reductions` in `docs/cheat-sheet/options.hgl` uses the declared laws of `add_` and `mul_` on `set<i64>`. Coverage of the other native trees remains open (#367).
 
 hgl-rust: partial
 
