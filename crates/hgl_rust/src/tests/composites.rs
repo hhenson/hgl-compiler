@@ -195,8 +195,6 @@ test t { assert eval whole([Sizes(levels: [7, 8])]) == [Sizes(levels: [7, 8])] }
     assert_eq!(
         said,
         [
-            // As a connection of its own. An `atomic` of it is written.
-            "4: the field `levels: list<i64>` of the struct `Sizes`",
             "5: the field `next: Node?` of the struct `Node`",
             "10: the type `atomic<Node>` of the input `node`",
         ]
@@ -239,10 +237,7 @@ fn same(m: atomic<Mixed>) -> atomic<Mixed> => m
 test t { assert eval same([Mixed(fixed: [1, 2], growing: [], tags: {\"a\",}, sizes: {\"b\": 3})]) == [Mixed(fixed: [1, 2], growing: [], tags: {\"a\",}, sizes: {\"b\": 3})] }
 ",
     );
-    assert_eq!(
-        said,
-        ["2: the field `growing: list<i64>` of the struct `Mixed`"]
-    );
+    assert_eq!(said, [""; 0]);
     holds(
         &text,
         &[

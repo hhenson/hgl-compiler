@@ -119,6 +119,33 @@ fn a_struct_held_many_times_over_is_written_once() {
     assert_eq!(text.matches("(vec![])").count(), 2, "{text}");
 }
 
+/// TYPE-3, TYPE-5: a struct that value code cannot hold as a whole is named at its
+/// declaration, though it can hold each field: an abstract one, and one whose fields have
+/// too many parts together. `S8` has 1,023 parts, and the limit is 1,024.
+#[test]
+fn a_struct_is_held_as_a_whole() {
+    let mut source = "abstract struct Base { xs: list<i64> }
+struct Leaf : Base { n: i64 }
+struct S0 { x: list<i64> }
+"
+    .to_string();
+    for level in 1..=9 {
+        let below = level - 1;
+        let _ = writeln!(
+            source,
+            "struct S{level} {{\n    a: S{below}\n    b: S{below}\n}}"
+        );
+    }
+    let (_, said) = written(&source);
+    assert_eq!(
+        said,
+        [
+            "5: the field `xs: list<i64>` of the struct `Base`",
+            "40: the field `x: list<i64>` of the struct `S0`",
+        ]
+    );
+}
+
 /// TYPE-5, GEN-21c: a struct is made of its fields in the order written, and a
 /// write keeps the others.
 #[test]
@@ -156,7 +183,9 @@ test t { eval seen(shape: [Round(name: \"a\\\"\", radius: 2), _, delta<Shape>(na
 }
 
 /// Each struct form that is not written is named where it stands: what a node or a
-/// value function takes, a test of each value, and what holds other types.
+/// value function takes, a test of each value, and what holds other types. A struct that
+/// value code can hold, as `Row`, is named only where a connection has it. So is
+/// `Prices`: as a value its window is a list (TYPE-11, TYPE-12).
 #[test]
 fn every_other_struct_form_is_named() {
     let (_, said) = written(
@@ -174,6 +203,8 @@ fn mixed(on: bool, round: Round, square: Square) -> Shape =>
     if on { round } else { square }
 fn first(rounds: list<Round>) -> Round => rounds[0]
 fn joined(shape: Shape) -> Shape => shape
+fn noted(row: Row) -> i64 => 1
+fn priced(prices: Prices) -> i64 => 1
 test traced { eval joined(shape: [Round(name: \"a\", radius: 1)]) }
 test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
 ",
@@ -181,8 +212,6 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
     assert_eq!(
         said,
         [
-            "5: the field `last: rolling_window<i64, 2>` of the struct `Prices`",
-            "7: the field `notes: list<str>` of the struct `Row`",
             "8: the field `next: Node?` of the struct `Node`",
             "9: the type `Shape` of the input `shape`",
             "10: the parameter type `Shape` of `area`",
@@ -192,8 +221,10 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
             "14: an ordinary value as a connection",
             "16: an `if` that gives a connection of `Shape`",
             "17: the type `list<Round>`",
-            "19: the record of a result of type `Shape`",
-            "20: a cell of a trace that is no literal",
+            "19: the field `notes: list<str>` of the struct `Row`",
+            "20: the field `last: rolling_window<i64, 2>` of the struct `Prices`",
+            "21: the record of a result of type `Shape`",
+            "22: a cell of a trace that is no literal",
         ]
     );
 }

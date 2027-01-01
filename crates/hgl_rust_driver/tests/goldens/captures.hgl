@@ -2,8 +2,11 @@
 # with an `error` and a `result` (ERR-2 to ERR-5, ERR-7, ERR-8, ERR-15, MAP-12).
 module demo.captures
 
-struct Quote { bid: i64
-    ask: i64 }
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
 # It counts its inputs, and fails at 0.
 fn counted(x: i64) -> i64 {
     state n: i64 = 0
