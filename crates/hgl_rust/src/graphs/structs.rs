@@ -551,6 +551,13 @@ impl Writer<'_> {
         at: Location,
     ) -> Result<String, &'static str> {
         const ORDINARY: &str = "an ordinary value as a connection";
+        // RED-6: the `zero` of a dictionary is marked as taken for a `V?`, and its
+        // connection is one of the `V`.
+        if !matches!(ty, Type::Nullable(_))
+            && let Some(plain) = value.payload()
+        {
+            return self.constant(&plain, ty, at);
+        }
         let literal = match value {
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
             Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),

@@ -104,7 +104,8 @@ fn listed(xs: list<i64, 2>) -> i64 => reduce(add_, xs, null)
     assert_eq!(text.matches("wiring.present(").count(), 2, "{text}");
 }
 
-/// RED-8, TYPE-14: a value that is written out is given as a `V?` that is never null.
+/// RED-6, RED-8, TYPE-14: a value that is written out is given as it is to the fold of a
+/// dictionary, and to that of a list as a `V?` that is never null.
 #[test]
 fn a_written_value_is_an_identity() {
     let (text, said) = written(
@@ -116,11 +117,18 @@ fn rates(xs: dict<str, f64>) -> f64 => reduce(mul_, xs, 1.0)
     holds(
         &text,
         &[
-            "{ let value = wiring.replay::<i64>(vec![(0, 7",
-            "{ let value = wiring.replay::<f64>(vec![(0, 1.0",
+            "wiring.replay::<i64>(vec![(0, 7)])",
+            "wiring.replay::<f64>(vec![(0, 1.0)])",
         ],
     );
-    assert_eq!(text.matches("wiring.nullable(value)").count(), 2, "{text}");
+    assert!(!text.contains("wiring.nullable("), "{text}");
+    assert!(!text.contains("wiring.present("), "{text}");
+    let (text, said) = written("fn listed(xs: list<i64, 2>) -> i64 => reduce(add_, xs, 7)\n");
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &["wiring.replay::<i64>(vec![(0, 7)])", "wiring.nullable("],
+    );
 }
 
 /// Each form that is not written is named where it stands.
