@@ -528,6 +528,9 @@ hgraph: partial
   change, are told wrongly there.
 - Left (CTRL-13.2): what an entry of a dictionary lost, where the dictionary is in a growing list that its source
   clears in the cycle in which the reader leaves it.
+- The result of an `if` or a `switch` that is a fixed list of structs, tuples or collections names in `removed` each
+  position that lost its value while the branch stays, and none that got a value and lost it in one cycle (`losses` in
+  `list_endpoints.h`, `changed` in `timing.cpp`; #5344; TYPE-16e.1, TIME-7). Test: `review.forwarded_positions`.
 - Left (CTRL-13.1, TYPE-16c, #4991): `references_tests.cpp` exercises two growing-list positions under a repeat
   sample. A vacant position given its first empty set by a direct hgraph writer loses its update. The same
   loss is expected for a first empty dictionary, which these cases do not exercise. A position

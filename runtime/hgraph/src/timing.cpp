@@ -244,6 +244,8 @@ bool lost_part(const View& child) {
 template <class View>
 bool changed(const View& view);
 
+bool part_held_before(const hgraph::TSDataView& part, hgraph::DateTime now);
+
 /// Whether the dictionary `data`, which held a value before the cycle `now` and
 /// lost none with an entry, holds none now. It was empty, or was cleared, so the
 /// cycle wrote each key that it has. With a key that the cycle did not write it
@@ -437,7 +439,11 @@ bool changed(const View& view) {
             }
             continue;
         }
-        if (lost_part(child)) {
+        // A fixed list that a selection forwards part by part has no record. A
+        // position that got a value and lost it in the cycle is no change.
+        if (lost_part(child) && (positions || schema->kind != hgraph::TSTypeKind::TSL ||
+                                 detail::child_before_cycle(view, index) == detail::Before::Held ||
+                                 part_held_before(part, now))) {
             return true;
         }
     }
@@ -533,8 +539,18 @@ detail::ListGrowth::Positions* detail::ListGrowth::positions(const hgraph::TSDat
         return &list_growth->positions_[&list.tracking()];
     }
     auto& entries = list_growth->positions_;
-    const auto found = entries.find(&list.tracking());
-    return list_growth->time_ == now && found != entries.end() ? &found->second : nullptr;
+    if (list_growth->time_ != now) {
+        return nullptr;
+    }
+    if (const auto found = entries.find(&list.tracking()); found != entries.end()) {
+        return &found->second;
+    }
+    // The writer's record is under the list that it owns. A growing list in the
+    // result of a selection is a link to that one.
+    const auto* link = hgraph::detail::target_link_storage(list);
+    return link != nullptr && link->structural_transition_time() != now
+               ? positions(link->producer_view(), now, false)
+               : nullptr;
 }
 
 void detail::ListGrowth::record(const hgraph::TSDataView& list, hgraph::DateTime now) {
@@ -733,6 +749,14 @@ bool list_cleared(const hgraph::TSDataView& data, hgraph::DateTime now) {
     return data.schema()->is_unbounded_tsl() && data.tracking().cleared_at(now);
 }
 
+/// Whether hgraph still has the memory of the position `place` of the growing list
+/// `list`, in use or kept until the cycle ends. Its positions have no gap.
+bool keeps_position(const hgraph::TSDataView& list, std::size_t place) {
+    const auto& ops = static_cast<const hgraph::IndexedTSDataOps&>(list.ops());
+    return ops.retained_element_memory_impl != nullptr &&
+           ops.retained_element_memory_impl(ops.context, list.data(), place) != nullptr;
+}
+
 /// CTRL-13.4: the size that the list `list` had before the cycle `now`. A clear takes
 /// the time of a growing list's last change, and with it hgraph's `previous_size`,
 /// which is then the size after the clear. The positions stay until the cycle ends.
@@ -746,13 +770,22 @@ std::size_t size_before(const hgraph::TSDataView& list, hgraph::DateTime now) {
     // No writer of this library reached the list itself before the clear, as where
     // what holds it was cleared. So it did not grow, and each position kept is one
     // that it had.
-    const auto& ops = static_cast<const hgraph::IndexedTSDataOps&>(list.ops());
     std::size_t size = 0;
-    while (ops.retained_element_memory_impl != nullptr &&
-           ops.retained_element_memory_impl(ops.context, list.data(), size) != nullptr) {
+    while (keeps_position(list, size)) {
         ++size;
     }
     return size;
+}
+
+/// Whether the list `list`, cleared in the cycle `now`, had the position `place`
+/// before it: `place < size_before(list, now)`, with no walk over the positions. Each
+/// position of a list asks this, so a walk would take the square of its size.
+bool had_position(const hgraph::TSDataView& list, std::size_t place, hgraph::DateTime now) {
+    if (list.ops().is_target_link) {
+        return place < list.as_list().previous_size(now);
+    }
+    const auto size = detail::ListGrowth::size_before(list, now);
+    return size.has_value() ? place < *size : keeps_position(list, place);
 }
 
 /// CTRL-13.2: the data that the reader of `view` had there before it moved to another
@@ -788,7 +821,7 @@ hgraph::TSDataView moved_from(const hgraph::TSInputView& view) {
         return {};
     }
     if (cleared) {
-        return place < size_before(around, now) ? followed_before(around.as_list().retained_at(place), now)
+        return had_position(around, place, now) ? followed_before(around.as_list().retained_at(place), now)
                                                 : hgraph::TSDataView{};
     }
     return place < around.indexed_child_count() ? followed_before(around.indexed_child_at(place), now)
