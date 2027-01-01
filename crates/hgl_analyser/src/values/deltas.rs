@@ -6,8 +6,9 @@
 use super::Written;
 use crate::body::terms::Aggregate;
 use crate::declared::MemberTypes;
+use crate::near_names::{among_members, among_names};
 use easy_ext::ext;
-use hgl_diagnostics::{Category, Location};
+use hgl_diagnostics::{Among, Category, Location};
 
 use super::Typer;
 use super::collection_constants::KeyPool;
@@ -174,7 +175,8 @@ impl<'a> Typer<'a> {
                     format!("`{}` has no property `{}`", base.ty, name),
                     "TYPE-16",
                 )
-                .with_note(format!("it has {}", listed(&properties))),
+                .with_note(format!("it has {}", listed(&properties)))
+                .seeking(name, among_properties(&base.ty, &properties)),
             );
             return (ExprKind::Unread, Type::Unknown);
         };
@@ -562,13 +564,16 @@ impl Typer<'_> {
                 continue;
             };
             let Some(field) = fields.iter().position(|(field, _)| *field == name) else {
-                self.results.diagnostics.emit(error(
-                    Category::Name,
-                    codes::MEMBER_UNKNOWN,
-                    gone,
-                    format!("`{of}` has no field `{name}`"),
-                    "TYPE-16",
-                ));
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::MEMBER_UNKNOWN,
+                        gone,
+                        format!("`{of}` has no field `{name}`"),
+                        "TYPE-16",
+                    )
+                    .seeking(&name, among_members(of)),
+                );
                 continue;
             };
             let given = arguments
@@ -716,6 +721,12 @@ fn fixed_bounds(size: Option<i64>) -> String {
         Some(size) => format!("its positions are 0 to {}", size - 1),
         None => "a position is 0 or more".to_string(),
     }
+}
+
+/// What an unknown property of a delta, `ty`, may be: one of `properties`.
+pub(super) fn among_properties(ty: &Type, properties: &[(String, Type)]) -> Among {
+    let names = properties.iter().map(|(name, _)| name);
+    among_names(format!("`{ty}`"), "a property", names)
 }
 
 /// The names of a delta's properties, for a message: `` `added` and

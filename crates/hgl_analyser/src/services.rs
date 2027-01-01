@@ -22,7 +22,7 @@ use crate::key_types::UnstableFloats;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Among, Category, Diagnostic, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::{CoreName, Head, Operand, Primitive, Role as InputRole};
@@ -860,6 +860,8 @@ pub(crate) struct ParameterFault {
     why: Option<&'static str>,
     /// The rule that gives the types the parameter may be.
     rule: &'static str,
+    /// The field that a key path names and its struct has not.
+    missing: Option<key_types::MissingField>,
 }
 
 impl ParameterFault {
@@ -876,6 +878,10 @@ impl ParameterFault {
                 at,
                 message,
                 "TYPE-25",
+            )
+            .seeking(
+                (self.missing.as_ref()).map_or("", |(name, _)| name.as_str()),
+                (self.missing.as_ref()).map(|(_, of)| Among::Members(of.0, of.1)),
             ),
             Some(code) => error(Category::Type, code, at, message, self.rule),
             None => local_error(
@@ -911,6 +917,7 @@ fn published_fault(ty: &Type) -> Option<ParameterFault> {
         ty: ty.clone(),
         why: Some(why),
         rule: "SVC-54",
+        missing: None,
     })
 }
 
@@ -933,6 +940,7 @@ pub(crate) fn parameter_fault(
             ty: ty.clone(),
             why: Some(why),
             rule: "SVC-42",
+            missing: None,
         })
     };
     let value = value_type(ty);
@@ -988,11 +996,9 @@ pub(crate) fn parameter_fault(
     if !key {
         return None;
     }
-    if let Some(code) = key_types::subscription_form(program, value) {
-        return fault(
-            Some(code),
-            "select distinct fields of the subscription key's struct",
-        );
+    if let Some((code, missing)) = key_types::subscription_form(program, value) {
+        let why = "select distinct fields of the subscription key's struct";
+        return fault(Some(code), why).map(|fault| ParameterFault { missing, ..fault });
     }
     match program.holds_unstable_float(value) {
         Ok(false) => None,
@@ -1005,6 +1011,7 @@ pub(crate) fn parameter_fault(
             ty: ty.clone(),
             why: None,
             rule: "SVC-42",
+            missing: None,
         }),
     }
 }
@@ -1480,19 +1487,6 @@ fn assignments(
     found
 }
 
-/// True where an adaptor that serves the interface `id` assigns an
-/// output for it: a channel with no result type has none (SVC-9 item 6),
-/// and neither has a `publish` (SVC-50 item 3).
-fn has_output(program: &Program, id: Id) -> bool {
-    match kind_of(program, id) {
-        Some(InterfaceKind::Channel) => {
-            signature_of(program, id).is_some_and(|signature| signature.result.is_some())
-        }
-        Some(InterfaceKind::Publish) => false,
-        _ => true,
-    }
-}
-
 /// A report of an output's assignment.
 fn output_report(at: Location, message: String, rule: &'static str) -> Diagnostic {
     local_error(
@@ -1597,7 +1591,7 @@ fn outputs(
             ));
             continue;
         }
-        if !has_output(program, output.binding) {
+        if !program.has_output(output.binding) {
             diagnostics.emit(output_report(
                 output.at,
                 format!(
@@ -1662,7 +1656,7 @@ fn outputs(
         assigned.push((output.binding, output.at));
     }
     for (interface, at) in served {
-        if has_output(program, *interface) && !assigned.iter().any(|(id, _)| id == interface) {
+        if program.has_output(*interface) && !assigned.iter().any(|(id, _)| id == interface) {
             let name = &program.modules[interface.0].declarations[interface.1].name;
             diagnostics.emit(output_report(
                 *at,

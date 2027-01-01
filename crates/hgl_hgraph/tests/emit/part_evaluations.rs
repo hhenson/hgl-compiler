@@ -367,6 +367,21 @@ fn a_lent_output_kept_in_order_can_be_written() {
     }
 }
 
+/// ERR-17.3, FN-15: where nothing but the lent endpoint counts as one that can fail,
+/// only source positions keep the arguments in order, and the provider can write
+/// what it is given in either form.
+#[test]
+fn source_positions_alone_keep_a_lent_output_in_order() {
+    let body = "out = 1\n        set_both(out, x, y)";
+    let held = lending_node("i64", body, true);
+    let call = "::hglrt::fn_set_both(argument_";
+    super::in_order(&held, &["auto&& argument_", " = out_;", call]);
+    assert!(!held.contains("const auto& argument_"), "{held}");
+    let nested = lending_node("i64", body, false);
+    assert!(nested.contains("::hglrt::fn_set_both(out_, "), "{nested}");
+    assert!(!nested.contains("argument_"), "{nested}");
+}
+
 /// The C++ of the module `m` in `source`, which reports nothing: a program with a
 /// core native `peek` that borrows an endpoint, and a runtime that defines it. `case`
 /// names the case in a failure.
