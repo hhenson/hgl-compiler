@@ -10,6 +10,10 @@ use hgl_value_rules::tenors::Tenor;
 
 use super::*;
 
+// It is compared with what the transpiler writes, so it is not formatted.
+#[rustfmt::skip]
+mod nested;
+
 const FILE: &str = "demo.hgl";
 
 const fn at(line: u32) -> Place {
@@ -165,6 +169,32 @@ fn only_the_tick_before_latest_end_runs() {
     })
     .unwrap();
     assert_eq!(cycles, [(end - 1, Some("1".to_owned()))]);
+}
+
+/// FN-3, RUN-4. A generated program nested 100 deep runs on a thread as `main`
+/// makes it. The workspace builds this crate unoptimised, so the frames are as large as
+/// they get, and `crates/hgl_rust` holds [`nested`] to what it writes.
+#[test]
+fn a_program_nested_100_deep_runs() {
+    const NESTED: &[Test] = &[Test {
+        name: "demo::nested",
+        body: |test| {
+            test.eval::<i64>(1, |wiring| {
+                let x = wiring.replay::<i64>(vec![(0, 7)]);
+                let Some(_graph) = wiring.enter_graph(at(1)) else {
+                    return;
+                };
+                let made = nested::n99(wiring, x);
+                wiring.result(made);
+            })
+        },
+    }];
+    let thread = std::thread::Builder::new().stack_size(Settings::default().host_stack_bytes);
+    let ran = thread.spawn(|| results_of("nested", Some("--record"), &["demo::nested"], NESTED));
+    assert_eq!(
+        ran.unwrap().join().unwrap(),
+        "start 0\neval 0 1\ncell 0 0 7\nended 0\npassed 0\n"
+    );
 }
 
 #[test]
@@ -487,6 +517,8 @@ fn temporal_values_are_recorded_as_literals() {
         "@1970-01-02T09:30:00.000001Z"
     );
     assert_eq!(Recorded::text(&Some(at(morning))), "@1970-01-02T09:30Z");
+    assert_eq!(Recorded::text(&Some(date)), "@1970-01-02");
+    assert_eq!(Recorded::text(&Some(time(morning))), "@09:30");
     assert_eq!(Recorded::text(&None::<DateTime>), "null");
     assert_eq!(at(morning).cell_text(), "@1970-01-02T09:30Z");
 }

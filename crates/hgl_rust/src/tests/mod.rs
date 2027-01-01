@@ -672,11 +672,11 @@ test unbound { eval client(1) }
 }
 
 /// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
-/// parameter, argument or graph construct at the location it was written.
+/// parameter, argument or graph construct at the location it was written. A refusal of
+/// `graphs.rs` carries its name in the catalogue, and one in free text has none.
 #[test]
 fn graph_refusals_name_the_construct() {
-    let (_, said) = module(
-        "module m
+    let source = "module m
 fn apply(callback: fn(i64) -> i64, x: i64) -> i64 => callback(x)
 fn collect(x: i64, items: ...i64) -> i64 => x
 fn call(x: i64) -> i64 => absent(x)
@@ -691,19 +691,33 @@ fn wait(x: i64, const again: bool) -> i64 {
 }
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
-",
-    );
+";
+    let said = lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect::<Vec<_>>()
+    });
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            "2: the callable parameter `callback` of `apply`",
-            "3: the pack parameter `items` of `collect`",
-            "5: a `null` value",
-            "5: the type `i64?`",
-            "7: a list comprehension over a collection in a graph",
-            "11: a `while` loop in a graph",
-            "14: an omitted nullable argument supplied as `null`",
-            "15: the type `i64?`",
+            (None, "2: the callable parameter `callback` of `apply`"),
+            (None, "3: the pack parameter `items` of `collect`"),
+            (Some("NULL_VALUE"), "5: a `null` value"),
+            (Some("VALUE_TYPE"), "5: the type `i64?`"),
+            (
+                Some("COMPREHENSION_COLLECTION"),
+                "7: a list comprehension over a collection in a graph"
+            ),
+            (Some("WHILE_LOOP"), "11: a `while` loop in a graph"),
+            (
+                Some("NULL_ARGUMENT"),
+                "14: an omitted nullable argument supplied as `null`"
+            ),
+            (Some("VALUE_TYPE"), "15: the type `i64?`"),
         ]
     );
 }
@@ -752,6 +766,37 @@ test ordinary {
         "let input0 = wiring.replay::<i64>(vec![(0, size)]);",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// FN-3, RUN-4. The test host runs 100 graphs nested one in another, in a test that needs
+/// no Cargo. They are what is written for their HGL, but for the `crate::` before a name.
+#[test]
+fn graphs_nested_100_deep_are_what_the_host_runs() {
+    let mut source = String::from("module m\nfn n0(x: i64) -> i64 => x\n");
+    for graph in 1..100 {
+        let public = if graph == 99 { "export " } else { "" };
+        let called = graph - 1;
+        source.push_str(&format!(
+            "{public}fn n{graph}(x: i64) -> i64 => n{called}(x)\n"
+        ));
+    }
+    let (text, said) = module(&source);
+    assert_eq!(said, [""; 0]);
+    let path = "runtime/test_host/src/tests/nested.rs";
+    let (_, run) = crate::runtime::FILES
+        .iter()
+        .find(|(carried, _)| *carried == path)
+        .unwrap();
+    let run = run.replace("\r\n", "\n");
+    let text = text.replace("crate::", "");
+    let graphs: Vec<_> = text
+        .split("\n\n")
+        .filter(|part| part.contains("fn n"))
+        .collect();
+    assert_eq!(graphs.len(), 100, "{text}");
+    for graph in graphs {
+        assert!(run.contains(graph.trim_end()), "{graph}");
     }
 }
 

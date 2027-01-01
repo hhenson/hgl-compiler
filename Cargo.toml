@@ -109,3 +109,8 @@ opt-level = 1
 # built once and kept, so they get more optimisation.
 [profile.dev.package."*"]
 opt-level = 3
+
+# Its tests nest generated graphs 100 deep with the frames of an unoptimised
+# program, which are larger (FN-3, #5624).
+[profile.dev.package.hgl_test_host]
+opt-level = 0

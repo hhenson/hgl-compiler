@@ -39,6 +39,18 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// The default, for a thread whose stack nobody gave: calls of graphs may use half of
+    /// 1 MiB. Neither a platform's main thread nor one that Rust makes has less by default,
+    /// and hgraph assumes the same (`assumed_stack_size` of `hglrt/composing.h`).
+    pub(crate) fn for_any_thread() -> Self {
+        Settings {
+            host_stack_bytes: 1024 * 1024,
+            ..Settings::default()
+        }
+    }
+}
+
 /// `RunConfig`: what a run is told of its bounds. What it is not told is `None`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RunConfig {

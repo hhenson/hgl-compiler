@@ -1169,16 +1169,19 @@ fn many(x: i64) -> i64 {
     for i in 0..<1024 { last = pass(last) }
     return last
 }
-fn nest(const depth: i64, x: i64) -> i64 {
-    if depth == 0 { x } else { nest(depth - 1, x) }
-}
 test depth { eval again([1]) }
 test siblings { assert eval many([7]) == [7] }
-test nested { assert eval nest(100, x: [7]) == [7] }
+test nested { assert eval n99([7]) == [7] }
+fn n0(x: i64) -> i64 => x
 "#;
+    let mut source = source.to_owned();
+    for graph in 1..100 {
+        let called = graph - 1;
+        source.push_str(&format!("fn n{graph}(x: i64) -> i64 => n{called}(x)\n"));
+    }
     let directory = scratch();
     let file = directory.path().join("m.hgl");
-    fs::write(&file, source).unwrap();
+    fs::write(&file, &source).unwrap();
     let (outcomes, _) = recorded(&file, directory.path());
     let failure = said(&outcomes[0]);
     assert!(
@@ -1334,9 +1337,10 @@ fn check_large_graph(source: &str, rows: &str, grow_stack: bool) {
     let probe = format!(
         r#"
 fn main() {{
-    let stack = hgl_engine::Settings::default().host_stack_bytes;
-    std::thread::Builder::new().stack_size(stack).spawn(|| {{
-        let mut wiring = hgl_engine::Wiring::new();
+    let settings = hgl_engine::Settings::default();
+    let stack = settings.host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(move || {{
+        let mut wiring = hgl_engine::Wiring::with(settings);
         let x = wiring.replay(vec![(0, 1_i64)]);
         let row = [x; 1024];
         wide::again(&mut wiring, x{rows});
@@ -1389,9 +1393,10 @@ test depth { eval copied([1], [false], [7]) }
         &mut output,
         r#"
 fn main() {
-    let stack = hgl_engine::Settings::default().host_stack_bytes;
-    std::thread::Builder::new().stack_size(stack).spawn(|| {
-        let mut wiring = hgl_engine::Wiring::new();
+    let settings = hgl_engine::Settings::default();
+    let stack = settings.host_stack_bytes;
+    std::thread::Builder::new().stack_size(stack).spawn(move || {
+        let mut wiring = hgl_engine::Wiring::with(settings);
         let n = wiring.replay(vec![(0, 1_i64)]);
         let ended = wiring.replay(vec![(0, false)]);
         let x = wiring.replay(vec![(0, 7_i64)]);

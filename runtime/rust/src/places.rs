@@ -83,7 +83,8 @@ impl Slots {
     pub(crate) fn place(self, slot: u32) -> (u32, u32) {
         let most = 1_u32 << self.most;
         if slot >= most {
-            let block = self.small() + (slot >> self.most) - 1;
+            // At least one block of the most slots is passed, so this cannot overflow.
+            let block = self.small() + ((slot >> self.most) - 1);
             (block, slot & (most - 1))
         } else if slot >= 1_u32 << self.first {
             // Each of these begins at a power of two and is as long as all before.
@@ -141,6 +142,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The last slot there can be has a place at the least figures too.
+    #[test]
+    fn the_last_slot_has_a_place() {
+        assert_eq!(Slots::new(1, 1).place(u32::MAX), (u32::MAX, 0));
+        assert_eq!(Slots::new(4, 64).place(u32::MAX), ((1 << 26) + 3, 63));
     }
 
     #[test]
