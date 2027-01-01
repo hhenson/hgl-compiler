@@ -40,9 +40,7 @@ export const fn assembled(pieces: list<Piece>, slots: i64) -> list<bytes> {
 
 const fn sent(slot: i64, text: str) -> bytes {
     let octets = convert<bytes>(text)
-    return convert<bytes>{size: 1, invalid: .fail}(slot)
-        + convert<bytes>{size: 4, invalid: .fail}(len(octets))
-        + octets
+    return convert<bytes>{size: 1, invalid: .fail}(slot) + convert<bytes>{size: 4, invalid: .fail}(len(octets)) + octets
 }
 
 const fn piece(slot: i64, size: i64, text: str) -> Piece =>
