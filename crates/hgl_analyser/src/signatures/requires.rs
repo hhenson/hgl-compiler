@@ -7,7 +7,7 @@
 use hgl_diagnostics::Location;
 
 use crate::TestCandidateScope;
-use crate::body::terms::{Aggregate, CoreName, Head, Literal, NameKey, Predicate, Primitive};
+use crate::body::terms::{Aggregate, CoreName, Head, NameKey, Predicate, Primitive};
 use crate::body::walk::{own, reached, ungrouped};
 use crate::body::{OwnerBody, OwnerId, Site, Slot, Term, Use};
 use crate::constant::{self, Constants, Scope};
@@ -16,6 +16,7 @@ use crate::program::{Binding, DeclarationKind, LocalKind, Program};
 use crate::read::type_position;
 use crate::requires::{Operand, Requires};
 use crate::types::{ConstantValue, Detail, GenericKind, GenericParameter, Type};
+use crate::written_use::{OperandUses, Written, same_operand};
 
 /// The clause of each declaration, by module and then by declaration. `None`
 /// for a declaration that writes none.
@@ -77,13 +78,24 @@ enum Side {
     Type(Type),
     /// An expression for the reader of constants.
     Value,
+    /// A generic parameter of no settled kind, as [`Operand::Open`].
+    Open(Operand),
+}
+
+/// What is left to do for a run of one connective.
+enum Step {
+    /// Read the condition.
+    Read(Use),
+    /// Join the two sides of the connective, which are read.
+    Join(Use),
 }
 
 /// Reads the clause of one declaration.
 struct Reader<'a> {
     owner: OwnerId,
     body: &'a OwnerBody,
-    /// The declaration's generic parameters, their kinds settled (GEN-13).
+    /// The declaration's generic parameters, each of the kind its signature says
+    /// (GEN-13).
     generics: &'a [GenericParameter],
     /// What its constants are read with: no argument is given yet.
     scope: Scope<'a>,
@@ -106,21 +118,43 @@ impl Reader<'_> {
     }
 
     /// The parts that one run of `&&`, or of `||`, joins, in written order. The
-    /// stack holds what is left to visit, so a long run costs no call stack.
+    /// steps are on a stack of their own, so a long run costs no call stack.
     fn joined(&self, used: Use, predicate: Predicate) -> Requires {
         let mut parts = Vec::new();
-        let mut left = vec![used];
-        while let Some(part) = left.pop() {
-            if self.predicate(part) != Some(predicate) {
-                parts.push(self.condition(part));
-                continue;
-            }
-            // GEN-3: `T in struct || T in abstract struct` can hold of a type
-            // of which neither side is told alone, so it stays one part.
-            let together = predicate == Predicate::Or && self.only_categories(part);
-            match self.inputs(part).as_deref() {
-                Some(&[first, second]) if !together => left.extend([second, first]),
-                _ => parts.push(self.unread(part)),
+        // Each side that is read and not joined: where its parts start, and
+        // what it asks of where it is category memberships of one operand.
+        let mut sides: Vec<(usize, Option<Written<'_>>)> = Vec::new();
+        let mut steps = vec![Step::Read(used)];
+        while let Some(step) = steps.pop() {
+            match step {
+                Step::Read(part) if self.predicate(part) == Some(predicate) => {
+                    if let Some(&[first, second]) = self.inputs(part).as_deref() {
+                        steps.extend([Step::Join(part), Step::Read(second), Step::Read(first)]);
+                    } else {
+                        sides.push((parts.len(), None));
+                        parts.push(self.unread(part));
+                    }
+                }
+                Step::Read(part) => {
+                    let written = self.scope.program.operand_use(self.owner, part);
+                    sides.push((parts.len(), written.category_membership()));
+                    parts.push(self.condition(part));
+                }
+                Step::Join(part) => {
+                    let (_, right) = sides.pop().expect("the right side is read");
+                    let (start, left) = sides.pop().expect("the left side is read");
+                    // GEN-3: `T in struct || T in abstract struct` can hold of a
+                    // type of which neither side is told alone: it is one part.
+                    let asked = (left.zip(right))
+                        .filter(|_| predicate == Predicate::Or)
+                        .filter(|&(left, right)| same_operand(left, right))
+                        .map(|(left, _)| left);
+                    if asked.is_some() {
+                        parts.truncate(start);
+                        parts.push(self.unread(part));
+                    }
+                    sides.push((start, asked));
+                }
             }
         }
         if parts.len() == 1 {
@@ -130,28 +164,6 @@ impl Reader<'_> {
             Predicate::And => Requires::All(parts),
             _ => Requires::Any(parts),
         }
-    }
-
-    /// Whether the `||` at `used` joins category memberships alone.
-    fn only_categories(&self, used: Use) -> bool {
-        let mut left = vec![used];
-        while let Some(part) = left.pop() {
-            let category = match (self.predicate(part), self.inputs(part).as_deref()) {
-                (Some(Predicate::Or), Some(sides)) => {
-                    left.extend(sides);
-                    true
-                }
-                (Some(Predicate::Membership), Some(&[_, domain])) => matches!(
-                    self.body.term(ungrouped(self.body, domain).term),
-                    Term::Atom(Literal::Category(_))
-                ),
-                _ => false,
-            };
-            if !category {
-                return false;
-            }
-        }
-        true
     }
 
     /// `a == b`, `a != b`, `a in {b, c}` or `a is b`, where its operands are
@@ -177,28 +189,19 @@ impl Reader<'_> {
     /// no kind for `T` (GEN-13a), and asks of the type that the call gives it.
     fn tested(&self, used: Use) -> Option<Type> {
         let used = ungrouped(self.body, used);
-        let open = matches!(
-            self.scope.program.binding_of(self.owner, used),
-            Some(Binding::Local { at, kind: LocalKind::GenericParameter })
-                if self.generics.iter().any(|each| {
-                    each.at == *at && each.kind == GenericKind::Plain
-                })
-        );
-        if open {
-            return self.written(used);
-        }
         match self.side(used)? {
             Side::Type(ty) => Some(ty),
+            Side::Open(_) => self.written(used),
             Side::Value => None,
         }
     }
 
     fn equality(&self, left: Use, right: Use) -> Option<Requires> {
-        match self.compared(left, right)? {
-            (Operand::Type(left), Operand::Type(right)) => Some(Requires::SameType(left, right)),
-            (Operand::Value(left), Operand::Value(right)) => Some(Requires::SameValue(left, right)),
-            _ => None,
-        }
+        Some(match self.compared(left, right)? {
+            (Operand::Type(left), Operand::Type(right)) => Requires::SameType(left, right),
+            (Operand::Value(left), Operand::Value(right)) => Requires::SameValue(left, right),
+            (left, right) => Requires::Same(left, right),
+        })
     }
 
     /// GEN-3: a membership of the types or the constants that braces list. Any
@@ -227,7 +230,8 @@ impl Reader<'_> {
         Some(Requires::OneOf(sought?, listed))
     }
 
-    /// The two operands of a comparison, both types or both values.
+    /// The two operands of a comparison: both types or both values, but for one
+    /// whose kind the call says.
     fn compared(&self, left: Use, right: Use) -> Option<(Operand, Operand)> {
         let described = |ty| Operand::Value(ConstantValue::Type(Box::new(ty)));
         Some(match (self.side(left)?, self.side(right)?) {
@@ -245,7 +249,21 @@ impl Reader<'_> {
             (Side::Type(ty), Side::Value) => {
                 (described(ty), Operand::Value(self.descriptor(right)?))
             }
+            // GEN-13a: a comparison settles no kind beside one that is open.
+            (one, other) => (self.alone(one, left)?, self.alone(other, right)?),
         })
+    }
+
+    /// The operand `used`, which is `side`, read with nothing beside it.
+    fn alone(&self, side: Side, used: Use) -> Option<Operand> {
+        match side {
+            Side::Type(ty) => Some(Operand::Type(ty)),
+            Side::Open(parameter) => Some(parameter),
+            Side::Value => {
+                let read = constant::typed((self.owner, used), None, &self.scope).ok()?;
+                told(&read.value).then_some(Operand::Value(read.value))
+            }
+        }
     }
 
     /// Whether the operand `used` is a type or a value. `None` for one that is
@@ -258,11 +276,18 @@ impl Reader<'_> {
                 Binding::Local {
                     at,
                     kind: LocalKind::GenericParameter,
-                } => match self.generics.iter().find(|each| each.at == *at)?.kind {
-                    GenericKind::Value(_) => Some(Side::Value),
-                    GenericKind::Type => self.written(used).map(Side::Type),
-                    GenericKind::Plain | GenericKind::Pack { .. } => None,
-                },
+                } => {
+                    let parameter = self.generics.iter().find(|each| each.at == *at)?;
+                    match parameter.kind {
+                        GenericKind::Value(_) => Some(Side::Value),
+                        GenericKind::Type => self.written(used).map(Side::Type),
+                        GenericKind::Plain => Some(Side::Open(Operand::Open {
+                            name: parameter.name.clone(),
+                            at: *at,
+                        })),
+                        GenericKind::Pack { .. } => None,
+                    }
+                }
                 Binding::Local { .. } => None,
                 Binding::Declarations {
                     module,
@@ -375,6 +400,7 @@ fn alike(left: &Operand, right: &Operand) -> bool {
     match (left, right) {
         (Operand::Type(left), Operand::Type(right)) => left == right,
         (Operand::Value(left), Operand::Value(right)) => left.same(right) == Some(true),
+        (Operand::Open { at: left, .. }, Operand::Open { at: right, .. }) => left == right,
         _ => false,
     }
 }

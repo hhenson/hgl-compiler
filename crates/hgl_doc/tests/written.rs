@@ -6,7 +6,9 @@ use std::path::Path;
 
 use hgl_analyser::core_base::supply_core;
 use hgl_analyser::written::{WrittenSlice, WrittenUnclassified, WrittenView};
-use hgl_analyser::{CORE_FILES, Declaration, ModuleFile, ParsedFile, Program, analyse, written};
+use hgl_analyser::{
+    CORE_FILES, Declaration, Kept, ModuleFile, ParsedFile, Program, analyse, analyse_with, written,
+};
 use hgl_diagnostics::{Diagnostics, Location};
 use hgl_parser::ast::{AstNode, SourceFile, TestDecl};
 use hgl_parser::documentation::{attached, parse_examples};
@@ -295,6 +297,9 @@ fn parse_file(sources: &SourceMap, file: FileId, diagnostics: &mut Diagnostics) 
     input
 }
 
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
+
 fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[ParsedFile]) {
     assert!(!files.is_empty());
     let mut diagnostics = Diagnostics::new();
@@ -304,7 +309,7 @@ fn compare(label: &str, sources: &SourceMap, files: &[FileId], supplied: &[Parse
         .chain(supplied.iter().cloned())
         .collect();
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     // TST-13: include the examples' rejection cases: mixed_currencies and its
     // type mismatch, and the two rejected order trials (FN-20).
     let errors: Vec<_> = diagnostics
@@ -472,7 +477,7 @@ fn header_name_classes() {
     assert_eq!(
         classes(&program, &declarations[2]),
         [
-            ("const", Reference),
+            ("const", Binder),
             ("order", Binder),
             ("Order", Reference),
             ("buy", Binder),
@@ -500,7 +505,7 @@ fn header_name_classes() {
     assert_eq!(
         classes(&program, &declarations[4]),
         [
-            ("const", Reference),
+            ("const", Binder),
             ("sample", Binder),
             ("key", Binder),
             ("key", Binder),
@@ -515,6 +520,60 @@ fn header_name_classes() {
             .collect();
         assert_eq!(keys, [Binder, key_class, Binder]);
     }
+}
+
+/// SDOC-4, LEX-10, GEN-16g: a modifier refers to nothing, also where the
+/// module declares its word as a name.
+#[test]
+fn a_modifier_is_no_reference() {
+    use written::NameClass::{Binder, Reference};
+    let (program, diagnostics) = fixture(
+        "module m\nexport const const: i64 = 1\n\
+         export operator bump<T>(x: T)\n\
+         impl const fn bump(const x: i64) { let seen = x }\n\
+         export fn f<T>(x: T) -> T requires bump(const T) => x\n\
+         const fn apply(f: const fn(i64) -> i64, by: i64 = const) -> i64 => f(by)\n",
+    );
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let declarations = &program.modules[0].declarations;
+    assert_eq!(
+        classes(&program, &declarations[0]),
+        [("const", Binder), ("const", Binder)]
+    );
+    assert_eq!(
+        classes(&program, &declarations[2]),
+        [
+            ("const", Binder),
+            ("bump", Binder),
+            ("const", Binder),
+            ("x", Binder),
+        ]
+    );
+    assert_eq!(
+        classes(&program, &declarations[3]),
+        [
+            ("f", Binder),
+            ("T", Binder),
+            ("x", Binder),
+            ("T", Reference),
+            ("T", Reference),
+            ("bump", Reference),
+            ("const", Binder),
+            ("T", Reference),
+        ]
+    );
+    // The default reads the constant, and links to it.
+    assert_eq!(
+        classes(&program, &declarations[4]),
+        [
+            ("const", Binder),
+            ("apply", Binder),
+            ("f", Binder),
+            ("const", Binder),
+            ("by", Binder),
+            ("const", Reference),
+        ]
+    );
 }
 
 /// SDOC-4: "A declaration's `expect` lines (FN-20) are kept with its

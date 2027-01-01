@@ -23,8 +23,8 @@ fn value(of: &ConstantValue) -> String {
         ConstantValue::Str(text) => format!("{text:?}"),
         ConstantValue::Parameter { name, .. } => name.clone(),
         ConstantValue::Member(member) => {
-            assert!(member.of.is_some(), "a member of no known enum: {member}");
-            format!(".{member}")
+            let of = member.of.as_ref().map_or("", |_| "Mode");
+            format!("{of}.{member}")
         }
         ConstantValue::Type(ty) => format!("type {ty}"),
         ConstantValue::Binary(operator, left, right) => {
@@ -47,6 +47,7 @@ fn shown(tree: &Requires, checked: &Checked, text: &str) -> String {
     let operand = |operand: &Operand| match operand {
         Operand::Type(ty) => ty.to_string(),
         Operand::Value(constant) => format!("value {}", value(constant)),
+        Operand::Open { name, .. } => format!("open {name}"),
     };
     match tree {
         Requires::All(parts) => format!("all({})", joined(parts)),
@@ -54,6 +55,7 @@ fn shown(tree: &Requires, checked: &Checked, text: &str) -> String {
         Requires::Not(part) => format!("not({})", shown(part, checked, text)),
         Requires::SameType(left, right) => format!("{left} == {right}"),
         Requires::SameValue(left, right) => format!("value {} == {}", value(left), value(right)),
+        Requires::Same(left, right) => format!("{} == {}", operand(left), operand(right)),
         Requires::OneOf(element, listed) => {
             let listed: Vec<_> = listed.iter().map(operand).collect();
             format!("{} in {{{}}}", operand(element), listed.join(", "))
@@ -119,13 +121,31 @@ fn comparisons_are_read_as_types_or_as_values() {
             "value N in {value 1, value 2}",
         ),
         ("const S: str", "S == \"a\"", "value S == \"a\""),
-        ("const M: Mode", "M == .slow", "value M == .slow"),
+        ("const M: Mode", "M == .slow", "value M == Mode.slow"),
         (
             "const M: Mode",
             "M in {.fast, Mode.slow}",
-            "value M in {value .fast, value .slow}",
+            "value M in {value Mode.fast, value Mode.slow}",
         ),
         ("const K: Type", "K == i64", "value K == type i64"),
+    ]);
+}
+
+/// GEN-13a, TYPE-7: what only a call tells stays in the tree, the kind of a
+/// parameter and the enum of a member.
+#[test]
+fn what_a_call_tells_is_left_open() {
+    assert_trees(&[
+        ("X, Y", "X == Y", "open X == open Y"),
+        ("X, Y", "X != Y", "not(open X == open Y)"),
+        ("X, Y", "X in {Y}", "open X in {open Y}"),
+        ("X, const K: Type", "X == K", "open X == value K"),
+        ("M", "M == .slow", "value M == .slow"),
+        (
+            "M",
+            "M in {.fast, .slow}",
+            "value M in {value .fast, value .slow}",
+        ),
     ]);
 }
 
@@ -148,7 +168,7 @@ fn connectives_keep_the_written_order() {
 }
 
 /// Every other form is left where it is written, and the parts beside it are
-/// read. GEN-3: memberships of categories joined by `||` stay one part.
+/// read. GEN-3: category memberships of one operand joined by `||` stay one part.
 #[test]
 fn other_forms_are_unread() {
     assert_trees(&[
@@ -162,6 +182,21 @@ fn other_forms_are_unread() {
             "T",
             "T in struct || T == i64",
             "any(unread `T in struct`, T == i64)",
+        ),
+        (
+            "T, U",
+            "T in struct || U in enum",
+            "any(unread `T in struct`, unread `U in enum`)",
+        ),
+        (
+            "T",
+            "T == i64 || T in struct || T in abstract struct",
+            "any(T == i64, unread `T in struct`, unread `T in abstract struct`)",
+        ),
+        (
+            "T",
+            "T in struct || T in abstract struct || T == i64",
+            "any(unread `T in struct || T in abstract struct`, T == i64)",
         ),
         ("const B: bool", "B", "unread `B`"),
         ("const N: i64", "type(N) == i64", "unread `type(N) == i64`"),
