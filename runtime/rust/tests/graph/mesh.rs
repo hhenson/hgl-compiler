@@ -2,6 +2,7 @@
 //! asks from outside, members that are clients of services, and `capture`.
 //! A number below zero stands for the `err` of a circle.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use hgl_engine::mesh::{InstanceKey, Instances};
@@ -916,9 +917,15 @@ stored! {
     pub struct Held { key: i64, brittle: Box<Brittle> }
 }
 
+thread_local! {
+    /// How many [`Ends`] stopped, and whether the first leaves a frame that panics as it is
+    /// dropped.
+    static ENDED: Cell<(u32, bool)> = const { Cell::new((0, false)) };
+}
+
 node! {
-    /// The `stop` of the member 1 leaves a frame that panics as it is dropped. That of the
-    /// member 2 fails.
+    /// The first `stop` goes well, and each one after it fails, whatever the order of the
+    /// members.
     Ends, 16, { key: i64 = 0, brittle: Box<Brittle> = Box::default() }, (key: i64, _price: i64) -> Held,
     |own, out, _cx| {
         if let Some(&key) = key.value() {
@@ -928,33 +935,36 @@ node! {
     }
     const STOPS: bool = true;
     fn stop(&mut self, _: &(), _: (In<'_, i64>, In<'_, i64>), _: In<'_, Held>, _: &mut Cx<'_>) -> Result<(), Fault> {
-        say(format!("stop {}", self.key));
-        self.brittle.0 = self.key == 1;
-        if self.key == 2 {
+        say(format!("`mesh`[{}]", self.key));
+        let (before, frame) = ENDED.get();
+        ENDED.set((before + 1, frame));
+        if before > 0 {
             return Err(Fault::new("test.stop", Self::DESC.at));
         }
+        self.brittle.0 = frame;
         Ok(())
     }
 }
 
-/// CRUN-6, ERR-17.6. The first member stops, and then the drop of its circle (key 0) or of
-/// its frame (key 1) panics. The `stop` of the member 2 fails after it, and both are
-/// reported.
+/// CRUN-6, ERR-17.6. The member that stops first does so well, and then the drop of its
+/// circle or of its frame panics. The `stop` of the other member fails after it, and both
+/// are reported. The order of the members is not promised.
 #[test]
 fn a_stop_that_fails_after_a_panicking_cleanup_is_reported() {
-    for first in [0, 1] {
+    for frame in [false, true] {
         said();
+        ENDED.set((0, frame));
         let mut w = Wiring::new();
-        let keys = [first, 2].map(|key| w.replay(vec![(0, key)]));
+        let keys = [1, 2].map(|key| w.replay(vec![(0, key)]));
         let held = |held: &Held| held.key;
         let circle = |key: &i64| Held {
             key: error(key),
             brittle: Box::new(Brittle(true)),
         };
         let [a, b] = w.mesh(
-            |_, key: &i64| usize::from(*key != 0),
+            move |_, _: &i64| usize::from(frame),
             |all| {
-                // It asks for itself.
+                // Each member asks for itself.
                 all.add(
                     |w, key| {
                         let price = w.ask(id(), key, held);
@@ -962,6 +972,7 @@ fn a_stop_that_fails_after_a_panicking_cleanup_is_reported() {
                     },
                     circle,
                 );
+                // None does, so there is no circle.
                 all.add(|w, key| w.node::<Ends>((), (key, key)), circle);
             },
             |w, asks| keys.map(|key| asks.ask(w, id(), key, held)),
@@ -973,14 +984,15 @@ fn a_stop_that_fails_after_a_panicking_cleanup_is_reported() {
             run.cycle(now).expect("no node fails");
         }
         let failed = run.finish().expect_err("two members fail");
-        assert_eq!(said(), [format!("stop {first}"), "stop 2".to_owned()]);
+        let stopped = said();
+        assert_eq!(stopped.len(), 2);
 
         let panic = failed.first;
         assert_eq!((panic.code, panic.phase), (Failure::PANIC, Phase::Stop));
         assert_eq!(panic.panic.as_deref(), Some("a brittle drop"));
-        assert_eq!(panic.path.to_string(), format!("`mesh`[{first}]"));
-        let stop = failed.stop.expect("the member 2 failed too");
+        assert_eq!(panic.path.to_string(), stopped[0]);
+        let stop = failed.stop.expect("the other member failed too");
         assert_eq!((stop.code, stop.phase), ("test.stop", Phase::Stop));
-        assert_eq!(stop.path.to_string(), "`mesh`[2]");
+        assert_eq!(stop.path.to_string(), stopped[1]);
     }
 }

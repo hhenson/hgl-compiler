@@ -536,8 +536,9 @@ hgraph: partial
 - Quantifier verdicts and bindings are settled in the analyser before C++ emission.
 - A struct with a type pack is a class template over a C++ parameter pack, and a tuple field that names the pack expands it, in its delta too; a concrete application names the pack's types in order, and a pack beside fixed parameters takes the rest (#1689). C++ takes the pack last, so the parameters declared after it stand before it in the template; the struct's name and its nominal schema keep the declared order (#2368).
 - A field such as `bounds: ReadingBounds<...Ts>` forwards the whole pack to fixed type parameters in the value and delta templates (GEN-10c, #4994). See `examples.sized_batches` and `emit/struct_templates.rs`.
+- A field names one member of the pack by a constant index, `first: Ts[FIRST]`, as `hglrt::member_t<0, Ts_...>`, a negative index counted from the end (GEN-17, #5241). See `emit/struct_templates.rs` and `demo.tuple_fields`.
 - Such a struct with no generic value has hgraph bundle traits, each of the pack's types a bundle argument (`bundle_value<Ts_>...`), so a concrete application is a temporal value (TYPE-9, #1815). An application with no type argument at all is named bare, `Tagged`, as the analyser writes it; a fixed argument stays beside an empty pack, `Fixed<i64>`.
-- Left: reading a pack as a whole and `schemas(pack)`; a second struct pack, one indexed or nested inside a type argument (`Ts[key]`, or a tuple inside a named type's argument, `Box<tuple<...Ts>>`), one beside a reflected layout query, or one passed on past its parent's own pack (`F<...Us> : Base<...Us>` of `Base<...Ts, U>`); the hgraph bundle traits of an abstract struct, or of a pack struct beside a generic value, so a temporal value of one is not written.
+- Left: reading a pack as a whole and `schemas(pack)`; a second struct pack, one indexed by a generic value or nested inside a type argument (`Ts[key]` of a `const key`, or a tuple inside a named type's argument, `Box<tuple<...Ts>>`), one beside a reflected layout query, or one passed on past its parent's own pack (`F<...Us> : Base<...Us>` of `Base<...Ts, U>`); the hgraph bundle traits of an abstract struct, or of a pack struct beside a generic value, so a temporal value of one is not written.
 
 ## GEN-11
 
@@ -713,6 +714,11 @@ analyser: partial
 - Leading inputs of a forwarded callback omit empty tuple splices (GEN-10). Operator candidates admit the same checked nullable and result reads (ERR-12, ERR-15) and lifted window and atomic inputs (FN-12, TYPE-9) as for fixed inputs. A temporal candidate also takes a connection at a forwarded `signal` input (TYPE-12).
 - An inherited configuration default retains the public operator's reflected pack keys, fixed prefix and forwarding metadata, separately from the selected candidate's packs (GEN-6, TYPE-18).
 - Specializes a pack-member type written as a function call's generic argument (GEN-8), including within another type. A missing key reports `pack.name`. A positive member-type equality, including one stated for each key of a pack, can admit a constrained call under GEN-7. A call with an untold member type remains unsupported in the target.
+
+hgraph: partial
+
+- A struct's field or parent names one member of its type pack by a constant index, in its delta too: `Ts[FIRST]` is `hglrt::member_t<0, Ts_...>`, and a negative index counts from the end (#5241). Tests: `struct_templates`, `demo.tuple_fields`.
+- Left: an index that a generic value gives, `Ts[key]` of a `const key: i64`, in a struct's field.
 
 ## GEN-18
 

@@ -113,7 +113,8 @@ hgraph: partial
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
   itself (TYPE-6), and an atomic argument where it has a field of `T?` (#2593).
   Value parameters outside the supported constant kinds are not emitted, nor is a
-  second pack of a struct, or one that fields name other than as a tuple's position (GEN-10).
+  second pack of a struct, or one that fields name other than as a tuple's position,
+  a whole argument list or a constant index (GEN-10, GEN-17).
 
 hgl-rust: partial
 
@@ -717,8 +718,9 @@ hgraph: partial
   struct's window maximum computed from its parameter (`N + 1`, `N * 1us`), in a
   field or a tuple position, has no spelling in its template: each application,
   and a struct that holds one, is declined as a temporal value (#1815).
-  The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`).
-  Its C++ list type loses the window bounds and the arrival delta (#1831).
+  The target declines a window in a struct's type argument (`G<rolling_window<i64, 3>>`)
+  unless the struct has a parameter under `delta` (TYPE-16, #5241). Such an application
+  is an ordinary value, and no temporal one (#1831).
   A join of a `publish` and its feedback follow SVC-52 and SVC-53.
   The target also declines an omission-optional window field of a temporal
   struct. Endpoint restrictions are under END-9.
@@ -980,9 +982,9 @@ hgraph: partial
 
 - Writes scalar, nullable, atomic-nullable (`delta<atomic<W?>>`), whole atomic, tuple, list, set, dictionary and struct deltas
   with the supported properties and temporal adapters.
-- In an ordinary generic struct, a field `value: delta<T>` and its optional
-  delta property use the same `hglrt::delta_t<T>`. For `i64` this is `i64`
-  and for `set<str>` it is the set's change (TYPE-16a, #2489).
+- In an ordinary generic struct, a field `value: delta<T>` is `hglrt::delta_t<T>`, and its
+  optional delta property `hglrt::delta_t` of that. For `i64` both are `i64`
+  and for `set<str>` both are the set's change (TYPE-16a, #2489).
 - A distinct delta value travels whole on one endpoint (TYPE-16b), including as a struct field or as the payload of a nullable connection. Its own delta is the value it holds.
 - Publishing a struct's or a tuple's delta takes the value of each part in `removed`. A name that is no field fails with `value.no_field`, and a position outside the tuple with `value.index_out_of_range` (TYPE-16i). One that is not valid is left as it is (TYPE-16h). What a read of one names is under END-3.
 - A list's or a dictionary's delta whose members are atomic, at any depth, holds each member's
@@ -991,7 +993,15 @@ hgraph: partial
 - Removing an invalid list position preserves the size held by an inner growing list, in publication and trace replay (TYPE-16h.6).
 - Publishing a computed fixed size change raises `value.size_mismatch` after position checks (TYPE-16e, ERR-18).
 - List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3).
-- Left: generic structs with a window in a type argument (TYPE-11, #1831) or a
+- A generic struct with a parameter under `delta` takes a window for it. `hglrt::windowed` keeps
+  the window's identity, its samples for a field `value: T` and its arrival for `delta<T>`.
+  A set, list or struct that arrives is held whole, and the field's own delta is its delta
+  (GEN-1a, TYPE-11, #5241). Tests: `struct_templates`, `demo.tuple_fields`.
+- Left: a window in a type argument of a struct with no parameter under `delta`, and a temporal
+  value of any struct given a window (TYPE-11, #1831). A struct given a window is also declined
+  where a field or parent has that parameter inside another type, `T?`, `list<T>`, `tuple<...Ts>`,
+  `delta<list<T>>` or `Box<list<T>>`, or has it under `delta` and the arrival holds an atomic,
+  such as a window of `Box<atomic<S>>`. Generic structs with a
   nullable substituted into an `atomic<T>` field are declined.
   Trace and publication support depend on TYPE-9.
 
