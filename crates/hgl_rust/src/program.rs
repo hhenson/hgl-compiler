@@ -575,10 +575,13 @@ fn declared(
             return Piece::left_out(at, "a read of a pack as a whole");
         }
     } else if !signature.generics.is_empty()
-        || !lowered.instances.declared(module, declaration).is_empty()
+        || lowered
+            .instances
+            .instanced(lowered.program, module, declaration)
     {
-        // GEN-2: only its concrete instances have functions. FN-8, FN-17: a pack and a
-        // parameter that takes a function make some without a generic parameter.
+        // GEN-2: only its concrete instances have functions. FN-8, FN-17: so it is where it
+        // has a pack or takes a function. TST-1: another can have instances too, for a test
+        // with candidates of its own, and has its function beside them.
         return Piece::default();
     }
     if phase == Phase::Node {
@@ -622,14 +625,7 @@ fn declared(
                     format!("the {kind} `{}` of `{}`", parameter.name, written.name),
                 );
             }
-            if lowered
-                .instances
-                .instanced(lowered.program, module, declaration)
-            {
-                named("specialized function")
-            } else {
-                named("graph declaration")
-            }
+            named("graph declaration")
         }
     }
 }

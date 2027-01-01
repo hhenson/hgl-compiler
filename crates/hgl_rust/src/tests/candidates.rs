@@ -1,27 +1,8 @@
 //! The temporal candidate that an operator selects for a call in a graph (GEN-4, GEN-5): of
 //! the program, of another module and of core, and core's `keys` of a connection (SET-1).
 
-use super::{module, written};
+use super::{crate_text, holds, module, uses, written};
 use crate::Output;
-
-fn holds(text: &str, parts: &[&str]) {
-    for part in parts {
-        assert!(text.contains(part), "{part}\n{text}");
-    }
-}
-
-/// The text of the crate `name`.
-fn krate<'a>(output: &'a Output, name: &str) -> &'a str {
-    let path = format!("crates/{name}/src/lib.rs");
-    let file = output.files.iter().find(|file| file.path == path);
-    &file.unwrap_or_else(|| panic!("no {path}")).text
-}
-
-/// Whether the crate `name` uses the crate `used`.
-fn uses(output: &Output, name: &str, used: &str) -> bool {
-    let made = output.crates.iter().find(|made| made.name == name);
-    made.unwrap().uses.iter().any(|name| name == used)
-}
 
 /// The tests that are blocked, each by its name and the form that is not written.
 fn blocked(output: &Output) -> Vec<(&str, Option<&str>)> {
@@ -63,6 +44,40 @@ fn of_a_set(x: set<str>) -> i64 => score(x)
     );
 }
 
+/// TST-1, GEN-16: a test with a candidate of its own calls instances, in which its candidate
+/// is seen. The graph and the node that they are of keep their own functions, which the rest
+/// of the program calls.
+#[test]
+fn a_test_with_its_own_candidate_leaves_the_functions_of_the_program() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m
+operator score<T>(x: T) -> i64
+impl fn score(x: i64) -> i64 => x + 1
+fn kept(x: i64) -> i64 { when { return x } }
+fn scored(x: i64) -> i64 => score(kept(x))
+fn outer(x: i64) -> i64 => scored(kept(x))
+test own {
+    impl fn score(x: bool) -> i64 => 7
+    assert eval scored([1]) == [2]
+    assert eval kept([1]) == [1]
+}
+test plain { assert eval outer([1]) == [2] }
+",
+    )]);
+    assert_eq!(said, [""; 0]);
+    assert_eq!(blocked(&output), [("", None); 0]);
+    let text = crate_text(&output, "m");
+    for name in ["scored", "kept"] {
+        for end in ["(", "_"] {
+            holds(
+                text,
+                &[&format!("fn {name}{end}"), &format!("crate::{name}{end}")],
+            );
+        }
+    }
+}
+
 /// The driver's `generated::candidates` builds and runs the same files.
 const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/lower.hgl");
 const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/grades.hgl");
@@ -81,8 +96,8 @@ fn a_candidate_of_a_module_that_is_not_imported() {
     assert_eq!(said, [""; 0]);
     assert_eq!(output.tests.len(), 4);
     assert_eq!(blocked(&output), [("", None); 0]);
-    assert!(uses(&output, "lower", "grades") && !uses(&output, "grades", "lower"));
-    holds(krate(&output, "lower"), &["::grades::score(wiring, x"]);
+    assert!(uses(&output.crates, "lower", "grades") && !uses(&output.crates, "grades", "lower"));
+    holds(crate_text(&output, "lower"), &["::grades::score(wiring, x"]);
 
     // The crate of `grades` now uses that of `lower`.
     let more = GRADES.replacen("{score}", "{score, scored}", 1)
@@ -93,7 +108,7 @@ test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }
     assert_eq!(output.tests.len(), 4);
     assert_eq!(blocked(&output), [("", None); 0]);
     holds(
-        krate(&output, "grades"),
+        crate_text(&output, "grades"),
         &[
             "fn lower_scored_",
             "crate::lower_scored_",
@@ -151,7 +166,7 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
     )]);
     assert_eq!(said, [""; 0]);
     holds(
-        krate(&output, "core_"),
+        crate_text(&output, "core_"),
         &[
             "fn sum_of_atomic_i64_i64_i64(",
             "fn difference_of_atomic_f64_f64_f64(",

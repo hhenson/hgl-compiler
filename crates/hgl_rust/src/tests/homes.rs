@@ -3,31 +3,11 @@
 //! the circle that stays refused. The driver's `generated::homes` builds and runs the same
 //! files.
 
-use super::{module, written};
-use crate::Output;
+use super::{crate_text, holds, module, uses, written};
 
 const BASE: &str = include_str!("../../../hgl_rust_driver/tests/goldens/homes/base.hgl");
 const MONEY: &str = include_str!("../../../hgl_rust_driver/tests/goldens/homes/money.hgl");
 const DESK: &str = include_str!("../../../hgl_rust_driver/tests/goldens/homes/desk.hgl");
-
-/// The text of the crate `name`.
-fn krate<'a>(output: &'a Output, name: &str) -> &'a str {
-    let path = format!("crates/{name}/src/lib.rs");
-    let file = output.files.iter().find(|file| file.path == path);
-    &file.unwrap_or_else(|| panic!("no {path}")).text
-}
-
-fn holds(text: &str, parts: &[&str]) {
-    for part in parts {
-        assert!(text.contains(part), "{part}\n{text}");
-    }
-}
-
-/// Whether the crate `name` uses the crate `used`.
-fn uses(output: &Output, name: &str, used: &str) -> bool {
-    let made = output.crates.iter().find(|made| made.name == name);
-    made.unwrap().uses.iter().any(|name| name == used)
-}
 
 /// The two programs of #5308: core orders by the `compare_` of the program, and folds by a
 /// function of it. Each instance of core on the way stands in the program's crate.
@@ -46,7 +26,7 @@ test folded { assert reduce(digit, [1, 2], 0) == 12 }
     )]);
     assert_eq!(said, [""; 0]);
     assert!(output.tests.iter().all(|test| test.blocked.is_none()));
-    let m = krate(&output, "m");
+    let m = crate_text(&output, "m");
     holds(
         m,
         &["pub fn core_reduce", "crate::core_reduce", "crate::digit("],
@@ -70,8 +50,8 @@ test folded { assert reduce(fn(a: i64, b: i64) => a * 10 + b, [1, 2], 0) == 12 }
 ",
     )]);
     assert_eq!(said, [""; 0]);
-    holds(krate(&output, "m"), &["::core_::reduce"]);
-    assert!(!krate(&output, "m").contains("core_reduce"));
+    holds(crate_text(&output, "m"), &["::core_::reduce"]);
+    assert!(!crate_text(&output, "m").contains("core_reduce"));
 }
 
 /// GEN-2, GEN-16, FN-17: `base` imports neither of the others, and `desk` imports both. What
@@ -83,14 +63,14 @@ fn each_instance_stands_where_all_that_it_calls_can_be_used() {
     let (output, said) = written(&files);
     assert_eq!(said, [""; 0]);
     assert!(output.tests.iter().all(|test| test.blocked.is_none()));
-    assert!(uses(&output, "desk", "money") && uses(&output, "desk", "base"));
+    assert!(uses(&output.crates, "desk", "money") && uses(&output.crates, "desk", "base"));
     // All that `money` calls of `base` stands in `money`.
     for (name, used) in [("base", "money"), ("base", "desk"), ("money", "base")] {
-        assert!(!uses(&output, name, used), "{name} uses {used}");
+        assert!(!uses(&output.crates, name, used), "{name} uses {used}");
     }
-    assert!(!uses(&output, "money", "desk"));
-    assert!(!uses(&output, "core_", "money") && !uses(&output, "core_", "desk"));
-    let (money, desk) = (krate(&output, "money"), krate(&output, "desk"));
+    assert!(!uses(&output.crates, "money", "desk"));
+    assert!(!uses(&output.crates, "core_", "money") && !uses(&output.crates, "core_", "desk"));
+    let (money, desk) = (crate_text(&output, "money"), crate_text(&output, "desk"));
     // `smaller` of two `Money` is of `money`, which two modules call.
     holds(money, &["pub fn base_smaller_", "crate::base_smaller_"]);
     holds(desk, &["::money::base_smaller_"]);
@@ -98,7 +78,7 @@ fn each_instance_stands_where_all_that_it_calls_can_be_used() {
     // `applied` is given a function of `desk`.
     holds(desk, &["fn base_applied_", "crate::base_applied_"]);
     // A node of `base` that no module exports, which an instance in another crate wires.
-    holds(krate(&output, "base"), &["pub fn kept("]);
+    holds(crate_text(&output, "base"), &["pub fn kept("]);
 }
 
 /// FN-14, FN-17, EXPR-2: a function written in place is a closure, and is given what it

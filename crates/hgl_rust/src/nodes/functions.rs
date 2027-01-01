@@ -10,7 +10,7 @@ use crate::{
 };
 use hgl_lower::{
     Lowered,
-    code::{Anonymous, Block, Function, Raises, Value},
+    code::{Anonymous, Block, Function, Propagation, Raises, Value},
     instances::Instance,
     nodes::Local,
 };
@@ -93,21 +93,15 @@ pub(crate) fn function(
     let home = names.home(id, instance);
     let mut writer = Writer::ordinary(lowered, names, home, &function.locals);
     let name = names.function(id, instance);
-    let params = match writer.parameters(function.parameters, &format!("`{name}`")) {
-        Ok(params) => params,
+    let given = (
+        function.result.as_ref(),
+        function.propagates,
+        function.raises,
+    );
+    let (params, result) = match writer.signature(function.parameters, given, &format!("`{name}`"))
+    {
+        Ok(signature) => signature,
         Err(what) => return Piece::left_out(function.at, what),
-    };
-    let result = match &function.result {
-        Some(ty) => {
-            let Some(repr) = writer.repr(ty) else {
-                return Piece::left_out(function.at, format!("the result type `{ty}` of `{name}`"));
-            };
-            writer.result = Some(ty);
-            writer.propagates = function.propagates;
-            writer.gives_result = function.raises == Raises::GivesErr;
-            repr.text()
-        }
-        None => "()".into(),
     };
     let mut text = format!(
         "#[allow(unused_parens, unused_braces)]\npub fn {name}({params}) -> ::std::result::Result<{result}, ::hgl_engine::Fault> {{\n"
@@ -156,23 +150,16 @@ pub(super) fn anonymous(
     depth: usize,
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, &function.locals);
-    let params = match writer.parameters(function.parameters, "an anonymous function") {
-        Ok(params) => params,
-        Err(what) => return Piece::left_out(function.at, what),
-    };
-    let result = match &function.result {
-        Some(ty) => {
-            let Some(repr) = writer.repr(ty) else {
-                let what = format!("the result type `{ty}` of an anonymous function");
-                return Piece::left_out(function.at, what);
-            };
-            writer.result = Some(ty);
-            writer.propagates = function.propagates;
-            writer.gives_result = function.raises == Raises::GivesErr;
-            repr.text()
-        }
-        None => "()".into(),
-    };
+    let given = (
+        function.result.as_ref(),
+        function.propagates,
+        function.raises,
+    );
+    let (params, result) =
+        match writer.signature(function.parameters, given, "an anonymous function") {
+            Ok(signature) => signature,
+            Err(what) => return Piece::left_out(function.at, what),
+        };
     let mut body = writer.block(&function.body, depth + 1);
     if function.result.is_none() {
         let _ = writeln!(body, "{}Ok(())", indent(depth + 1));
@@ -300,7 +287,29 @@ pub(crate) fn test_code<'a>(
     writer.finish()
 }
 
-impl Writer<'_> {
+impl<'a> Writer<'a> {
+    /// The Rust parameters and result of the function that a message calls `name`, which
+    /// takes the first `count` locals. What it gives decides how its `return` and its
+    /// failures are written (ERR-5). Where one is not written, what that is.
+    fn signature(
+        &mut self,
+        count: usize,
+        (result, propagates, raises): (Option<&'a Type>, Propagation, Raises),
+        name: &str,
+    ) -> Result<(String, String), String> {
+        let parameters = self.parameters(count, name)?;
+        let Some(ty) = result else {
+            return Ok((parameters, "()".to_owned()));
+        };
+        let Some(repr) = self.repr(ty) else {
+            return Err(format!("the result type `{ty}` of {name}"));
+        };
+        self.result = Some(ty);
+        self.propagates = propagates;
+        self.gives_result = raises == Raises::GivesErr;
+        Ok((parameters, repr.text()))
+    }
+
     /// The Rust parameters for the first `count` locals, of the function that a message
     /// calls `name`. Where one is not written, what that is.
     fn parameters(&self, count: usize, name: &str) -> Result<String, String> {

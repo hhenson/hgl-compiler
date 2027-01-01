@@ -2,14 +2,7 @@
 //! computed constants. The driver's `generated::ordinary` compiles and runs a program
 //! of them.
 
-use crate::tests::{module, written};
-
-/// Asserts that `text` has each of `parts`.
-fn holds(text: &str, parts: &[&str]) {
-    for part in parts {
-        assert!(text.contains(part), "no `{part}` in\n{text}");
-    }
-}
+use crate::tests::{holds, module, uses, written};
 
 /// FN-1, EXPR-7, EXPR-8, OPS-2, OPS-14, TYPE-14: a value function takes and gives a struct, a set
 /// and a nullable, and two are compared as their type is.
@@ -199,12 +192,6 @@ fn crates(files: &[(&str, &str)]) -> (Vec<Option<String>>, Vec<crate::Crate>) {
         Some(form.to_owned())
     });
     (blocked.collect(), output.crates)
-}
-
-/// Whether the crate `name` uses the crate `used`.
-fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
-    let made = made.iter().find(|made| made.name == name);
-    made.unwrap().uses.iter().any(|name| name == used)
 }
 
 /// `client` imports `lower` and `grades`, and neither of those the other. The driver's

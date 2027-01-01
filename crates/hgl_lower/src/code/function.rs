@@ -184,17 +184,8 @@ impl Functions {
                     reference: false,
                 };
                 let plans = crate::optimise::Optimisations::of(&body);
-                let lower = Lower {
-                    program,
-                    signature: &signature,
-                    body: &body,
-                    returns: Returns::Gives,
-                    copies: &copies,
-                    optimisations: Some(&plans),
-                    selected_empty: false,
-                    reads: &[],
-                    calls: Calls::of(instances, operations, &copies, &pending),
-                };
+                let calls = Calls::of(instances, operations, &copies, &pending);
+                let lower = Lower::gives(program, (&signature, &body), &plans, calls);
                 let given = StatementKind::Give(Some(lower.values().value(&constant.value)));
                 constants.push(Function {
                     of: FunctionId {
@@ -240,12 +231,9 @@ impl Functions {
                     };
                     let copies = Copies::of(program, concrete.body);
                     let calls = Calls::of(instances, operations, &copies, &pending);
-                    let lower = Lower::of(program, &concrete, Returns::Gives, calls);
                     let plans = crate::optimise::Optimisations::of(concrete.body);
-                    let lower = Lower {
-                        optimisations: Some(&plans),
-                        ..lower
-                    };
+                    let typed = (concrete.signature, concrete.body);
+                    let lower = Lower::gives(program, typed, &plans, calls);
                     let checks = concrete.expectations;
                     functions.push(Function::lower(of, written.at, &lower, checks));
                 }
@@ -323,17 +311,9 @@ impl super::Call {
         let copies = Copies::of(program, body);
         let pending = Pending::default();
         let plans = crate::optimise::Optimisations::of(body);
-        let lower = Lower {
-            program,
-            signature: &signature,
-            body,
-            returns: Returns::Gives,
-            copies: &copies,
-            optimisations: Some(&plans),
-            selected_empty: false,
-            reads: &[],
-            calls: Calls::of(&lowered.instances, &lowered.operations, &copies, &pending),
-        };
+        let (instances, operations) = (&lowered.instances, &lowered.operations);
+        let calls = Calls::of(instances, operations, &copies, &pending);
+        let lower = Lower::gives(program, (&signature, body), &plans, calls);
         Some(Anonymous {
             at: function.at,
             locals: locals(program, body),

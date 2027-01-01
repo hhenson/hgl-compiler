@@ -130,6 +130,26 @@ pub(crate) fn module(source: &str) -> (String, Vec<String>) {
     (text.unwrap_or_default(), said)
 }
 
+/// The text of the crate `name`.
+pub(crate) fn crate_text<'a>(output: &'a Output, name: &str) -> &'a str {
+    let path = format!("crates/{name}/src/lib.rs");
+    let file = output.files.iter().find(|file| file.path == path);
+    &file.unwrap_or_else(|| panic!("no {path}")).text
+}
+
+/// `text` has each of `parts`.
+pub(crate) fn holds(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// Whether the crate `name`, one of `made`, uses the crate `used`.
+pub(crate) fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
+    let made = made.iter().find(|made| made.name == name);
+    made.unwrap().uses.iter().any(|name| name == used)
+}
+
 pub(crate) fn golden(path: &str) -> String {
     let goldens =
         hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../hgl_rust_driver/tests/goldens");
