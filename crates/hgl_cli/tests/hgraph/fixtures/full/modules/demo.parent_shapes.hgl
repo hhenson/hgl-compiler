@@ -1,0 +1,5 @@
+module demo.parent_shapes
+# TYPE-3, TYPE-14: a module of types alone, whose null field names a parent
+export abstract struct GenericParent<T> { id: T }
+export struct Absent<T> : GenericParent<T> {}
+export struct GenericBox { shape: GenericParent<i64>? = null }
