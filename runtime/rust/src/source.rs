@@ -31,11 +31,15 @@ impl<T> Late<T> {
         }
     }
 
-    /// Call as the change is written.
-    pub fn take(self) -> Result<T, Fault> {
+    /// Call as the change is written, with the place of its `yield`. The write fails there,
+    /// and not where the position stands (ERR-17).
+    pub fn take(self, place: Place) -> Result<T, Fault> {
         match self {
             Late::Fits(change) => Ok(change),
-            Late::Fails(fault) => Err(*fault),
+            Late::Fails(fault) => Err(Fault {
+                at: place,
+                ..*fault
+            }),
         }
     }
 }

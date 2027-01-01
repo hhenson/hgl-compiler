@@ -203,19 +203,28 @@ impl Writer<'_> {
     }
 
     /// TYPE-14, OPS-2. `==` or `!=` where one operand is a `T?` and the other a `T` or a
-    /// `T?`.
+    /// `T?`. Beside a `delta<T?>` both are compared as a `delta<T?>?`, where the null of a
+    /// `T?` is no change and a null that was published is one (TYPE-16g).
     pub(super) fn compare(&mut self, of: &Compare, value: &Value, depth: usize) -> String {
         let nullable = |ty: &Type| matches!(ty, Type::Nullable(_));
-        let ty = if nullable(&of.left.ty) {
-            &of.left.ty
-        } else {
-            &of.right.ty
-        };
-        let payload = self.repr(unwidened(ty));
-        let alike = [&of.left, &of.right]
-            .iter()
-            .all(|side| side.null_only || self.repr(unwidened(&side.ty)) == payload);
-        let repr = self.repr(ty).filter(|_| nullable(ty) && alike);
+        let sides = [&of.left, &of.right];
+        let change = sides
+            .map(|side| unwidened(&side.ty))
+            .into_iter()
+            .find(|ty| matches!(self.repr(ty), Some(Repr::Published(_))));
+        let held = change.unwrap_or_else(|| {
+            let left = nullable(&of.left.ty);
+            unwidened(if left { &of.left.ty } else { &of.right.ty })
+        });
+        let payload = self.repr(held);
+        let alike = sides.iter().all(|side| {
+            let given = self.repr(unwidened(&side.ty));
+            let published = given.clone().map(|of| Repr::Published(Box::new(of)));
+            side.null_only || given == payload || (payload.is_some() && published == payload)
+        });
+        let ty = &Type::Nullable(Box::new(held.clone()));
+        let optional = sides.iter().any(|side| nullable(&side.ty));
+        let repr = self.repr(ty).filter(|_| optional && alike);
         let Some(repr) = repr else {
             let what = format!(
                 "the `==` of the types `{}` and `{}`",

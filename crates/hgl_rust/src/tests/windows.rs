@@ -113,6 +113,31 @@ fn checked_changes_reach_the_value_function() {
     }
 }
 
+/// ERR-14, TYPE-14, TYPE-16g. The success of a checked read of an arrival can be the `T?` of
+/// it, and of a nullable one its change.
+#[test]
+fn a_checked_arrival_is_widened() {
+    let (text, said) = module(
+        "module m
+fn wider(w: rolling_window<i64, 2>) -> bool {
+    when modified(w) {
+        let got: result<i64?, error> = delta_value(w)
+        return is_ok(got)
+    }
+}
+fn change(w: rolling_window<i64?, 2>) -> bool {
+    when modified(w) {
+        let got: result<delta<i64?>, error> = delta_value(w)
+        return is_ok(got)
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let widened = ".cloned().map(|temp3| Some(temp3)))";
+    assert_eq!(text.matches(widened).count(), 1, "{text}");
+}
+
 /// FN-12. A fixed list inside a tuple uses a row in the window and a
 /// vector in ordinary code. Counting in place needs no conversion.
 #[test]

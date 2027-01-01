@@ -173,4 +173,30 @@ test a_stored_read {
     assert eval widened([1, 2], [5, _]) == [true, false]
 }
 
-# eval-run: compiler, 9 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets
+# TYPE-16g: a `T?` given to a nullable field of a change sets it, and its null leaves it alone.
+struct Row {
+    count: i64?
+    seen: i64
+}
+fn counted(count: i64?, seen: i64) -> Row { when { return delta<Row>(count: count, seen: seen) } }
+test a_nullable_field {
+    assert eval counted([3, null, 5], [1, 2, 3]) == [Row(count: 3, seen: 1), delta<Row>(seen: 2), delta<Row>(count: 5, seen: 3)]
+}
+
+# OPS-2, TYPE-16g: a `T?` beside a change that can be absent is compared as one.
+const fn alike(d: delta<i64?>?, c: i64?) -> bool => d == c
+const fn turned(d: delta<i64?>?, c: i64?) -> bool => c == d
+const fn differ(d: delta<i64?>?, c: i64?) -> bool => d != c
+test a_compared_change {
+    assert alike(null, null)
+    assert alike(delta<i64?>(value: 7), 7)
+    assert !alike(delta<i64?>(value: 7), 8)
+    assert !alike(delta<i64?>(), null)
+    assert !alike(null, 7)
+    assert turned(null, null)
+    assert !turned(delta<i64?>(), null)
+    assert differ(delta<i64?>(), null)
+    assert !differ(delta<i64?>(value: 7), 7)
+}
+
+# eval-run: compiler, 11 tests: what a scalar and a composite published, with what it lost, and changes written with computed positions, by one record for both targets

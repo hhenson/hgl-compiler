@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use hgl_engine::{
-    Cx, Dict, Driver, FOREVER, Fault, In, Join, Next, NodeDesc, Out, Phase, Piece, Place, Run,
-    Source, Time, Wakes, Wiring, Yield, stored, types::Str,
+    Cx, Dict, Driver, FOREVER, Fault, In, Join, Late, Next, NodeDesc, Out, Phase, Piece, Place,
+    Run, Source, Time, Wakes, Wiring, Yield, stored, types::Str,
 };
 
 use crate::common::START;
@@ -242,6 +242,18 @@ fn a_failed_write_stops_at_the_yield_even_after_suspension() {
         assert_eq!((error.at, error.phase), (WRITE_SITE, Phase::Run));
         assert_eq!(said(), [format!("{delay} 2 None")]);
     }
+}
+
+/// TYPE-16f, ERR-17. A look-up that failed on another line fails the write at the yield.
+#[test]
+fn a_late_change_fails_at_the_yield() {
+    let failed = Late::<i64>::new(Err(Fault::new("value.index_out_of_range", SITE)));
+    let error = failed.take(WRITE_SITE).unwrap_err();
+    assert_eq!(
+        (error.code, error.at),
+        ("value.index_out_of_range", WRITE_SITE)
+    );
+    assert_eq!(Late::new(Ok(7)).take(WRITE_SITE).unwrap(), 7);
 }
 
 /// SOURCE-3, MAP-7, CRUN-4. Re-entry starts a fresh body. The withdrawn

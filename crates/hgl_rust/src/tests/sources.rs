@@ -194,7 +194,7 @@ fn cut(const name: str) -> Quote { yield 1us: delta<Quote>(removed: {name,}) }
         "(|| -> ::std::result::Result<<",
         "Ok(temp2) })() })",
         "\"value.no_field\"",
-        "temp0.publish(temp2.take()?, temp3)?;",
+        "temp0.publish(temp2.take(temp3)?, temp3)?;",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }

@@ -47,3 +47,9 @@ broke value.index_out_of_range
 eval 97
 broke value.unset_read
 passed
+test desk.windows::a_wider_arrival
+eval 108
+cell 0 true
+cell 1 false
+ended
+passed

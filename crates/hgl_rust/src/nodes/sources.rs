@@ -113,7 +113,9 @@ impl Publishes {
             Self::Arrival => "temp0.arrive(temp2);".to_owned(),
             Self::Listed => "if let Some(temp2) = temp2 { temp0.arrive(temp2); }".to_owned(),
             Self::Parts { late: false, .. } => "temp0.publish(temp2, temp3)?;".to_owned(),
-            Self::Parts { late: true, .. } => "temp0.publish(temp2.take()?, temp3)?;".to_owned(),
+            Self::Parts { late: true, .. } => {
+                "temp0.publish(temp2.take(temp3)?, temp3)?;".to_owned()
+            }
             Self::Keyed(keyed) => either(&keyed.made("Edit"), "replace", "apply"),
             Self::Entries(_) => either(
                 &format!("{COLLECTIONS}::EntriesEdit"),

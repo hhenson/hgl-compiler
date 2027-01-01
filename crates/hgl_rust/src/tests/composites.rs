@@ -338,7 +338,7 @@ fn deep(x: i64) -> {ty} {{
 }
 
 /// EXPR-2, TYPE-16g: the change of a nullable field that is a null only once it is evaluated
-/// is not written, and the key of an entry is evaluated once for a nullable part of it.
+/// is no update, and the key of an entry is evaluated once for a nullable part of it.
 #[test]
 fn a_nullable_field_evaluates_what_it_is_given_once() {
     let (text, said) = module(
@@ -369,12 +369,13 @@ fn quiet(x: i64) -> Noted { when { return delta<Noted>(bid: x, note: null) } }
         "{text}"
     );
     assert_eq!(text.matches("book.parts(").count(), 1, "{text}");
-    let (_, said) = module(
+    let (text, said) = module(
         "module m
 struct Noted {
     bid: i64
     note: str?
 }
+fn given(x: i64, note: str?) -> Noted { when { return delta<Noted>(bid: x, note: note) } }
 fn counted(x: i64) -> Noted {
     state seen: i64 = 0
     when {
@@ -386,7 +387,11 @@ fn counted(x: i64) -> Noted {
 }
 ",
     );
-    assert_eq!(said, ["9: this change of a nullable field"]);
+    assert_eq!(said, [""; 0]);
+    let part = "::hgl_engine::composite::Moved::<\
+                ::std::option::Option<::hgl_engine::types::Str>>::from(";
+    assert_eq!(text.matches(part).count(), 2, "{text}");
+    assert!(text.contains(".map(|temp3| Some(temp3))"), "{text}");
 }
 
 /// TIME-1, TIME-9, TYPE-10: the read of a nullable part asks its parent, and value code is
@@ -812,6 +817,29 @@ fn wider(x: i64) -> bool {
         ],
     );
     assert!(!text.contains(".flatten()"), "{text}");
+}
+
+/// OPS-2, TYPE-16g: a `T?` beside a `delta<T?>?` is compared as one, on either side.
+#[test]
+fn a_nullable_is_compared_with_a_change_as_one() {
+    let (text, said) = module(
+        "module m
+const fn same(d: delta<i64?>?, c: i64?) -> bool => d == c
+const fn turned(d: delta<i64?>?, c: i64?) -> bool => c != d
+const fn plain(c: i64, d: delta<i64?>?) -> bool => c == d
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let change = "::std::option::Option<::std::option::Option<i64>>";
+    let widened = "(c).map(|temp3| Some(temp3))";
+    holds(
+        &text,
+        &[
+            &format!("let temp3: {change} = d; let temp4: {change} = {widened}; "),
+            &format!("let temp3: {change} = {widened}; let temp4: {change} = d; !("),
+            &format!("let temp3: {change} = Some(Some(c)); let temp4: {change} = d; "),
+        ],
+    );
 }
 
 /// TYPE-16d, TYPE-16f, EXPR-2: the values of a change are evaluated in the order written, and

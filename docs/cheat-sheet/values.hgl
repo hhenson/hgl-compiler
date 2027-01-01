@@ -481,6 +481,38 @@ test a_computed_position {
     assert raises("value.index_out_of_range") { eval side_size(side: [2], size: [7]) }
 }
 
+# SOURCE-3, TYPE-16f: for a `yield` the position is looked up at its time, or never.
+fn later_size(const side: i64) -> list<i64, 2> {
+    yield 2us: delta<list<i64, 2>>(updated: {side: 7})
+}
+
+test a_computed_position_that_waits {
+    assert eval{length: 1us} later_size(side: 2) == []
+    assert raises("value.index_out_of_range") { eval later_size(side: 2) }
+}
+
+# TYPE-14, TYPE-16g: the null of an `i64?` is no change, and a null that was published is one.
+struct Tally {
+    count: i64?
+    seen: i64
+}
+const fn count_change(count: i64?) -> delta<i64?>? => count
+const fn published_count(count: i64?) -> delta<i64?> => delta<i64?>(value: count)
+const fn published_change(count: i64?) -> delta<i64?>? => published_count(count)
+const fn same_count(change: delta<i64?>?, count: i64?) -> bool => change == count
+fn tally(count: i64?, seen: i64) -> Tally {
+    when { return delta<Tally>(count: count, seen: seen) }
+}
+
+test a_null_and_no_change {
+    assert count_change(null) == null
+    assert count_change(4) != null
+    assert published_change(null) != null
+    assert same_count(null, null)
+    assert !same_count(delta<i64?>(), null)
+    assert eval tally(count: [3, null], seen: [1, 2]) == [Tally(count: 3, seen: 1), delta<Tally>(seen: 2)]
+}
+
 fn by_field(quote: Quote) -> i64 => quote.bid
 fn as_one(quote: atomic<Quote>) -> i64 => quote.bid
 
