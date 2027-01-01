@@ -502,12 +502,13 @@ impl Emitter<'_> {
         // holds, no list whose children are endpoints: an index of it
         // reads that ordinary list (`windows`, `expressions`), and is no
         // child of an input of this family's form. TYPE-9: nor is an element
-        // of the list that an atomic holds (`wholes`).
+        // of the list that an atomic holds (`wholes`), nor one of a nullable
+        // list, which a test has proved holds one (`nullables`).
         let input = base.local_read().filter(|local| {
             self.role(*local) == Role::Input
                 && !matches!(
                     scope.body.locals[*local].ty.omission_removed(),
-                    Type::RollingWindow { .. } | Type::Atomic(_)
+                    Type::RollingWindow { .. } | Type::Atomic(_) | Type::Nullable(_)
                 )
         });
         let parent = match (&base.kind, input) {

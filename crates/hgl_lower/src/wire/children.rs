@@ -22,7 +22,7 @@ use crate::work::{Work, note};
 /// EXPR-7, TIME-9: how a child is identified in its parent.
 #[derive(Debug, Clone)]
 pub enum Selector {
-    /// TYPE-9, TIME-9: the V of a `V?` whose V has parts, a struct or a tuple.
+    /// TYPE-9, TIME-9: the V of a `V?` whose V has parts or members.
     /// V's children are the nullable's own, so this selects them and is no
     /// evaluation: nothing is read, and a null leaves each of them invalid.
     Payload,
@@ -393,7 +393,7 @@ impl Builder<'_, '_> {
     pub(super) fn child(&mut self, value: &Expr) -> Option<Operand> {
         let mut order = Order::default();
         let (base, of, by) = if let Some((base, index, path)) = atomic_entry(value) {
-            let of = self.port(base);
+            let of = self.member_parent(base);
             if order.include(self.site, base) && of.is_ok() {
                 bind_expression(&mut self.bound, base);
             }
@@ -446,7 +446,7 @@ impl Builder<'_, '_> {
                 }
                 _ => return None,
             };
-            let of = self.port(base);
+            let of = self.member_parent(base);
             if order.include(self.site, base) && of.is_ok() {
                 bind_expression(&mut self.bound, base);
             }
