@@ -104,7 +104,8 @@ fn an_instance_of_a_named_constant_is_written() {
 }
 
 /// TYPE-14, GEN-8, UNIT-13: a named constant supplies a nullable value
-/// parameter from either a nullable declaration or its payload type.
+/// parameter from either a nullable declaration or its payload type, and so
+/// does an instance's own constant (#5630).
 #[test]
 fn named_constants_supply_nullable_generic_values() {
     let source = |given: &str| {
@@ -119,6 +120,7 @@ fn named_constants_supply_nullable_generic_values() {
                 "const perhaps: i64? = three()\n",
                 "const fn present<const s: Settings?>() -> bool => s != null\n",
                 "const fn counts<const n: i64?>() -> bool => n != null\n",
+                "const fn relayed<const n: i64>() -> bool => counts<n>()\n",
                 "test t {{ assert {given}() }}\n",
             ),
             given = given
@@ -129,6 +131,7 @@ fn named_constants_supply_nullable_generic_values() {
         "counts<perhaps>",
         "present<settings>",
         "counts<number>",
+        "relayed<number>",
     ] {
         let emitted = emit(&[("m.hgl", &source(given))]);
         assert_eq!(emitted.reported, Vec::<String>::new(), "{given}");

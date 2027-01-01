@@ -118,8 +118,9 @@ fn the_other_reads_of_a_nodes_own_result_are_taken() {
     assert_eq!(in_handler("Quote", "let x = last_modified(out)"), [""; 0]);
 }
 
-/// TIME-9: "or a child of `out`, `out.bid`, so that `valid(out.bid)` guards a
-/// write of that place (EXPR-18)", at any depth, in a handler and in `stop`.
+/// TIME-14: a hook may give a child of `out`, `out.bid`, to be read. "So
+/// `valid(out.bid)` guards a write of that place (EXPR-18)", at any depth, in
+/// a handler and in `stop`.
 #[test]
 fn a_child_of_a_nodes_own_result_is_an_endpoint() {
     for (result, read) in [
