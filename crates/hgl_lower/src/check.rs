@@ -1025,6 +1025,9 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
             if !check.reads.iter().all(input) {
                 return Err((index, "check names a non-input"));
             }
+            if !is_condition(&check.holds) {
+                return Err((index, "non-boolean check"));
+            }
         }
         for input in &node.inputs {
             if input.active
