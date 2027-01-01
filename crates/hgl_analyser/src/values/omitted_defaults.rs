@@ -865,8 +865,7 @@ impl<'a> Defaults<'a> {
         if let Some(written) = written {
             applied = check_selected_arms(program, callee, written, given, &mut faults);
             if faults.has_errors() {
-                let arms = program.unjudged_branch_places(written.owner);
-                reports = without_consequences(&reports, &faults, &arms);
+                reports = without_repeats(&reports, &faults);
             }
         }
         let judged = !reports.has_errors() && !faults.has_errors();
@@ -1009,31 +1008,17 @@ fn check_selected_arms(
     applied
 }
 
-/// ERR-9: what of `reports`, those of reading a default, is told beside
-/// `faults`, those of the types in its selected arms. The reading can tell such
-/// a fault itself, and in the same arm that a value does not fit the type at
-/// fault. Any other report has a cause of its own. `arms` is where the arms
-/// that a test of a type selects stand.
-fn without_consequences(
-    reports: &Diagnostics,
-    faults: &Diagnostics,
-    arms: &[Location],
-) -> Diagnostics {
-    let follows = |report: &Diagnostic| {
-        faults.as_slice().iter().any(|fault| {
-            if report.primary == fault.primary && report.code == fault.code {
-                return true;
-            }
-            // Arms nest, so the shortest around the fault is its own.
-            let arm = (arms.iter())
-                .filter(|&&arm| contains_location(arm, fault.primary))
-                .min_by_key(|arm| arm.span.end - arm.span.start);
-            report.code == Code::Catalogued(codes::TYPE_MISMATCH)
-                && arm.is_some_and(|&arm| contains_location(arm, report.primary))
-        })
+/// ERR-9: `reports`, those of reading a default, but for each that `faults`,
+/// those of the types in its selected arms, tells too. Any other report has a
+/// cause of its own: the reading takes a type with a size at fault as unknown
+/// ([`tables::Projected::forget_faulty_sizes`]), and tells nothing of its use.
+fn without_repeats(reports: &Diagnostics, faults: &Diagnostics) -> Diagnostics {
+    let repeats = |report: &Diagnostic| {
+        (faults.as_slice().iter())
+            .any(|fault| report.primary == fault.primary && report.code == fault.code)
     };
     let mut kept = Diagnostics::new();
-    kept.extend((reports.as_slice().iter().filter(|report| !follows(report))).cloned());
+    kept.extend((reports.as_slice().iter().filter(|report| !repeats(report))).cloned());
     kept
 }
 

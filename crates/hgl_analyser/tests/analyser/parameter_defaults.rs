@@ -2540,3 +2540,29 @@ const fn taken() -> i64 => both<i64, 0>(1) #! constraint/requires.unmet GEN-3; t
 "#,
     )]);
 }
+
+/// ERR-9, EXPR-5, TYPE-10: in the arm of a failing size, a value that does not
+/// fit another type is told, as it has a cause of its own. One that does not
+/// fit the type at fault is not, nor is a later use of the name of that type.
+#[test]
+fn a_failing_size_in_a_default_leaves_another_mismatch_in_its_arm_told() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn both<T, const N: i64, const M: i64>(x: T, n: i64 = if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    let again: list<i64, M>? = xs
+    let ys: list<i64, M> = [1]
+    1
+} else {
+    0
+}) -> i64 => n
+const fn given() -> i64 => both<i64, 0, 2>(1, 7)
+const fn other_arm() -> i64 => both<str, 0, 2>("a")
+const fn fitting() -> i64 => both<i64, 10, 1>(1)
+const fn size_fails() -> i64 => both<i64, 0, 1>(1) #! type/constant.failure TYPE-10
+const fn misfits() -> i64 => both<i64, 5, 2>(1) #! type/type.mismatch TYPE-10
+const fn taken() -> i64 => both<i64, 0, 2>(1) #! type/constant.failure TYPE-10; type/type.mismatch TYPE-10
+"#,
+    )]);
+}

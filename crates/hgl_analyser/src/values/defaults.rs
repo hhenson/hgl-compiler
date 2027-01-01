@@ -677,7 +677,7 @@ fn read_in_application<R>(
     } else {
         super::selected_branches(program, initialized.owner)
     };
-    let projected = tables::project_instance(
+    let mut projected = tables::project_instance(
         program,
         owner.0,
         tables::Projection::Default(initialized),
@@ -686,6 +686,7 @@ fn read_in_application<R>(
         &branches,
         project,
     );
+    projected.forget_faulty_sizes(program, initialized.owner, &map);
     let (written, calls) = projected.tables();
     let selecting = RefCell::new(Vec::new());
     let found = Tables {
