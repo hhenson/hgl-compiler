@@ -2320,7 +2320,7 @@ fn a_nested_column_decides_the_calls_inside_its_entries() {
         }
         let instance = instance_called_by(&graph, body(&graph, "run_0"));
         for (checked, read) in [(&direct, body(&direct, "direct_0")), (&graph, &instance)] {
-            assert_dictionary(read, chosen, &format!("dict<i64, dict<i64, Box<{ty}>>>"));
+            assert_collection(read, chosen, &format!("dict<i64, dict<i64, Box<{ty}>>>"));
             let mut calls = super::called(checked, read);
             calls.retain(|call| call.starts_with("mk(") || call.starts_with("id("));
             calls.sort();
