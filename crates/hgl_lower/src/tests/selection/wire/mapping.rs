@@ -744,6 +744,13 @@ fn check(x: i64) { when { let quotient = 7 // x } }
 fn placing(xs: list<i64, 3>, by: i64) -> list<i64, 3> => map(placed, by: by, x: xs, more: 2)
 fn above(xs: list<i64, 2>, by: i64) -> list<i64, 2> => map(fn(x: i64) => x + by, xs)
 fn checks(xs: list<i64, 2>) { map(check, xs) }
+const fn choose(n: i64) -> Join {
+    let quotient = 7 // n
+    return .left
+}
+fn same(x: i64) -> i64 => x
+fn known(xs: list<i64, 2>) -> list<i64, 2> => map{join: .outer}(same, xs)
+fn picked(xs: list<i64, 2>, const n: i64) -> list<i64, 2> => map{join: choose(n)}(same, xs)
 "#,
     )]);
     let map = |name: &str| {
@@ -793,6 +800,10 @@ fn checks(xs: list<i64, 2>) { map(check, xs) }
     assert!(matches!(above.inputs[1].source, FixedSource::Captured(_)));
     assert!(above.gives.is_some());
     assert!(map("checks").gives.is_none());
+    // EXPR-2, MAP-5: a target is told of a join that it has to evaluate.
+    assert_eq!(placing.join, Some(Join::Inner));
+    assert_eq!(map("known").join, Some(Join::Outer));
+    assert_eq!(map("picked").join, None);
 }
 
 /// RED-3, RED-5: a call of core's own fold over a list of a fixed size says what it

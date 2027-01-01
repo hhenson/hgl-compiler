@@ -25,6 +25,10 @@ use super::{CMP, scalar_type};
 use crate::collections::{Keyed, listed, nested};
 use crate::composites::{PATH, Shape, port_type};
 
+/// What is said of a `map` whose join is no literal (MAP-5). It is evaluated once as the graph
+/// is built, even where it changes nothing (EXPR-2), and that is not written.
+pub(super) const UNKNOWN_JOIN: &str = "a `map` whose join is not known in the source";
+
 /// The most connections that the engine splits in one `map`, its `keys` among them.
 const MOST_SPLITS: usize = 4;
 
@@ -168,7 +172,7 @@ impl<'m> Form<'m> {
 /// The engine's name for what lowering says of the children (MAP-5).
 fn join(map: &KeyedMap) -> Result<&'static str, String> {
     let Some(members) = map.membership() else {
-        return Err("a `map` whose join is not known in the source".into());
+        return Err(UNKNOWN_JOIN.into());
     };
     Ok(match members {
         // The keys are the first of the dictionaries that the engine is given.

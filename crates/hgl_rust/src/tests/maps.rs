@@ -226,7 +226,7 @@ fn check(x: i64) { when { let quotient = 7 // x } }
 fn doubled(xs: list<i64, 2>) -> list<i64, 2> => map(twice, xs)
 fn placing(xs: list<i64, 2>, by: i64) -> list<i64, 2> => map(placed, xs, by)
 fn pairs(xs: list<i64, 3>) -> list<list<i64, 2>, 3> => map(pair, xs)
-fn above(xs: list<i64, 2>, by: i64, const more: i64) -> list<i64, 2> =>
+fn captured(xs: list<i64, 2>, by: i64, const more: i64) -> list<i64, 2> =>
     map(fn(x: i64) => x + by + more, xs)
 fn checks(xs: list<i64, 2>) { map(check, xs) }
 ",
@@ -244,6 +244,36 @@ fn checks(xs: list<i64, 2>) { map(check, xs) }
         ],
     );
     assert_eq!(text.matches("wiring.each_position::<").count(), 5, "{text}");
+}
+
+/// EXPR-2, MAP-5: a written join is evaluated once, also over a fixed list, where it changes
+/// nothing. One that can fail or print is refused and not left out. A literal does neither.
+#[test]
+fn a_join_of_a_fixed_list_is_not_left_out() {
+    let (text, said) = written(
+        "fn same(x: i64) -> i64 => x
+fn known(xs: list<i64, 2>) -> list<i64, 2> => map{join: .outer}(same, xs)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(&text, &["wiring.each_position::<_, 2>("]);
+
+    let (text, said) = written(
+        "const fn choose(n: i64) -> Join {
+    let quotient = 7 // n
+    return .left
+}
+fn same(x: i64) -> i64 => x
+fn check(x: i64) { when { let quotient = 7 // x } }
+fn picked(xs: list<i64, 2>, const n: i64) -> list<i64, 2> => map{join: choose(n)}(same, xs)
+fn checked(xs: list<i64, 2>, const n: i64) { map{join: choose(n)}(check, xs) }
+",
+    );
+    for line in [9, 10] {
+        let refused = format!("{line}: a `map` whose join is not known in the source");
+        assert!(said.contains(&refused), "{refused}\n{said:?}");
+    }
+    assert!(!text.contains("each_position"), "{text}");
 }
 
 /// EXPR-17: a comprehension over a range is wiring too, a pass for each position. MAP-5,

@@ -567,6 +567,13 @@ impl Writer<'_> {
         ty: &Type,
         at: Location,
     ) -> Result<String, &'static str> {
+        // RED-6: the `zero` of a dictionary is marked as taken for a `V?`, and its
+        // connection is one of the `V`.
+        if !matches!(ty, Type::Nullable(_))
+            && let Some(plain) = value.payload()
+        {
+            return self.constant(&plain, ty, at);
+        }
         let literal = match value {
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
             Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
@@ -599,7 +606,8 @@ impl Writer<'_> {
                 let none = format!("::std::option::Option::<{scalar}>::None");
                 return Ok(format!("wiring.replay(vec![(0, {none})])"));
             }
-            let made = self.constant(value, payload, at)?;
+            let plain = value.payload();
+            let made = self.constant(plain.as_ref().unwrap_or(value), payload, at)?;
             return Ok(format!("{{ let value = {made}; wiring.nullable(value) }}"));
         }
         if struct_of(ty).is_some() {

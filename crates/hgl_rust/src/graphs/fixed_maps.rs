@@ -22,6 +22,7 @@ use std::fmt::Write as _;
 use hgl_diagnostics::Location;
 use hgl_lower::wire::{Call, FixedMap, FixedSource, Operand, Unwritten};
 
+use super::map_forms::UNKNOWN_JOIN;
 use super::structs::struct_of;
 use super::{STR, Writer, indent, scalar_type};
 use crate::names;
@@ -39,6 +40,10 @@ impl Writer<'_> {
         // TYPE-5: a list of a fixed size has no structs here.
         if map.count == 0 || map.gives.as_ref().is_some_and(|ty| struct_of(ty).is_some()) {
             return None;
+        }
+        if map.join.is_none() {
+            self.decline(at, UNKNOWN_JOIN);
+            return Some(String::new());
         }
         let first = self.member_count;
         self.member_count += map.inputs.len();

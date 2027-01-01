@@ -98,6 +98,17 @@ pub enum Join {
     Left,
 }
 
+impl Join {
+    /// The one that the option `value` is, where it is a literal. The analyser gave it its
+    /// type, core's `Join`.
+    fn literal(value: &Expr) -> Option<Self> {
+        let ExprKind::EnumMember { member, .. } = &value.kind else {
+            return None;
+        };
+        [Self::Inner, Self::Outer, Self::Left].get(*member).copied()
+    }
+}
+
 /// Which children a map has (MAP-5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Membership {
@@ -170,11 +181,7 @@ impl KeyedMap {
         let Ok(Operand::Value { value }) = &join.binding.from else {
             return None;
         };
-        // The analyser gave the option its type, core's `Join`.
-        let ExprKind::EnumMember { member, .. } = &value.value.kind else {
-            return None;
-        };
-        [Join::Inner, Join::Outer, Join::Left].get(*member).copied()
+        Join::literal(&value.value)
     }
 
     /// EXPR-2, MAP-9: the positions of the inputs in the order in which the graph
@@ -253,6 +260,10 @@ pub struct FixedFold {
 pub struct FixedMap {
     /// How many positions there are.
     pub count: usize,
+    /// The join, which changes nothing here. `None` where the source does not say it: it is
+    /// then no input of a position, and the graph around still evaluates it once (EXPR-2,
+    /// MAP-5).
+    pub join: Option<Join>,
     /// Callback slots, in parameter order (MAP-9), and then what it captures (FN-14).
     pub inputs: Vec<FixedInput>,
     /// The call of the function at one position. It gives nothing where that does.
@@ -619,6 +630,10 @@ impl Builder<'_, '_> {
         let ConstantValue::Int(count) = count.value else {
             return None;
         };
+        let join = match map.join {
+            Some(join) => Join::literal(&arguments[join].value),
+            None => Some(Join::Inner),
+        };
         let (mut inputs, mut given) = (Vec::new(), Vec::new());
         for (position, (source, argument)) in map.inputs.iter().zip(bound).enumerate() {
             let ty = argument.value.ty.clone();
@@ -639,6 +654,7 @@ impl Builder<'_, '_> {
         }));
         Some(Box::new(FixedMap {
             count: usize::try_from(count).ok()?,
+            join,
             inputs,
             child,
             gives,

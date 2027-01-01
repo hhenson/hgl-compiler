@@ -88,7 +88,7 @@ hgl-rust: partial
 
 - All three literal joins of one dictionary use its keys (#4818). Several dictionaries and sets support each of them (#4736, #5192).
 - Explicit `keys` are the first split of a left join, which no child reads. There are no children before they have a value (#5192).
-- Left: a join that only wiring knows.
+- Left: a join that only wiring knows. It is refused over a fixed list too, where it changes nothing, as it is still evaluated once (EXPR-2, #5192).
 
 ## MAP-6
 
