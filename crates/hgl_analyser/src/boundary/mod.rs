@@ -63,8 +63,8 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("constant/left_out.rs", 2),
     // TYPE-5, UNIT-13: detect keyed struct literals when recording folded
     // constants, including when an enclosing expression groups the braces.
-    // EXPR-7, GEN-3: an index is judged by the sequence or the tuple written
-    // before it, also before the argument that it names is known.
+    // TYPE-9, TYPE-14: a part is found through the written type of its place.
+    // EXPR-7, GEN-3: a `requires` reads an entry of a literal written there.
     ("constant/parts.rs", 25),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
@@ -79,6 +79,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("phases.rs", 2),
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
+    // GEN-16g: a modifier is written before a requirement's argument.
     ("read.rs", 4),
     // GEN-14: a rejected application is the first comparison of a
     // written run, stopping at a grouped operand.
@@ -100,6 +101,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
+    // GEN-16g: the modifier written before a requirement's argument.
     ("values/written.rs", 3),
 ];
 
@@ -130,6 +132,7 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/values/evals.rs", 2),
     ("src/values/expectations.rs", 1),
     ("src/values/operands.rs", 1),
+    // GEN-16g: the `var` or `const` before a requirement's argument.
     ("src/values/requirements/options.rs", 2),
     ("src/values/results.rs", 1),
     ("src/values/written.rs", 5),
@@ -244,6 +247,7 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     // TYPE-7 replays a case label. EXPR-18 locates the read of a compound place.
     ("values/graph_instance.rs", [2, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
+    // GEN-7, GEN-19: kept brackets and a kept member are read again at their use.
     ("values/members.rs", [2, 0, 0, 0]),
     // ERR-12: a test proves its fact of the name its typed operand was read by.
     ("values/operands.rs", [1, 0, 0, 0]),
@@ -310,7 +314,7 @@ const PIPELINE: &str = "src/pipeline.rs";
 const ENTRIES: &[&str] = &[
     "use crate::ParsedFile;",
     "pub fn analyse(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
-    "pub fn analyse_production(files: &[ParsedFile], diagnostics: &mut Diagnostics) -> Program {",
+    "pub fn analyse_with(files: &[ParsedFile], kept: &Kept, diagnostics: &mut Diagnostics) -> Program {",
     "pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) -> bool {",
     "files: &[ParsedFile],",
     "files: &'a [ParsedFile],",
@@ -337,7 +341,7 @@ const CORE_PARSING: &[&str] = &[
 /// Exact lines of the test input adapter. Its root goes only to
 /// `ParsedFile::new`, the SDOC-9 example parser, and TST-12/13 test metadata.
 const PARSING: &[&str] = &[
-    "use hgl_analyser::{Detail, ParsedFile, Program, analyse};",
+    "use hgl_analyser::{Detail, Kept, ParsedFile, Program, analyse_production, analyse_with};",
     "use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};",
     "use hgl_parser::{Entry, Limits};",
     ") -> ParsedFile {",
@@ -877,12 +881,25 @@ fn exact_span_reads(stream: &[Token]) -> Vec<(usize, &'static str)> {
     found
 }
 
+/// Whether `field` of a pattern of the struct `path` is one that `apart.rs` names only to
+/// leave it: `Program { runtime_store_keys: _, .. }`. Its pattern names each field of
+/// `Program`, and `_` reads none.
+fn discarded(file: &str, path: &syn::Path, field: &syn::FieldPat) -> bool {
+    file == "hgl_program/src/apart.rs"
+        && path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Program")
+        && matches!(*field.pat, syn::Pat::Wild(_))
+}
+
 /// Struct patterns that bind a published lexical table field (#1615): both
 /// named (`Module { bindings: table, .. }`) and shorthand (`Module { bindings, .. }`),
 /// including borrowed and nested patterns, `matches!` under any name a `use`
 /// gives it, and the left side of an assignment. Producer buffer
 /// destructures in `read.rs` (`Reader`) and `resolve.rs` (`Resolver`), and
 /// `EnumOf { written, .. }` (an enum's written name, not a table), stay legal.
+/// So does a field that `apart.rs` discards by name ([`discarded`]).
 fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     use syn::ext::IdentExt;
     use syn::visit::{self, Visit};
@@ -1072,7 +1089,9 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     impl<'ast> Visit<'ast> for PatternFinder<'_> {
         fn visit_pat_struct(&mut self, pat: &'ast syn::PatStruct) {
             for field in &pat.fields {
-                self.field(&pat.path, &field.member);
+                if !discarded(self.file, &pat.path, field) {
+                    self.field(&pat.path, &field.member);
+                }
             }
             visit::visit_pat_struct(self, pat);
         }
@@ -1145,6 +1164,47 @@ mod tests {
         }
     }
 
+    /// What the scan of the repository reports of `file`: its violations, less the
+    /// tables that its row may read.
+    fn reported_in(file: &str, text: &str) -> Vec<(usize, &'static str)> {
+        let mut found = violations_in(file, text);
+        found.retain(|(_, word)| {
+            // #1442: only a table's provider reads the raw records.
+            // Syntax and the former offset joins stay forbidden there.
+            !matches!(
+                (row(file).as_ref(), *word),
+                (
+                    "hgl_program/lookup.rs",
+                    "bindings"
+                    | "decided"
+                    | "uses"
+                    // Keep the GEN-14 publication list with its keyed table
+                    // when freezing and installing a core scope (#3221).
+                    | "decisions"
+                    | "written"
+                    | "call_arguments"
+                    | "annotation_slots"
+                    | "contextual_type_reports"
+                    | "default_type_reports"
+                    | "paired_default_names"
+                    | "field_name_arguments"
+                    | "hidden_callables"
+                    | "hidden_callable_sites"
+                    | "pack_key_loops"
+                    | "runtime_store_keys"
+                    | "unplanned_module_patterns"
+                    | "pack_branch_reports"
+                    | "inferred_key_exprs"
+                ) | ("read.rs", "annotation_slots")
+                    | (
+                        "values/env.rs" | "values/tables.rs",
+                        "annotations" | "applications"
+                    )
+            )
+        });
+        found
+    }
+
     /// #1443: discover files independently of the lists of exceptions.
     #[test]
     fn only_the_builder_reads_the_syntax_tree() {
@@ -1158,47 +1218,7 @@ mod tests {
         for (file, path) in files {
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("{file} cannot be read: {error}"));
-            for (line, word) in violations_in(&file, &text) {
-                // #1442: only a table's provider reads the raw records.
-                // Syntax and the former offset joins stay forbidden there.
-                match (row(&file).as_ref(), word) {
-                    (
-                        "hgl_program/lookup.rs",
-                        "bindings"
-                        | "decided"
-                        | "uses"
-                        // Keep the GEN-14 publication list with its keyed table
-                        // when freezing and installing a core scope (#3221).
-                        | "decisions"
-                        | "written"
-                        | "call_arguments"
-                        | "annotation_slots"
-                        | "contextual_type_reports"
-                        | "default_type_reports"
-                        | "paired_default_names"
-                        | "field_name_arguments"
-                        | "hidden_callables"
-                        | "hidden_callable_sites"
-                        | "pack_key_loops"
-                        | "runtime_store_keys"
-                        | "unplanned_module_patterns"
-                        | "pack_branch_reports"
-                        | "inferred_key_exprs",
-                    )
-                    // It names each field of `Program` once and reads none of these.
-                    | (
-                        "hgl_program/apart.rs",
-                        "unplanned_module_patterns"
-                        | "inferred_key_exprs"
-                        | "runtime_store_keys"
-                        | "pack_branch_reports",
-                    )
-                    | ("read.rs", "annotation_slots")
-                    | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
-                        continue;
-                    }
-                    _ => {}
-                }
+            for (line, word) in reported_in(&file, &text) {
                 report.push(format!("{file}:{line}: {word}"));
             }
         }
@@ -1802,6 +1822,30 @@ mod tests {
             ),
             [(1, "bindings")]
         );
+    }
+
+    /// #5629: `apart.rs` names each field of `Program`. It may discard a table
+    /// there, and not read one. Asked of the scan's own filter, which once let
+    /// each read of four tables pass.
+    #[test]
+    fn a_reading_apart_only_discards_tables() {
+        let apart = "hgl_program/src/apart.rs";
+        for table in FORBIDDEN_TABLES {
+            let discards = format!("let Program {{ journal, {table}: _, .. }} = self;");
+            assert!(reported_in(apart, &discards).is_empty(), "{table}");
+            let elsewhere = reported_in("src/values/expressions.rs", &discards);
+            assert_eq!(elsewhere, [(1, *table)]);
+            for read in [
+                "let keys = &self.TABLE;",
+                "let Program { TABLE, .. } = self;",
+                "let Program { TABLE: keys, .. } = self;",
+                "let Program { TABLE: _, .. } = self; let keys = &self.TABLE;",
+                "let Module { TABLE: _, .. } = module;",
+            ] {
+                let text = read.replace("TABLE", table);
+                assert_eq!(reported_in(apart, &text), [(1, *table)], "{text}");
+            }
+        }
     }
 
     /// #1958: the pass order may name `ParsedFile` only on its entry
