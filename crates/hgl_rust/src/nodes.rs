@@ -9,6 +9,7 @@ use hgl_analyser::hir::{LocalId, Stmt};
 use hgl_analyser::{Detail, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
+use hgl_lower::code::Propagation;
 use hgl_lower::instances::Instance;
 use hgl_lower::nodes::{Demand, Guard, Handler, Kept, Node, Reason, Role, Work};
 
@@ -30,6 +31,7 @@ mod repr;
 mod values;
 pub(crate) use functions::{Code, boolean_equality, constant, expression, function, test_code};
 pub(crate) use outcomes::{part_method, test_method};
+pub(crate) use values::called_at;
 
 /// FN-12. The Rust type a value function expects for an ordinary argument.
 pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Option<String> {
@@ -60,6 +62,8 @@ pub(crate) fn write(
         dictionaries: Default::default(),
         indexed: Default::default(),
         result: None,
+        propagates: Default::default(),
+        gives_result: false,
         arrives: false,
         inline_time: false,
         testing: false,
@@ -342,6 +346,10 @@ struct Writer<'a> {
     node: Option<&'a Node>,
     bindings: &'a [hgl_lower::nodes::Local],
     result: Option<&'a Type>,
+    /// ERR-5. The reads whose failure is that of the function's own result.
+    propagates: Propagation,
+    /// Whether the value function around gives a `result`, also for a default in it.
+    gives_result: bool,
     /// The output is a window that a published value arrives in.
     arrives: bool,
     /// TIME-7. The written node manages its own timed output and exit wakes.

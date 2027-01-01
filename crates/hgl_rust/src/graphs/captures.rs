@@ -32,12 +32,11 @@ use hgl_lower::wire::{
     Capture, CaptureInput, CaptureSource, Operand, Read, ReadKind, Unwritten, Wire,
 };
 
-use super::structs::struct_of;
+use super::structs::{Projection, struct_of};
 use super::{STR, Writer, indent, scalar_type, single_type};
 use crate::collections::Keyed;
 use crate::composites::{Shape, failure_type, nullable_scalar, port_type};
 use crate::names;
-use crate::natives;
 use crate::nodes::{part_method, test_method};
 use crate::program::place;
 use crate::windows::Window;
@@ -348,29 +347,17 @@ impl Writer<'_> {
         } else {
             "{}"
         };
-        self.piece.engine.extend(natives::ENGINE);
-        let desc = place(self.lowered, self.module, at);
-        let n = self.node_count;
-        self.node_count += 1;
-        let _ = writeln!(
-            self.nodes,
-            "    stored! {{ struct Read{n} {{}} }}
-    impl Piece for Read{n} {{
-        const DESC: &'static NodeDesc = &NodeDesc {{ name: \"read\", at: {desc} }};
-        type Consts = ();
-        type In = ({from},);
-        type Out = {to};
-        fn init(_: &Self::Consts) -> Result<Self, Fault> {{ Ok(Self {{}}) }}
-        fn run(&mut self, _: &Self::Consts, (whole,): (In<'_, {from}>,), out: &mut Out<'_, Self::Out>, _: &mut Cx<'_>) -> Result<(), Fault> {{
-            match whole.value() {{
-                Some(whole) => out.write({value}),
-                None => {lost},
-            }}
-            Ok(())
-        }}
-    }}"
-        );
-        // FN-3. Two equal reads of one connection are one node.
-        format!("wiring.value_call::<Read{n}, _, _>({value:?}, (), ({of},), [{of}.node()], ())")
+        self.projection(
+            &of,
+            &Projection {
+                name: "Read",
+                from: &from,
+                to: &to,
+                value: &value,
+                lost,
+                key: &value,
+            },
+            at,
+        )
     }
 }

@@ -182,6 +182,9 @@ pub struct Scoped {
     /// Whose default it is, so that a target can end a default that calls
     /// its own function ([`Pending::expanding`]).
     pub of: Expanding,
+    /// ERR-5, ERR-12. Which of its reads end a value function that gives a `result`
+    /// with that function's failure, where such a one evaluates it.
+    pub propagates: super::Propagation,
 }
 
 impl Scoped {
@@ -871,7 +874,13 @@ impl Values<'_> {
                     } else {
                         Pass::Value
                     };
-                    let source = Source::Default(Box::new(Scoped { body, of }));
+                    let mut propagates = super::Propagation::default();
+                    default.walk(&mut |part| propagates.observe(part));
+                    let source = Source::Default(Box::new(Scoped {
+                        body,
+                        of,
+                        propagates,
+                    }));
                     argument(
                         value,
                         crate::simple::fitted_literal(&default),

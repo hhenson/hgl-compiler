@@ -130,6 +130,6 @@ cell 0 "none"
 cell 1 "below zero"
 cell 2 "held"
 ended
-eval 214
+eval 213
 broke numeric.division_by_zero
 passed

@@ -21,7 +21,8 @@ fn captures_have_one_record_on_both_targets() {
 
 /// ERR-5, ERR-7, ERR-17, MAP-7: the error of a captured graph has the line of the
 /// operation, also in a member of a `map` and in a value function, and the line where the
-/// program raised an `error` that it made. The next input starts every member fresh.
+/// program raised an `error` that it made. A false `expect` is at the call, and the code of
+/// an `error` that is written first fails first (EXPR-2, FN-20). The next input starts every member fresh.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_captured_error_names_the_line_of_the_source() {
@@ -55,13 +56,38 @@ fn refused(x: i64) -> error {
     let seen = capture(strict, x)
     return seen.error
 }
+const fn low() -> i64 => 0 - 1
+const fn defaulted(x: i64 = checked(low())) -> result<i64, error> => ok(x)
+const fn handed_on() -> result<i64, error> => defaulted()
+const fn positive(x: i64) -> i64
+    expect x > 0 raises \"numeric.out_of_range\"
+{ return x }
+fn expecting(x: i64) -> i64 {
+    when valid(x) { return positive(x) }
+}
+fn unexpected(x: i64) -> error {
+    let seen = capture(expecting, x)
+    return seen.error
+}
+const fn ordered(x: i64) -> result<i64, error> {
+    return err(error(
+        code: if 1 // x > 0 { \"value.null\" } else { \"value.null\" },
+        message: if 2 // x > 0 { \"a\" } else { \"b\" },
+    ))
+}
+fn making(x: i64) -> result<i64, error> { when valid(x) { return ordered(x) } }
+fn unmade(x: i64) -> error {
+    let seen = capture(making, x)
+    return seen.error
+}
 test wired {
+    assert is_err(handed_on())
     assert eval kept([{1: 2}]) == [{1: 106}]
 }
 ";
     let directory = scratch();
     let mut output = Checked::from_source(directory.path(), source).output;
-    for name in ["kept", "caught", "refused"] {
+    for name in ["kept", "caught", "refused", "unexpected", "unmade"] {
         let text = &mut emitted(&mut output, MODULE).text;
         let private = format!("\nfn {name}(");
         assert!(text.contains(&private), "{text}");

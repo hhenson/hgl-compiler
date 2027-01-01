@@ -623,6 +623,8 @@ pub enum Read {
     Operator,
     /// TYPE-7, TYPE-14, EXPR-9: a leaf that can take its type from its
     /// place later: an implied member, an empty collection or `null`.
+    /// GEN-2e: also a field's tail that took its generic arguments from a
+    /// struct that a later field can still widen.
     Leaf,
     /// CTRL-10, EXPR-2: such a leaf as a tail, below the statement or
     /// argument wrapper that shares its span. Read from the leaf's record.

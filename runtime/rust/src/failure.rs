@@ -59,8 +59,13 @@ impl fmt::Display for Path {
 /// What a [`Failure`] says beside its code.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Detail {
-    /// FN-20. The failed expectation as written.
-    Expected(&'static str),
+    /// FN-20, ERR-17.3. The failed expectation.
+    Expected {
+        /// The condition as written.
+        written: &'static str,
+        /// The line of the `expect`.
+        at: Place,
+    },
     /// ERR-5. The `error` that the program raised.
     Raised(CapturedError),
 }
@@ -102,7 +107,10 @@ impl Failure {
     pub(crate) fn new(fault: Fault, node: &'static NodeDesc, phase: Phase) -> Self {
         let detail = match (fault.raised, fault.message) {
             (Some(error), _) => Some(Detail::Raised(*error)),
-            (None, Some(message)) => Some(Detail::Expected(message)),
+            (None, Some(written)) => Some(Detail::Expected {
+                written,
+                at: fault.expected.unwrap_or(fault.at),
+            }),
             (None, None) => None,
         };
         Failure {
@@ -153,7 +161,12 @@ impl fmt::Display for Failure {
             write!(f, " in {}", self.path)?;
         }
         match self.detail.as_deref() {
-            Some(Detail::Expected(message)) => write!(f, ": {message}")?,
+            Some(Detail::Expected { written, at }) => {
+                write!(f, ": {written}")?;
+                if *at != self.at {
+                    write!(f, ", at {}:{}", at.file, at.line)?;
+                }
+            }
             Some(Detail::Raised(error)) => write!(f, ": {}", error.message().as_str())?,
             None => {}
         }

@@ -25,6 +25,8 @@ grows.
   [TIME-6][temporal]).
 - One calculation for each entry of a dictionary, with an input they all share
   ([MAP-2][mapping]).
+- A failed division that `capture` takes, so that the run goes on
+  ([ERR-7][errors], [ERR-8][errors]).
 - A source that replays values a step apart ([SOURCE-1][sources],
   [SOURCE-2][sources]).
 - Tests of value code ([TST-3][tests]) and of a graph with `assert eval`
@@ -518,6 +520,26 @@ test one_skew_moves_every_instrument {
         skew_bps: [50.0, _, 100.0, _],
     ) == [{"VOD": 100.5, "BP": 201.0}, delta<dict<str, f64>>(updated: {"VOD": 301.5}),
           {"VOD": 303.0, "BP": 202.0}, delta<dict<str, f64>>(removed: {"BP",})]
+}
+```
+
+A feed can send a price of zero. `capture` takes the failed division
+([ERR-7][errors]), so the run goes on, and the next price gives a count again
+([ERR-8][errors]). This runs on both hgraph and hgl-rust.
+
+```hgl
+/** How many whole shares a budget buys at each price. */
+fn whole_shares(cash: i64, price: i64) -> i64 { when { return cash // price } }
+
+/** The same for a feed that can send a price of zero: that price gives no count, and the next one does. */
+export fn affordable_shares(cash: i64, price: i64) -> i64 {
+    let count = capture(whole_shares, cash, price)
+    return count.value
+}
+
+# ERR-7, ERR-8: the division by zero ends the count, and the run goes on.
+test a_zero_price_gives_no_count {
+    assert eval affordable_shares(cash: [1000, _, _], price: [10, 0, 20]) == [100, _, 50]
 }
 ```
 

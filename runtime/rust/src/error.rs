@@ -141,8 +141,8 @@ impl CapturedError {
         if let Some(said) = &self.said {
             return said.message.clone();
         }
-        if let Some(Detail::Expected(message)) = self.failure.detail.as_deref() {
-            return Str::from(*message);
+        if let Some(Detail::Expected { written, .. }) = self.failure.detail.as_deref() {
+            return Str::from(*written);
         }
         Str::from(match self.failure.code {
             "numeric.division_by_zero" => "a division by zero",
@@ -341,6 +341,21 @@ mod tests {
         let caught = fails(error.raised_at(AT), 5);
         assert_eq!(caught.failure.code, "demo.positive");
         assert_eq!(caught.message().as_str(), "expect x > 0");
+    }
+
+    /// ERR-17.3: a false `expect` fails at the nearest call, and the report names the line
+    /// of the `expect` too.
+    #[test]
+    fn a_false_expect_fails_at_its_call() {
+        let (call, outer) = (Place { line: 20, ..AT }, Place { line: 30, ..AT });
+        let fault = Fault::new("demo.positive", AT).with_message(&"expect x > 0");
+        let fault = fault.called_at(call).called_at(outer);
+        let caught = fails(fault, 5);
+        assert_eq!(caught.failure.at, call);
+        let said = "error.hgl:20: demo.positive, in run of `fails`: expect x > 0, at error.hgl:7";
+        assert_eq!(caught.failure.to_string(), said);
+        let other = Fault::new("demo.other", AT).called_at(call);
+        assert_eq!(other.at, AT);
     }
 
     /// ERR-4: a code is optional, and the report says so.

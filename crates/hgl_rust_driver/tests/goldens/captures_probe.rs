@@ -92,4 +92,28 @@ fn main() {
         assert_eq!(error.node().as_str(), "strict");
     }
     run.end().unwrap();
+
+    // A false `expect` is at its call, and the first of two operands that fail is the one
+    // written first.
+    let x = |wiring: &mut Wiring| wiring.replay::<i64>(vec![(0, 0)]);
+    let mut wiring = Wiring::new();
+    let given = x(&mut wiring);
+    let unexpected = m::unexpected(&mut wiring, given);
+    wiring.result(unexpected);
+    fails_at(wiring, "numeric.out_of_range", 38);
+    let mut wiring = Wiring::new();
+    let given = x(&mut wiring);
+    let unmade = m::unmade(&mut wiring, given);
+    wiring.result(unmade);
+    fails_at(wiring, "numeric.division_by_zero", 46);
+}
+
+/// The error that the first cycle gives has `code`, and is at `line`.
+fn fails_at(wiring: Wiring, code: &str, line: u32) {
+    let mut run = started(wiring);
+    run.cycle(START).unwrap();
+    let error = run.root().result::<CapturedError>().unwrap();
+    let failure = &error.value().unwrap().failure;
+    assert_eq!((failure.code, failure.at.line), (code, line));
+    run.end().unwrap();
 }

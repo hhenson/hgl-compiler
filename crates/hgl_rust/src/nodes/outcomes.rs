@@ -8,8 +8,9 @@
 //! r where a T is expected    r.taken(AT)?
 //! ```
 //!
-//! A failure that a value function raises is the failure of its own result where it gives
-//! one (ERR-5). Anywhere else it is a `Fault`, which ends what evaluates it.
+//! Lowering says which reads end a value function with its own failure, as it gives a
+//! `result` (ERR-5, `Function::propagates`). Anywhere else a failure is a `Fault`, which
+//! ends what evaluates it.
 
 use hgl_analyser::Type;
 use hgl_analyser::hir::ErrorPart;
@@ -59,16 +60,27 @@ impl Writer<'_> {
                 let payload = self.fitted(payload, Some(&expected), depth);
                 format!("{OUTCOME}::<{held}>::{tag}({payload})")
             }
-            ResultOp::Error(message, code) => {
+            ResultOp::Error {
+                message,
+                code,
+                code_first,
+            } => {
                 let text = Repr::Scalar(STR);
-                // EXPR-2. Both are evaluated in this order.
                 let message = self.fitted(message, Some(&text), depth);
-                let optional = Repr::Optional(Box::new(text));
-                let code = match code {
-                    Some(code) => self.fitted(code, Some(&optional), depth),
-                    None => "None".to_owned(),
+                let Some(code) = code else {
+                    return format!("{ERROR}::made({message}, None)");
                 };
-                format!("{ERROR}::made({message}, {code})")
+                let optional = Repr::Optional(Box::new(text));
+                let code = self.fitted(code, Some(&optional), depth);
+                let message = format!("let temp3: {STR} = {message}; ");
+                let code = format!("let temp4: {} = {code}; ", optional.text());
+                // EXPR-2, ERR-17.1. They are evaluated in the order written.
+                let (first, second) = if *code_first {
+                    (code, message)
+                } else {
+                    (message, code)
+                };
+                format!("{{ {first}{second}{ERROR}::made(temp3, temp4) }}")
             }
             ResultOp::Part(part, of) => {
                 format!("({}).{}()", self.value(of, depth), part_method(*part))
@@ -105,7 +117,7 @@ impl Writer<'_> {
         match taken {
             Taken::Success => format!("({result}).proved_value()"),
             Taken::Error => format!("({result}).proved_error()"),
-            Taken::Result if self.gives_result() => format!(
+            Taken::Result if self.propagates.result => format!(
                 "(match {result} {{ {OUTCOME}::Ok(temp3) => temp3, \
                  {OUTCOME}::Err(temp3) => return Ok({OUTCOME}::Err(temp3)) }})"
             ),
@@ -120,7 +132,7 @@ impl Writer<'_> {
     /// ERR-5, ERR-12. The value that `read`, an `Option`, holds. A null is the failure
     /// of the function's own result, where it gives one.
     pub(super) fn take_present(&mut self, read: String, at: Location) -> String {
-        if !self.gives_result() {
+        if !self.propagates.nullable {
             return self.take(read, "value.null", at);
         }
         let at = place(self.lowered, self.module, at);
@@ -128,10 +140,5 @@ impl Writer<'_> {
             "(match {read} {{ Some(temp3) => temp3, None => return \
              Ok({OUTCOME}::Err(::hgl_engine::Fault::new(\"value.null\", {at}).into())) }})"
         )
-    }
-
-    /// Whether the value function being written gives a `result`.
-    fn gives_result(&self) -> bool {
-        matches!(self.result, Some(Type::Result { .. }))
     }
 }

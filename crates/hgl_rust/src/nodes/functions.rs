@@ -30,6 +30,8 @@ impl<'a> Writer<'a> {
             dictionaries: Default::default(),
             indexed: Default::default(),
             result: None,
+            propagates: Default::default(),
+            gives_result: false,
             node: None,
             arrives: false,
             inline_time: false,
@@ -106,6 +108,8 @@ pub(crate) fn function(
                 return Piece::left_out(function.at, format!("the result type `{ty}` of `{name}`"));
             };
             writer.result = Some(ty);
+            writer.propagates = function.propagates;
+            writer.gives_result = function.raises == Raises::GivesErr;
             repr.text()
         }
         None => "()".into(),

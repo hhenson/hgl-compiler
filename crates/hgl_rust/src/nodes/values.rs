@@ -9,8 +9,8 @@ use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{Detail, PartEqualities, Scalar, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{
-    Append, Block, Call, Change, Constant, Effect, Flow, Hold, Otherwise, Over, Pass, Source,
-    StatementKind, Taken, Target, Tested, Value, ValueKind,
+    Append, Block, Call, Change, Constant, Effect, Flow, Function, Hold, Otherwise, Over, Pass,
+    Raises, Source, StatementKind, Taken, Target, Tested, Value, ValueKind,
 };
 use hgl_lower::nodes::Role;
 
@@ -728,6 +728,11 @@ impl Writer<'_> {
             let locals = scope.locals();
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
             nested.testing = self.testing;
+            // ERR-5. It is evaluated by the caller, whose failure it can be.
+            nested.gives_result = self.gives_result;
+            if self.gives_result {
+                nested.propagates = scope.propagates;
+            }
             nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
             self.piece.expression(nested.finish())
         } else {
@@ -827,7 +832,14 @@ impl Writer<'_> {
             call.site,
             self.names.core,
         );
-        format!("{{ {before}{path}({args})? }}")
+        let placed = self.placed_call(function, call.site);
+        format!("{{ {before}{path}({args}){placed}? }}")
+    }
+
+    /// ERR-17.3. What follows a call at `at` of `function`, for the place of an `expect`
+    /// of it that is false.
+    pub(super) fn placed_call(&self, function: &Function, at: Location) -> String {
+        called_at(function, &place(self.lowered, self.module, at))
     }
 
     /// EXPR-2, EXPR-13. Lowering chooses when to hold operands.
@@ -1046,6 +1058,15 @@ impl Writer<'_> {
         self.decline(at, what);
         String::new()
     }
+}
+
+/// ERR-17.3. What follows a call at the place `at` of `function`: a false `expect` of it
+/// fails at the call, and the report names its own line too.
+pub(crate) fn called_at(function: &Function, at: &str) -> String {
+    if function.checks.is_empty() || function.raises != Raises::Fails {
+        return String::new();
+    }
+    format!(".map_err(|fault| fault.called_at({at}))")
 }
 
 /// EXPR-5, NUM-1. Whether a value of the form `from` is an i64 where an f64 is expected.

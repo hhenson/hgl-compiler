@@ -88,7 +88,10 @@ impl Writer<'_> {
             self.names.core,
         );
         let path = self.names.path(self.module, id, instance);
-        self.adapt(ports, name, &key, at, result, &format!("{path}({args})?"))
+        // ERR-17.3, ERR-17.5. A false `expect` fails at the lifted call.
+        let placed = nodes::called_at(function, &place(self.lowered, self.module, at));
+        let body = format!("{path}({args}){placed}?");
+        self.adapt(ports, name, &key, at, result, &body)
     }
 
     /// FMT-6, FN-11. A lifted call of the native `format` is a node that writes

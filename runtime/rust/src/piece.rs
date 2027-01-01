@@ -47,6 +47,9 @@ pub struct Fault {
     pub message: Option<&'static &'static str>,
     /// The operation that failed (ERR-17).
     pub at: Place,
+    /// FN-20, ERR-17.3. The line of the failed expectation, once the call it is checked
+    /// of has given its own place.
+    pub expected: Option<Place>,
     /// ERR-5. The `error` that the program raised here, where it is one that the program
     /// made or that failed before. Then `code` does not say all of it: see
     /// [`reported_code`](Self::reported_code).
@@ -60,8 +63,19 @@ impl Fault {
             code,
             at,
             message: None,
+            expected: None,
             raised: None,
         }
+    }
+
+    /// ERR-17.3. A false expectation fails at the call it is checked of, which is at
+    /// `at`. Any other failure, and one that has its call, stays as it is.
+    pub fn called_at(mut self, at: Place) -> Self {
+        if self.message.is_some() && self.expected.is_none() {
+            self.expected = Some(self.at);
+            self.at = at;
+        }
+        self
     }
 
     /// FN-20. Include the condition in the failure report. A reference to

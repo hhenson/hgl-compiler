@@ -136,6 +136,82 @@ fn good(x: i64) -> bool => is_ok(whole(x))
     );
 }
 
+/// EXPR-2, ERR-17.1: the message and the code of an `error` are evaluated as written.
+#[test]
+fn an_error_evaluates_its_parts_in_the_order_written() {
+    let (text, said) = written(
+        "const fn word(x: i64) -> str => if 1 // x > 0 { \"a\" } else { \"b\" }
+const fn code_first(x: i64) -> error => error(code: word(x), message: word(x + 1))
+const fn message_first(x: i64) -> error => error(message: word(x), code: word(x + 1))
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let (_, code_first) = text.split_once("fn code_first(").unwrap();
+    let (code_first, message_first) = code_first.split_once("fn message_first(").unwrap();
+    let order = |text: &str| {
+        let message = text.find("let temp3: ::hgl_engine::types::Str =").unwrap();
+        let code = text.find("let temp4: ::std::option::Option<").unwrap();
+        message < code
+    };
+    assert!(!order(code_first), "{text}");
+    assert!(order(message_first), "{text}");
+}
+
+/// ERR-5: a default that reads a failed result ends the caller with its own failure, where
+/// both it and the function of the default give a `result`. Elsewhere it fails what
+/// evaluates it.
+#[test]
+fn a_default_raises_as_its_caller_does() {
+    let (text, said) = written(
+        "const fn low() -> i64 => 0 - 1
+const fn checked(x: i64) -> result<i64, error> {
+    if x < 0 { return err(error(message: \"low\")) }
+    return ok(x)
+}
+const fn defaulted(x: i64 = checked(low())) -> result<i64, error> => ok(x)
+const fn handed_on() -> result<i64, error> => defaulted()
+const fn kept() -> bool {
+    let outcome = defaulted()
+    return is_err(outcome)
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let (_, handed_on) = text.split_once("fn handed_on(").unwrap();
+    let (handed_on, kept) = handed_on.split_once("fn kept(").unwrap();
+    holds(handed_on, &["return Ok(::hgl_engine::Outcome::Err(temp3))"]);
+    holds(kept, &[".taken(crate::at(12))?"]);
+}
+
+/// FN-20, ERR-5, ERR-17.3: a false `expect` fails at the call, and is the failure of a
+/// function that gives a `result`.
+#[test]
+fn a_false_expect_has_the_place_of_its_call() {
+    let (text, said) = written(
+        "const fn positive(x: i64) -> i64
+    expect x > 0 raises \"numeric.out_of_range\"
+{ return x }
+const fn tried(x: i64) -> result<i64, error>
+    expect x > 0 raises \"numeric.out_of_range\"
+{ return ok(x) }
+const fn calls(x: i64) -> i64 => positive(x)
+fn lifts(x: i64) -> i64 => positive(x)
+fn publishes(x: i64) -> result<i64, error> { when valid(x) { return tried(x) } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "{ return Err(::hgl_engine::Fault::new(\"numeric.out_of_range\", crate::at(8))",
+            "{ return Ok(::hgl_engine::Outcome::Err(::hgl_engine::Fault::new(",
+            ".map_err(|fault| fault.called_at(crate::at(13)))?",
+            ".map_err(|fault| fault.called_at(crate::at(14)))?",
+        ],
+    );
+    assert_eq!(text.matches("called_at").count(), 2, "{text}");
+}
+
 /// Each form that is not written is named where it stands.
 #[test]
 fn the_other_captures_are_named() {

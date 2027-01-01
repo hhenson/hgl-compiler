@@ -66,7 +66,14 @@ pub enum ResultOp {
     /// ERR-2. `ok` of its payload when true, `err` otherwise.
     Made(bool, Box<Value>),
     /// ERR-4. An `error` of its message and, where one is written, its code.
-    Error(Box<Value>, Option<Box<Value>>),
+    Error {
+        /// The message, a `str`.
+        message: Box<Value>,
+        /// The code, a `str?`.
+        code: Option<Box<Value>>,
+        /// EXPR-2. The code is written first, and so is evaluated first.
+        code_first: bool,
+    },
     /// ERR-4. A part of an error or of its context.
     Part(ErrorPart, Box<Value>),
     /// END-3. The value arriving in the input window.
@@ -411,8 +418,12 @@ impl Values<'_> {
                 return Some(ResultOp::Made(*success, Box::new(self.apart(payload))));
             }
             ExprKind::Error { message, code } => {
-                let code = code.as_deref().map(|code| Box::new(self.apart(code)));
-                return Some(ResultOp::Error(Box::new(self.apart(message)), code));
+                let code = code.as_deref();
+                return Some(ResultOp::Error {
+                    message: Box::new(self.apart(message)),
+                    code: code.map(|code| Box::new(self.apart(code))),
+                    code_first: code.is_some_and(|code| code.at.span.start < message.at.span.start),
+                });
             }
             ExprKind::ErrorPart { base, part } => {
                 return Some(ResultOp::Part(*part, Box::new(self.apart(base))));
