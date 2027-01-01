@@ -79,7 +79,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Writes scalar temporal instances from lowering as separate functions in the
+- Writes temporal instances from lowering as separate functions in the
   declaring module, with a piece type for each node instance. Calls and crate
   dependencies name the concrete instance.
 - An instance takes any type that the target writes where the type stands (#5303).

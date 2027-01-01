@@ -1556,6 +1556,29 @@ fn a_failed_default_returns_from_construction() {
     assert_eq!(text.matches(exit).count(), 2, "{text}");
 }
 
+/// GEN-2, FN-3: a generic sink has an instance for a set and for a struct, as
+/// for a scalar.
+#[test]
+fn a_generic_sink_keeps_a_set_and_a_struct() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: f64
+    ask: f64
+}
+@suppress_warning(\"node.no_activation\")
+fn retain<T>(input: T) { when modified([]) { } }
+fn kept(xs: set<i64>, q: Quote, n: i64) -> i64 {
+    retain(xs)
+    retain(q)
+    return n
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("struct Node_retain_").count(), 2, "{text}");
+}
+
 /// FN-3, UNIT-11. A refused core instance must explain the omission at its
 /// user call, once even if another graph and a test reach it.
 #[test]
