@@ -428,6 +428,53 @@ const A: i64 = chosen((1, 2, 3))
     );
 }
 
+/// CTRL-12, EXPR-17, UNIT-8, GEN-10c: what a loop in a field's default is over
+/// is read before any pass, and its body in each ordinary pass, so a pack
+/// spread in either is counted. A loop with no pass composes no body (#3113).
+#[test]
+fn a_pack_spread_in_a_loop_of_a_fields_default_is_counted() {
+    assert_eq!(
+        findings(
+            "\
+struct Pair<A, B> { both: tuple<A, B>? = null }
+const fn unit<T>() -> i64 => 1
+const fn items<T>() -> list<i64> => [1, 2]
+struct Over<...Ts> { xs: tuple<...Ts>
+    n: list<i64> = [for i in items<Pair<...Ts>>(): i] }
+struct Entry<...Ts> { xs: tuple<...Ts>
+    n: list<i64> = [for i in [1, 2]: i + unit<Pair<...Ts>>()] }
+struct Stepped<...Ts> { xs: tuple<...Ts>
+    n: i64 = {
+        var total = 0
+        for i in items<Pair<...Ts>>() { total += i }
+        total
+    } }
+struct Body<...Ts> { xs: tuple<...Ts>
+    n: i64 = {
+        var total = 0
+        for i in items<i64>() { total += unit<Pair<...Ts>>() }
+        total
+    } }
+struct Never<...Ts> { xs: tuple<...Ts>
+    n: list<i64> = [for i in 0..<0: i + unit<Pair<...Ts>>()] }
+const fn good() -> i64 => Over(xs: (1, 2)).n[0] + Entry(xs: (1, 2)).n[0] + Stepped(xs: (1, 2)).n + Body(xs: (1, 2)).n
+const fn given() -> i64 => Over(xs: (1,), n: [2]).n[0] + Body(xs: (1,), n: 2).n
+const fn never() -> list<i64> => Never(xs: (1,)).n
+const fn a() -> list<i64> => Over(xs: (1,)).n
+const fn b() -> list<i64> => Entry(xs: (1,)).n
+const fn c() -> i64 => Stepped(xs: (1,)).n
+const fn d() -> i64 => Body(xs: (1,)).n
+"
+        ),
+        [
+            "25:30 type/generic.argument_count",
+            "26:30 type/generic.argument_count",
+            "27:24 type/generic.argument_count",
+            "28:24 type/generic.argument_count",
+        ]
+    );
+}
+
 /// UNIT-8, TYPE-12, GEN-7 I11: a default that puts a `signal` within another
 /// type rejects the call that leaves it out, and not one that gives it
 /// (#3113).

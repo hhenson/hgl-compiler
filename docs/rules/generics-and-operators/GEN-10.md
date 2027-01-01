@@ -6,7 +6,7 @@ parser: partial
 
 analyser: partial
 
-- A struct that gives its pack to another, `struct Duo<...Us> { both: Pair<...Us> }`, is counted where it is applied, through its parents and its fields at any depth: `Duo<i64>` is `generic.argument_count` where `Pair` takes two. One in a parameter's or a field's default is counted for the call or the construction that leaves it out (UNIT-8). Left: one in an arm or a loop of a field's default that only an instance selects (CTRL-16).
+- A struct that gives its pack to another, `struct Duo<...Us> { both: Pair<...Us> }`, is counted where it is applied, through its parents and its fields at any depth: `Duo<i64>` is `generic.argument_count` where `Pair` takes two. One in a parameter's or a field's default is counted for the call or the construction that leaves it out (UNIT-8). What a loop there is over is counted, and so is the body of an ordinary loop that has a pass. Left, in a field's default: one in an arm that only an instance selects, in the body of a loop over a struct's fields or a pack's keys, or in that of a `for` statement over a range whose bounds are not plain numbers (CTRL-16).
 - Left: other conditions on the wrapper, a constrained struct or an operator can still leave a forwarded pack represented by a single entry.
 - Left: `convert<str>` of a whole `tuple<...Us>`, whose Core candidate requires a private operator (#2980).
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292).
