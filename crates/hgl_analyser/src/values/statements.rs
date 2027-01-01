@@ -1558,17 +1558,12 @@ impl<'a> Typer<'a> {
                     };
                     let declaration = &self.env.program.modules[*module].declarations[*first];
                     let what = match declaration.kind {
-                        DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_) => {
-                            "a function"
+                        // Not judged here: a constant that has no type yet, and
+                        // an interface.
+                        DeclarationKind::Constant | DeclarationKind::Interface(_) => {
+                            return self.unread(node);
                         }
-                        DeclarationKind::Dispatch => "a dispatch",
-                        DeclarationKind::Mesh => "a mesh",
-                        DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor => "an adaptor",
-                        DeclarationKind::Operator => "an operator",
-                        DeclarationKind::Struct
-                        | DeclarationKind::Enum
-                        | DeclarationKind::NativeType => "a type",
-                        _ => return self.unread(node),
+                        kind => kind.article(),
                     };
                     (declaration.at, what, None)
                 }

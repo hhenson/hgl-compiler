@@ -49,7 +49,7 @@ use crate::declared::{
     bind_result, names_parameter, substitute_with_packs, substitute_within, with_open_deltas,
 };
 use crate::hir::{self, Callee, Expr, ExprKind, Form, ValueCategory};
-use crate::program::{Binding, DeclarationKind, Program, Role};
+use crate::program::{Binding, Program, Role};
 use crate::services::{callable_value_patterns, inferred_value_place};
 use crate::types::{
     Argument, CallArguments, Constant, ConstantValue, Detail, GenericKind, GenericParameter,
@@ -1547,20 +1547,15 @@ pub(super) fn function_pair(
     let mut value = None;
     let mut temporal = None;
     for &index in declarations {
-        match program.modules[module].declarations[index].kind {
-            DeclarationKind::Function(Role::Value)
-            | DeclarationKind::NativeFunction(Role::Value) => {
-                value.get_or_insert(index);
-            }
-            DeclarationKind::Function(Role::Temporal)
-            | DeclarationKind::Mesh
-            | DeclarationKind::Dispatch
-            | DeclarationKind::NativeFunction(Role::Temporal)
-            | DeclarationKind::Interface(_) => {
-                temporal.get_or_insert(index);
-            }
-            _ => {}
-        }
+        let first = match program.modules[module].declarations[index]
+            .kind
+            .binding_role()
+        {
+            Some(Role::Value) => &mut value,
+            Some(Role::Temporal) => &mut temporal,
+            None => continue,
+        };
+        first.get_or_insert(index);
     }
     (value, temporal)
 }

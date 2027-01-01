@@ -930,12 +930,10 @@ fn category_with_facts(
                     module,
                     declaration,
                     ..
-                } if matches!(
-                    program.modules[*module].declarations[*declaration].kind,
-                    DeclarationKind::Function(Role::Temporal) | DeclarationKind::Mesh | DeclarationKind::Dispatch
-                        | DeclarationKind::NativeFunction(Role::Temporal)
-                        | DeclarationKind::Interface(_)
-                ) =>
+                } if program.modules[*module].declarations[*declaration]
+                    .kind
+                    .binding_role()
+                    == Some(Role::Temporal) =>
                 {
                     Connection
                 }
