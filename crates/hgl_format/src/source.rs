@@ -198,6 +198,9 @@ struct LineIndentation {
     searched: usize,
     /// The indentation of the line there, once it is known.
     columns: Option<usize>,
+    /// The bytes searched in all, for the test of how the work grows.
+    #[cfg(test)]
+    work: usize,
 }
 
 impl LineIndentation {
@@ -205,7 +208,12 @@ impl LineIndentation {
     /// asked for last.
     fn of(&mut self, text: &str, offset: u32) -> usize {
         let offset = offset as usize;
-        let line = text[self.searched..offset]
+        let unsearched = &text[self.searched..offset];
+        #[cfg(test)]
+        {
+            self.work += unsearched.len();
+        }
+        let line = unsearched
             .rfind(['\n', '\r'])
             .map(|end| self.searched + end + 1);
         self.searched = offset;
@@ -228,4 +236,39 @@ pub(crate) fn named_tokens(all: &[Written]) -> Vec<Range<usize>> {
         .map(|index| named_line(all, index))
         .map(|line| numbers[line.start]..numbers[line.end])
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LineIndentation;
+
+    /// The indentation found for each word of `text`, and the bytes searched.
+    fn read(text: &str) -> (Vec<usize>, usize) {
+        let mut line = LineIndentation::default();
+        let mut found = Vec::new();
+        let mut before = ' ';
+        for (offset, one) in text.char_indices() {
+            if !one.is_whitespace() && before.is_whitespace() {
+                found.push(line.of(text, u32::try_from(offset).unwrap()));
+            }
+            before = one;
+        }
+        (found, line.work)
+    }
+
+    #[test]
+    fn each_word_has_the_indentation_of_its_line() {
+        let (found, _) = read("a b\n  c d\r\te\r\n\n f g\nh");
+        assert_eq!(found, [0, 0, 2, 2, 4, 1, 1, 0]);
+    }
+
+    #[test]
+    fn a_long_line_is_searched_once() {
+        // A search back to the start of the line for each word would read
+        // some thousand times the text.
+        let text = format!("    {}", "word ".repeat(2_000));
+        let (found, work) = read(&text);
+        assert_eq!(found, [4; 2_000]);
+        assert!(work <= text.len(), "{work} bytes of {}", text.len());
+    }
 }

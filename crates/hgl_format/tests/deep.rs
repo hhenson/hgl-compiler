@@ -3,7 +3,6 @@
 //! Each shape nests constructs that have several forms. Trying each form of
 //! one inside each form of the one around it would double the time with
 //! every level; so would laying a block out again for each form of its `if`.
-//! A long line takes about the time of the same source over many lines.
 
 use std::time::{Duration, Instant};
 
@@ -92,24 +91,4 @@ fn nesting_to_the_limit_takes_less_than_a_second() {
             assert!(time < Duration::from_secs(1), "{name} at {width}: {time:?}");
         }
     }
-}
-
-#[test]
-fn a_long_line_takes_about_the_time_of_many_short_ones() {
-    let calls: Vec<String> = (0..2_000)
-        .map(|number| format!("f(a: {number}, b: 1)"))
-        .collect();
-    // The least of three runs: another program may slow one down.
-    let least = |between: &str| {
-        let value = format!("return [{}]", calls.join(between));
-        let times = (0..3).map(|_| time(&value, 80).expect("it is not deep"));
-        times.min().expect("there are three")
-    };
-    let (one_line, many_lines) = (least(", "), least(",\n"));
-    // Shown by `cargo test -- --nocapture`.
-    println!("one line: {one_line:?}, many lines: {many_lines:?}");
-    assert!(
-        one_line < 3 * many_lines,
-        "one line: {one_line:?}, many lines: {many_lines:?}"
-    );
 }
