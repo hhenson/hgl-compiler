@@ -444,10 +444,14 @@ hgl-rust = "conformance/pending/hgl-rust.toml"
   The reason is the form that the target reports as unsupported. A case that
   fails is not pending, so a list with the tables `rejections` and
   `differences`, which `check-core` reads, is refused. Each target of the pack
-  has a list, which may be empty. A listed case needs an expected record.
+  has a list, which may be empty. A listed case needs an expected record, and
+  is pending only in the folder that has it.
 
-The paths of these files have no `..`. No two of them may be one file, also
-through a link or by names that differ only in case. `--write-expected` makes
+Every path of the pack starts at the root and has no `..`. No two of the
+records and lists may be one file, also through a symbolic or hard link or by
+names that differ only in case. `--write-expected` writes only a regular file
+inside the root that is no source of the pack, or makes a new one there. It
+follows a link, and refuses one by a directory that is not there. It makes
 every new file beside its place before it replaces the first, each by a rename.
 A file keeps its permissions, and a link to one stays. If a file cannot be
 replaced, the command puts those before it back. For one that it cannot put
@@ -456,7 +460,9 @@ at any time, but the files together are not one step: a command that is killed
 between two renames leaves some old and some new. Run it again. Writers of one
 pack wait for each other by a lock on `conformance/.judge.lock`, which stays.
 No two folders may have a case of one name, and nothing is written that would
-give a pack with two.
+give a pack with two. Nor is anything written that would leave a listed case
+without its record, once every folder has one: to rename a case, change the
+lists first.
 
 Each folder is one `hgl test`. The judge reads its results and its record, and
 ignores which target the record names. Each of these is a fault:
@@ -468,12 +474,14 @@ ignores which target the record names. Each of these is a fault:
 | Pending, and passes | Take it off the list |
 | Not listed | It did not run, and the list does not give that reason for it |
 | Missing | It has an expected record, and the run has no result or record of it |
-| No expected record | It passed, and the pack has no record of it |
+| No expected record | It passed, or is listed as pending, and its folder has no record of it |
 | Disagree | The run's results and its record do not say the same of it: the results lack it or have it twice, or the outcomes differ |
 
-A case of the sources that the run does not report is a fault too, as is an
-exit status that does not fit the results. Status 0 means no fault, 1 a fault,
-and 2 input that cannot be read, such as a pack without a list for the target.
+A case of the sources that the run does not report by its name and place is a
+fault too, as is an exit status that does not fit the results. Status 0 means
+no fault, 1 a fault, and 2 input that cannot be read, such as a pack without a
+list for the target or a record that is cut short, also with
+`--write-expected`.
 
 ### The baseline programs
 

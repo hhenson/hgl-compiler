@@ -1,39 +1,105 @@
 //! Writes the expected records. Each file is replaced in one step, so it is
 //! whole at any time. Several files are not one step: where a later one cannot
 //! be replaced, the earlier ones are put back as far as that succeeds.
+//!
+//! What may be written is one rule, [`writable`]: a regular file inside the
+//! workspace that no source of the pack is.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use hgl_stamp_and_path::resolve_path;
+use same_file::Handle;
 use tempfile::{NamedTempFile, PersistError};
 
 use super::Read;
 use crate::Result;
 
 /// The file that `path` names, through its links. The end of the path, or of
-/// what a link names, need not be there yet.
+/// what a link names, need not be there yet. A directory that a `..` leaves
+/// does: without it the system opens no such path, and what is left once both
+/// names are dropped is another file.
 pub(super) fn resolved(path: &Path) -> io::Result<PathBuf> {
     resolve_path(path, |part| match part.symlink_metadata() {
         Ok(found) if found.is_symlink() => part.read_link().map(Some),
         Ok(_) => Ok(None),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        // A path that ends with `..` has no file name.
+        Err(error) if error.kind() == io::ErrorKind::NotFound && part.file_name().is_some() => {
+            Ok(None)
+        }
         Err(error) => Err(error),
     })
 }
 
-/// Refuses two of `files` that are one file. Names that differ only in case
+/// What tells the file at `path` from any other, whatever its names are: two
+/// hard links are one file. None where there is no regular file.
+fn identity(path: &Path) -> Read<Option<Handle>> {
+    // Asked first: opening a named pipe, as the handle does, would wait.
+    let found = fs::metadata(path).and_then(|found| match found.is_file() {
+        true => Handle::from_path(path).map(Some),
+        false => Ok(None),
+    });
+    match found {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        found => found.map_err(|error| format!("{}: {error}", path.display())),
+    }
+}
+
+/// Refuses two of `files` that are one file, by a link of either kind. Names that differ only in case
 /// are one on some file systems, so they are refused on all.
 pub(super) fn distinct(files: &[PathBuf]) -> Read<()> {
-    let mut seen = std::collections::BTreeMap::new();
+    let mut names = BTreeMap::new();
+    let mut identities = HashMap::new();
     for file in files {
         let found = resolved(file).map_err(|error| format!("{}: {error}", file.display()))?;
-        if let Some(other) = seen.insert(found.to_string_lossy().to_lowercase(), file) {
+        let name = names.insert(found.to_string_lossy().to_lowercase(), file);
+        let same = identity(file)?.and_then(|found| identities.insert(found, file));
+        if let Some(other) = name.or(same) {
             return Err(format!(
                 "{} and {} are one file",
                 other.display(),
                 file.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses to write one of `files` unless it is a regular file, or none yet,
+/// inside `root`, and is none of `sources`. Links are followed, as
+/// [`publish`] replaces what they name.
+pub(super) fn writable(root: &Path, files: &[PathBuf], sources: &[PathBuf]) -> Read<()> {
+    let at = |path: &Path, error: io::Error| format!("{}: {error}", path.display());
+    let root = resolved(root).map_err(|error| at(root, error))?;
+    let mut present = Vec::new();
+    for file in files {
+        let found = resolved(file).map_err(|error| at(file, error))?;
+        if !found.starts_with(&root) {
+            return Err(format!(
+                "{} is {}, outside the workspace",
+                file.display(),
+                found.display()
+            ));
+        }
+        match fs::metadata(&found) {
+            Ok(there) if !there.is_file() => {
+                return Err(format!("{} is no regular file", file.display()));
+            }
+            Ok(_) => present.extend(identity(&found)?.map(|found| (found, file))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(at(file, error)),
+        }
+    }
+    for source in sources {
+        let found = identity(source)?;
+        let same = |(one, _): &&(Handle, &PathBuf)| found.as_ref() == Some(one);
+        if let Some((_, file)) = present.iter().find(same) {
+            return Err(format!(
+                "{} is the source {}",
+                file.display(),
+                source.display()
             ));
         }
     }

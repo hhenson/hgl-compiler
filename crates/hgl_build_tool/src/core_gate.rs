@@ -1,6 +1,6 @@
 //! Account for every case reported by the C++ core conformance runs (TST-14, TST-15).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use hgl_driver::case_outcome::Status;
 use hgl_driver::case_results::{CaseResult, Cause};
 use hgl_driver::source::parse_program_as_written;
 use hgl_driver::tree::SourcePath;
-use hgl_runner::{CaseKind, Place};
+use hgl_runner::{CaseKind, CaseSite, Place};
 use serde::Deserialize;
 
 use crate::Result;
@@ -135,29 +135,43 @@ fn add_sources(
     Ok(())
 }
 
-/// TST-14, TST-15: account for every selected source location exactly once.
+/// The sources under `directory`, as [`add_sources`] finds them.
+pub(crate) fn sources(directory: &Path) -> Result<Vec<SourcePath>> {
+    let mut files = Vec::new();
+    add_sources(directory, &mut Vec::new(), &mut files)?;
+    Ok(files)
+}
+
+/// TST-14, TST-15: account for every selected source location exactly once, and
+/// for the name that the source gives the case there. A result under another
+/// name, such as an earlier one, is none of the case that is written.
 pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Result<Vec<String>> {
     // UNIT-1, #2685: a file missed by the runner's directory walk must
     // still contribute its cases to the gate.
-    let mut files = Vec::new();
-    add_sources(directory, &mut Vec::new(), &mut files)?;
+    let files = sources(directory)?;
     let parsed = parse_program_as_written(&files, Default::default(), true)
         .map_err(|_| "cannot parse core suite")?;
-    let mut inventory: HashSet<_> =
+    let mut inventory: HashMap<(CaseKind, Place), CaseSite> =
         hgl_runner::inventory(&parsed.sources, &parsed.files, &parsed.diagnostics, false)
             .into_iter()
+            .map(|(kind, site)| ((kind, site.place.clone()), site))
             .collect();
     let mut problems = Vec::new();
     for case in cases {
         let site = &case.site;
         let Place { file, line, column } = &site.place;
-        if !inventory.remove(&(case.kind, site.place.clone())) {
-            problems.push(format!(
+        match inventory.remove(&(case.kind, site.place.clone())) {
+            None => problems.push(format!(
                 "unexpected or duplicate case at {file}:{line}:{column}"
-            ));
+            )),
+            Some(written) if written != *site => problems.push(format!(
+                "the case at {file}:{line}:{column} is {}::{}, and its result is of {}::{}",
+                written.module, written.name, site.module, site.name
+            )),
+            Some(_) => {}
         }
     }
-    for (kind, at) in inventory {
+    for (kind, at) in inventory.into_keys() {
         problems.push(format!(
             "missing {kind:?} case at {}:{}:{}",
             at.file, at.line, at.column

@@ -1,16 +1,19 @@
 //! `hgl_build_tool judge`: runs `hgl test` on each folder of the pack, and
 //! gives what it wrote to the judge.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 
-use super::publish::{Lock, distinct, publish, rename};
-use super::{Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge, known_cases};
+use super::publish::{Lock, distinct, publish, rename, writable};
+use super::{
+    Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge, known_cases, pending_of, recorded,
+};
 use crate::Result;
-use crate::core_gate::{exit_code, inventory_problems, run_tests};
+use crate::core_gate::{exit_code, inventory_problems, run_tests, sources};
 use crate::records::Unreadable;
 
 /// The pack's own file, from the workspace's root.
@@ -104,6 +107,7 @@ impl Options {
     /// Writes the expected records, and none unless every folder gives one and
     /// every file can be written. [`publish`] says what a failure leaves.
     fn write(&self, layout: &Layout, folders: &[&Folder]) -> Result<bool> {
+        self.check_writable(layout, folders)?;
         let mut made = Vec::new();
         let mut clean = true;
         for folder in folders {
@@ -123,7 +127,12 @@ impl Options {
             // another folder may have just written one.
             let others = self.others(layout, folders)?;
             let whole = [made.as_slice(), &others].concat();
-            known_cases(&whole).map_err(Unreadable)?;
+            let known = known_cases(&whole).map_err(Unreadable)?;
+            // A pack that is written folder by folder can list a case of one
+            // that is still to come.
+            if whole.len() == layout.folder.len() {
+                self.check_pending(layout, &known)?;
+            }
             let files: Vec<_> = made
                 .into_iter()
                 .map(|(folder, text)| (self.root.join(&folder.expected), text))
@@ -134,6 +143,39 @@ impl Options {
             }
         }
         Ok(clean)
+    }
+
+    /// Refuses a record of `folders` that may not be written. The sources are
+    /// those of every folder: each is as lost as another.
+    fn check_writable(&self, layout: &Layout, folders: &[&Folder]) -> Result<()> {
+        let mut named = Vec::new();
+        for folder in &layout.folder {
+            let found = sources(&self.root.join(&folder.root))
+                .map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
+            named.extend(found.into_iter().map(|source| source.path));
+        }
+        let records = folders
+            .iter()
+            .map(|folder| self.root.join(&folder.expected));
+        let records: Vec<_> = records.collect();
+        writable(&self.root, &records, &named)
+            .map_err(|error| Unreadable(format!("{PACK}: {error}")).into())
+    }
+
+    /// Refuses records of the cases `known` where a pending list names
+    /// another: no target could be judged by that pack. A list that is not
+    /// there yet names none.
+    fn check_pending(&self, layout: &Layout, known: &BTreeSet<String>) -> Result<()> {
+        for list in layout.pending.values() {
+            let path = self.root.join(list);
+            let wrong = |error: String| Unreadable(format!("{}: {error}", path.display()));
+            match fs::read_to_string(&path) {
+                Ok(text) => drop(pending_of(&text, known).map_err(wrong)?),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(wrong(error.to_string()).into()),
+            }
+        }
+        Ok(())
     }
 
     /// The expected records of the folders that are not in `folders`, where
@@ -180,6 +222,8 @@ impl Options {
             results: results.map_err(|error| unread("results", error))?,
             record: fs::read_to_string(&record).map_err(|error| unread("record", error))?,
         };
+        // A record that is none is no fault of a case, whatever is done with it.
+        recorded(&ran.record).map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
         // TST-14: a case that the run does not report is no pass.
         let mut problems = inventory_problems(&directory, &ran.results)?;
         if ran.results.is_empty() {

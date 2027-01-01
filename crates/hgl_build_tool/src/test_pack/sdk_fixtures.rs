@@ -126,8 +126,8 @@ fn fixture_cases(file: &Path, case: Option<&Case>) -> Result<(bool, bool)> {
     );
     let mut has_cases = false;
     let mut batchable = case.is_some();
-    for (kind, place) in inventory {
-        if place.file == shown {
+    for (kind, site) in inventory {
+        if site.place.file == shown {
             has_cases = true;
             if kind == hgl_runner::CaseKind::Rejection {
                 // TST-15: declaration identities start with the source name
