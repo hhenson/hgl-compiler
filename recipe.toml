@@ -372,6 +372,7 @@ paths = [
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
     "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
     "docs/cheat-sheet/not_yet_run.hgl",
+    "examples/audit-records/audit_fields.hgl",
     "examples/order-validation/desk_cap.hgl",
     "examples/positions/README.md",
     "examples/pricing/opening_scale.hgl",
