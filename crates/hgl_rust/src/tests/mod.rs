@@ -22,7 +22,7 @@ mod windows;
 use std::fs;
 
 use hgl_analyser::core_base::supply_core;
-use hgl_analyser::{ParsedFile, Program, analyse};
+use hgl_analyser::{Kept, ParsedFile, Program, analyse_with};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lower::Lowered;
 use hgl_parser::documentation::parse_examples;
@@ -46,6 +46,9 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
     analysed_with(files, true)
 }
 
+/// Core resolved once for the programs of these tests (UNIT-11).
+static KEPT: Kept = Kept::new();
+
 /// As [`analysed`], where the compiler supplies core only if `supplied` says so. The
 /// documentation examples of `files` are tests, as `hgl test` has them (SDOC-9).
 fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, SourceMap), String> {
@@ -64,7 +67,7 @@ fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, Sou
     if supplied {
         parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
     }
-    let program = analyse(&parsed, &mut diagnostics);
+    let program = analyse_with(&parsed, &KEPT, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
     }
@@ -1566,6 +1569,39 @@ fn a_failed_default_returns_from_construction() {
     assert!(said.is_empty(), "{said:?}");
     let exit = "wiring.fail(fault); return wiring.replay::<i64>(vec![]);";
     assert_eq!(text.matches(exit).count(), 2, "{text}");
+}
+
+/// GEN-2, FN-3: a generic sink has an instance for a set and for a struct, as the
+/// cheat sheet's row says. The code is that of the row's tested source.
+#[test]
+fn the_cheat_sheets_generic_sink_keeps_a_set_and_a_struct() {
+    let page = include_str!("../../../../docs/cheat-sheet/nodes.md");
+    let source = include_str!("../../../../docs/cheat-sheet/nodes.hgl").replace("\r\n", "\n");
+    let row = page
+        .lines()
+        .find(|line| line.starts_with("| `fn retain<T>"))
+        .expect("the row of the sink");
+    for call in ["`retain(ids)`", "`retain(quote)`"] {
+        assert!(row.contains(call), "no {call} in\n{row}");
+    }
+
+    // Each declaration, from its first words to the `}` that ends it.
+    let declaration = |start: &str, end: &str| {
+        let (_, rest) = source.split_once(start).expect(start);
+        let (body, _) = rest.split_once(end).expect(start);
+        format!("{start}{body}{end}")
+    };
+    let (text, said) = module(&format!(
+        "module m\n{}{}{}",
+        declaration("struct Level {", "\n}\n"),
+        declaration(
+            "@suppress_warning(\"node.no_activation\")\nfn retain<T>",
+            "}\n"
+        ),
+        declaration("fn kept_inputs(", "\n}\n"),
+    ));
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("struct Node_retain_").count(), 2, "{text}");
 }
 
 /// FN-3, UNIT-11. A refused core instance must explain the omission at its

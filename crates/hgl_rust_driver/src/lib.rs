@@ -182,11 +182,18 @@ fn test(
     let Parsed {
         sources,
         files,
+        kept,
         diagnostics,
         ..
     } = parse_sources(&inputs, arguments.limits.limits(), None, true)?;
-    let mut prepared =
-        hgl_runner::prepare(&sources, &files, &diagnostics, selection, &arguments.denied);
+    let mut prepared = hgl_runner::prepare(
+        &sources,
+        &files,
+        &kept,
+        &diagnostics,
+        selection,
+        &arguments.denied,
+    );
     let Some(program) = prepared.program else {
         return Err(print_report(&sources, &prepared.report, None));
     };

@@ -65,7 +65,7 @@ impl Block {
     pub fn leaves(&self) -> bool {
         self.statements
             .iter()
-            .any(|statement| match statement.action() {
+            .any(|statement| match statement.exit_action() {
                 StatementKind::Leave | StatementKind::Give(_) => true,
                 StatementKind::Let { value, .. }
                 | StatementKind::Var {
@@ -145,12 +145,22 @@ impl Statement {
         }
     }
 
-    /// What decides where it leaves: the plan of one that stays typed, where it has one
-    /// that says so.
-    fn action(&self) -> &StatementKind {
+    /// What it does: the plan of one that stays typed, where it has one.
+    /// A target asks this, and not where lowering keeps the plan.
+    pub fn action(&self) -> &StatementKind {
         match (&self.kind, &self.plan) {
-            (StatementKind::Typed(_), Some(plan)) if !self.exits_typed => plan,
+            (StatementKind::Typed(_), Some(plan)) => plan,
             (kind, _) => kind,
+        }
+    }
+
+    /// CTRL-5. What decides where it leaves: what it does, or its typed form where
+    /// that one decides.
+    fn exit_action(&self) -> &StatementKind {
+        if self.exits_typed {
+            &self.kind
+        } else {
+            self.action()
         }
     }
 }

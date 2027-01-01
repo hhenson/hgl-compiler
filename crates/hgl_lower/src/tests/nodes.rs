@@ -520,6 +520,8 @@ const fn bound(x: i64) -> i64 {
     let bound = &body("bound").statements[0];
     planned_block(bound);
     assert!(!leaves(bound));
+    // A target that asks what it does is still given the plan.
+    assert!(matches!(bound.action(), StatementKind::Do { .. }));
 
     let [_, each, _] = body("fields").statements.as_slice() else {
         panic!("three statements");
