@@ -22,7 +22,7 @@ use crate::body::terms::{
     Role,
 };
 use crate::body::walk::Edge;
-use crate::body::{OwnerId, Site, Term, TermId, TermKey, Use, walk};
+use crate::body::{OwnerId, Site, Slot, Term, TermId, TermKey, Use, walk};
 use crate::hir::{ExprKind, Hook, Local, PackInput, PackKey, TypePackArgument, ValueCategory};
 use crate::program::{Binding, LocalKind, Phase, Program};
 use crate::types::{Argument, ConstantValue, Detail, GenericKind, Scalar, Type};
@@ -58,7 +58,11 @@ impl Typer<'_> {
     ) -> bool {
         let program = self.env.program;
         let none = PackTypes::new(&[], &[]);
-        let packs = self.env.inputs.type_packs.unwrap_or(&none);
+        let inputs = &self.env.inputs;
+        // GEN-10c, UNIT-8: a default read again for a call has the call's packs
+        // beside its pack inputs alone. Without them `...Ts` counts as one type.
+        let read = || inputs.pack_inputs.as_ref().map(|given| given.types);
+        let packs = inputs.type_packs.or_else(read).unwrap_or(&none);
         // CTRL-16: key and delta operands have their own term keys.
         let composed = |key| within(key) && self.composes_in_branch(branch, key);
         let reports = faults(
@@ -275,7 +279,9 @@ pub(in crate::values) fn check_branch_keys(
             given.push((parameter.at, &unknown));
         }
     }
-    let mut branches = InstanceBranches::of(program, callee, &given, packs, &[]);
+    // UNIT-8: a request makes no call, so it takes no default.
+    let mut branches =
+        InstanceBranches::of(program, callee, &given, packs, &[]).without_defaults(program, callee);
     for (branch, region, pass) in branches.annotation_passes(program) {
         let within = branches.written_in_pass(program, branch, region);
         let map = with_pass(&given, pass);
@@ -598,6 +604,43 @@ impl InstanceBranches {
         branches
     }
 
+    /// UNIT-8: leaves out the branches in the parameters' defaults of
+    /// `callee`. An instance does not tell which of them its call takes, so
+    /// each is judged where a call leaves the argument out
+    /// ([`Self::in_default`]).
+    pub(in crate::values) fn without_defaults(
+        mut self,
+        program: &Program,
+        callee: (usize, usize),
+    ) -> Self {
+        let owner = program.modules[callee.0].declarations[callee.1].typing_owner();
+        let defaults: Vec<_> = (program.body_tree.owner(owner).roots.iter())
+            .filter(|(slot, _)| matches!(slot, Slot::ParamDefault(_) | Slot::ConfigDefault(_)))
+            .map(|(_, root)| {
+                let origin = root.at;
+                tables::place(program, Site { owner, origin })
+            })
+            .collect();
+        let left_out = &mut self.left_out;
+        self.selected.retain(|(branch, _)| {
+            let at = tables::place(program, *branch);
+            let in_default = defaults.iter().any(|default| within(*default, at));
+            if in_default && !left_out.contains(branch) {
+                left_out.push(*branch);
+            }
+            !in_default
+        });
+        self
+    }
+
+    /// UNIT-8: keeps, of the selected branches, those written in `default`,
+    /// which a call takes.
+    pub(in crate::values) fn in_default(mut self, program: &Program, default: Location) -> Self {
+        self.selected
+            .retain(|(branch, _)| within(default, tables::place(program, *branch)));
+        self
+    }
+
     /// Whether the instance reads what is written at `site` in `pass`: every
     /// branch around it is selected there.
     fn reach(&self, program: &Program, site: Site, pass: &Pass) -> Reach {
@@ -765,6 +808,18 @@ impl InstanceBranches {
                 applied_in(program, ty, *at, scope, discovered);
             }
         }
+        self.applied_in_branches(program, scope, (map, packs), discovered);
+    }
+
+    /// GEN-3: the part of [`Self::applied`] that the written types give, with
+    /// the candidates of `scope` in view.
+    pub(in crate::values) fn applied_in_branches(
+        &self,
+        program: &Program,
+        scope: Option<crate::TestCandidateScope>,
+        (map, packs): (&[(Location, &Argument)], &PackTypes<'_>),
+        discovered: &mut Vec<Made>,
+    ) {
         for (branch, region, pass) in self.annotation_passes(program) {
             let within = self.written_in_pass(program, branch, region);
             let map = with_pass(map, pass);
@@ -2029,40 +2084,73 @@ impl Typer<'_> {
     }
 }
 
+/// One instance of a callable, set up to read the types that its branches write.
+pub(in crate::values) struct BranchInstance<'a> {
+    /// The branches and the loop passes that the instance selects (CTRL-16).
+    pub(in crate::values) branches: InstanceBranches,
+    /// What the instance gives each generic parameter, by its declaration.
+    pub(in crate::values) map: Vec<(Location, &'a Argument)>,
+    /// The types and the keys that the instance gives each type pack (GEN-10).
+    pub(in crate::values) packs: PackTypes<'a>,
+    /// The candidates in view of what it writes (TST-1).
+    pub(in crate::values) scope: Option<crate::TestCandidateScope>,
+}
+
+impl<'a> BranchInstance<'a> {
+    /// The instance of `callee` with the given arguments, and whether it
+    /// composes what is written at `places`. A test's own declaration sees the
+    /// test's candidates, and any other those of the call, `test_candidates`
+    /// (TST-1). `None` for what is no callable.
+    pub(in crate::values) fn of(
+        program: &Program,
+        (callee, test_candidates): ((usize, usize), Option<crate::TestCandidateScope>),
+        (generics, type_packs): Given<'a>,
+        places: &[Location],
+    ) -> Option<Self> {
+        let unit = &program.modules[callee.0];
+        let Some(Detail::Callable(signature)) = unit.details.get(callee.1) else {
+            return None;
+        };
+        let test_only = unit.declarations[callee.1].test_only;
+        let map: Vec<_> = (signature.generics.iter().map(|generic| generic.at))
+            .zip(generics)
+            .collect();
+        let packs = PackTypes::new(&signature.generics, type_packs);
+        Some(Self {
+            branches: InstanceBranches::of(program, callee, &map, &packs, places),
+            map,
+            packs,
+            scope: crate::TestCandidateScope::of(program, unit, test_only).or(test_candidates),
+        })
+    }
+}
+
 /// GEN-3, GEN-7j: adds to `discovered` each struct that `types`, those of the
-/// branches an instance of `declaration` selects, applies. The instance walk
+/// branches an instance of `callee` selects, applies. The instance walk
 /// holds what a struct's own fields apply to its `requires`, at any depth, as
 /// for one written outside a branch. `at` is the call written outside every
 /// generic body, and `here` the calls from it to the instance (GEN-7p).
 pub(in crate::values) fn made_in_branches(
     program: &Program,
-    ((module, declaration), test_candidates): ((usize, usize), Option<crate::TestCandidateScope>),
-    (generics, type_packs): Given<'_>,
+    callee: ((usize, usize), Option<crate::TestCandidateScope>),
+    given: Given<'_>,
     types: &[(Location, Type)],
     (at, here): (Location, &Rc<MakingPath>),
     discovered: &mut Vec<Made>,
 ) {
-    let unit = &program.modules[module];
-    let test_only = unit.declarations[declaration].test_only;
-    let scope = crate::TestCandidateScope::of(program, unit, test_only).or(test_candidates);
-    let Some(Detail::Callable(signature)) = unit.details.get(declaration) else {
-        return;
-    };
     if types.is_empty() {
         return;
     }
-    let map: Vec<_> = (signature.generics.iter().map(|generic| generic.at))
-        .zip(generics)
-        .collect();
-    let packs = PackTypes::new(&signature.generics, type_packs);
     let places: Vec<_> = types.iter().map(|(written, _)| *written).collect();
-    let branches = InstanceBranches::of(program, (module, declaration), &map, &packs, &places);
+    let Some(instance) = BranchInstance::of(program, callee, given, &places) else {
+        return;
+    };
     for (written, ty) in types {
-        if !branches.composes(*written) {
+        if !instance.branches.composes(*written) {
             continue;
         }
         let first = discovered.len();
-        applied_in(program, ty, at, scope, discovered);
+        applied_in(program, ty, at, instance.scope, discovered);
         for made in &mut discovered[first..] {
             let call = MakingCall::new(program, made.callee, &made.generics, &[], *written);
             made.via = Some(MakingPath::new(call, Some(Rc::clone(here))));
