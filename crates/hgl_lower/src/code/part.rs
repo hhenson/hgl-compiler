@@ -20,9 +20,10 @@ use hgl_analyser::{LocalKind, NamedKind, TestCandidateScope, Type};
 #[derive(Debug, Clone)]
 pub struct Part {
     /// The input, `out`, or a local that holds an ordinary value. That is only read,
-    /// but for a place that a call changes (FN-15).
+    /// but for a place that a call changes (FN-15). It can be the name of a `let` for a window
+    /// that is a part of an input (ERR-14).
     pub root: LocalId,
-    /// The way to the part, the outermost step first.
+    /// The way to the part, the outermost step first. It is empty for such a name alone.
     pub path: Vec<Step>,
     /// The operation on it, `None` where its value is read.
     pub asks: Option<EndpointOperation>,
@@ -101,11 +102,22 @@ impl Values<'_> {
                     | EndpointOperation::LastModified),
                 child,
             } => (&**child, Some(*operation)),
+            // ERR-14, TYPE-11. The window that a `let` holds, and the part that it is given.
+            ExprKind::ChildEndpointOf(child) if matches!(child.ty, Type::RollingWindow { .. }) => {
+                (&**child, None)
+            }
+            ExprKind::BoundChild(_) => (whole, None),
             _ => return None,
         };
         let path = read_path(child)?;
-        let Root::Local(root) = path.root else {
-            return None;
+        let root = match path.root {
+            Root::Local(root) => root,
+            Root::Bound(root) if path.steps.is_empty() && self.holds_window(root) => {
+                let path = Vec::new();
+                let asked = asks != Some(EndpointOperation::LastModified);
+                return asked.then_some(Part { root, path, asks });
+            }
+            Root::Bound(_) => return None,
         };
         let read = self.reads.input(root)
             || is_out(self.locals, root)
@@ -228,6 +240,13 @@ impl Values<'_> {
             | endpoints::Read::Key(_)
             | endpoints::Read::Payload(_) => return None,
         })
+    }
+
+    /// ERR-14, TYPE-11. Whether `local` is the name that a `let` gives to a window, a part of
+    /// an input (`let w = d[0]`).
+    fn holds_window(&self, local: LocalId) -> bool {
+        matches!(&self.locals[local].ty, Type::Endpoint(of)
+            if matches!(**of, Type::RollingWindow { .. }))
     }
 
     /// Whether `local` is a name of the hook for an ordinary value that has parts.

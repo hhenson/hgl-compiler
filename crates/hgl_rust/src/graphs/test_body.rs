@@ -13,7 +13,7 @@ use hgl_lower::simple;
 use hgl_lower::statement::statement_at;
 use hgl_lower::wire::Operand;
 
-use super::structs::struct_of;
+use super::structs::{holds_window, struct_of};
 use super::{Piece, Writer, indent};
 use crate::collections::{Entries, Keyed, listed};
 use crate::composites::{PATH, Shape, atomic_type, nullable_scalar};
@@ -453,6 +453,12 @@ impl Writer<'_> {
     /// is not needed for it.
     fn replay(&mut self, replayed: &Replayed, start: i64) -> String {
         let program = self.lowered.program;
+        // TST-5. A cell would give a window in a part what arrives.
+        if holds_window(program, &replayed.ty) {
+            let what = format!("a trace of the type `{}`", replayed.ty);
+            self.decline(replayed.at, what);
+            return String::new();
+        }
         if struct_of(&replayed.ty).is_some() || Shape::of(program, &replayed.ty).is_some() {
             return self.parts_replay(replayed, start);
         }
@@ -704,6 +710,10 @@ impl Writer<'_> {
     fn recorded(&mut self, ty: &Type, at: Location) -> String {
         if let Some(optional) = nullable_scalar(ty) {
             return optional;
+        }
+        if holds_window(self.lowered.program, ty) {
+            self.decline(at, format!("the record of a result of type `{ty}`"));
+            return "()".to_owned();
         }
         if let Some(shape) = Shape::of(self.lowered.program, ty).filter(Shape::is_kept) {
             let name = self.describe(ty);

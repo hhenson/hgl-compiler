@@ -162,7 +162,7 @@ impl Writer<'_> {
                 self.decline(supplied.at, what);
             }
             // TIME-7. The output has a timer of its own there.
-            if self.inline_time && supplied.kind.is_timer() {
+            if (self.inline_time || self.exits) && supplied.kind.is_timer() {
                 let what = format!("`{}` beside a window of a duration", binding.name);
                 self.decline(supplied.at, what);
             }

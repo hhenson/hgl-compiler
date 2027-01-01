@@ -10,7 +10,7 @@
 use crate::composites::{Shape, converts, nullable_scalar};
 use hgl_analyser::{ConstantValue, Program, Type};
 
-use crate::graphs::{CMP, scalar_type};
+use crate::graphs::{CMP, scalar_type, single_type};
 
 /// What a window is bounded by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +22,7 @@ enum Kind {
 }
 
 /// A window of an ordinary value, whose bounds are known.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Window {
     /// The Rust type of what it holds.
     pub(crate) element: String,
@@ -58,6 +58,17 @@ impl Window {
             maximum,
             minimum,
         })
+    }
+
+    /// TYPE-9. The window that `ty` is, where that can be a part of a composite or the entry
+    /// of a dictionary: one of scalars, of enums or of the nullables of those.
+    pub(crate) fn part(program: &Program, ty: &Type) -> Option<Self> {
+        let Type::RollingWindow { value, .. } = ty else {
+            return None;
+        };
+        let scalar = single_type(value).is_some_and(|name| name != CMP);
+        let held = scalar || nullable_scalar(value).is_some();
+        held.then(|| Self::of(program, ty)).flatten()
     }
 
     /// TST-16. Replay arrivals at their trace times.
@@ -116,6 +127,6 @@ fn element_type(program: &Program, ty: &Type) -> Option<String> {
         _ if let Some(ty) = scalar(ty) => ty.to_owned(),
         // What is read of a window is a list of its elements as they lie there.
         _ if converts(program, ty) => return None,
-        _ => Shape::of(program, ty)?.value(),
+        _ => Shape::whole(program, ty)?.value(),
     })
 }

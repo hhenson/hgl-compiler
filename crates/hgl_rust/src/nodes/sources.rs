@@ -343,7 +343,7 @@ impl Writer<'_> {
     fn publishes(&mut self, output: &Output, at: Location) -> Wired {
         let ty = &output.ty;
         if let Some(shape) = self.shape(ty) {
-            if !shape.is_kept() {
+            if !shape.is_kept() || shape.holds_window() {
                 self.decline(
                     at,
                     format_args!("the type `{ty}` of the result of a source"),
@@ -386,6 +386,11 @@ impl Writer<'_> {
         let publishes = if let Some(keyed) = Keyed::of(ty) {
             Publishes::Keyed(keyed)
         } else if let Some(entries) = self.entries(ty) {
+            // TYPE-11. Only a written node gives arrivals to the windows in a part.
+            if entries.shape.holds_window() {
+                let what = format!("the type `{ty}` of the result of a source");
+                self.decline(at, what);
+            }
             Publishes::Entries(entries)
         } else {
             Publishes::Value

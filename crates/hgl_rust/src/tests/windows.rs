@@ -194,3 +194,113 @@ fn assigned(w: rolling_window<i64, 2us, 0us>) -> rolling_window<i64, 2us, 0us> {
     let part = "w.arrival().cloned() { temp0.update_window(Some(temp2), &mut self.temp6); }";
     assert!(text.contains(part), "{text}");
 }
+
+/// TYPE-9, TYPE-11, TIME-7. A window that is a field or an entry has a connection of its
+/// own. One passed on, by a `let` of it too, gives what arrived, and a value arrives.
+#[test]
+fn a_window_is_a_part() {
+    let (text, said) = module(
+        "module m
+struct Recent { prices: rolling_window<i64, 3, 1> }
+struct Kept { recent: Recent }
+fn from_field(r: Recent) -> rolling_window<i64, 3, 1> { when valid(r.prices) { return r.prices } }
+fn into_field(w: rolling_window<i64, 3, 1>) -> Recent {
+    inject out
+    when { out.prices = w }
+}
+fn keep(r: Recent) -> Kept {
+    inject out
+    when all_valid(r) { out.recent = r }
+}
+fn of_entry(d: dict<i64, rolling_window<i64?, 3, 1>>) -> rolling_window<i64?, 3, 1> {
+    when valid(d[0]) {
+        let w = d[0]
+        return w
+    }
+}
+fn into_entry(price: i64) -> dict<i64, rolling_window<i64, 3, 1>> {
+    inject out
+    when { out[7] = price }
+}
+fn size(r: Recent) -> i64 { when all_valid(r.prices) { return len(r.prices) + r.prices[0] } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "Group<::hgl_engine::composite::Both<::hgl_engine::composite::Rolled<\
+         ::hgl_engine::window::CountWindow<i64, 3, 1>>, ()>>",
+        "if let Some(temp2) = r.first.arrival().cloned() { temp0.arrive(temp2); }",
+        "::hgl_engine::composite::Moved::<i64>::from(w.arrival().cloned())",
+        "EntryParts>::forwarded(&r)",
+        "let w = d.parts(0_i64);",
+        "if let Some(temp2) = w.arrival().cloned() { temp0.arrive(temp2); }",
+        "::hgl_engine::composite::Moved::<i64>::Given((price.value()",
+        "r.first.checked_window(",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+    assert!(!text.contains("temp6"), "{text}");
+}
+
+/// END-9. What leaves a window of a duration wakes the node that has it in its result. A
+/// source and a whole value give none.
+#[test]
+fn a_part_of_a_duration_wakes_its_node() {
+    let (text, said) = module(
+        "module m
+struct Aged { prices: rolling_window<i64, 2us, 0us> }
+fn field(price: i64) -> Aged {
+    inject out
+    when { out.prices = price }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let begins = text.find("edit_parts::<1>(temp2);").unwrap();
+    let expires = text.find("{ temp0.expire(); temp0.exits(&mut self.temp6); if !(");
+    assert!(expires.is_some_and(|expires| begins < expires), "{text}");
+    let (text, said) = module(
+        "module m
+fn entry(id: i64, price: i64) -> dict<i64, rolling_window<i64, 2us, 0us>> {
+    inject out
+    when { out[id] = price }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "{ temp0.expire(&mut self.temp6); if !(",
+        "temp0.change_timed_entry(temp2, temp3, &mut self.temp6, crate::at(4))?;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// CTRL-2, TST-5, TYPE-10. Where a part that is a window is not written.
+#[test]
+fn a_part_that_is_a_window_is_refused_elsewhere() {
+    let (_, said) = written(&[(
+        "m.hgl",
+        "module m
+struct Recent { prices: rolling_window<i64, 3, 1> }
+fn given(r: Recent) -> i64 { when { return 1 } }
+fn listed(r: list<Recent, 2>) -> i64 { when { return 1 } }
+fn chosen(on: bool, r: Recent) -> i64 => if on { given(r) }
+fn kept(w: rolling_window<i64, 3, 1>) -> Recent {
+    inject out
+    when { out.prices = w }
+}
+fn collect(x: i64) -> rolling_window<i64, 3, 1> { when { return x } }
+fn recorded(x: i64) -> Recent => kept(collect(x))
+test records { eval recorded([1]) }
+",
+    )]);
+    assert_eq!(
+        said,
+        [
+            "4: the type `list<Recent, 2>` of the input `r`",
+            "5: an `if` with a branch that takes a connection of `Recent`",
+            "12: the record of a result of type `Recent`",
+        ]
+    );
+}

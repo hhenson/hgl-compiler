@@ -11,7 +11,8 @@ use crate::composite::{EntryParts, InPlace, Seen, Taken};
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
-use crate::views::{In, News, Out};
+use crate::views::{In, NEVER, News, Out, Time};
+use crate::wakes::Wakes;
 
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
@@ -35,6 +36,12 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
             walked();
             P::views(Some(&entry.0), view).complete()
         })
+    }
+
+    /// END-9. Each of its entries that has a value, with the time at which the next value
+    /// leaves a window in it.
+    fn exits(&self) -> impl Iterator<Item = (u32, Time)> {
+        (0..self.slots().count()).filter_map(|at| Some((at, self.value(at)?.0.next_exit()?)))
     }
 }
 
@@ -72,6 +79,48 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
         self.edit().change_parts(key, change);
         self.settle();
         Ok(())
+    }
+
+    /// [`change_entry`](Self::change_entry) where a window of a duration is in each entry.
+    /// What arrives there can be the next to leave (END-9).
+    pub fn change_timed_entry(
+        &mut self,
+        key: K,
+        change: P::Change,
+        wakes: &mut Wakes,
+        at: Place,
+    ) -> Result<(), Fault> {
+        self.change_entry(key.clone(), change, at)?;
+        // An arrival takes no other entry's exit away, so nothing else is looked at.
+        let next = self.entry(&key).and_then(|entry| entry.0.next_exit());
+        if let Some(next) = next
+            && (wakes.pending == NEVER || next < wakes.pending)
+        {
+            wakes.at(next);
+        }
+        Ok(())
+    }
+
+    /// END-9. Takes what is too old out of the windows in its entries, before the body
+    /// reads or writes them, and asks for the next wake. An entry that a value left ticks.
+    pub fn expire(&mut self, wakes: &mut Wakes) {
+        let now = self.now();
+        let dict = self.stored();
+        let due = dict.exits().filter(|(_, exit)| *exit <= now);
+        let due: Vec<K> = due.map(|(at, _)| dict.key(at)).collect();
+        if !due.is_empty() {
+            let dict = self.edit();
+            for key in due {
+                dict.change_parts(key, P::Change::default());
+            }
+            self.settle();
+        }
+        self.exits(wakes);
+    }
+
+    /// END-9. Asks for a wake when the next value leaves a window in an entry.
+    pub fn exits(&self, wakes: &mut Wakes) {
+        wakes.exit_at(self.stored().exits().map(|(_, exit)| exit).min());
     }
 
     /// Publishes a change of the dictionary, in which each entry is a change itself
@@ -129,9 +178,15 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
         if !self.modified() {
             return None;
         }
-        let updated = self.updated().map(|(key, entry)| {
+        let updated = self.updated().filter_map(|(key, entry)| {
             let parts = entry.value().map(|entry| &entry.0);
-            (key, P::moved(&P::views(parts, entry)))
+            let change = P::moved(&P::views(parts, entry));
+            // END-9. A value that only left a window is no change of the entry.
+            let mut told = !P::TIMED;
+            if !told {
+                P::visit(&change, 0, &mut |_, _| told = true);
+            }
+            told.then_some((key, change))
         });
         Some(DictDelta {
             updated: updated.collect(),

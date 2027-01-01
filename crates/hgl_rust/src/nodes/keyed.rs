@@ -69,7 +69,7 @@ impl Writer<'_> {
 
     /// CTRL-12, CTRL-17. What a loop over `value` goes through, where that is an
     /// input: no statement changes one, so it is read in place.
-    pub(super) fn looped(&self, value: &Value) -> Option<String> {
+    pub(super) fn looped(&mut self, value: &Value) -> Option<String> {
         match value.kind {
             ValueKind::Read(local) if self.bindings[local].role == Role::Input => {
                 let wholes = self.whole_entries(local, value.at);
@@ -231,7 +231,7 @@ impl Writer<'_> {
             Collection::Invalidate(None)
                 if self.publishes_keyed().is_some() || self.publishes_entries().is_some() =>
             {
-                "temp0.invalidate()".to_owned()
+                self.and_exits("temp0.invalidate()".to_owned())
             }
             // END-4. The engine bars no later write of a whole value: the node does.
             Collection::Invalidate(None) if self.clears => {
@@ -249,8 +249,18 @@ impl Writer<'_> {
                     return self.missing(value.at, "an `invalidate` of this part of the result");
                 };
                 let key = self.fitted(key, Some(&Repr::Scalar(ty)), depth);
-                format!("temp0.invalidate_entry({key})")
+                self.and_exits(format!("temp0.invalidate_entry({key})"))
             }
+        }
+    }
+
+    /// END-9. `call` takes entries of the result away, and what was to leave a window in one
+    /// wakes the node no more.
+    fn and_exits(&self, call: String) -> String {
+        if self.exits {
+            format!("{{ {call}; {} }}", super::EXITS.trim_end_matches(';'))
+        } else {
+            call
         }
     }
 

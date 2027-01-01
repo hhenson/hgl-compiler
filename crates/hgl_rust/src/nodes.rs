@@ -76,6 +76,10 @@ pub(crate) fn holds_struct(
     ordinary_type(program, &whole).is_some()
 }
 
+/// END-9. The statement that asks for a wake when the next value leaves a window in the
+/// result, after a write of it.
+const EXITS: &str = "temp0.exits(&mut self.temp6);";
+
 /// The local of a node's `run` that says whether the evaluation invalidated the result.
 const CLEARED: &str = "temp7";
 
@@ -110,6 +114,7 @@ pub(crate) fn write(
         gives_result: false,
         arrives: false,
         inline_time: false,
+        exits: false,
         clears: false,
         testing: false,
         nested: None,
@@ -222,6 +227,8 @@ pub(crate) fn write(
     }
 
     writer.inline_time = inline_time;
+    writer.exits = writer.edited().is_some_and(|shape| shape.timed())
+        || (writer.publishes_entries()).is_some_and(|entries| entries.shape.timed());
     if writer.formats() {
         writer.cycle = Cycle::Given;
     }
@@ -244,16 +251,23 @@ pub(crate) fn write(
     let entry = writer.run_entry(node, edited.is_some());
     let mut wakes = "";
     let mut expire = String::new();
-    if inline_time {
+    if inline_time || writer.exits {
         cells.fields.push_str(" temp6: ::hgl_engine::Wakes,");
         cells.names.push_str(" temp6: ::hgl_engine::Wakes::new(),");
         wakes = "        fn wakes(&mut self) -> Option<&mut ::hgl_engine::Wakes> { Some(&mut self.temp6) }\n";
         // TIME-3, END-9. An exit alone skips the handlers. A simultaneous loss
         // wakes them even though the withdrawn input no longer reports modified.
         let active = writer.input_woke(node);
+        let expired = if inline_time {
+            "temp0.update_window(None, &mut self.temp6);".to_owned()
+        } else if edited.is_some() {
+            format!("temp0.expire(); {EXITS}")
+        } else {
+            "temp0.expire(&mut self.temp6);".to_owned()
+        };
         let _ = writeln!(
             expire,
-            "            if self.temp6.delivered() {{ temp0.update_window(None, &mut self.temp6); if !({active}) {{ return Ok(()); }} }}"
+            "            if self.temp6.delivered() {{ {expired} if !({active}) {{ return Ok(()); }} }}"
         );
     }
     if writer.piece.reach.broken.is_some() {
@@ -326,7 +340,10 @@ pub(crate) fn write(
         ) -> Result<(), Fault> {{
 "
     );
-    text.push_str(&expire);
+    // The parts of a fixed result are written through one edit, which begins below.
+    if edited.is_none() {
+        text.push_str(&expire);
+    }
     text.push_str(&entry);
     if timed {
         let _ = writeln!(text, "            let {CYCLE} = temp2.now();");
@@ -345,6 +362,7 @@ pub(crate) fn write(
             text,
             "            let mut temp0 = temp0.edit_parts::<{leaves}>(temp2);"
         );
+        text.push_str(&expire);
     }
     text.push_str(&body);
     let mut wired = if let Some(key) = key {
@@ -426,6 +444,8 @@ struct Writer<'a> {
     arrives: bool,
     /// TIME-7. The written node manages its own timed output and exit wakes.
     inline_time: bool,
+    /// END-9. A window of a duration is a part of the result, whose exits wake the node.
+    exits: bool,
     /// END-4. The node takes its whole value away somewhere, so [`CLEARED`] says whether
     /// this evaluation did, and each write asks it.
     clears: bool,
