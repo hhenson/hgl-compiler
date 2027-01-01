@@ -1219,3 +1219,108 @@ const fn calls() -> i64 => flag<(KEY == KEY)>().value
     ));
     assert!(!checked.report.contains("panicked"), "{}", checked.report);
 }
+
+/// GEN-3, OPS-12: a `!=` in a `requires` is the complement of `==` by core's `ne_`
+/// alone. One that the program declares has no value here, so the guard that
+/// selects it is not taken to hold (#5926).
+#[test]
+fn a_requirement_asks_the_declared_ne() {
+    let unmet = &["constraint/requires.unmet"][..];
+    let declarations = r#"
+const ONE: list<i64> = [1]
+const TWO: list<i64> = [2]
+const fn apart<const a: list<i64>, const b: list<i64>>() -> i64 requires a != b => 1
+const fn from_one<const a: list<i64>>() -> i64 requires [1] != a => 1
+const fn same<const a: list<i64>, const b: list<i64>>() -> i64 requires a == b => 1
+"#;
+    let of_lists = "impl const fn ne_(lhs: list<i64>, rhs: list<i64>) -> bool => false\n";
+    let of_others = "impl const fn ne_(lhs: list<str>, rhs: list<str>) -> bool => false\n";
+    for (call, by_core, declared) in [
+        ("apart<[1], [2]>()", &NONE[..], unmet),
+        ("apart<ONE, TWO>()", &NONE[..], unmet),
+        ("from_one<[2]>()", &NONE[..], unmet),
+        ("apart<[1], [1]>()", unmet, unmet),
+        // `==` selects no `ne_`.
+        ("same<[1], [1]>()", &NONE[..], &NONE[..]),
+        ("same<[1], [2]>()", unmet, unmet),
+    ] {
+        for (candidate, expected) in [("", by_core), (of_others, by_core), (of_lists, declared)] {
+            let text =
+                format!("{declarations}{candidate}test guard {{\n    assert {call} == 1\n}}\n");
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}
+
+/// GEN-3, UNIT-13: a membership in a `requires`, and its negation, use the
+/// equality that `==` uses: of two structs by the declared `compare_`, and by
+/// their fields where there is none (#5926).
+#[test]
+fn a_requirement_membership_uses_the_declared_equality() {
+    let declarations = r#"
+struct Quote {
+    venue: str
+    price: i64
+}
+const NORTH: Quote = Quote(venue: "north", price: 5)
+const SOUTH: Quote = Quote(venue: "south", price: 5)
+const DEAR: Quote = Quote(venue: "north", price: 6)
+const fn outside<const a: Quote, const b: Quote>() -> i64 requires !(a in {b,}) => 1
+const fn within<const a: Quote, const b: Quote>() -> i64 requires a in {DEAR, b} => 1
+const fn listed<const a: list<Quote>, const b: list<Quote>>() -> i64 requires a in {b,} => 1
+"#;
+    let by_price = "impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => \
+                    lhs.price <=> rhs.price\n";
+    for (call, by_fields, scoped) in [
+        ("outside<NORTH, SOUTH>()", true, false),
+        ("outside<NORTH, DEAR>()", true, true),
+        ("outside<NORTH, NORTH>()", false, false),
+        ("within<NORTH, SOUTH>()", false, true),
+        ("within<DEAR, SOUTH>()", true, true),
+        ("listed<[NORTH], [SOUTH]>()", false, true),
+        ("listed<[NORTH], [DEAR]>()", false, false),
+    ] {
+        for (declared, held) in [(by_price, scoped), ("", by_fields)] {
+            let text =
+                format!("{declarations}{declared}test guard {{\n    assert {call} == 1\n}}\n");
+            let expected = match held {
+                true => &NONE[..],
+                false => &["constraint/requires.unmet"][..],
+            };
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}
+
+/// GEN-3, EXPR-5: a candidate for another type changes no guard: a literal
+/// beside a parameter is still read as a value of the parameter's type (#5926).
+#[test]
+fn a_requirement_reads_a_literal_as_its_parameter_beside_a_candidate() {
+    let declarations = r#"
+struct Other { n: i64 }
+enum Mode { fast, slow }
+const fn weights<const w: list<f64>>() -> i64 requires w in {[1, 2], [3]} => 1
+const fn exact<const w: list<f64>>() -> i64 requires w == [1, 2] => 1
+const fn paced<const m: Mode>() -> i64 requires m in {.slow,} => 1
+const fn counted<const n: i64>() -> i64 requires n in {1, 2} && n != 2 => 1
+"#;
+    let other = "impl const fn compare_(lhs: Other, rhs: Other) -> CmpResult => .less\n";
+    for declared in ["", other] {
+        for (call, held) in [
+            ("weights<[1.0, 2.0]>()", true),
+            ("weights<[1.0, 3.0]>()", false),
+            ("exact<[1.0, 2.0]>()", true),
+            ("paced<Mode.slow>()", true),
+            ("paced<Mode.fast>()", false),
+            ("counted<1>()", true),
+            ("counted<2>()", false),
+        ] {
+            let text = format!("{declarations}{declared}const fn calls() -> i64 => {call}\n");
+            let expected = match held {
+                true => &NONE[..],
+                false => &["constraint/requires.unmet"][..],
+            };
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}

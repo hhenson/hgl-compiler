@@ -2946,6 +2946,8 @@ fn extract_relation_domains(
                 ctx.constant_value(left, None),
                 ctx.constant_value(right, None),
             )
+            // OPS-12: the call matcher asks the candidate that decides these.
+            && !crate::constant::compares_in_scope(ctx.typer.env.program, &left_val.value)
             && let Some(same) = left_val.value.equals(&right_val.value)
             && same != eq
         {

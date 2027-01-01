@@ -31,7 +31,7 @@ use crate::constant::{
     ConstantLiterals, ConstantSubstitution, Constants, Fault, Refused, Scope, Typed,
 };
 use crate::declared::{names_parameter, substitute_within};
-use crate::hir::{DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
+use crate::hir::{BinaryOperator, DefaultExpr, Expr, ExprKind, Form, Value, ValueCategory};
 use crate::program::{Binding, Declaration, DeclarationKind, Program};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, FieldRef, GenericKind, GenericParameter, NamedKind,
@@ -86,11 +86,12 @@ fn given_value_type(
     }
 }
 
-/// GEN-3: whether two operands of the `requires` of a declaration with
-/// these generic parameters are equal constants, `given` in their place
-/// ([`crate::constant::equal`]). A quantifier's key among `given` has the
+/// GEN-3: whether `operator`, `==` or `!=`, holds of two operands of the
+/// `requires` of a declaration with these generic parameters, `given` in their
+/// place ([`crate::constant::compares`]). A quantifier's key among `given` has the
 /// type of its value (GEN-10b, GEN-17).
-pub(super) fn equal_operands(
+pub(super) fn related_operands(
+    operator: BinaryOperator,
     (left, right): (&SourceUse, &SourceUse),
     generics: &[GenericParameter],
     given: &[(Location, &Argument)],
@@ -108,7 +109,8 @@ pub(super) fn equal_operands(
         present: &[],
         constants,
     };
-    crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
+    let (left, right) = ((left.owner, left.used), (right.owner, right.used));
+    crate::constant::compares(operator, left, right, &scope)
 }
 
 /// EXPR-7: a known index in the `requires` `condition` that is outside the
@@ -2077,7 +2079,7 @@ impl Program {
     /// EXPR-6, GEN-8: the negation, the connective or the comparison of two
     /// boxes that `value` leaves to the run, as [`Self::constant`] gives it.
     pub(crate) fn boolean_constant(&self, value: &ConstantValue, at: Location) -> Option<ExprKind> {
-        use crate::hir::{BinaryOperator, UnaryOperator};
+        use crate::hir::UnaryOperator;
         let written = |kind: ExprKind, ty: Type| Expr {
             kind,
             ty,

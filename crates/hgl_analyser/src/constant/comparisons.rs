@@ -6,7 +6,7 @@
 //! given that (GEN-5, GEN-7, OPS-12). Until then the constant holds the
 //! comparison. The functions here say whether a constant holds one, work it
 //! out with the candidate its scope selects, and say when one has no value
-//! here (GEN-8c). `==` itself is in the reader, [`equal`](super::equal).
+//! here (GEN-8c). `==` itself is in the reader, [`compares`](super::compares).
 
 use super::{
     CompareConstants, ConstantSubstitution, Constants, Scope, Typed, computed, enum_type,
@@ -39,7 +39,7 @@ fn awaits_selection(value: &ConstantValue) -> bool {
 }
 
 /// GEN-3, OPS-12: whether `==` of the known constant `value` is for the scope to
-/// answer ([`equal`](super::equal)): the program declares a candidate that may take
+/// answer ([`compares`](super::compares)): the program declares a candidate that may take
 /// the type of a scalar or an enum member, or any at all for a struct, a list, a
 /// tuple or a dictionary, whose parts it may take. A set finds its members by key
 /// (COLL-11). One held by its name, and a part of one, is of its declared type.
