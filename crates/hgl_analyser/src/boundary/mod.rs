@@ -877,12 +877,25 @@ fn exact_span_reads(stream: &[Token]) -> Vec<(usize, &'static str)> {
     found
 }
 
+/// Whether `field` of a pattern of the struct `path` is one that `apart.rs` names only to
+/// leave it: `Program { runtime_store_keys: _, .. }`. Its pattern names each field of
+/// `Program`, and `_` reads none.
+fn discarded(file: &str, path: &syn::Path, field: &syn::FieldPat) -> bool {
+    file == "hgl_program/src/apart.rs"
+        && path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Program")
+        && matches!(*field.pat, syn::Pat::Wild(_))
+}
+
 /// Struct patterns that bind a published lexical table field (#1615): both
 /// named (`Module { bindings: table, .. }`) and shorthand (`Module { bindings, .. }`),
 /// including borrowed and nested patterns, `matches!` under any name a `use`
 /// gives it, and the left side of an assignment. Producer buffer
 /// destructures in `read.rs` (`Reader`) and `resolve.rs` (`Resolver`), and
 /// `EnumOf { written, .. }` (an enum's written name, not a table), stay legal.
+/// So does a field that `apart.rs` discards by name ([`discarded`]).
 fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     use syn::ext::IdentExt;
     use syn::visit::{self, Visit};
@@ -1072,7 +1085,9 @@ fn pattern_tables(file: &str, text: &str) -> Vec<(usize, &'static str)> {
     impl<'ast> Visit<'ast> for PatternFinder<'_> {
         fn visit_pat_struct(&mut self, pat: &'ast syn::PatStruct) {
             for field in &pat.fields {
-                self.field(&pat.path, &field.member);
+                if !discarded(self.file, &pat.path, field) {
+                    self.field(&pat.path, &field.member);
+                }
             }
             visit::visit_pat_struct(self, pat);
         }
@@ -1184,14 +1199,6 @@ mod tests {
                         | "unplanned_module_patterns"
                         | "pack_branch_reports"
                         | "inferred_key_exprs",
-                    )
-                    // It names each field of `Program` once and reads none of these.
-                    | (
-                        "hgl_program/apart.rs",
-                        "unplanned_module_patterns"
-                        | "inferred_key_exprs"
-                        | "runtime_store_keys"
-                        | "pack_branch_reports",
                     )
                     | ("read.rs", "annotation_slots")
                     | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
@@ -1802,6 +1809,29 @@ mod tests {
             ),
             [(1, "bindings")]
         );
+    }
+
+    /// #5629: `apart.rs` names each field of `Program`. It may discard a table
+    /// there, and not read one.
+    #[test]
+    fn a_reading_apart_only_discards_tables() {
+        let apart = "hgl_program/src/apart.rs";
+        for table in FORBIDDEN_TABLES {
+            let discards = format!("let Program {{ journal, {table}: _, .. }} = self;");
+            assert!(violations_in(apart, &discards).is_empty(), "{table}");
+            let elsewhere = violations_in("src/values/expressions.rs", &discards);
+            assert_eq!(elsewhere, [(1, *table)]);
+            for read in [
+                "let keys = &self.TABLE;",
+                "let Program { TABLE, .. } = self;",
+                "let Program { TABLE: keys, .. } = self;",
+                "let Program { TABLE: _, .. } = self; let keys = &self.TABLE;",
+                "let Module { TABLE: _, .. } = module;",
+            ] {
+                let text = read.replace("TABLE", table);
+                assert_eq!(violations_in(apart, &text), [(1, *table)], "{text}");
+            }
+        }
     }
 
     /// #1958: the pass order may name `ParsedFile` only on its entry
