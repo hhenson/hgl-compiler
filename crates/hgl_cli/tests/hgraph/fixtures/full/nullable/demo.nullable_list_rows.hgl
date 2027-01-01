@@ -1,0 +1,207 @@
+module demo.nullable_list_rows
+
+# TYPE-9, TYPE-14, TIME-9 (#1604): a position of a fixed or a growing list that is
+# a `Quote?` has the children of a `Quote`, and a null that is its own.
+
+struct Quote {
+    bid: i64
+    ask: i64
+}
+
+fn fixed(rows: list<Quote?, 2>) -> list<Quote?, 2> => rows
+fn growing(rows: list<Quote?>) -> list<Quote?> => rows
+
+# TIME-7, END-3: the delta read, and published again.
+fn fixed_again(rows: list<Quote?, 2>) -> list<Quote?, 2> {
+    when modified(rows) { return delta_value(rows) }
+}
+fn growing_again(rows: list<Quote?>) -> list<Quote?> {
+    when modified(rows) { return delta_value(rows) }
+}
+
+# valid(row), all_valid(row), valid(bid), valid(ask), all_valid(rows)
+fn fixed_state(rows: list<Quote?, 2>) -> tuple<bool, bool, bool, bool, bool> {
+    when { return (valid(rows[0]), all_valid(rows[0]), valid(rows[0].bid), valid(rows[0].ask), all_valid(rows)) }
+}
+fn growing_state(rows: list<Quote?>) -> tuple<bool, bool, bool, bool, bool> {
+    when { return (valid(rows[0]), all_valid(rows[0]), valid(rows[0].bid), valid(rows[0].ask), all_valid(rows)) }
+}
+
+# FN-11, FN-12: a lifted call waits for a whole quote. One with no value is null.
+const fn ask_of(quote: Quote?) -> i64 {
+    if quote == null { return -1 }
+    return quote.ask
+}
+const fn fixed_first(rows: list<Quote?, 2>) -> i64 => ask_of(rows[0])
+const fn growing_first(rows: list<Quote?>) -> i64 => ask_of(rows[0])
+fn fixed_lifted(rows: list<Quote?, 2>) -> i64 => fixed_first(rows)
+fn growing_lifted(rows: list<Quote?>) -> i64 => growing_first(rows)
+
+# TIME-9: a field of a position, read in a hook and selected in a graph.
+fn fixed_hook(rows: list<Quote?, 2>) -> i64 { when valid(rows[0].ask) { return rows[0].ask } }
+fn growing_hook(rows: list<Quote?>) -> i64 { when valid(rows[0].ask) { return rows[0].ask } }
+fn fixed_ask(rows: list<Quote?, 2>) -> i64 => rows[0].ask
+fn growing_ask(rows: list<Quote?>) -> i64 => rows[0].ask
+
+# ERR-12: the null mark of a position.
+fn fixed_absent(rows: list<Quote?, 2>) -> bool { when valid(rows[0]) { return rows[0] == null } }
+fn growing_absent(rows: list<Quote?>) -> bool { when valid(rows[0]) { return rows[0] == null } }
+
+# The two shapes differ in the type of a delta and in their sizes, and every reader
+# gives the same of both.
+test fixed_and_growing_rows {
+    let rows = eval fixed(rows: [
+        [Quote(bid: 1, ask: 3), Quote(bid: 10, ask: 30)],
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>()}),
+        delta<list<Quote?, 2>>(removed: {0,}),
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>(value: delta<Quote>(ask: 4))}),
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
+        delta<list<Quote?, 2>>(removed: {0,}),
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>(value: delta<Quote>(ask: 4))}),
+    ])
+    # TYPE-16g: a published null is an update, and a removal is none.
+    assert rows == [
+        [Quote(bid: 1, ask: 3), Quote(bid: 10, ask: 30)],
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>()}),
+        delta<list<Quote?, 2>>(removed: {0,}),
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>(value: delta<Quote>(ask: 4))}),
+        [Quote(bid: 2, ask: 4), Quote(bid: 10, ask: 30)],
+        delta<list<Quote?, 2>>(removed: {0,}),
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
+        [Quote(bid: 2, ask: 4), Quote(bid: 10, ask: 30)],
+    ]
+    assert eval fixed_again(rows: rows) == rows
+
+    let grown = eval growing(rows: [
+        [Quote(bid: 1, ask: 3), Quote(bid: 10, ask: 30)],
+        delta<list<Quote?>>(updated: {0: delta<Quote?>()}),
+        delta<list<Quote?>>(removed: {0,}),
+        delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(ask: 4))}),
+        delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
+        delta<list<Quote?>>(removed: {0,}),
+        delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
+        delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(ask: 4))}),
+    ])
+    assert grown == [
+        [Quote(bid: 1, ask: 3), Quote(bid: 10, ask: 30)],
+        delta<list<Quote?>>(updated: {0: delta<Quote?>()}),
+        delta<list<Quote?>>(removed: {0,}),
+        delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(ask: 4))}),
+        [Quote(bid: 2, ask: 4), Quote(bid: 10, ask: 30)],
+        delta<list<Quote?>>(removed: {0,}),
+        delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
+        [Quote(bid: 2, ask: 4), Quote(bid: 10, ask: 30)],
+    ]
+    assert eval growing_again(rows: grown) == grown
+
+    let states = eval fixed_state(rows: rows)
+    assert states == [
+        (true, true, true, true, true),
+        (true, true, false, false, true),
+        (false, false, false, false, true),
+        (true, false, false, true, true),
+        (true, true, true, true, true),
+        (false, false, false, false, true),
+        (true, false, true, false, true),
+        (true, true, true, true, true),
+    ]
+    assert eval growing_state(rows: grown) == states
+    let lifted = eval fixed_lifted(rows: rows)
+    assert lifted == [3, -1, -1, _, 4, -1, _, 4]
+    assert eval growing_lifted(rows: grown) == lifted
+    let hooked = eval fixed_hook(rows: rows)
+    assert hooked == [3, _, _, 4, 4, _, _, 4]
+    assert eval growing_hook(rows: grown) == hooked
+    let asks = eval fixed_ask(rows: rows)
+    assert asks == [3, _, _, 4, _, _, _, 4]
+    assert eval growing_ask(rows: grown) == asks
+    let absent = eval fixed_absent(rows: rows)
+    assert absent == [false, true, _, false, false, _, false, false]
+    assert eval growing_absent(rows: grown) == absent
+}
+
+# TIME-1, TIME-9: a null and a position with no value read the same in the whole list.
+test the_whole_values_agree {
+    assert eval fixed(rows: [
+        [Quote(bid: 1, ask: 3), null],
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>()}),
+        delta<list<Quote?, 2>>(removed: {0,}),
+    ]) == [[Quote(bid: 1, ask: 3), null], [null, null], [null, null]]
+    assert eval growing(rows: [
+        [Quote(bid: 1, ask: 3), null],
+        delta<list<Quote?>>(updated: {0: delta<Quote?>()}),
+        delta<list<Quote?>>(removed: {0,}),
+    ]) == [[Quote(bid: 1, ask: 3), null], [null, null], [null, null]]
+}
+
+# TYPE-16: a growing list of nulls grows and shrinks.
+test a_growing_list_is_resized {
+    assert eval growing(rows: [
+        [],
+        [null],
+        [Quote(bid: 1, ask: 3), null],
+        [null],
+        delta<list<Quote?>>(updated: {1: delta<Quote?>(value: delta<Quote>(bid: 5))}),
+    ]) == [
+        [],
+        [null],
+        [Quote(bid: 1, ask: 3), null],
+        [null],
+        delta<list<Quote?>>(updated: {1: delta<Quote?>(value: delta<Quote>(bid: 5))}, size_modified: 2),
+    ]
+}
+
+# EXPR-9: a list made of nullable connections.
+fn fixed_made(a: Quote?, b: Quote?) -> list<Quote?, 2> => [a, b]
+fn growing_made(a: Quote?, b: Quote?) -> list<Quote?> => [a, b]
+
+test a_list_of_connections {
+    assert eval fixed_made(a: [Quote(bid: 1, ask: 3), delta<Quote>(bid: 2)], b: [null, _]) == [
+        [Quote(bid: 1, ask: 3), null],
+        delta<list<Quote?, 2>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
+    ]
+    assert eval growing_made(a: [Quote(bid: 1, ask: 3), delta<Quote>(bid: 2)], b: [null, _]) == [
+        [Quote(bid: 1, ask: 3), null],
+        delta<list<Quote?>>(updated: {0: delta<Quote?>(value: delta<Quote>(bid: 2))}),
+    ]
+}
+
+# TYPE-9: a struct with such a field, beside one whose own field is a `Quote?`,
+# and a list of nullable tuples.
+struct Keyed {
+    key: str
+    quote: Quote?
+}
+struct Desk {
+    name: str
+    rows: list<Quote?>
+}
+fn relay_keyed(entry: Keyed) -> Keyed => entry
+fn relay_desk(desk: Desk) -> Desk => desk
+fn pairs(rows: list<tuple<i64, i64>?, 2>) -> list<tuple<i64, i64>?, 2> => rows
+
+test nullable_parts_of_other_values {
+    assert eval relay_keyed(entry: [
+        Keyed(key: "a", quote: Quote(bid: 1, ask: 3)),
+        delta<Keyed>(quote: delta<Quote?>()),
+        delta<Keyed>(quote: delta<Quote>(bid: 2)),
+    ]) == [
+        Keyed(key: "a", quote: Quote(bid: 1, ask: 3)),
+        Keyed(key: "a", quote: null),
+        delta<Keyed>(quote: delta<Quote>(bid: 2)),
+    ]
+    assert eval relay_desk(desk: [
+        Desk(name: "a", rows: [Quote(bid: 1, ask: 3), null]),
+        delta<Desk>(rows: delta<list<Quote?>>(updated: {1: delta<Quote?>(value: delta<Quote>(bid: 5))})),
+    ]) == [
+        Desk(name: "a", rows: [Quote(bid: 1, ask: 3), null]),
+        delta<Desk>(rows: delta<list<Quote?>>(updated: {1: delta<Quote?>(value: delta<Quote>(bid: 5))})),
+    ]
+    assert eval pairs(rows: [
+        [(1, 2), null],
+        delta<list<tuple<i64, i64>?, 2>>(updated: {0: delta<tuple<i64, i64>?>()}),
+    ]) == [[(1, 2), null], [null, null]]
+}
+
+# eval-run: compiler, 5 tests: A nullable struct or tuple as a position of a fixed or growing list (#1604)

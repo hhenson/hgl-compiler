@@ -129,6 +129,8 @@ fn a_valid_composite_can_leave_a_node_unwoken() {
         ("list<list<i64>, 2>", "", "when { return true }", true),
         ("list<Sides>", "", "when { return true }", true),
         ("list<list<i64>>", "", "when { return true }", true),
+        // TYPE-9: a nullable row is told of its parts as the row itself is.
+        ("list<tuple<i64, i64>?>", "", "when { return true }", true),
         ("list<i64>", "", "when { return true }", false),
         (
             "Sides",
