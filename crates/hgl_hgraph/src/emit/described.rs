@@ -233,7 +233,7 @@ impl Emitter<'_> {
                 );
                 return None;
             }
-            let index = self.described(ty);
+            let index = self.description_of(ty);
             self.note_description(index);
             given.push(format!("::{}", constant(index)));
         }
@@ -242,7 +242,7 @@ impl Emitter<'_> {
 
     /// The number in this module of the description of `ty`, which has one
     /// ([`undescribed`]). The first call for a type writes it.
-    fn described(&mut self, ty: &Type) -> usize {
+    fn description_of(&mut self, ty: &Type) -> usize {
         let ty = held(ty);
         if let Some(index) = self.descriptions.iter().position(|known| known.ty == ty) {
             return index;
@@ -273,11 +273,11 @@ impl Emitter<'_> {
         let (kind, rest) = match ty {
             Type::Scalar(scalar) => (scalar_kind(*scalar).unwrap_or_default(), String::new()),
             Type::Nullable(payload) => {
-                parts.push(self.described(payload));
+                parts.push(self.description_of(payload));
                 ("nullable", format!(", .inner = &{}", constant(parts[0])))
             }
             Type::List { element, size } => {
-                parts.push(self.described(element));
+                parts.push(self.description_of(element));
                 let inner = constant(parts[0]);
                 match size.as_ref().and_then(|size| length(&size.value)) {
                     Some(size) => ("fixed_list", format!(", .inner = &{inner}, .size = {size}")),
@@ -285,13 +285,13 @@ impl Emitter<'_> {
                 }
             }
             Type::Dict { key, value } => {
-                parts.push(self.described(value));
-                parts.push(self.described(key));
+                parts.push(self.description_of(value));
+                parts.push(self.description_of(key));
                 let [value, key] = [constant(parts[0]), constant(parts[1])];
                 ("dictionary", format!(", .inner = &{value}, .key = &{key}"))
             }
             Type::Tuple(positions) => {
-                parts.extend(positions.iter().map(|ty| self.described(ty)));
+                parts.extend(positions.iter().map(|ty| self.description_of(ty)));
                 let named = parts.iter().map(|part| format!("&{}", constant(*part)));
                 let named = named.collect::<Vec<_>>().join(", ");
                 // C++ has no array of no element.
@@ -331,7 +331,7 @@ impl Emitter<'_> {
             _ => {
                 let mut fields = String::new();
                 for (field, ty) in fields_of(program, ty).unwrap_or_default() {
-                    let part = self.described(&ty);
+                    let part = self.description_of(&ty);
                     parts.push(part);
                     fields.push_str(&format!(
                         "    {{{}, {}, {}}},\n",

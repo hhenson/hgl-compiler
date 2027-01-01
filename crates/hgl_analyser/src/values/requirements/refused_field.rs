@@ -35,7 +35,7 @@ struct Place {
 /// What looking into a false condition comes to.
 enum Found {
     /// The type it is false of.
-    Field(Place),
+    Field(Box<Place>),
     /// A struct on the way again, which is refused for another of its fields.
     Repeat,
 }
@@ -152,7 +152,7 @@ impl Typer<'_> {
         });
         self.take_back(mark, false);
         match found? {
-            Found::Field(place) => Some(place),
+            Found::Field(place) => Some(*place),
             Found::Repeat => None,
         }
     }
@@ -254,7 +254,7 @@ impl Typer<'_> {
             found = self.refused_by(asked, &body, within, search);
             // GEN-10g: the repeat itself holds, so another field is why.
             if !matches!(found, Some(Found::Repeat)) {
-                found = found.or(Some(Found::Field(field)));
+                found = found.or(Some(Found::Field(Box::new(field))));
                 break;
             }
         }
@@ -270,7 +270,7 @@ impl Typer<'_> {
         (bound, place): (Bound<'_>, Option<&Place>),
         search: &mut Search,
     ) -> Option<Found> {
-        let end = || place.cloned().map(Found::Field);
+        let end = || place.map(|place| Found::Field(Box::new(place.clone())));
         let mut operands = call.requirement_operands();
         let (Some(operand), None) = (operands.next(), operands.next()) else {
             return end();
@@ -290,7 +290,7 @@ impl Typer<'_> {
         };
         let deeper = self.refused_in_candidate(asked, call, &here, search);
         // The type that the call gives is no field of it.
-        deeper.or_else(|| place.is_some().then_some(Found::Field(here)))
+        deeper.or_else(|| place.is_some().then_some(Found::Field(Box::new(here))))
     }
 
     /// What the one candidate that takes the type at `here` is false of, where
