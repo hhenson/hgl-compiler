@@ -189,9 +189,9 @@ fn departure(readings: rolling_window<i64, 3us, 1us>) -> i64 {
     }
 }
 fn last_exit(s: Shape) -> i64 {
-    let recent = s as Recent
-    if recent == null { return -1 }
-    return departure(recent.readings)
+    # EXPR-34.9 permits a test, but a window rules out Recent?.
+    if s is Recent { return departure(s.readings) }
+    return -1
 }
 fn across_window(s: Shape) -> i64 => capture(last_exit, s).value
 fn exited(reading: i64) -> i64 =>
