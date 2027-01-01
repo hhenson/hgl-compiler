@@ -167,6 +167,8 @@ impl Program {
             comparisons: _,
             runtime_store_key_owners: _,
             // Not written through a shared reference.
+            limits: _,
+            tuning: _,
             dispatch_tables: _,
             has_dependent_type_queries: _,
             deferred_type_fits: _,
