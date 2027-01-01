@@ -28,8 +28,8 @@ fn a_trigger_writes_its_lines() {
 }
 
 /// IDX-8, FN-3, FN-6: two equal reads of a property are one connection, so two equal calls
-/// of a sink on them are one sink, with one state, and it writes once in a cycle. The owner
-/// ruled this the right result (#5311). hgraph writes twice, which is a fault of that target
+/// of a sink on them are one sink, with one state, and it writes once in a cycle. The
+/// operator settled this from the rules (#5311). hgraph writes twice, a fault of that target
 /// (hgl-compiler#5530), so `signals_on_the_sdk` holds it to the record and not to these
 /// lines. `OPEN.md` of hgl-rust lists the difference in its part D.
 #[test]
