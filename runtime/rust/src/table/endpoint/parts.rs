@@ -7,11 +7,11 @@
 
 use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
-use crate::composite::{EntryParts, InPlace};
+use crate::composite::{EntryParts, InPlace, Taken};
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
-use crate::views::{In, Out};
+use crate::views::{In, News, Out, Stamp};
 
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
@@ -25,9 +25,40 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
         });
         entries.collect()
     }
+
+    /// The leaves that a later walk of this cycle edited in a slot, each with its stamp
+    /// from before. `None` in the first walk, whose stamps say as much.
+    fn edited(&self, at: u32) -> Option<&[Option<Stamp>]> {
+        let Store::Own(dict) = &self.store else {
+            return None;
+        };
+        let visit = dict.table.again.then(|| dict.table.later.visits.get(&at));
+        let parts = visit.flatten().map(|visit| visit.parts.as_slice());
+        parts.filter(|parts| !parts.is_empty())
+    }
 }
 
 impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
+    /// [`retain_dict`](Self::retain_dict) for entries with parts, of which each is
+    /// published alone (TYPE-9): a later walk gives an entry the parts that it changed.
+    pub(crate) fn retain_entries(
+        &mut self,
+        input: In<'_, Dict<K, InPlace<P>>>,
+        ticked: bool,
+        replace: bool,
+    ) -> News {
+        let now = self.now();
+        let source = input.delta_source();
+        self.retain_by(input, ticked, replace, |to, key, (at, entry)| {
+            let mut taken = if replace {
+                Taken::whole(now)
+            } else {
+                Taken::changed(now, source.and_then(|source| source.edited(at)))
+            };
+            to.change_parts(key, entry.0.passed(&mut taken));
+        })
+    }
+
     /// Publishes the parts of one entry that `change` gives, and leaves its others:
     /// `out[key].bid = value` (TIME-7). An entry that was not there has those alone.
     /// A change that gives nothing does nothing where there is no entry, and makes no
@@ -382,6 +413,37 @@ mod tests {
         });
         assert_eq!(seen, Some((vec![(7, bid(1))], vec![])));
         assert!(!In::new(&place, 1).parts(7).rest.first.lost());
+    }
+
+    /// CTRL-13, TYPE-9: the copy of a branch's result is given in each walk the parts that
+    /// this walk changed, and not one of an earlier walk at the same time again. An entry
+    /// written whole gives each.
+    #[test]
+    fn a_copy_takes_the_parts_of_each_walk() {
+        let mut source = Stamped::never(Book::default());
+        let mut copy = Stamped::never(Book::default());
+        // Which leaves the copy's last walk edited, and what it holds.
+        let mut copied = |source: &Stamped<Book>, now, entering| {
+            Evaluation::new(&mut copy, now).retain_entries(In::new(source, now), true, entering);
+            let book = copy.inside();
+            let edited = book.edited(book.slots().member(&7).unwrap());
+            let edited =
+                edited.map(|leaves| leaves.iter().map(Option::is_some).collect::<Vec<_>>());
+            (edited, In::new(&copy, now).wholes().unwrap())
+        };
+        cycle(&mut source, 1, |out| whole(out, 7, (1, 3)));
+        let holds = |bid, ask| vec![(7, quote(bid, ask))];
+        assert_eq!(copied(&source, 1, true), (None, holds(1, 3)));
+        cycle(&mut source, 2, |out| out.change_entry(7, bid(2), AT));
+        assert_eq!(copied(&source, 2, false), (None, holds(2, 3)));
+        cycle(&mut source, 2, |out| {
+            out.change_entry(7, change(Moved::Kept, Moved::Given(4)), AT)
+        });
+        let ask = Some(vec![false, true]);
+        assert_eq!(copied(&source, 2, false), (ask, holds(2, 4)));
+        cycle(&mut source, 2, |out| whole(out, 7, (5, 6)));
+        let both = Some(vec![true, true]);
+        assert_eq!(copied(&source, 2, false), (both, holds(5, 6)));
     }
 
     /// CTRL-13: a second walk at one time reports against what was held before the

@@ -202,7 +202,11 @@ fn turned(side: Side) -> Side {
         last = side
         seen = [len(seen)]
         if maybe == null { maybe = seen[0] }
-        return before
+        seen[0] += 1
+        switch side {
+            case .buy: { return before }
+            case .sell: { return Side.buy }
+        }
     }
 }
 ",
@@ -214,6 +218,9 @@ fn turned(side: Side) -> Side {
         "let last: ::hgl_engine::types::Member = ::hgl_engine::types::Member::new(0, \"Side.buy\");",
         "self.seen = ",
         "&self.seen",
+        "self.seen.get_mut(",
+        // The arms write the output, whose name the selector does not take.
+        "temp1 if temp1 == ::hgl_engine::types::Member::new(0, \"Side.buy\") => {",
         "type Out = ::hgl_engine::types::Member;",
     ] {
         assert!(text.contains(part), "{part}\n{text}");

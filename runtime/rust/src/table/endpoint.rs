@@ -16,7 +16,6 @@ use std::hash::Hash;
 
 use super::slots::Slots;
 use super::{EntryId, HELD, Table, VALID, WAS_VALID, dict};
-use crate::composite::{EntryParts, InPlace};
 use crate::memory::{Link, Slab, Stamped, Stored};
 use crate::mesh::SnapshotField;
 use crate::outer::Divided;
@@ -82,7 +81,7 @@ impl<K: Key, V: Stored + SnapshotField> crate::mesh::Moving for Dict<K, V> {
         let mut copy = Self::default();
         let dict = copy.own();
         dict.begin(now);
-        source.copy_entries(dict, now, true, |to, key, value| {
+        source.copy_entries(dict, now, true, |to, key, (_, value)| {
             to.set(key, value.snapshot_field());
         });
         dict.finish();
@@ -102,13 +101,13 @@ impl<K: Key, V> Default for Dict<K, V> {
 impl<K: Key, V: Stored> Dict<K, V> {
     // Capture and mesh snapshots share the distinction between an
     // absent key and an existing member without a published value.
-    // `write` gives `target` the entry of a key that has a value here.
+    // `write` gives `target` the entry of a key that has a value here, in this slot.
     fn copy_entries(
         &self,
         target: &mut dict::Dict<K, V>,
         now: Time,
         replace: bool,
-        write: impl Fn(&mut dict::Dict<K, V>, K, &V),
+        write: impl Fn(&mut dict::Dict<K, V>, K, (u32, &V)),
     ) {
         let slots = self.slots();
         if replace {
@@ -119,7 +118,7 @@ impl<K: Key, V: Stored> Dict<K, V> {
             if !entry.held {
                 target.remove(entry.key);
             } else if let Some(value) = self.value(at) {
-                write(target, entry.key.clone(), value);
+                write(target, entry.key.clone(), (at, value));
             } else {
                 let slot = target.table.enter(entry.key.clone()).expect("a fresh edit");
                 if target.table.valid(slot) {
@@ -292,7 +291,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
     where
         V: Clone,
     {
-        self.retain_by(input, ticked, replace, |to, key, value| {
+        self.retain_by(input, ticked, replace, |to, key, (_, value)| {
             to.set(key, value.clone());
         })
     }
@@ -303,7 +302,7 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
         input: In<'_, Dict<K, V>>,
         ticked: bool,
         replace: bool,
-        write: impl Fn(&mut dict::Dict<K, V>, K, &V),
+        write: impl Fn(&mut dict::Dict<K, V>, K, (u32, &V)),
     ) -> News {
         let Some(source) = input.delta_source() else {
             return self.lose_dict();
@@ -360,22 +359,6 @@ impl<K: Key, V: Stored> Out<'_, Dict<K, V>> {
             self.take_back();
             if keyed { News::Keys } else { News::None }
         }
-    }
-}
-
-impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
-    /// [`retain_dict`](Self::retain_dict) for entries with parts, of which each is
-    /// published alone (TYPE-9): a later walk gives an entry the parts that changed.
-    pub(crate) fn retain_entries(
-        &mut self,
-        input: In<'_, Dict<K, InPlace<P>>>,
-        ticked: bool,
-        replace: bool,
-    ) -> News {
-        let now = self.now();
-        self.retain_by(input, ticked, replace, |to, key, entry| {
-            to.change_parts(key, entry.0.passed(now, replace));
-        })
     }
 }
 

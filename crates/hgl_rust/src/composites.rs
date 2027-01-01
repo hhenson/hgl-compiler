@@ -57,6 +57,23 @@ impl Shape {
         (shape.depth() <= DEPTH).then_some(shape)
     }
 
+    /// Whether the engine can have all of `parts`, the results of one selection, as the
+    /// members of one composite: it is held to the size of any other.
+    pub(crate) fn fits(parts: impl Iterator<Item = Self>) -> bool {
+        let whole = Self::Members(parts.collect());
+        whole.depth() <= DEPTH && whole.size() <= LEAVES
+    }
+
+    /// How many leaves it has. Each shape that it is made of was counted before, so
+    /// neither this nor a sum of them overflows.
+    fn size(&self) -> usize {
+        match self {
+            Self::Leaf(_) => 1,
+            Self::Members(members) => members.iter().map(Self::size).sum(),
+            Self::List(element, length) => element.size() * length,
+        }
+    }
+
     fn composite(program: &Program, ty: &Type, leaves: &mut usize) -> Option<Self> {
         match ty {
             Type::Named {

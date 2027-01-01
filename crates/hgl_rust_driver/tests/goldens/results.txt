@@ -122,3 +122,14 @@ cell 1 1
 cell 2 2
 ended
 passed
+test demo.results::failures
+eval 285
+cell 0 1
+broke value.index_out_of_range
+eval 286
+cell 0 5
+broke value.null
+eval 287
+cell 0 21
+broke switch.unmatched
+passed

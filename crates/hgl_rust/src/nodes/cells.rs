@@ -8,12 +8,10 @@
 //! ```
 //!
 //! A cell holds an ordinary value in the form that a local of its type has (`repr`), so a
-//! hook reads and writes it as it does a `var`. That of a nullable which has no first value
-//! starts as null.
+//! hook reads and writes it as it does a `var`.
 
 use std::fmt::Write as _;
 
-use hgl_analyser::Type;
 use hgl_analyser::hir::LocalId;
 use hgl_lower::nodes::{Cell, Kept, Role};
 
@@ -33,13 +31,12 @@ pub(super) struct Cells {
 
 impl Writer<'_> {
     /// What is expected of the first value of `cell`, and the Rust type of its field.
-    /// `None` for a cell that is not written: one of a type with no form, one that holds a
-    /// change, and one with no first value, which only a null can stand for.
+    /// `None` for a cell that is not written: one of a type with no form, and one that holds
+    /// a change.
     fn cell_form(&self, cell: &Cell) -> Option<(Option<Repr>, String)> {
         let form = self.local_form(&cell.ty)?;
-        let first = cell.initial.is_some() || matches!(cell.ty, Type::Nullable(_));
         let held = !matches!(form.0, Some(Repr::Delta(_) | Repr::Checked(_)));
-        (first && held).then_some(form)
+        (cell.initial.is_some() && held).then_some(form)
     }
 
     /// Declines each cell that is not written.
@@ -64,13 +61,10 @@ impl Writer<'_> {
         let mut cells = Cells::default();
         self.starting = true;
         for cell in &self.node.expect("node context").cells {
-            let Some((repr, ty)) = self.cell_form(cell) else {
+            let (Some((repr, ty)), Some(first)) = (self.cell_form(cell), &cell.initial) else {
                 continue;
             };
-            let from = match &cell.initial {
-                Some(first) => self.fitted(first, repr.as_ref(), 3),
-                None => "None".to_owned(),
-            };
+            let from = self.fitted(first, repr.as_ref(), 3);
             let name = &self.locals[cell.local];
             let _ = write!(cells.fields, " {name}: {ty},");
             let _ = write!(cells.names, " {name},");

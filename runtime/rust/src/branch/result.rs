@@ -182,29 +182,31 @@ wholes!(
     [T: Stored + Default + Clone, const N: usize] Row<T, N>,
 );
 
-impl<K: Key, V: Stored + Clone> Single for Dict<K, V> {
-    const HAS_KEYS: bool = true;
+/// Implements [`Single`] for a dictionary, whose entries `$retain` copies.
+macro_rules! dictionaries {
+    ($([$($of:tt)*] $ty:ty, $retain:ident);* $(;)?) => {$(
+        impl<$($of)*> Single for $ty {
+            const HAS_KEYS: bool = true;
 
-    fn copy(input: In<'_, Self>, ticked: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
-        out.retain_dict(input, ticked, entering) == News::Keys
-    }
+            fn copy(
+                input: In<'_, Self>,
+                ticked: bool,
+                entering: bool,
+                out: &mut Out<'_, Self>,
+            ) -> bool {
+                out.$retain(input, ticked, entering) == News::Keys
+            }
 
-    fn lose(out: &mut Out<'_, Self>) -> bool {
-        out.lose_dict() == News::Keys
-    }
+            fn lose(out: &mut Out<'_, Self>) -> bool {
+                out.lose_dict() == News::Keys
+            }
+        }
+    )*};
 }
-
-impl<K: Key, P: EntryParts> Single for Dict<K, InPlace<P>> {
-    const HAS_KEYS: bool = true;
-
-    fn copy(input: In<'_, Self>, ticked: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {
-        out.retain_entries(input, ticked, entering) == News::Keys
-    }
-
-    fn lose(out: &mut Out<'_, Self>) -> bool {
-        out.lose_dict() == News::Keys
-    }
-}
+dictionaries!(
+    [K: Key, V: Stored + Clone] Dict<K, V>, retain_dict;
+    [K: Key, P: EntryParts] Dict<K, InPlace<P>>, retain_entries;
+);
 
 impl<K: Key> Single for Set<K> {
     fn copy(input: In<'_, Self>, _: bool, entering: bool, out: &mut Out<'_, Self>) -> bool {

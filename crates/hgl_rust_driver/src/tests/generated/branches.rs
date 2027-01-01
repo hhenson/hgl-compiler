@@ -22,9 +22,18 @@ fn branch_parts_have_one_record_on_both_targets() {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn results_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/results.hgl"),
-        include_str!("../../../tests/goldens/results.txt"),
+    let source = include_str!("../../../tests/goldens/results.hgl");
+    one_record_on_both_targets(source, include_str!("../../../tests/goldens/results.txt"));
+    // ERR-17. What fails is named where it stands.
+    let directory = scratch();
+    let file = directory.path().join("results.hgl");
+    let uncaught = "test uncaught { eval beyond([2]) }";
+    fs::write(&file, format!("{source}\n{uncaught}\n")).unwrap();
+    let (outcomes, _) = recorded(&file, directory.path());
+    let last = said(outcomes.last().unwrap());
+    assert!(
+        last.contains("results.hgl:263: value.index_out_of_range"),
+        "{last}"
     );
 }
 

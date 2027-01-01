@@ -421,6 +421,27 @@ fn swapped(on: bool, x: i64, q: Quote) -> i64 {
     holds(&text, &parts);
 }
 
+/// CTRL-4: the results of one selection are held to the size of one composite, as Rust
+/// resolves their type one in another.
+#[test]
+fn too_many_results_are_named() {
+    let selection = |count: usize| {
+        let each = |text: &dyn Fn(usize) -> String| (0..count).map(text).collect::<String>();
+        let first = each(&|nth| format!("    var v{nth} = x\n"));
+        let given = each(&|nth| format!("        v{nth} = y\n"));
+        // Each is read after the selection, or it is no result.
+        let read = each(&|nth| format!("v{nth} + ")) + "x";
+        format!(
+            "fn many(on: bool, x: i64, y: i64) -> i64 {{\n{first}    if on {{\n{given}    }}\n    \
+             return {read}\n}}\n"
+        )
+    };
+    assert_eq!(written(&selection(20)).1, [""; 0]);
+    let at = 3 + 150 + 1;
+    let said = format!("{at}: an `if` that gives so many connections");
+    assert_eq!(written(&selection(150)).1, [said]);
+}
+
 /// TYPE-14, TYPE-15, UNIT-8: a null that a branch gives is published, and a `T` given for a
 /// `T?` is seen as one. An optional argument that is left out has no value.
 #[test]

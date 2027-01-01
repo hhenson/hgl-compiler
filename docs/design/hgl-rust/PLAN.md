@@ -163,7 +163,7 @@ crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan
 result, a lifted call over such a value, and a connection of a nullable composite or of a list that grows.
 
 Of 2b's cells, generated code has a `state` and a `cache` of every ordinary value that a local can have (#4627,
-#5200). Left is one with no first value, but for a nullable, and one that holds a change.
+#5200). Left is one that holds a change.
 
 Of 4a, generated code has `if` and `switch` over a connection (#4627, #4737, #5200): with
 and without `else`, by a `bool`, an integer, a text or an enum, with an early `return`, a `var` that a branch

@@ -189,6 +189,21 @@ impl Writer<'_> {
                 None => Ok(results),
             },
         };
+        // Rust resolves the type of several results as it does that of a struct.
+        let fits = |results: &[Type]| {
+            let shapes = results.iter().map(|ty| {
+                let shape = Shape::of(program, ty);
+                shape.unwrap_or(Shape::Leaf("()"))
+            });
+            results.len() < 2 || Shape::fits(shapes)
+        };
+        let result = result.and_then(|results| {
+            if fits(&results) {
+                Ok(results)
+            } else {
+                Err(format!("{what} that gives so many connections"))
+            }
+        });
         // A window has no value to hold where a branch starts (CTRL-2).
         let takes = |ty: &Type| {
             struct_of(ty).is_some()

@@ -365,9 +365,10 @@ impl Writer<'_> {
                     for (label, arm) in cases {
                         let label = self.value(label, depth);
                         let arm = self.statements(arm, depth + 2, appended);
+                        // `temp0` is the output of a node, which an arm can write.
                         let _ = writeln!(
                             text,
-                            "{tab}    temp0 if temp0 == {label} => {{\n{arm}{tab}    }}"
+                            "{tab}    temp1 if temp1 == {label} => {{\n{arm}{tab}    }}"
                         );
                     }
                     let other = match otherwise {

@@ -256,4 +256,35 @@ test kept {
     assert eval rows([1, 2, 3]) == [0, 1, 2]
 }
 
-# eval-run: compiler, 5 tests: enums, nullables, several results and cells of every type, by one record for both targets
+# ERR-5, ERR-12, CTRL-6, EXPR-7: what fails has published what came before it.
+fn beyond(x: i64) -> i64 {
+    state seen: list<i64> = [0, 0]
+    when {
+        seen[x] = x
+        return seen[x]
+    }
+}
+
+fn needed(x: i64?) -> i64 { when { return x } }
+
+fn needed_from(on: bool, x: i64?) -> i64 => needed(nulled(on, x))
+
+fn strict(route: i64, x: i64, y: i64) -> i64 {
+    var a = x
+    var b = y
+    switch route {
+        case 1: {
+            a = y
+            b = x
+        }
+    }
+    return a * 10 + b
+}
+
+test failures {
+    assert raises("value.index_out_of_range") { eval beyond([1, 2]) }
+    assert raises("value.null") { eval needed_from([true, false], [5, _]) }
+    assert raises("switch.unmatched") { eval strict([1, 4], [1, _], [2, _]) }
+}
+
+# eval-run: compiler, 6 tests: enums, nullables, several results and cells of every type, by one record for both targets
