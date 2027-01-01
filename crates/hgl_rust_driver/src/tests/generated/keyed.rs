@@ -9,6 +9,19 @@ fn passes(source: &str) {
     record(directory.path(), &[("m.hgl", source)]);
 }
 
+/// TIME-1. The SDK fixture and the generated Rust program both fail a whole
+/// read of a partial quote and answer the same questions for a complete one.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn an_incomplete_entry_fails_a_whole_dictionary_read() {
+    one_record_on_both_targets(
+        include_str!(
+            "../../../../hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl"
+        ),
+        include_str!("../../../tests/goldens/whole_reads/hgraph.txt"),
+    );
+}
+
 /// END-5, TIME-7. Passing on a loss cancels a temporary field. Starting
 /// with both fields instead makes the same loss a publication.
 #[test]
@@ -397,7 +410,7 @@ test asked {
     );
 }
 
-/// TIME-1, TIME-7, END-5, END-8, END-11, IDX-7, TYPE-16f, SOURCE-1, ERR-8: what a node writes
+/// TIME-1, TIME-7, END-5, END-6, END-8, END-11, IDX-7, TYPE-16f, SOURCE-1, ERR-8: what a node writes
 /// at a position of a list that grows, a position with no value, a source of one, one that a
 /// graph writes out, and one in a `capture`.
 #[test]
@@ -417,6 +430,13 @@ fn totals(x: f64) -> list<f64> {
         if !valid(out) { return [x] }
         out[-1] = x
         out[len(out)] = out[-1] * 2.0
+    }
+}
+fn twice_at_first(x: f64) -> list<f64> {
+    inject out
+    when {
+        out[0] = x
+        if last_modified(out[0]) == null { out[1] = x }
     }
 }
 fn same(xs: list<f64>) -> list<f64> { when { return xs } }
@@ -447,6 +467,7 @@ test positions {
     ]
     assert raises(\"value.index_out_of_range\") { eval placed([-1], [5]) }
     assert eval totals([1.0, 2.0]) == [[1.0], [2.0, 4.0]]
+    assert eval twice_at_first([1.0, 2.0]) == [[1.0, 1.0], delta<list<f64>>(updated: {0: 2.0})]
 }
 test a_gap {
     assert eval gaps([[1.0], delta<list<f64>>(updated: {2: 3.0})]) == [1, 3]

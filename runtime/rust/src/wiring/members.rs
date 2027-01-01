@@ -1,8 +1,10 @@
 //! What lies between a `map` and the graph of its member, where a connection is more
-//! than one value: each of these is a node that the program does not write.
+//! than one value, and core's `keys`: each of these is a node that the program does not
+//! write.
 //!
 //! ```text
 //! a set that is split    Wiring::members       the dictionary of its members (MAP-2)
+//! `keys(dictionary)`     Wiring::keys          the set of its keys (SET-1)
 //! an entry with parts    Wiring::entry_parts   a connection for each part (TYPE-5)
 //! a result with parts    Wiring::owned_parts   the parts as one output
 //! an input given on      Wiring::owned         a copy, as an output of the member
@@ -23,6 +25,7 @@ use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, Published, WithKey
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
+use crate::table::slots::Seen;
 use crate::views::Edited;
 
 /// A node of this file, for reports.
@@ -38,6 +41,12 @@ impl Wiring {
     /// entry ticks as the member enters, and not where it stays.
     pub fn members<K: Key>(&mut self, set: Wire<Set<K>>) -> Wire<Dict<K, K>> {
         self.node::<Members<K>>((), (set,))
+    }
+
+    /// SET-1. The keys of a dictionary as a set, core's `keys(dictionary)`. It ticks as a key
+    /// comes or goes, also one whose entry has no value (MAP-10), and not with a value.
+    pub fn keys<K: Key, V: Stored>(&mut self, dict: Wire<Dict<K, V>>) -> Wire<Set<K>> {
+        self.written::<KeySet<K, V>, 1, 0>((), (dict,), [dict.node()], [])
     }
 
     /// The parts of the member's own entry of a dictionary whose entries have parts, each
@@ -129,12 +138,48 @@ impl<K: Key> Piece for Members<K> {
     }
 }
 
+/// The keys of a dictionary ([`Wiring::keys`]).
+struct KeySet<K, V> {
+    /// A dictionary can be replaced by another in the same place.
+    seen: Seen,
+    of: PhantomData<Follows<K, V>>,
+}
+
+registered! {
+    [K: Key, V: Stored] KeySet<K, V> { Self { seen, of } }
+}
+
+impl<K: Key, V: Stored> Piece for KeySet<K, V> {
+    const DESC: &'static NodeDesc = &desc("keys");
+    type Consts = ();
+    type In = (WithKeys<Dict<K, V>>,);
+    type Out = Set<K>;
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(KeySet {
+            seen: Seen::default(),
+            of: PhantomData,
+        })
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (dict,): (In<'_, Dict<K, V>>,),
+        out: &mut Out<'_, Set<K>>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        out.follow_keys(dict, &mut self.seen);
+        Ok(())
+    }
+}
+
 /// One leaf of the member's own entry ([`Wiring::entry_parts`]). It publishes as that
 /// leaf does, so a tick of another part ends here (TIME-1), also on another walk at the
 /// same time (TIME-3).
 struct OwnLeaf<P, T>(PhantomData<Follows<P, T>>);
 
-/// Stands for the types of an entry and of one of its leaves.
+/// Stands for the types of a node: an entry and one of its leaves, or a key and its entry.
 type Follows<P, T> = fn((P, T)) -> (P, T);
 
 registered! {

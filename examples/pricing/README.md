@@ -545,6 +545,21 @@ export fn desk_prices(price: f64, const lot: f64) -> f64 {
 }
 ```
 
+A source can read the store too, and write to the run's log, each time its body
+goes on ([SOURCE-1][sources]). This one runs on both as well.
+
+```hgl
+/** A reference price, `every` apart, in the units that the graph around it put in the store. */
+fn references(const price: f64, const count: i64, const every: duration) -> f64 {
+    inject global_state, logger
+    for k in 0..<count {
+        let scale: f64 = get(global_state, "scale")
+        log_debug(logger, format("reference {}", k))
+        yield every: price * scale
+    }
+}
+```
+
 A trade carries a size and an indication names a venue. Both carry a price.
 Each tick of `atomic<Mark>` supplies the whole trade or indication, so
 `marked_price` can read the price even as the source changes from one kind

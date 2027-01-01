@@ -482,6 +482,15 @@ impl<'a> Typer<'a> {
                 continue;
             };
             let at = argument.value.at;
+            // FN-15: an endpoint is no connection that the call is given
+            // (TIME-9), and a `var` one is an output and no place of a
+            // value.
+            if matches!(parameter.ty, Type::Endpoint(_)) {
+                if parameter.var {
+                    self.output_given(&argument.value, (parameter.name.as_str(), callee.as_str()));
+                }
+                continue;
+            }
             // GEN-20: a place that is read-only is `binding.immutable`
             // before it is a connection: a capture's `.value` is one.
             let read_only = parameter.var && self.read_only_inside(&argument.value).is_some();
@@ -627,6 +636,63 @@ impl<'a> Typer<'a> {
             self.results.diagnostics.emit(report);
         }
         assigned
+    }
+
+    /// What the `var` `endpoint<T>` parameter `name` of `callee` is given.
+    ///
+    /// FN-15: it "takes `out`, or a place in it, in a `when` (TIME-7) ...
+    /// An input given to a `var` endpoint parameter rejects, as what is
+    /// read-only does (`binding.immutable`), and a call that gives `out` to
+    /// one stands in a `when` (`out.lifecycle`, TIME-7)". What is no
+    /// endpoint, and an endpoint used in `start`, is reported where the
+    /// argument is read.
+    fn output_given(&mut self, value: &Expr, (name, callee): (&str, &str)) {
+        let (root, inside) = match &value.kind {
+            ExprKind::EndpointOf(local) => (Some(*local), false),
+            ExprKind::ChildEndpointOf(child) => (child.place_root().local_read(), true),
+            // What is unread says nothing sure (ERR-9).
+            _ => return,
+        };
+        let at = value.at;
+        let takes = format!("the `var` parameter `{name}` of `{callee}`");
+        let Some(out) = root.filter(|root| Some(*root) == self.flow.out()) else {
+            self.results.diagnostics.emit(
+                error(
+                    Category::Name,
+                    codes::BINDING_IMMUTABLE,
+                    at,
+                    format!("{takes} is written, and a temporal input is read-only"),
+                    "FN-15",
+                )
+                .with_note("it takes the node's own `out`, or a place in it"),
+            );
+            return;
+        };
+        match self.modes.hook() {
+            Some(Hook::Stop) => self.out_lifecycle(
+                at,
+                format!("`out` is written only in a `when`, and {takes} writes it in `stop`"),
+            ),
+            // FN-16: a `ref` result takes a designation and no value.
+            Some(Hook::When) if self.designates(out) => {
+                let what = if inside {
+                    "a part of `out` of a `ref` result"
+                } else {
+                    "`out` of a `ref` result"
+                };
+                self.results.diagnostics.emit(
+                    error(
+                        Category::Name,
+                        codes::BINDING_IMMUTABLE,
+                        at,
+                        format!("{what} takes a designation and no value, and {takes} writes one"),
+                        "FN-16",
+                    )
+                    .with_note("`out = items[idx]` or `return items[idx]` designates an endpoint"),
+                );
+            }
+            _ => {}
+        }
     }
 
     /// The global store (TIME-12): "The key `"run.output"` is the run's own,

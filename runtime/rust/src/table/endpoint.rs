@@ -175,6 +175,12 @@ impl<K: Key, V: Stored> Dict<K, V> {
         each!(self, table => table)
     }
 
+    /// MAP-10, SET-1. Whether its keys have a value, also where no entry has one. The keys
+    /// of a published empty dictionary have one too (TIME-9), unlike [`Dict::has_keys`].
+    pub(crate) fn keys_valid(&self, now: Time) -> bool {
+        each!(self, table => table.keys(now).valid())
+    }
+
     /// What lies in a slot that holds a key. `None` where that has had no value
     /// since the key came, or lost it in an earlier cycle.
     fn place(&self, at: u32) -> Option<&Stamped<V>> {

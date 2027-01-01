@@ -25,6 +25,8 @@ kinds that are safe as keys.
 - A `PricedQuote` connection given where a `MarketQuote?` is expected. Its
   symbol is read before its price arrives ([TYPE-9][types],
   [TIME-9a][temporal]).
+- An ordered `reduce` over optional quotes of two kinds, which starts from null
+  ([RED-5][mapping], [TIME-9a][temporal]).
 - A list of optional quotes, `list<VenueQuote?, 2>`, one for each venue. A
   venue that stops quoting is null, and the others keep their quotes
   ([TYPE-9][types], [TIME-9][temporal]).
@@ -121,6 +123,29 @@ test a_symbol_arrives_before_its_price {
     let named = delta<PricedQuote>(symbol: "GBP")
     let priced = delta<PricedQuote>(price: 1.27)
     assert eval early_symbol(quote: [named, priced]) == ["GBP", _]
+}
+```
+
+A row can hold quotes of two kinds. `last_symbol` folds over it from null, and
+passes over a quote that has nothing yet ([RED-5][mapping], [TIME-9a][temporal]).
+
+```hgl
+/** The later of two quotes, each of any kind. */
+fn later_quote(held: MarketQuote?, next: MarketQuote?) -> MarketQuote? => next
+
+/** The symbol of the last quote in a row of two kinds. */
+fn last_symbol(named: SymbolQuote, priced: PricedQuote) -> str {
+    let quotes: list<MarketQuote?> = [named as MarketQuote, priced as MarketQuote]
+    let nothing: MarketQuote? = null
+    let last = reduce<MarketQuote?, MarketQuote?, list<MarketQuote?>>(later_quote, quotes, nothing)
+    return quoted_symbol(last)
+}
+
+# RED-5, TIME-9a: the fold passes over a quote until its symbol arrives.
+test the_last_quote_gives_the_symbol {
+    let named = SymbolQuote(symbol: "GBP")
+    let priced = delta<PricedQuote>(symbol: "EUR")
+    assert eval last_symbol(named: [named, _], priced: [_, priced]) == ["GBP", "EUR"]
 }
 ```
 
@@ -301,4 +326,5 @@ no lock file.
 [functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
+[mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md

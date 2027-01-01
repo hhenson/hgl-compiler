@@ -738,11 +738,13 @@ impl Program {
             if let ExprKind::Index { base, index } = &mut expression.kind {
                 self.place_tuple_index(base, index);
             }
-            if let ExprKind::Narrowed(local) = expression.kind
-                && crate::values::non_null_read(&locals[local].ty).as_deref()
-                    != Some(&expression.ty)
-            {
-                expression.kind = ExprKind::Local(local);
+            // TYPE-12, TYPE-14: nor is there a null to rule out where the
+            // `?` only marks omission, as a struct's fields can say.
+            if let ExprKind::Narrowed(local) = expression.kind {
+                let published = crate::values::omission_removed(self, &locals[local].ty);
+                if crate::values::non_null_read(published).as_deref() != Some(&expression.ty) {
+                    expression.kind = ExprKind::Local(local);
+                }
             }
             if node {
                 place_hook_read(self, locals, expression);

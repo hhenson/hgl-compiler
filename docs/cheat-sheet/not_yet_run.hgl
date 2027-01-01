@@ -53,20 +53,3 @@ fn outcome_count(outcomes: set<Outcome>) -> i64 {
 test a_key_with_a_result {
     assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
 }
-
-# TIME-9, END-6: a position of a growing list was last published in the evaluation before, and
-# its own write does not move that time. hgl-rust runs this one.
-fn at_the_time_before(price: f64) -> list<f64> {
-    inject out
-    inject clock
-    state before: datetime? = null
-    when {
-        out[0] = price
-        if last_modified(out[0]) == before { out[1] = price }
-        before = clock.evaluation_time
-    }
-}
-
-test a_position_of_the_result_is_asked {
-    assert eval at_the_time_before(price: [1.0, 2.0, _, 3.0]) == [[1.0, 1.0], [2.0, 2.0], _, [3.0, 3.0]]
-}

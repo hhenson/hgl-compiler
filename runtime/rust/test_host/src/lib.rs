@@ -134,6 +134,7 @@ use hgl_engine::collections::{
 use hgl_engine::composite::{AtomicRecord, Described, EntryParts, PartsOrNull, PartsRecord, Told};
 use hgl_engine::types::{Member, Str};
 use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
+use hgl_value_rules::text::{date_literal, datetime_literal, time_literal};
 
 macro_rules! recorded {
     ($($ty:ty),*) => {$(
@@ -149,17 +150,7 @@ macro_rules! recorded {
         }
     )*};
 }
-recorded!(
-    i64,
-    bool,
-    f64,
-    Str,
-    Date,
-    DateTime,
-    CivilDateTime,
-    ClockTime,
-    Duration
-);
+recorded!(i64, bool, f64, Str, CivilDateTime, Duration);
 
 // TYPE-14, TST-5. The publication stamp distinguishes None from silence.
 recorded!(
@@ -167,11 +158,37 @@ recorded!(
     Option<bool>,
     Option<f64>,
     Option<Str>,
-    Option<Date>,
-    Option<DateTime>,
     Option<CivilDateTime>,
-    Option<ClockTime>,
     Option<Duration>
+);
+
+// TST-4. A record and a failure show the literal, `@2026-11-22T09:30Z`, as hgraph's
+// do. The engine's own text of these three is that of `convert<str>` (FMT-5), which has no `@`.
+macro_rules! recorded_literal {
+    ($($ty:ty: $write:ident),*) => {$(
+        own_cell!($ty, Option<$ty>);
+        impl Recorded for $ty {
+            type Cell = Self;
+
+            fn text(&self) -> String {
+                let mut out = String::new();
+                $write(&mut out, *self);
+                out
+            }
+        }
+        impl Recorded for Option<$ty> {
+            type Cell = Self;
+
+            fn text(&self) -> String {
+                self.as_ref().map_or_else(|| "null".to_owned(), Recorded::text)
+            }
+        }
+    )*};
+}
+recorded_literal!(
+    Date: date_literal,
+    ClockTime: time_literal,
+    DateTime: datetime_literal
 );
 
 /// TST-5. The record of a result with parts is its own cell.

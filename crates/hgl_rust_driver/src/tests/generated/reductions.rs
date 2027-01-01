@@ -115,21 +115,16 @@ test failures {
     record(directory.path(), &[("m.hgl", source)]);
 }
 
-/// RED-4, END-6: the rows of the cheat sheet on a dictionary that is folded and on the time of
-/// a position of a growing list. `hgl_cli` holds hgraph to refusing the same source, and this
-/// runs it. The other tests of the file are of forms that neither writes.
+/// RED-4: the dictionary row of the cheat sheet. `hgl_cli` holds hgraph to refusing the same
+/// source, and this runs it. The other tests of the file are of forms that neither writes.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
-fn the_cheat_sheets_rows_of_this_target_alone_run() {
+fn the_cheat_sheets_dictionary_row_runs() {
     let sheet = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../../docs/cheat-sheet");
     let source = fs::read_to_string(sheet.join("not_yet_run.hgl")).unwrap();
     let directory = scratch();
     let (_, record) = ran(directory.path(), &[("not_yet_run.hgl", &source)]);
     passes(&record, "sheet.not_yet_run::values_of_a_dictionary");
-    passes(
-        &record,
-        "sheet.not_yet_run::a_position_of_the_result_is_asked",
-    );
 }
 
 /// RED-4, RED-6: the total of a book that the README of the positions example shows, as it

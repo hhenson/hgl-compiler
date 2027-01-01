@@ -5,13 +5,43 @@
 use hgl_analyser::{Scalar, Type};
 
 use crate::composites::{Shape, member, together};
-use crate::tests::{lowered, module};
+use crate::tests::{lowered, module, written};
 
 /// Each of `parts` is in `text`.
 fn holds(text: &str, parts: &[&str]) {
     for part in parts {
         assert!(text.contains(part), "{part}\n{text}");
     }
+}
+
+/// TIME-1. A node checks the whole dictionary before counting or looking up
+/// a key. A loop reads the entries themselves.
+#[test]
+fn a_dictionary_read_checks_each_composite_entry() {
+    let source = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl"
+    );
+    let (output, said) = written(&[("demo.dictionary_whole_reads.hgl", source)]);
+    assert!(said.is_empty(), "{said:?}");
+    let module = output
+        .files
+        .iter()
+        .find(|file| file.text.contains("fn contains_a("))
+        .unwrap();
+    assert_eq!(
+        module.text.matches("(d.whole_value()).ok_or_else(").count(),
+        3
+    );
+    holds(
+        &module.text,
+        &[
+            "i64::try_from((d.whole_value()).ok_or_else(",
+            "let temp3 = (d.whole_value()).ok_or_else(",
+            "temp3.has(&temp4)",
+            "?.valid_keys().collect::<",
+            "((d.wholes()).ok_or_else(",
+        ],
+    );
 }
 
 /// TYPE-5: the parts have one form in a value, in an output and as connections.
