@@ -125,6 +125,91 @@ fn core_is_written_once_for_its_tests_and_its_users() {
     assert_eq!(m(&output), m(&without));
 }
 
+/// UNIT-11, TST-14: all that is written for an ordinary program that reaches a function of
+/// bundled core. It is put together here as it was before core's tests were written: the
+/// module, then core's crate of that one function with no test, and then the `main`.
+#[test]
+fn an_ordinary_program_writes_only_what_it_reaches_of_core() {
+    let source = "module m
+fn kept(x: i64) -> i64 {
+    null_sink(x)
+    return x
+}
+test t { assert eval kept([1]) == [1] }
+";
+    lowered(&[("m.hgl", source)], |lowered| {
+        let names = ProgramNames::of(lowered);
+        let core = names.core.unwrap();
+        let m = lowered.program.module_index("m").unwrap();
+        let (own, prelude) = (pieces(lowered, &names, m), pieces(lowered, &names, core));
+        assert!(prelude.tests.is_empty());
+        let graphs: Vec<_> = own
+            .functions()
+            .filter(|piece| !piece.text.is_empty())
+            .collect();
+        let tests: Vec<_> = own.tests.iter().collect();
+        let reached: Vec<_> = prelude
+            .functions()
+            .filter(|piece| piece.text.contains("pub fn null_sink_i64("))
+            .collect();
+        assert_eq!((graphs.len(), tests.len(), reached.len()), (1, 1, 1));
+        let run = (
+            "m::t".to_owned(),
+            names.crates[m].clone(),
+            tests[0].function.clone(),
+        );
+        let (files, crates): (Vec<_>, Vec<_>) = [
+            krate(lowered, &names, m, &graphs, &tests),
+            krate(lowered, &names, core, &reached, &[]),
+            main(&[run]),
+        ]
+        .into_iter()
+        .unzip();
+
+        let mut diagnostics = Diagnostics::new();
+        let output = transpile(lowered, &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{:?}", diagnostics.as_slice());
+        assert_eq!(output.files, files);
+        assert_eq!(output.crates, crates);
+        let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
+        assert_eq!(tests, ["m::t"]);
+    });
+}
+
+/// SDOC-9, UNIT-14, TST-15: where each application has its own view, core's examples are
+/// in the inventory, in a crate and in the test host once.
+#[test]
+fn two_applications_have_the_tests_of_core_once() {
+    let [z, p, q] = two_applications();
+    let (output, _) = written(&[
+        ("probe.hgl", PROBE),
+        ("z.hgl", &z),
+        ("p.hgl", &p),
+        ("q.hgl", &q),
+    ]);
+    let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
+    assert_eq!(
+        tests,
+        [
+            "core::probe_next#example-1",
+            "core::probe_next#example-2",
+            "core::probe_next#example-3",
+            "p::own",
+            "q::own",
+            "z::shared"
+        ]
+    );
+    let with = |part: &str| {
+        let files = output.files.iter();
+        files
+            .map(|file| file.text.matches(part).count())
+            .sum::<usize>()
+    };
+    assert_eq!(with("fn example_0("), 1);
+    assert_eq!(with("name: \"core::probe_next#example-1\""), 1);
+    assert_eq!(with("::tests::example_0,"), 1);
+}
+
 /// SDOC-9, TST-14: with core's own source given, every example of it is among the tests,
 /// and each that cannot run names a form in core's source. With core supplied there is none.
 #[test]

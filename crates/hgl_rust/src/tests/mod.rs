@@ -1616,18 +1616,24 @@ fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, x
     });
 }
 
-/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
-/// its run diagnostic. The module's own test is registered once.
-#[test]
-fn tests_of_applications_with_distinct_constants() {
+/// Two applications `p` and `q` in which a constant of the module `z` differs, so that
+/// each has a view of its own (UNIT-13, UNIT-14). The texts of `z`, `p` and `q`.
+fn two_applications() -> [String; 3] {
     let lib = "module z\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\ntest shared { assert true }\n";
     let app = |name: &str, by: i64| {
         format!(
             "application {name}\nuse z::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => 1\neval g()\n"
         )
     };
-    let (p, q) = (app("p", 1), app("q", 7));
-    let (output, reports) = written(&[("z.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    [lib.to_owned(), app("p", 1), app("q", 7)]
+}
+
+/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
+/// its run diagnostic. The module's own test is registered once.
+#[test]
+fn tests_of_applications_with_distinct_constants() {
+    let [z, p, q] = two_applications();
+    let (output, reports) = written(&[("z.hgl", &z), ("p.hgl", &p), ("q.hgl", &q)]);
     let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
     assert_eq!(tests, ["p::own", "q::own", "z::shared"]);
     assert_eq!(

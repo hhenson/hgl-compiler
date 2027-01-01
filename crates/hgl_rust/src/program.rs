@@ -59,7 +59,7 @@ pub(crate) struct Pieces {
 
 impl Pieces {
     /// Every function written or declined, in declaration order.
-    fn functions(&self) -> impl Iterator<Item = &Piece> {
+    pub(crate) fn functions(&self) -> impl Iterator<Item = &Piece> {
         self.declarations
             .iter()
             .zip(&self.instances)
