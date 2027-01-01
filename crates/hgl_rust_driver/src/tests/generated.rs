@@ -14,6 +14,7 @@ mod branches;
 mod capabilities;
 mod captures;
 mod composites;
+mod hooks;
 mod keyed;
 mod lines;
 mod maps;
@@ -923,7 +924,8 @@ test siblings { assert eval many([7]) == [7] }
     assert_eq!(outcomes[1], CaseOutcome::Passed);
 }
 
-/// FN-20. A lifted value function reports the condition at its declaration.
+/// FN-20, ERR-17.3. A lifted value function fails at its call, and the report names the
+/// condition and its line. So does the conversion of a part of a text (FMT-5).
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn a_lifted_expect_reports_the_condition() {
@@ -933,17 +935,37 @@ const fn positive(x: i64) -> i64
 { return x }
 fn g(x: i64) -> i64 => positive(x)
 test bad { eval g([0]) }
+struct Lot { size: i64 }
+impl const fn convert(value: Lot) -> str
+    expect value.size > 0 raises "numeric.out_of_range"
+{ return "lot" }
+const fn listed(x: Lot) -> str =>
+    convert<str>([x])
+fn h(x: Lot) -> str => listed(x)
+test bad_part { eval h([Lot(size: 0)]) }
 "#;
     let directory = scratch();
     let file = directory.path().join("m.hgl");
     fs::write(&file, source).unwrap();
     let (outcomes, _) = recorded(&file, directory.path());
-    let failure = said(&outcomes[0]);
-    assert!(
-        failure.contains("m.hgl:3: numeric.out_of_range"),
-        "{failure}"
-    );
-    assert!(failure.contains("expect x > 0"), "{failure}");
+    assert_eq!(outcomes.len(), 2);
+    for (outcome, [call, written, declared]) in outcomes.iter().zip([
+        [
+            "m.hgl:5: numeric.out_of_range",
+            "expect x > 0",
+            ", at m.hgl:3",
+        ],
+        [
+            "m.hgl:12: numeric.out_of_range",
+            "expect value.size > 0",
+            ", at m.hgl:9",
+        ],
+    ]) {
+        let failure = said(outcome);
+        for part in [call, written, declared] {
+            assert!(failure.contains(part), "{part}\n{failure}");
+        }
+    }
 }
 
 /// FN-3, RUN-4. Exercise owned local snapshots and cumulative stack growth

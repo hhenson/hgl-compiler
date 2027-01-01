@@ -57,7 +57,8 @@ const fn moved(x: tenor) -> str => format(\"{}\", x)
         said,
         [
             "2: the specifier `>10?` of the type `str` in `format`",
-            "3: the type `tenor` in `format`",
+            // A tenor has no Rust form yet, so its function is left out before `format`.
+            "3: the parameter type `tenor` of `moved`",
         ]
     );
 }
@@ -192,6 +193,28 @@ const fn lots(x: dict<str, Lot>) -> str => convert<str>(x)
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
+}
+
+/// FN-20, FMT-5, OPS-4, ERR-17.3: a false `expect` of the conversion of a part fails at
+/// the call that asks for the text.
+#[test]
+fn a_false_expect_of_the_text_of_a_part_has_the_place_of_the_call() {
+    let (text, said) = module(
+        r#"module m
+struct Lot { size: i64 }
+impl const fn convert(value: Lot) -> str
+    expect value.size > 0 raises "numeric.out_of_range"
+{ return "lot" }
+const fn placed(x: Lot) -> str => format("{}", x)
+const fn listed(x: list<Lot>) -> str => convert<str>(x)
+"#,
+    );
+    assert_eq!(said, [""; 0]);
+    for line in [6, 7] {
+        let expected = format!(".clone()).map_err(|fault| fault.called_at(crate::at({line})))?); ");
+        assert!(text.contains(&expected), "{expected}\n{text}");
+    }
+    assert_eq!(text.matches("called_at").count(), 2, "{text}");
 }
 
 /// OPS-7, OPS-8, ERR-5, ERR-17: a conversion that fails does so where its result is read.
