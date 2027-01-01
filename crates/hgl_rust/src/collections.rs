@@ -130,6 +130,12 @@ impl Entries {
         format!("::std::vec::Vec<({}, {})>", self.key, self.shape.value())
     }
 
+    /// The Rust type of a change of it.
+    pub(crate) fn delta(&self) -> String {
+        let (key, parts) = (self.key, self.shape.entry_parts());
+        format!("{PATH}::DictDelta<{key}, {parts}::Change>")
+    }
+
     /// The Rust type of an entry in the engine's table.
     fn entry(&self) -> String {
         format!("{}::InPlace<{}>", composites::PATH, self.shape.places())

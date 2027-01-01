@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use hgl_engine::mesh::{InstanceKey, Instances};
 use hgl_engine::{
-    Asks, CapturedError, Cx, Dict, Fault, Feed, In, Join, NodeDesc, Out, Piece, Set, Wire, Wiring,
-    stored,
+    Asks, CapturedError, Cx, Dict, Driver, FOREVER, Failure, Fault, Feed, In, Join, Next, NodeDesc,
+    Out, Phase, Piece, Run, Set, Wire, Wiring, stored,
 };
 
 use crate::common::branches::{IF, Total};
@@ -898,4 +898,89 @@ fn a_further_walk_mends_no_broken_circle() {
         assert_eq!(said(), expected, "at {now}");
     }
     run.stop().unwrap();
+}
+
+/// Panics as it is dropped, where it says so.
+#[derive(Default)]
+pub struct Brittle(bool);
+impl Drop for Brittle {
+    fn drop(&mut self) {
+        // A second panic, as a test fails, would end the process.
+        assert!(!self.0 || std::thread::panicking(), "a brittle drop");
+    }
+}
+
+stored! {
+    /// What a member of the mesh below gives, and what it shows on a circle.
+    #[derive(Default)]
+    pub struct Held { key: i64, brittle: Box<Brittle> }
+}
+
+node! {
+    /// The `stop` of the member 1 leaves a frame that panics as it is dropped. That of the
+    /// member 2 fails.
+    Ends, 16, { key: i64 = 0, brittle: Box<Brittle> = Box::default() }, (key: i64, _price: i64) -> Held,
+    |own, out, _cx| {
+        if let Some(&key) = key.value() {
+            own.key = key;
+            out.write(Held { key, brittle: Box::default() });
+        }
+    }
+    const STOPS: bool = true;
+    fn stop(&mut self, _: &(), _: (In<'_, i64>, In<'_, i64>), _: In<'_, Held>, _: &mut Cx<'_>) -> Result<(), Fault> {
+        say(format!("stop {}", self.key));
+        self.brittle.0 = self.key == 1;
+        if self.key == 2 {
+            return Err(Fault::new("test.stop", Self::DESC.at));
+        }
+        Ok(())
+    }
+}
+
+/// CRUN-6, ERR-17.6. The first member stops, and then the drop of its circle (key 0) or of
+/// its frame (key 1) panics. The `stop` of the member 2 fails after it, and both are
+/// reported.
+#[test]
+fn a_stop_that_fails_after_a_panicking_cleanup_is_reported() {
+    for first in [0, 1] {
+        said();
+        let mut w = Wiring::new();
+        let keys = [first, 2].map(|key| w.replay(vec![(0, key)]));
+        let held = |held: &Held| held.key;
+        let circle = |key: &i64| Held {
+            key: error(key),
+            brittle: Box::new(Brittle(true)),
+        };
+        let [a, b] = w.mesh(
+            |_, key: &i64| usize::from(*key != 0),
+            |all| {
+                // It asks for itself.
+                all.add(
+                    |w, key| {
+                        let price = w.ask(id(), key, held);
+                        w.node::<Ends>((), (key, price))
+                    },
+                    circle,
+                );
+                all.add(|w, key| w.node::<Ends>((), (key, key)), circle);
+            },
+            |w, asks| keys.map(|key| asks.ask(w, id(), key, held)),
+        );
+        let pair = w.node::<Pair>((), (a, b));
+        w.result(pair);
+        let mut run = Run::start(&Arc::new(w.plan()), START, FOREVER).expect("it starts");
+        while let Next::Cycle(now) = run.next(Driver::Simulation) {
+            run.cycle(now).expect("no node fails");
+        }
+        let failed = run.finish().expect_err("two members fail");
+        assert_eq!(said(), [format!("stop {first}"), "stop 2".to_owned()]);
+
+        let panic = failed.first;
+        assert_eq!((panic.code, panic.phase), (Failure::PANIC, Phase::Stop));
+        assert_eq!(panic.panic.as_deref(), Some("a brittle drop"));
+        assert_eq!(panic.path.to_string(), format!("`mesh`[{first}]"));
+        let stop = failed.stop.expect("the member 2 failed too");
+        assert_eq!((stop.code, stop.phase), ("test.stop", Phase::Stop));
+        assert_eq!(stop.path.to_string(), "`mesh`[2]");
+    }
 }
