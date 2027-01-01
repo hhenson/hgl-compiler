@@ -435,7 +435,7 @@ test values {
     let printed = crate::print::lowered(&lowered);
     let start = printed.find("=== runs").unwrap();
     let end = printed.find("=== services").unwrap_or(printed.len());
-    let runs = super::golden::name_core_declarations(&program, &printed[start..end]);
+    let runs = super::support::names::name_core_declarations(&program, &printed[start..end]);
     let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens/test_statements.lowered");
     if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {

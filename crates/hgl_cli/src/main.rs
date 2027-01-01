@@ -19,6 +19,7 @@
 //! hgl add, hgl update   release tags --[choose]--> hgl.toml, then fetch
 //! hgl fetch             hgl.toml --[fetch]--> the libraries' trees in the cache, hgl.lock
 //! hgl libraries         hgl.toml, hgl.lock --> each library of the build, printed
+//! hgl explain <name>    a rule or a code --> what the specification says of it, printed
 //! ```
 //!
 //! `tokens` and `tree` read one file, and `format` reads each file on its
@@ -38,7 +39,7 @@
 //! | ------ | ---------------------------------------------------------- |
 //! | 0      | The source was accepted; every selected case passed; the application's run ended. |
 //! | 1      | The source was rejected, a case failed, or the application's run failed; the reasons are on standard error. |
-//! | 2      | The command could not run: bad arguments, unreadable file, a selected test or an application that was not run. |
+//! | 2      | The command could not run: bad arguments, unreadable file, an unknown rule or code, a selected test or an application that was not run. |
 //!
 //! `hgl fetch`, `hgl add` and `hgl update` exit with status 1 where a manifest, a library or the lock
 //! is refused, and with status 2 where git fails, `--offline` would fetch,
@@ -55,6 +56,7 @@
 
 mod check_json;
 mod doc;
+mod explain;
 mod fetch;
 mod format;
 mod libraries;
@@ -88,6 +90,7 @@ use hgl_driver::target::{
 use hgl_driver::tree::{SourcePath, SourceTrees};
 use hgl_driver::{EXIT_FAILED, EXIT_REJECTED};
 use hgl_lexer::{Token, TokenKind, lex, literal};
+use hgl_lower::Lowered;
 use hgl_parser::{Entry, Limits};
 use hgl_runner::{Analysis, Selection};
 use hgl_source::{FileId, SourceMap};
@@ -175,6 +178,9 @@ enum Command {
     /// List the libraries of the build: what names each, where it comes from
     /// and where its tree is. It fetches nothing.
     Libraries(libraries::LibrariesArgs),
+    /// Show a rule of the specification, or a code that a report names and
+    /// the rule it cites. The text is part of this program.
+    Explain(explain::ExplainArgs),
     /// Test instrumentation (#1437): print the analyser's typed bodies,
     /// for `diff -u` between two compiler revisions.
     #[command(hide = true)]
@@ -255,7 +261,7 @@ struct CheckArgs {
     deny: DenyArgs,
 
     #[command(flatten)]
-    limits: LimitArgs,
+    limits: ProgramLimitArgs,
 }
 
 impl CheckArgs {
@@ -278,7 +284,7 @@ struct DumpArgs {
     production: bool,
 
     #[command(flatten)]
-    limits: LimitArgs,
+    limits: ProgramLimitArgs,
 }
 
 /// Arguments of the hidden `hgl dump-body-tree`.
@@ -367,7 +373,7 @@ struct TestArgs {
     deny: DenyArgs,
 
     #[command(flatten)]
-    limits: LimitArgs,
+    limits: ProgramLimitArgs,
 }
 
 /// Arguments of `hgl emit`.
@@ -389,7 +395,7 @@ struct EmitArgs {
     deny: DenyArgs,
 
     #[command(flatten)]
-    limits: LimitArgs,
+    limits: ProgramLimitArgs,
 }
 
 /// Arguments of `hgl prepare`.
@@ -460,7 +466,7 @@ struct BuildArgs {
     deny: DenyArgs,
 
     #[command(flatten)]
-    limits: LimitArgs,
+    limits: ProgramLimitArgs,
 }
 
 /// The forms in which `check` and `build` report.
@@ -521,7 +527,7 @@ struct RunArgs {
     deny: DenyArgs,
 
     #[command(flatten)]
-    limits: LimitArgs,
+    limits: ProgramLimitArgs,
 }
 
 /// The options of every command that compiles a native program.
@@ -591,16 +597,101 @@ struct LimitArgs {
 impl LimitArgs {
     /// The options as the parser takes them.
     fn limits(self) -> Limits {
-        TargetLimitArgs::from(self).limits()
+        Limits {
+            nesting: self.nesting_limit,
+            tree_depth: self.tree_depth_limit,
+        }
     }
 }
 
-impl From<LimitArgs> for TargetLimitArgs {
-    fn from(arguments: LimitArgs) -> Self {
+/// The limits of lowering (FN-17, CTRL-5). They are the command's and no
+/// target's.
+#[derive(Args, Clone, Copy)]
+struct LoweringArgs {
+    /// Make no instance of a function for the functions it is given that
+    /// copies more nodes than this.
+    #[arg(long, value_name = "NODES", default_value_t = hgl_lower::Limits::default().callable.size)]
+    instance_size_limit: usize,
+
+    /// Make no such instance once all of them would copy more nodes than
+    /// this.
+    #[arg(long, value_name = "NODES", default_value_t = hgl_lower::Limits::default().callable.total)]
+    instance_total_limit: usize,
+
+    /// Make no such instance whose body nests deeper than this.
+    #[arg(long, value_name = "LEVELS", default_value_t = hgl_lower::Limits::default().callable.depth)]
+    instance_depth_limit: usize,
+
+    /// Make no such instance where one chain of calls asks for the same
+    /// function, given ever deeper functions, more often than this.
+    #[arg(long, value_name = "REQUESTS", default_value_t = hgl_lower::Limits::default().callable.growth)]
+    instance_growth_limit: usize,
+
+    /// Write out at most this many passes of the loops that return in one
+    /// graph, and as many extra copies of what follows its branches. A pass
+    /// counts again for each path that writes it.
+    #[arg(long, value_name = "PASSES", default_value_t = hgl_lower::Limits::default().returning_passes)]
+    returning_passes_limit: usize,
+}
+
+impl LoweringArgs {
+    /// The options as lowering takes them.
+    fn limits(self) -> hgl_lower::Limits {
+        hgl_lower::Limits {
+            callable: hgl_analyser::CallableLimits {
+                size: self.instance_size_limit,
+                total: self.instance_total_limit,
+                depth: self.instance_depth_limit,
+                growth: self.instance_growth_limit,
+            },
+            returning_passes: self.returning_passes_limit,
+        }
+    }
+}
+
+/// The limits of a command that reads a program and lowers it.
+#[derive(Args, Clone, Copy)]
+struct ProgramLimitArgs {
+    #[command(flatten)]
+    source: LimitArgs,
+
+    #[command(flatten)]
+    lowering: LoweringArgs,
+}
+
+impl ProgramLimitArgs {
+    /// The source limits, as the parser takes them.
+    fn limits(self) -> Limits {
+        self.source.limits()
+    }
+
+    /// The stack that analysing and lowering under these limits needs.
+    ///
+    /// [`analysis_stack`] of the default limits is enough for lowering under
+    /// its own. Lowering calls itself for each level of an instance's body,
+    /// and for each pass of a loop that returns, which is a selection in the
+    /// one before it. Each of them past the default adds its share of that
+    /// stack.
+    fn stack(self) -> usize {
+        let (given, usual) = (self.lowering.limits(), hgl_lower::Limits::default());
+        let enough = analysis_stack(Limits::DEFAULT);
+        let more = |given: usize, usual: usize| {
+            given
+                .saturating_sub(usual)
+                .saturating_mul(enough.div_ceil(usual))
+        };
+        analysis_stack(self.limits())
+            .saturating_add(more(given.callable.depth, usual.callable.depth))
+            .saturating_add(more(given.returning_passes, usual.returning_passes))
+    }
+}
+
+impl From<ProgramLimitArgs> for TargetLimitArgs {
+    fn from(arguments: ProgramLimitArgs) -> Self {
         Self {
-            nesting_limit: arguments.nesting_limit,
-            tree_depth_limit: arguments.tree_depth_limit,
-            lowering: hgl_lower::Limits::default(),
+            nesting_limit: arguments.source.nesting_limit,
+            tree_depth_limit: arguments.source.tree_depth_limit,
+            lowering: arguments.lowering.limits(),
         }
     }
 }
@@ -700,15 +791,15 @@ fn main() -> ExitCode {
         // A command that analyses needs the analyser's stack too, which
         // is the larger.
         Command::Check(arguments) => {
-            let stack = analysis_stack(arguments.limits.limits());
+            let stack = arguments.limits.stack();
             on_stack_of(stack, move || check(&arguments))
         }
         Command::DumpTypedBodies(arguments) => {
-            let stack = analysis_stack(arguments.limits.limits());
+            let stack = arguments.limits.stack();
             on_stack_of(stack, move || dump_typed_bodies(&arguments))
         }
         Command::DumpLowered(arguments) => {
-            let stack = analysis_stack(arguments.limits.limits());
+            let stack = arguments.limits.stack();
             on_stack_of(stack, move || dump_lowered(&arguments))
         }
         Command::DumpBodyTree(arguments) => {
@@ -720,11 +811,11 @@ fn main() -> ExitCode {
             on_stack_of(stack, move || doc::run(&arguments))
         }
         Command::Test(arguments) => {
-            let stack = analysis_stack(arguments.limits.limits());
+            let stack = arguments.limits.stack();
             on_stack_of(stack, move || test(arguments))
         }
         Command::Emit(arguments) => {
-            let stack = analysis_stack(arguments.limits.limits());
+            let stack = arguments.limits.stack();
             on_stack_of(stack, move || emit(&arguments))
         }
         Command::Prepare(arguments) => {
@@ -732,7 +823,7 @@ fn main() -> ExitCode {
             on_stack_of(stack, move || prepare(&arguments))
         }
         Command::Build(arguments) => {
-            let stack = analysis_stack(arguments.limits.limits());
+            let stack = arguments.limits.stack();
             on_stack_of(stack, move || {
                 let driver = arguments.target.driver();
                 let request = TargetBuildArgs {
@@ -764,7 +855,7 @@ fn main() -> ExitCode {
             })
         }
         Command::Run(arguments) => {
-            let stack = analysis_stack(arguments.limits.limits());
+            let stack = arguments.limits.stack();
             on_stack_of(stack, move || {
                 let request = TargetRunArgs {
                     optimisation: arguments
@@ -788,6 +879,7 @@ fn main() -> ExitCode {
         Command::Add(arguments) => fetch::add(arguments),
         Command::Update(arguments) => fetch::update(arguments),
         Command::Libraries(arguments) => libraries::run(&arguments),
+        Command::Explain(arguments) => explain::run(&arguments),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::NativeBuildChild {
             parent,
@@ -1000,13 +1092,8 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     );
     // RUN-2, SVC-11, ERR-10: check run admission and dropped graph calls.
     if !diagnostics.has_errors() {
-        let target = Target::default().driver();
-        hgl_lower::check_program(
-            &program,
-            target.callable_limits(),
-            target.returning_passes(),
-            &mut diagnostics,
-        );
+        let limits = arguments.limits.lowering.limits();
+        hgl_lower::limits::check(&program, &limits, &mut diagnostics);
     }
     denied::check(&program, &arguments.deny.denied, &mut diagnostics);
     // Checking is over: its line comes before the result.
@@ -1033,7 +1120,7 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     // CORE-11: a library's check succeeds when the list is empty.
     if arguments.open_calls {
         if diagnostics.has_errors() {
-            return report(&sources, diagnostics);
+            return report_check(&sources, diagnostics);
         }
         let calls = hgl_runner::open_calls(&sources, &parsed, &kept, &front_end);
         let output = BufWriter::new(hgl_driver::stdout::lock());
@@ -1043,6 +1130,8 @@ fn check(arguments: &CheckArgs) -> ExitCode {
         }
         let status = report(&sources, diagnostics);
         return if status == ExitCode::SUCCESS && !calls.is_empty() {
+            // The list fails the check.
+            explain::print_hint();
             ExitCode::from(EXIT_REJECTED)
         } else {
             status
@@ -1107,7 +1196,17 @@ fn check(arguments: &CheckArgs) -> ExitCode {
     outln!(
         "modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run"
     );
-    report(&sources, diagnostics)
+    report_check(&sources, diagnostics)
+}
+
+/// Prints the diagnostics of `hgl check` and gives its exit status. Where
+/// the check failed, the last line says how to read the rule of a code.
+fn report_check(sources: &SourceMap, diagnostics: Diagnostics) -> ExitCode {
+    let status = report(sources, diagnostics);
+    if status != ExitCode::SUCCESS {
+        explain::print_hint();
+    }
+    status
 }
 
 impl DumpArgs {
@@ -1137,13 +1236,14 @@ impl DumpArgs {
 /// prints [`hgl_analyser::dump_typed_bodies`] to standard output, the
 /// diagnostics to standard error, and exits as `check` does.
 fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
+    let limits = arguments.limits.lowering.limits();
     arguments.with_program(|program, diagnostics| {
         // UNIT-14: a concrete instance uses the module indices of the
         // typed program that produced it, including in the dump.
         let dump = |view: &Program| {
             out!("{}", hgl_analyser::dump_typed_bodies(view));
             if !diagnostics.has_errors() {
-                out!("{}", concrete_instances(view));
+                out!("{}", concrete_instances(view, &limits));
             }
         };
         if program.application_views.is_empty() {
@@ -1157,7 +1257,7 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 }
 
 /// `hgl dump-lowered`: reads the program as `hgl check` does, lowers it
-/// under the default limits (FN-17), and prints
+/// under the command's limits (FN-17, CTRL-5), and prints
 /// the lowered facts, graphs, nodes and value functions to
 /// standard output, the diagnostics to standard error, and exits as
 /// `check` does. A program with errors is not lowered, and one lowering
@@ -1165,9 +1265,8 @@ fn dump_typed_bodies(arguments: &DumpArgs) -> ExitCode {
 fn dump_lowered(arguments: &DumpArgs) -> ExitCode {
     arguments.with_program(|program, diagnostics| {
         if !diagnostics.has_errors() {
-            let target = Target::default().driver();
-            let (limits, passes) = (target.callable_limits(), target.returning_passes());
-            let lowered = hgl_lower::lower(program, limits, passes, diagnostics);
+            let limits = arguments.limits.lowering.limits();
+            let lowered = Lowered::of(program, &limits, diagnostics);
             if !diagnostics.has_errors() {
                 out!("{}", hgl_lower::print::lowered(&lowered));
                 out!("{}", hgl_lower::print::graphs(&lowered, None));
@@ -1195,15 +1294,13 @@ fn dump_body_tree(arguments: &BodyTreeArgs) -> ExitCode {
     report(&sources, diagnostics)
 }
 
-/// Every concrete instance the monomorphisation pass makes for the
-/// default target, as lowering names them (GEN-2, GEN-8): by module, then
+/// Every concrete instance the monomorphisation pass makes under
+/// `limits`, as lowering names them (GEN-2, GEN-8): by module, then
 /// declaration, then the instance's name suffix, which is unique within
 /// its declaration. Then any report the pass gave.
-fn concrete_instances(program: &Program) -> String {
+fn concrete_instances(program: &Program, limits: &hgl_lower::Limits) -> String {
     let mut reports = Diagnostics::new();
-    let target = Target::default().driver();
-    let (limits, passes) = (target.callable_limits(), target.returning_passes());
-    let lowered = hgl_lower::lower(program, limits, passes, &mut reports);
+    let lowered = Lowered::of(program, limits, &mut reports);
     let instances = &lowered.instances;
     let mut out = String::new();
     for (module, declared) in program.modules.iter().enumerate() {
@@ -1316,7 +1413,7 @@ fn emit(arguments: &EmitArgs) -> ExitCode {
             &program,
             &sources,
             &trees,
-            &TargetLimitArgs::from(arguments.limits).lowering,
+            &arguments.limits.lowering.limits(),
             diagnostics,
             &arguments.out,
         ),
@@ -1431,13 +1528,11 @@ fn test(arguments: TestArgs) -> ExitCode {
     // ERR-10, MESH-10: lowering has warnings too. `hgl check` rejects a run
     // that fails admission; here no case is run.
     if let Some(program) = &program {
-        let target = Target::default().driver();
-        let warnings = hgl_driver::report::Warnings::checked(
+        let warnings = hgl_driver::report::Warnings::checked_under(
             &sources,
             program,
             &report.surviving,
-            target.callable_limits(),
-            target.returning_passes(),
+            &arguments.limits.lowering.limits(),
         );
         if let Err(status) = warnings.show() {
             return status;
@@ -1588,6 +1683,89 @@ mod tests {
         Cli::try_parse_from(arguments)
             .err()
             .map(|error| error.to_string())
+    }
+
+    /// The limits of lowering that `arguments` give their command.
+    fn lowering_limits(arguments: &[&str]) -> [usize; 5] {
+        let limits = match Cli::try_parse_from(arguments).unwrap().command {
+            Command::Check(args) => args.limits,
+            Command::Test(args) => args.limits,
+            Command::Build(args) => args.limits,
+            Command::Run(args) => args.limits,
+            Command::Emit(args) => args.limits,
+            Command::DumpTypedBodies(args) | Command::DumpLowered(args) => args.limits,
+            _ => unreachable!(),
+        };
+        let given = TargetLimitArgs::from(limits).lowering;
+        let callable = given.callable;
+        [
+            callable.size,
+            callable.total,
+            callable.depth,
+            callable.growth,
+            given.returning_passes,
+        ]
+    }
+
+    /// FN-17, CTRL-5: each command that gives lowering its limits has an
+    /// option for each, with lowering's default, and no other command has one.
+    #[test]
+    fn a_command_that_lowers_has_the_limits_of_lowering() {
+        const OPTIONS: [&str; 5] = [
+            "--instance-size-limit=7",
+            "--instance-total-limit=7",
+            "--instance-depth-limit=7",
+            "--instance-growth-limit=7",
+            "--returning-passes-limit=7",
+        ];
+        let usual = [200_000, 2_000_000, 512, 64, 128];
+        for line in [
+            &["hgl", "check", "."][..],
+            &["hgl", "test", "."],
+            &["hgl", "build", "."],
+            &["hgl", "run", "."],
+            &["hgl", "emit", ".", "--out", "."],
+            &["hgl", "dump-typed-bodies", "."],
+            &["hgl", "dump-lowered", "."],
+        ] {
+            assert_eq!(lowering_limits(line), usual, "{line:?}");
+            for (place, option) in OPTIONS.into_iter().enumerate() {
+                let mut expected = usual;
+                expected[place] = 7;
+                let given = lowering_limits(&[line, &[option]].concat());
+                assert_eq!(given, expected, "{line:?} {option}");
+            }
+        }
+        for line in [
+            &["hgl", "tree", "m.hgl"][..],
+            &["hgl", "dump-body-tree", "."],
+        ] {
+            assert_eq!(refusal(line), None, "{line:?}");
+            for option in OPTIONS {
+                let said = refusal(&[line, &[option]].concat()).unwrap();
+                assert!(said.contains("unexpected argument"), "{said}");
+            }
+        }
+    }
+
+    /// FN-17, CTRL-5: a limit raised past its default is given more stack,
+    /// and a lower one takes none away.
+    #[test]
+    fn a_raised_limit_of_lowering_has_its_stack() {
+        let stack = |option: &str| {
+            let line = ["hgl", "check", ".", option];
+            match Cli::try_parse_from(line).unwrap().command {
+                Command::Check(args) => args.limits.stack(),
+                _ => unreachable!(),
+            }
+        };
+        let usual = analysis_stack(Limits::DEFAULT);
+        assert_eq!(stack("--returning-passes-limit=1"), usual);
+        assert_eq!(stack("--instance-size-limit=400000"), usual);
+        assert!(stack("--returning-passes-limit=256") >= 2 * usual);
+        assert!(stack("--instance-depth-limit=1024") >= 2 * usual);
+        let most = format!("--returning-passes-limit={}", usize::MAX);
+        assert_eq!(stack(&most), usize::MAX);
     }
 
     #[test]

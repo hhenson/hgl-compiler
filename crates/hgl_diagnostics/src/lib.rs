@@ -150,7 +150,10 @@ impl Code {
 }
 
 /// A place in the source: which file, and which bytes of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+// The unit tests count the comparisons (`tests::COMPARED`).
+#[derive(Debug, Clone, Copy, Eq, Hash)]
+#[cfg_attr(not(test), derive(PartialEq))]
+#[cfg_attr(test, allow(clippy::derived_hash_with_manual_eq))]
 pub struct Location {
     /// The file.
     pub file: FileId,
@@ -478,6 +481,20 @@ impl Diagnostics {
 mod tests {
     use super::*;
     use hgl_source::SourceMap;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// How often two locations were compared.
+        static COMPARED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    // The same as the derived one, and counted.
+    impl PartialEq for Location {
+        fn eq(&self, other: &Location) -> bool {
+            COMPARED.set(COMPARED.get() + 1);
+            (self.file, self.span) == (other.file, other.span)
+        }
+    }
 
     fn sample(file: FileId, start: u32, severity: Severity) -> Diagnostic {
         let mut diagnostic = Diagnostic::error(
@@ -541,12 +558,18 @@ mod tests {
             warning.code = Code::Catalogued("requires.unused");
             warning
         };
+        COMPARED.set(0);
         for start in 0..2000 {
             diagnostics.defer_warning(unused(start));
         }
+        // A scan of the earlier warnings would compare 1,999,000 pairs. The hash set
+        // compares only the few whose hashes are alike.
+        let compared = COMPARED.get();
+        assert!(compared < 20_000, "{compared} comparisons");
         let mark = diagnostics.warning_mark();
         assert_eq!(mark, 2000);
         diagnostics.defer_warning(unused(0).with_note("duplicate"));
+        assert!(COMPARED.get() > compared, "a duplicate is compared");
         let mut other = unused(0);
         other.code = Code::Catalogued("requires.excluded");
         diagnostics.defer_warning(other.clone());

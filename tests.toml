@@ -100,6 +100,8 @@ name = "test-changed"
 on = ["workflow-dispatch"]
 paths = [
     "crates/*/tests/**", "crates/*/src/**",
+    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs.
+    "examples/pricing/pricing.hgl",
     # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.
     "runtime/rust/Cargo.toml",
     "runtime/rust/alloc_count/**",
@@ -166,9 +168,8 @@ job_budget_mib = 3072
 memcap_gb = 8
 # The launcher batches exact analyser cases by harness (#5143).
 # Unit tests of a crate whose `crates/*/src` changed run last, up to a count (#5287).
-# The analyser's deadline checks run alone.
 # It fails without a comparison base, and where a planned test has no result
-# after three minutes (#5598). Leave time to unpack and stop a case then.
+# after seven minutes (#5877). Leave time to unpack and stop a case then.
 time = "10m"
 parser = "cargo"
 needs = ["tool:tar"]
@@ -874,6 +875,8 @@ name = "pr-test-changed"
 on = ["pull-request"]
 paths = [
     "crates/*/tests/**", "crates/*/src/**",
+    # Read by a Rust test: `READERS` of test_pack/changed/inputs.rs.
+    "examples/pricing/pricing.hgl",
     # Generated engine paths from gate-core and `inert` by hgl_build_tool generate-pr-steps.
     "runtime/rust/Cargo.toml",
     "runtime/rust/alloc_count/**",
@@ -940,9 +943,8 @@ job_budget_mib = 3072
 memcap_gb = 8
 # The launcher batches exact analyser cases by harness (#5143).
 # Unit tests of a crate whose `crates/*/src` changed run last, up to a count (#5287).
-# The analyser's deadline checks run alone.
 # It fails without a comparison base, and where a planned test has no result
-# after three minutes (#5598). Leave time to unpack and stop a case then.
+# after seven minutes (#5877). Leave time to unpack and stop a case then.
 time = "10m"
 parser = "cargo"
 needs = ["tool:tar"]
