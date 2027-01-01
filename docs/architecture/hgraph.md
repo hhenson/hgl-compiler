@@ -413,8 +413,8 @@ library" below): its CMake project, configured with `HGL_HGRAPH_SDK`,
 `hglrt/hglrt.h`, the fixed include set, and `hglrt/host.h`, the test
 host's light header, which an entry unit includes alone; core's natives
 in `hglrt`, a native being defined where its name followed by `(` is in a
-header under `include/`, and core's enums its natives take where it
-declares an `enum class` of the name; and its test host,
+header under `include/`, and core's enums its natives take, which
+`runtime.rs` lists and a test holds to the headers; and its test host,
 `hglrt::testing`. An executable is run as `EXE RESULTS NAME...`, and the
 results are `start N`, `passed N`, `failed N LINE TEXT` and `unloaded N
 TEXT` (`hglrt/host.h`), read by `hgl_driver::results`, with LINE a line of

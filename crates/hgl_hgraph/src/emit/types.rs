@@ -258,13 +258,23 @@ fn scalar_type(scalar: Scalar) -> Option<&'static str> {
 
 pub(super) use hgl_lower::code::by_value;
 
+/// True where enum `declaration` of `module` is core's own and the runtime
+/// library declares it. An enum that a test or an example of core declares
+/// belongs to that test (TST-1), whatever its name.
+fn of_library(program: &Program, module: usize, declaration: usize) -> bool {
+    let declared = &program.modules[module].declarations[declaration];
+    Some(module) == program.core()
+        && declared.test_owner.is_none()
+        && runtime::declares_enum(&declared.name)
+}
+
 /// The C++ name of enum `declaration` of `module`, qualified from the
 /// global namespace. An enum of core's that the runtime library
 /// declares, `ZeroPolicy` among them, is the library's: its natives take
 /// it, and it has core's members in core's order.
 pub(super) fn enum_name(program: &Program, module: usize, declaration: usize) -> String {
     let name = &program.modules[module].declarations[declaration].name;
-    if Some(module) == program.core() && runtime::declares_enum(name) {
+    if of_library(program, module, declaration) {
         return format!("::{}::{name}", runtime::NAMESPACE);
     }
     format!(
@@ -288,7 +298,7 @@ pub(super) fn enum_member(
     member: &str,
 ) -> String {
     let name = &program.modules[module].declarations[declaration].name;
-    if Some(module) == program.core() && runtime::declares_enum(name) {
+    if of_library(program, module, declaration) {
         return format!("::{}::{name}::{member}", runtime::NAMESPACE);
     }
     format!(
@@ -455,9 +465,7 @@ impl Emitter<'_> {
         if declared.kind != DeclarationKind::Enum {
             return;
         }
-        let name = &declared.name;
-        let library = Some(module) == self.program.core() && runtime::declares_enum(name);
-        if library {
+        if of_library(self.program, module, declaration) {
             return;
         }
         self.piece.reach.uses.insert((module, declaration, None));
@@ -481,9 +489,7 @@ impl Emitter<'_> {
                     self.refuse(at, &reasons::ENUM_DECLARATION);
                     return;
                 };
-                if Some(self.module) == self.program.core()
-                    && runtime::declares_enum(&declaration.name)
-                {
+                if of_library(self.program, self.module, index) {
                     return;
                 }
                 let members: Vec<String> = read
