@@ -1,6 +1,6 @@
 module demo.unused_binding
 
-# eval-run: compiler, 1 test: emitting an unused generic service binding
+# eval-run: compiler, 5 tests: emitting a generic service binding that nothing uses, or two types do
 # SVC-3b, SVC-11
 
 feed latest<T>() -> T
@@ -11,4 +11,47 @@ fn plain(x: i64) -> i64 => x
 test unused {
     bind open
     assert eval plain(x: [1]) == [1]
+}
+
+# SVC-11 item 4: the options of a binding are evaluated once before the run,
+# whether or not anything uses it.
+feed level() -> i64
+const fn nothing() -> i64 => 0
+adaptor given<T>{level: i64, seed: T? = null} serves latest<T> { latest = silent<T>() }
+adaptor closed{of: i64} serves level { level = of }
+
+test a_plain_binding {
+    bind closed{of: 10 // nothing()}
+    assert raises("numeric.division_by_zero") {
+        assert eval plain(x: [1]) == [1]
+    }
+}
+
+test an_open_binding_that_nothing_uses {
+    bind given{level: 10 // nothing()}
+    assert raises("numeric.division_by_zero") {
+        assert eval plain(x: [1]) == [1]
+    }
+}
+
+# The type of `seed` is not known where nothing uses the binding.
+test an_open_option_that_nothing_types {
+    bind given{level: 1, seed: 10 // nothing()}
+    assert eval plain(x: [1]) == [1]
+}
+
+subscribe marked<T>(key: T) -> i64
+fn marks<T>(keys: set<T>, const level: i64) -> dict<T, i64> {
+    when {
+        var entries: dict<T, i64> = {:}
+        for key in keys { entries[key] = level }
+        return entries
+    }
+}
+adaptor steady<T>{level: i64} serves marked<T> { marked = marks(marked.keys, level) }
+fn both(a: i64, b: str) -> bool => marked(a) == 3 && marked(b) == 3
+
+test one_binding_for_two_types {
+    bind steady{level: 3}
+    assert eval both(a: [1], b: ["x"]) == [_, true]
 }
