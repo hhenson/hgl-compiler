@@ -15,8 +15,9 @@
 //! * body tree: [`body`], what was written and where;
 //! * model: [`types`], a `requires` clause as a tree ([`requires`]), the typed
 //!   tree [`hir`], [`Program`] and its tables
-//!   ([`program_tables`]), what undoes a tentative reading ([`apart`]), and
-//!   instance identity ([`instance_set`]);
+//!   ([`program_tables`]), what undoes a tentative reading ([`apart`]),
+//!   instance identity ([`instance_set`]), and the table of the capabilities
+//!   ([`capability`]);
 //! * names: [`assemble`] groups files into modules (UNIT-1), [`declare`] lists what
 //!   each declares (UNIT-5, UNIT-12), [`imports`] finds what each `use` names
 //!   (UNIT-2, UNIT-3), and [`resolve`] the one binding of each name (UNIT-10).
@@ -29,6 +30,7 @@ pub mod assemble;
 pub mod body;
 pub mod candidate_options;
 pub mod canonical;
+pub mod capability;
 pub mod declare;
 pub mod error_codes;
 pub mod hir;
@@ -54,11 +56,12 @@ use hgl_diagnostics::{Category, Code, Diagnostic, Location};
 use limits::{Limit, Limits};
 
 pub use body::input::*;
+pub use capability::Injectable;
 pub use instance_set::{ConstInput, Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
 pub use program::{
     Binding, CHANNEL_RESET, Decision, Declaration, DeclarationKind, DependentPack, ErrorCode,
-    INTERFACE_PATH, Import, ImportKind, Injectable, InterfaceKind, LocalKind, Module, ModuleFile,
-    NameUse, OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
+    INTERFACE_PATH, Import, ImportKind, InterfaceKind, LocalKind, Module, ModuleFile, NameUse,
+    OperatorRef, PartEquality, Phase, PreludeName, Program, REQUEST_TIMEOUT, Role, Test,
 };
 pub use program_tables::ConstInputFault;
 pub use test_candidates::TestCandidateScope;
@@ -633,8 +636,8 @@ pub mod codes {
     pub const RETURN_MISSING: &str = "return.missing";
     /// A `switch` label has the value of an earlier label (CTRL-6).
     pub const SWITCH_DUPLICATE_LABEL: &str = "switch.duplicate_label";
-    /// A `return` takes the name `case` before a label on its line, where
-    /// the program would be accepted with no value there too (CTRL-6).
+    /// A `return` takes a name as its value, with a label behind it on the
+    /// same line (CTRL-6).
     pub const SWITCH_RETURN_VALUE: &str = "switch.return_value";
     /// A `switch` label that is no compile-time constant (CTRL-12,
     /// UNIT-13). The catalogue row is proposed.
@@ -1025,6 +1028,58 @@ pub const CORE_FILES: [(&str, &str); 27] = [
 /// takes one of them".
 pub const RESULT_FORMS: [&str; 5] = ["ok", "err", "is_ok", "is_err", "capture"];
 
+/// A name that no declaration of some kinds takes, as a form of the language
+/// has it ([`RESERVED_NAMES`]).
+pub(crate) struct ReservedName {
+    /// The name.
+    pub(crate) name: &'static str,
+    /// True for the kinds of declaration that may not take it.
+    pub(crate) refuses: fn(DeclarationKind) -> bool,
+    /// What the rejection says of the name it is given.
+    pub(crate) message: fn(&str) -> String,
+    /// The rule that reserves it.
+    pub(crate) rule: &'static str,
+}
+
+/// The names reserved on declarations of some kinds (`name.reserved`). Those
+/// of [`RESULT_FORMS`] are refused to every declaration, with a code of their
+/// own.
+pub(crate) const RESERVED_NAMES: [ReservedName; 3] = [
+    ReservedName {
+        name: "Type",
+        refuses: |kind| {
+            matches!(
+                kind,
+                DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
+            )
+        },
+        message: |name| format!("the type name `{name}` is reserved for the descriptor type"),
+        rule: "TYPE-18",
+    },
+    // UNIT-10, TYPE-18: a call written `type(x)` always queries a type.
+    ReservedName {
+        name: "type",
+        refuses: |kind| {
+            matches!(
+                kind,
+                DeclarationKind::Function(_)
+                    | DeclarationKind::NativeFunction(_)
+                    | DeclarationKind::Operator
+            )
+        },
+        message: |name| format!("the name `{name}` is reserved for the type query `{name}(x)`"),
+        rule: "UNIT-10",
+    },
+    ReservedName {
+        name: hir::EndpointOperation::Scheduled.name(),
+        refuses: |kind| kind.binding_role().is_some(),
+        message: |name| {
+            format!("the function name `{name}` is reserved for the activation form `{name}()`")
+        },
+        rule: "UNIT-10",
+    },
+];
+
 /// The name of the view of a struct's field types, a form of the
 /// language (GEN-10).
 pub const FIELD_TYPES: &str = "field_types";
@@ -1032,16 +1087,18 @@ pub const FIELD_TYPES: &str = "field_types";
 /// The names `inject` may name (TIME-8): "The injectables are `out`,
 /// `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
 /// `run_config`, and `buffer_pool`; `inject` names no other."
-pub const INJECTABLES: [&str; 8] = [
-    "out",
-    "logger",
-    "clock",
-    "scheduler",
-    "alarm",
-    "global_state",
-    RUN_CONFIG,
-    BUFFER_POOL,
-];
+///
+/// A view of [`Injectable::ALL`].
+pub const INJECTABLES: [&str; Injectable::ALL.len()] = {
+    let mut names = [""; Injectable::ALL.len()];
+    let mut index = 0;
+    // A constant is worked out by the compiler, which runs no `for` there.
+    while index < names.len() {
+        names[index] = Injectable::ALL[index].name();
+        index += 1;
+    }
+    names
+};
 
 /// The capability that is a run's own buffer pool (TIME-13).
 pub const BUFFER_POOL: &str = "buffer_pool";

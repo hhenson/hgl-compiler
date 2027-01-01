@@ -42,7 +42,7 @@ pub(in crate::values) fn resolved_default_constant(value: &ConstantValue) -> boo
 pub(in crate::values) fn resolved_default_argument(argument: &Argument) -> bool {
     match argument {
         Argument::Type(ty) => !ty.any_part(
-            &|part| matches!(part, Type::Parameter { .. } | Type::Unknown),
+            &|part| matches!(part, Type::Parameter { .. } | Type::Unknown | Type::Hole),
             &|constant| !resolved_default_constant(&constant.value),
         ),
         Argument::Constant(constant) => resolved_default_constant(&constant.value),
@@ -77,6 +77,7 @@ fn known_type(ty: &Type) -> bool {
                     | Type::PackMember { .. }
                     | Type::Expansion { .. }
                     | Type::Unknown
+                    | Type::Hole
             )
         },
         &|constant| !known_constant(&constant.value),

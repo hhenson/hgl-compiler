@@ -1263,21 +1263,11 @@ written. Not read yet: whether a `switch` label is a constant. The warning
 for a statement with no effect (ERR-10) is given once the program is typed
 (`warnings.rs`).
 
-`return case default:` in a `switch` returns `case` (CTRL-6). The parser keeps
-the other reading, a bare `return` and the label `case default:`, and the
-builder lists each such `return` in its owner (`label_returns`). Where an
-accepted program has one, `return_labels` has the builder make the store in
-which that `return` ends before the name, and has the passes read it. Only the
-file that holds it is built again. An accepted reading is warned of
-(`switch.return_value`).
-
-Each `return` is judged alone, with the others as they stand. Several ended
-together would show nothing of each: what one of them conflicts with can go away
-with any of the others. Its function is to the rest of the program what the item
-of a rejection case is (TST-13). So the bodies that it neither reaches nor
-changes are left unread, and all are read where a store key may have another
-type (TIME-12, `rejection_cases`). The reading of the modules alone (UNIT-14)
-leaves none unread: what a module's test needs is in the test's own body.
+`return case default:` in a `switch` returns `case` (CTRL-6). The builder lists
+each `return` that takes a name with a label behind it on the same line in its
+owner (`label_returns`), and `warnings.rs` warns of it (`switch.return_value`).
+The form of the line alone decides, so nothing is analysed for it, and a
+program that is read once for each application (UNIT-14) is asked once.
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:
@@ -1532,12 +1522,12 @@ forwarded-pack walks and lowering read one reading of each instance
 and its reports; none reads an instance's body a second time. Entries
 are kept in the order first asked for. Analysis marks the table's end
 (`InstanceSet::analysed`). The monomorphisation pass (`monomorphise`)
-then makes, under the target's copy, depth and growth limits, every
+then makes, under the command's copy, depth and growth limits, every
 instance the program asks for, its function specialisations (FN-17)
 among them, before lowering starts. It reads an instance the checks
 made and makes the others, and reports an error reading one of those
 found once at each call outside every instance that makes it (GEN-7).
-Whether the program checks does not depend on the target's limits;
+Whether the program checks does not depend on the command's limits;
 a request past them is declined with its reason
 (`Monomorphised::callable_limit`). No stage after it makes an
 instance.
@@ -1546,7 +1536,7 @@ For FN-17, the pass forecasts copied targets, statements, expressions
 and locals before making an instance. Queued requests share the callable
 arguments in the checked code. The pass reads their keys before checking
 the remaining budget and copies the arguments only for a new instance
-that fits. Both targets allow 200,000 nodes
+that fits. By default a command allows 200,000 nodes
 per request and 2,000,000 across the pass. Each new instance spends its
 forecast once. Reusing a key or declining a request spends nothing.
 The search continues with the remaining budget, including when it

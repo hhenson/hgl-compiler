@@ -12,7 +12,8 @@ use hgl_source::{FileId, Span};
 
 use crate::apart::Table;
 use crate::body::{OwnerId, Site, TermKey, Use, walk};
-use crate::hir::{Answer, Body, DefaultExpr, Run};
+use crate::hir::{Answer, Body, DefaultExpr, Expectations, Run};
+use crate::instance_set::InstanceSet;
 use crate::limits::{Limit, Limits, Tuning};
 use crate::program_tables::{InstanceSlot, RouteKey, SelectedDemand, StoreRoute};
 use crate::types::{
@@ -20,6 +21,8 @@ use crate::types::{
     InstantiationRequest, KeyTypeInput, NamedKind, Type, WrittenType,
 };
 use crate::{BUFFER_POOL, MAKE_BUFFER_POOL, RUN_CONFIG};
+
+pub use crate::capability::Injectable;
 
 /// FMT-3, CTRL-16: unrolling can give a single pattern term several
 /// calls with different selected arguments. HIR keeps their locations.
@@ -807,18 +810,16 @@ impl Program {
     /// capability with a capital". Core's CAP-1: "Each capability but
     /// `out` has a native type of core's module".
     pub fn capability_type(&self, capability: &str) -> Option<Type> {
-        let (_, name) = CAPABILITY_TYPES
-            .iter()
-            .find(|(injected, _)| *injected == capability)?;
+        let name = Injectable::of(capability).type_name()?;
         let core = self.core()?;
         let module = &self.modules[core];
-        let declaration = module.scope.get(*name)?.iter().copied().find(|&index| {
+        let declaration = module.scope.get(name)?.iter().copied().find(|&index| {
             let declaration = &module.declarations[index];
             declaration.kind == DeclarationKind::NativeType && declaration.is_public()
         })?;
         Some(Type::Named {
             widths: None,
-            name: (*name).to_string(),
+            name: name.to_string(),
             module: core,
             declaration,
             arguments: Vec::new(),
@@ -850,9 +851,9 @@ impl Program {
         }
         let declaration = &self.modules[*module].declarations[*declaration];
         declaration.kind == DeclarationKind::NativeType
-            && CAPABILITY_TYPES
+            && Injectable::ALL
                 .iter()
-                .any(|(_, name)| *name == declaration.name)
+                .any(|capability| capability.type_name() == Some(declaration.name.as_str()))
     }
 
     /// The type of a buffer pool, core's `BufferPool` (TIME-13). `None`
@@ -1564,16 +1565,166 @@ impl Module {
     }
 }
 
-impl Module {
-    /// The typed bodies of what is no declaration, but for the run
-    /// statement: each test's block, the statements that set an
-    /// application's store, and each `bind`.
-    pub fn statement_bodies(&self) -> impl Iterator<Item = &Body> {
-        self.test_bodies
+/// Where a typed piece of a module stands. The number is a position in the
+/// list of the module that the variant names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Home {
+    /// The body of a declaration, in [`Module::declarations`].
+    Declaration(usize),
+    /// A default: its declaration, and its position among that one's
+    /// [`Module::defaults`] (UNIT-8, TYPE-4).
+    Default(usize, usize),
+    /// The value of a constant, in [`Module::declarations`] (UNIT-13).
+    Constant(usize),
+    /// The `expect` lines of a declaration, in [`Module::declarations`] (FN-20).
+    Expect(usize),
+    /// The block of a named test, in [`Module::tests`] (TST-2).
+    Test(usize),
+    /// A `bind`, in [`Module::binds`] (SVC-11).
+    Bind(usize),
+    /// The statements that set the store of the run (UNIT-14).
+    Store,
+    /// The run statement (RUN-1).
+    Run,
+}
+
+/// What typing made of what stands at a [`Home`].
+#[derive(Debug, Clone, Copy)]
+pub enum Typed<'a> {
+    /// Statements, with their locals.
+    Body(&'a Body),
+    /// The value of a default or of a constant.
+    Value(&'a DefaultExpr),
+    /// The `expect` lines of one declaration.
+    Expectations(&'a Expectations),
+    /// The run statement.
+    Run(&'a Run),
+}
+
+/// The entries of `list` that are there, each with its position.
+fn present<T>(list: &[Option<T>]) -> impl Iterator<Item = (usize, &T)> {
+    list.iter()
+        .enumerate()
+        .filter_map(|(index, entry)| Some((index, entry.as_ref()?)))
+}
+
+impl Program {
+    /// Every typed body of the program: those of each module
+    /// ([`Module::typed`]), and then those of `instances`, which is what
+    /// [`Program::instances`] lends. The caller holds that loan, as an
+    /// iterator cannot borrow from one that it owns.
+    pub fn typed_bodies<'a>(
+        &'a self,
+        instances: &'a InstanceSet,
+    ) -> impl Iterator<Item = &'a Body> {
+        self.modules
             .iter()
-            .flatten()
-            .chain(&self.store_body)
-            .chain(self.bind_bodies.iter().flatten())
+            .flat_map(|module| module.typed())
+            .filter_map(|(_, typed)| match typed {
+                Typed::Body(body) => Some(body),
+                Typed::Value(_) | Typed::Expectations(_) | Typed::Run(_) => None,
+            })
+            .chain(instances.instances().iter().map(|instance| instance.body()))
+    }
+}
+
+impl Module {
+    /// Each typed piece of the module once, with its place: the bodies of the
+    /// declarations, the tests' blocks, the store's statements, the `bind`s,
+    /// the run statement, the constants, the defaults, and the `expect` lines
+    /// of each declaration that has any.
+    pub fn typed(&self) -> impl Iterator<Item = (Home, Typed<'_>)> {
+        // No `..`: a new field does not compile until this walk gives it or
+        // leaves it out.
+        let Module {
+            bodies,
+            test_bodies,
+            store_body,
+            bind_bodies,
+            run_body,
+            constants,
+            defaults,
+            expectations,
+            // Each is the body of an anonymous function that one of those holds.
+            direct_anonymous: _,
+            // No typed code.
+            path: _,
+            application: _,
+            files: _,
+            declarations: _,
+            tests: _,
+            prelude_names: _,
+            uses: _,
+            references: _,
+            contextual_type_reports: _,
+            default_type_reports: _,
+            paired_default_names: _,
+            field_name_arguments: _,
+            folded_structs: _,
+            hidden_callables: _,
+            hidden_callable_sites: _,
+            hidden_declarations: _,
+            decisions: _,
+            bindings: _,
+            pack_key_loops: _,
+            decided: _,
+            details: _,
+            dependent_packs: _,
+            requires: _,
+            written: _,
+            pass_types: _,
+            annotation_keys: _,
+            annotation_slots: _,
+            application_keys: _,
+            delta_inputs: _,
+            key_type_inputs: _,
+            struct_applications: _,
+            instantiation_checks: _,
+            served: _,
+            instantiation_requests: _,
+            call_arguments: _,
+            run: _,
+            store: _,
+            binds: _,
+            phases: _,
+            sources: _,
+            scope: _,
+            instantiations: _,
+            error_blocks: _,
+            error_codes: _,
+            accepted_codes: _,
+            selecting: _,
+            expect_selecting: _,
+            default_selecting: _,
+            warning_reads: _,
+            graph_return_checks: _,
+        } = self;
+        let store = store_body
+            .iter()
+            .map(|body| (Home::Store, Typed::Body(body)));
+        let run = run_body.iter().map(|run| (Home::Run, Typed::Run(run)));
+        let defaults = defaults.iter().enumerate().flat_map(|(declaration, own)| {
+            // `move` gives the inner closure its own copy of `declaration`.
+            present(own)
+                .map(move |(index, value)| (Home::Default(declaration, index), Typed::Value(value)))
+        });
+        let expectations = expectations
+            .iter()
+            .enumerate()
+            .filter(|(_, expected)| !expected.lines.is_empty())
+            .map(|(index, expected)| (Home::Expect(index), Typed::Expectations(expected)));
+        present(bodies)
+            .map(|(index, body)| (Home::Declaration(index), Typed::Body(body)))
+            .chain(present(test_bodies).map(|(index, body)| (Home::Test(index), Typed::Body(body))))
+            .chain(store)
+            .chain(present(bind_bodies).map(|(index, body)| (Home::Bind(index), Typed::Body(body))))
+            .chain(run)
+            .chain(
+                present(constants)
+                    .map(|(index, value)| (Home::Constant(index), Typed::Value(value))),
+            )
+            .chain(defaults)
+            .chain(expectations)
     }
 
     /// True when `code` is an accepted code of the module: an execution
@@ -1956,6 +2107,42 @@ impl DeclarationKind {
         }
     }
 
+    /// The role of a declaration whose body is a function's, written in HGL:
+    /// a function, a mesh, a dispatch or an operator's HGL candidate. `None`
+    /// for a native one, whose body is a contract (NATIVE-3), for an adaptor,
+    /// which is no function (SVC-10), and for what has no body.
+    pub fn body_role(self) -> Option<Role> {
+        match self {
+            DeclarationKind::Function(role) | DeclarationKind::Implementation(role, _) => {
+                Some(role)
+            }
+            DeclarationKind::Mesh | DeclarationKind::Dispatch => Some(Role::Temporal),
+            _ => None,
+        }
+    }
+
+    /// What the declaration is to one who names it, with its article:
+    /// `a function`, `an operator`.
+    pub fn article(self) -> &'static str {
+        match self {
+            DeclarationKind::Function(_) | DeclarationKind::NativeFunction(_) => "a function",
+            DeclarationKind::Dispatch => "a dispatch",
+            DeclarationKind::Mesh => "a mesh",
+            DeclarationKind::Operator => "an operator",
+            DeclarationKind::NativeImplementation(_)
+            | DeclarationKind::Implementation(..)
+            | DeclarationKind::NativeCandidate(..)
+            | DeclarationKind::NativeCandidateImplementation(_)
+            | DeclarationKind::NativeAdaptorImplementation => "an implementation",
+            DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType => {
+                "a type"
+            }
+            DeclarationKind::Constant => "a constant",
+            DeclarationKind::Interface(_) => "an interface",
+            DeclarationKind::Adaptor | DeclarationKind::NativeAdaptor => "an adaptor",
+        }
+    }
+
     /// For a candidate of an operator, HGL or native: its role and the
     /// operator it was found to name (GEN-4).
     pub fn candidate(self) -> Option<(Role, Option<OperatorRef>)> {
@@ -2002,19 +2189,6 @@ impl DeclarationKind {
         }
     }
 }
-
-/// Each capability that has a type, with the type's name (TIME-8):
-/// "`Logger`, `Clock`, `Scheduler`, `Alarm`, `GlobalState`,
-/// `RunConfig`, `BufferPool`". `out` is the node's result, and has none.
-pub const CAPABILITY_TYPES: [(&str, &str); 7] = [
-    ("logger", "Logger"),
-    ("clock", "Clock"),
-    ("scheduler", "Scheduler"),
-    ("alarm", "Alarm"),
-    ("global_state", "GlobalState"),
-    (RUN_CONFIG, "RunConfig"),
-    (BUFFER_POOL, "BufferPool"),
-];
 
 /// Where an operator is declared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2258,57 +2432,6 @@ pub enum Binding {
     },
 }
 
-/// What an `inject` binds (TIME-8): "The injectables are `out`,
-/// `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
-/// `run_config`, and `buffer_pool`; `inject` names no other." The analyser reads the name
-/// once, where it binds it ([`Injectable::of`]); a stage after it reads
-/// this kind, and not the name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Injectable {
-    /// `out`, the node's result (TIME-7).
-    Out,
-    /// `logger`.
-    Logger,
-    /// `clock`.
-    Clock,
-    /// `scheduler`: wakes the node beside its inputs (CAP-4, TIME-9).
-    Scheduler,
-    /// `alarm`: wakes the node beside its inputs (CAP-5, TIME-9).
-    Alarm,
-    /// `global_state`.
-    GlobalState,
-    /// `run_config` (RUN-6).
-    RunConfig,
-    /// `buffer_pool`, the run's own (TIME-13).
-    BufferPool,
-    /// A name `inject` may not name. It is reported where it is bound
-    /// (TIME-8) and bound all the same, so that its uses find it.
-    Unknown,
-}
-
-impl Injectable {
-    /// The capability named `name`: `Unknown` for a name that is none.
-    pub fn of(name: &str) -> Injectable {
-        match name {
-            "out" => Injectable::Out,
-            "logger" => Injectable::Logger,
-            "clock" => Injectable::Clock,
-            "scheduler" => Injectable::Scheduler,
-            "alarm" => Injectable::Alarm,
-            "global_state" => Injectable::GlobalState,
-            RUN_CONFIG => Injectable::RunConfig,
-            BUFFER_POOL => Injectable::BufferPool,
-            _ => Injectable::Unknown,
-        }
-    }
-
-    /// True for the capabilities that wake a node beside its inputs, the
-    /// scheduler and the alarm (TIME-9).
-    pub fn is_timer(self) -> bool {
-        matches!(self, Injectable::Scheduler | Injectable::Alarm)
-    }
-}
-
 /// What declares a binding inside a declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalKind {
@@ -2529,5 +2652,168 @@ mod tests {
         // TYPE-18: the type that typing resolved.
         let written: Vec<_> = module.annotations().map(|written| &written.ty).collect();
         assert_eq!(written, [&Type::TypeValue]);
+    }
+
+    /// Each kind of declaration, with its role as a name, its role as a body
+    /// and what it is called.
+    #[test]
+    fn each_kind_of_declaration_has_its_roles_and_its_article() {
+        use DeclarationKind::*;
+        use Role::{Temporal, Value};
+        let (temporal, value) = (Some(Temporal), Some(Value));
+        let table = [
+            (Function(Temporal), temporal, temporal, "a function"),
+            (Function(Value), value, value, "a function"),
+            (Dispatch, temporal, temporal, "a dispatch"),
+            (Mesh, temporal, temporal, "a mesh"),
+            (NativeFunction(Temporal), temporal, None, "a function"),
+            (NativeFunction(Value), value, None, "a function"),
+            (
+                NativeImplementation(Temporal),
+                None,
+                None,
+                "an implementation",
+            ),
+            (Operator, None, None, "an operator"),
+            (
+                Implementation(Temporal, None),
+                None,
+                temporal,
+                "an implementation",
+            ),
+            (
+                Implementation(Value, None),
+                None,
+                value,
+                "an implementation",
+            ),
+            (
+                NativeCandidate(Temporal, None),
+                None,
+                None,
+                "an implementation",
+            ),
+            (
+                NativeCandidateImplementation(Value),
+                None,
+                None,
+                "an implementation",
+            ),
+            (Struct, None, None, "a type"),
+            (Enum, None, None, "a type"),
+            (NativeType, None, None, "a type"),
+            (Constant, None, None, "a constant"),
+            (
+                Interface(InterfaceKind::Feed),
+                temporal,
+                None,
+                "an interface",
+            ),
+            (Adaptor, None, None, "an adaptor"),
+            (NativeAdaptor, None, None, "an adaptor"),
+            (NativeAdaptorImplementation, None, None, "an implementation"),
+        ];
+        // The roles of one kind are one variant.
+        let variants: HashSet<_> = table
+            .iter()
+            .map(|(kind, ..)| std::mem::discriminant(kind))
+            .collect();
+        assert_eq!(variants.len(), 17);
+        for (kind, binding, body, article) in table {
+            assert_eq!(kind.binding_role(), binding, "{kind:?}");
+            assert_eq!(kind.body_role(), body, "{kind:?}");
+            assert_eq!(kind.article(), article, "{kind:?}");
+        }
+    }
+
+    /// A module with one of each home gives each once, and a place with
+    /// nothing typed gives none.
+    #[test]
+    fn a_module_gives_each_typed_piece_once() {
+        let store = crate::body::test_inputs::store("module m\n");
+        let mut program = crate::assemble::assemble(&store, &[], &mut Diagnostics::new());
+        let module = &mut program.modules[0];
+        assert_eq!(module.typed().count(), 0);
+
+        let at = module.files[0].path_at;
+        let value = |number: i64| {
+            crate::hir::Expr::unsettled(
+                crate::hir::ExprKind::Literal(crate::hir::Value::Int(number)),
+                Type::Unknown,
+                at,
+            )
+        };
+        // Each piece holds a number of its own, so that it is known again.
+        let body = |number| Body {
+            locals: Vec::new(),
+            statements: vec![crate::hir::Stmt::Expr(value(number))],
+        };
+        let default = |number| DefaultExpr {
+            value: value(number),
+            locals: Vec::new(),
+        };
+        module.bodies = vec![None, Some(body(0))];
+        module.test_bodies = vec![Some(body(1)), None];
+        module.store_body = Some(body(2));
+        module.bind_bodies = vec![None, None, Some(body(3))];
+        module.run_body = Some(Run {
+            real_time: false,
+            locals: Vec::new(),
+            call: value(4),
+            at,
+        });
+        module.constants = vec![Some(default(5)), None];
+        module.defaults = vec![Vec::new(), vec![None, Some(default(6))]];
+        module.expectations = vec![
+            Expectations::default(),
+            Expectations {
+                lines: vec![crate::hir::Expectation {
+                    condition: value(7),
+                    written: String::new(),
+                    code: String::new(),
+                    at,
+                }],
+                locals: Vec::new(),
+            },
+        ];
+        let number = |expr: &crate::hir::Expr| match expr.kind {
+            crate::hir::ExprKind::Literal(crate::hir::Value::Int(number)) => number,
+            _ => panic!("a number was put there"),
+        };
+        let first = |body: &Body| match &body.statements[..] {
+            [crate::hir::Stmt::Expr(expr)] => number(expr),
+            _ => panic!("one expression was put there"),
+        };
+        let module = &program.modules[0];
+        let found: Vec<_> = module
+            .typed()
+            .map(|(home, typed)| {
+                let held = match typed {
+                    Typed::Body(body) => first(body),
+                    Typed::Value(value) => number(&value.value),
+                    Typed::Expectations(expected) => number(&expected.lines[0].condition),
+                    Typed::Run(run) => number(&run.call),
+                };
+                (home, held)
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (Home::Declaration(1), 0),
+                (Home::Test(0), 1),
+                (Home::Store, 2),
+                (Home::Bind(2), 3),
+                (Home::Run, 4),
+                (Home::Constant(0), 5),
+                (Home::Default(1, 1), 6),
+                (Home::Expect(1), 7),
+            ]
+        );
+        let bodies: Vec<_> = program
+            .typed_bodies(&program.instances())
+            .map(first)
+            .collect();
+        assert_eq!(bodies, [0, 1, 2, 3]);
     }
 }

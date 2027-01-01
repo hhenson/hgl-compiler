@@ -623,7 +623,7 @@ impl<'a> Typer<'a> {
             // another field gave its open part a type.
             let partial = source.map_or(&[][..], |source| &source.partial);
             for (pattern, ty) in inputs {
-                if ty == Type::Unknown {
+                if ty.is_untold() {
                     continue;
                 }
                 let ty = without_packs(&pattern, ty, generics, partial);
@@ -1836,7 +1836,9 @@ pub(super) fn applies(read: &StructType, given: &[Argument]) -> bool {
                 taken.iter().map(move |given| (&generic.kind, given))
             })
             .all(|pair| match pair {
-                (GenericKind::Value(_), Argument::Type(ty)) => matches!(ty, Type::Unknown),
+                (GenericKind::Value(_), Argument::Type(ty)) => {
+                    matches!(ty, Type::Unknown | Type::Hole)
+                }
                 (GenericKind::Value(_), _) | (_, Argument::Type(_) | Argument::NoResult) => true,
                 (_, Argument::Constant(_)) => false,
             })

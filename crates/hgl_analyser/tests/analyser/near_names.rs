@@ -615,7 +615,13 @@ fn a_key_that_a_comprehension_omits_is_a_candidate() {
          f(...{for key in arg_keys(Ks): if key == \"price\" { rest[key] }}, pirce: 1)\n\
          const fn used() -> i64 => omit(twice, price: 1) + pass(twice, price: 1)\n",
     )]);
-    let notes = |written: &str| &report_of(&checked, written).notes;
+    // Each is reported at the call that makes the instance.
+    let notes = |written: &str| {
+        let word = format!("`{written}`");
+        let mut reports = checked.findings.iter();
+        let found = reports.find(|finding| finding.message.contains(&word));
+        &found.unwrap_or_else(|| panic!("{}", checked.report)).notes
+    };
     let near = "`f` has a parameter `price`".to_string();
     assert!(notes("prcie").contains(&near), "{}", checked.report);
     assert!(!notes("pirce").contains(&near), "{}", checked.report);

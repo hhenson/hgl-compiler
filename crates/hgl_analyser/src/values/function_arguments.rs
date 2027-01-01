@@ -1938,7 +1938,7 @@ fn infer_from_template(
 /// FN-17c, condition 2: whether `place`, what is asked of the function's
 /// result, is a type parameter nothing has resolved and that admits none.
 fn open_result(template: &FunctionType, place: Option<&Type>) -> bool {
-    template.result_admits_none && matches!(place, Some(Type::Unknown))
+    template.result_admits_none && matches!(place, Some(Type::Unknown | Type::Hole))
 }
 
 /// Bindings supplied by the receiving function template before pack evidence.

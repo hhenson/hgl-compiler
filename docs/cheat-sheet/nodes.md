@@ -27,6 +27,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let b = w.item.bid`, `if valid(b) {`<br>`let change = delta_value(w.item)` | The guard on an inferred child alias also admits its parent's delta | `valid` on the child | [ERR-14][err], [TIME-9][time] |
 | `when valid(h.parts) {`<br>`let p = h.parts`<br>`return (fn() -> bool { return p == null })()` | A function called immediately can test a list through its child alias. The test returns true if the list has a gap | Check whether the whole list is available | [ERR-14][err], [FN-14][fn] |
 | `fn told(price: i64)` | A node with no result (a sink). Stays live even in an unread branch, `capture` or `map`, where what a kept child returns also runs (and can fail), while an unread node with a result is wired out | `@sink_node` | [FN-2][fn], [FN-3][fn] |
+| `month_noted(day.month)`<br>`month_noted(day.month)` | Two equal calls of a sink in one graph are one node, and equal reads of `day.month` are one input: the sink runs once each time `day` ticks. With the second call in a branch, `if on { month_noted(day.month) }`, a tick of `day` while `on` is true runs it twice, as a branch is a graph of its own | one `@sink_node` | [FN-3][fn], [IDX-8][idx] |
 | `fn retain<T>(input: T) { when modified([]) { } }`, `retain(ids)`, `retain(quote)` | A generic sink keeps its input live without waking. It works on hgl-rust for each input type that the target writes, such as `i64`, a set or a struct, including through a direct graph call whose result is unread | `@sink_node`, `active=()` | [GEN-2][gen], [FN-3][fn], [TIME-3][time] |
 | `yield 1s: 1` | A source: a value, so long after the last | `@generator` | [SOURCE-1][ctrl], [SOURCE-2][ctrl] |
 | `inject clock`<br>`{ yield 1us: clock.evaluation_time }` | A source that reads the clock as its body runs, here one step before the value is out. It can also inject `logger` and `global_state`. With an `inject`, every yield belongs in one block. On both targets | `@generator` with `CLOCK` | [SOURCE-1][ctrl], [CAP-3][cap] |
@@ -60,7 +61,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `eval adjusted([2, 5, 6])` | A window result shows each arrival, here `[4, 9, 15]`. A departure alone adds no value | `eval_node` | [TST-16][tst] |
 | `fn chosen(ref low: i64, ref high: i64, first: bool) -> ref i64` | Passes on a connection. When a saved entry or list position leaves its collection, ordinary readers lose its value, including a valid empty collection, while a `ref` follower stays quiet | `REF[TS[int]]` | [FN-16][fn], [TIME-10][time], [END-10][end] |
 | `fn present<T>(ref input: T) -> bool` | A call cannot bind a `ref` input to a signal or a window, or a `ref` result to a window | `REF` | [FN-16][fn], [TYPE-12][types] |
-| `tick: signal` | Only that it ticked; any connection fits | `SIGNAL` | [TYPE-12][types] |
+| `tick: signal` | Only that it ticked; any connection fits. Works on hgraph and hgl-rust | `SIGNAL` | [TYPE-12][types] |
 | `write("priced\n", .err, flush: true)` | Text to `.err`, or to `.out` by default, with no line end added. Works in a handler on hgraph and hgl-rust | `print_` | [OUT-1][out], [OUT-2][out] |
 | `when {`<br>`{ let fee = price + 1`<br>`write(format("fee {}\n", fee), .err) }`<br>`return price }` | A block as a statement of a handler. Its names end with it and the value of its last line is dropped. Works on hgraph and hgl-rust | none | [CTRL-5][ctrl], [FN-7][fn] |
 | `keys(book)` | The keys of a dictionary as a `set`. In a node, a held quote with a missing price makes the read fail with `value.unset_read`. The set ticks as the keys change and loses its value when a saved dictionary position leaves its list, even when the keys were empty | `keys_`, `.key_set` | [SET-1][map], [TIME-1][time], [END-10][end] |
@@ -72,6 +73,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [expr]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [gen]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[idx]: https://github.com/hhenson/hgl_core/blob/main/spec/indexing-and-members.md
 [list]: https://github.com/hhenson/hgl_core/blob/main/spec/list-operations.md
 [map]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [out]: https://github.com/hhenson/hgl_core/blob/main/spec/output.md

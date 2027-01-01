@@ -300,7 +300,7 @@ pub(super) fn floats_as_declared(alone: &Type, place: &Type, declared: &Type) ->
     let declared = not_null(Some(declared)).unwrap_or(declared);
     if matches!(
         declared,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. }
     ) {
         return true;
     }

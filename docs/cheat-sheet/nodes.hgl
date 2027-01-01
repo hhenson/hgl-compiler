@@ -249,6 +249,38 @@ test sink_retention {
     assert eval kept_inputs(ids: [{1, 2}], quote: [Level(bid: 1.0, ask: 2.0)], price: [2, 3]) == [2, 3]
 }
 
+# FN-3, IDX-8. Equal calls of a sink in one graph are one node. The store
+# counts its runs, read a tick later.
+fn month_noted(month: i64) {
+    inject global_state
+    start {
+        if !has(global_state, "months") { put(global_state, "months", 0) }
+    }
+    when { put(global_state, "months", get<i64>(global_state, "months") + 1) }
+}
+fn months_noted(ask: bool) -> i64 {
+    inject global_state
+    when { return get<i64>(global_state, "months") }
+}
+fn month_twice(day: date, ask: bool) -> i64 {
+    month_noted(day.month)
+    month_noted(day.month)
+    return months_noted(ask)
+}
+fn month_in_branch(day: date, on: bool, ask: bool) -> i64 {
+    month_noted(day.month)
+    if on { month_noted(day.month) }
+    return months_noted(ask)
+}
+
+test equal_sinks_run_once {
+    assert eval month_twice(day: [@2024-02-28, _], ask: [_, true]) == [_, 1]
+}
+
+test a_branch_has_its_own_sink {
+    assert eval month_in_branch(day: [@2024-02-28, _], on: [true, _], ask: [_, true]) == [_, 2]
+}
+
 /** The longest list so far: a `cache` is worked out again on a restart. */
 fn gathered(price: i64) -> list<i64> {
     cache seen: list<i64> = []
@@ -439,7 +471,7 @@ fn marked_window(prices: rolling_window<f64, 3>) -> bool => present(prices)
 
 test references_and_signals {
     assert eval chosen(low: [1, 2, _], high: [8, _, 9], first: [true, _, false]) == [1, 2, 9]
-    assert eval ticks_of(price: [5, _, 5]) == [1, _, 2]
+    assert eval ticks_of(price: [5, _, 5, 5]) == [1, _, 2, 3]
 }
 
 fn names(book: dict<str, i64>) -> set<str> => keys(book)

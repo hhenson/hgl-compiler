@@ -130,7 +130,7 @@ impl Typer<'_> {
     /// result type R. "It admits an R that has a delta ... and one that
     /// has none rejects as `delta<R>` written does (TYPE-16)."
     fn burst_type(&mut self, call: &Expr) -> Type {
-        if call.ty == Type::Unknown {
+        if call.ty.is_untold() {
             return Type::Unknown;
         }
         if crate::type_values::holds_or_report(

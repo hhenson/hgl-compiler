@@ -26,7 +26,7 @@ pub fn crosses(expected: &Type, given: &Type, admits: &dyn Fn(&Type, &Type) -> b
     match (expected, given) {
         // TYPE-12: a `signal` constrains an input to tick, and reads no
         // payload: any connection is one.
-        (Type::Signal, _) => !matches!(given, Type::Unknown),
+        (Type::Signal, _) => !matches!(given, Type::Unknown | Type::Hole),
         // A connection that may have been left out, given where one that
         // may not is expected.
         (expected, given) => admits(expected, given),

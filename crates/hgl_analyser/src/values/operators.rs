@@ -192,7 +192,7 @@ impl<'a> Typer<'a> {
     /// operator is judged as given one ([`Typer::with_given_entries`]).
     pub(super) fn type_pack_operand(&self, given: &mut Given) {
         if !matches!(given.value.kind, ExprKind::DeferredPackRead)
-            || given.value.ty != Type::Unknown
+            || !given.value.ty.is_untold()
             || self.modes.graph()
             || self.env.declaration.kind.role() == Some(crate::program::Role::Temporal)
             || !self.env.instance().is_empty()
@@ -398,7 +398,13 @@ impl<'a> Typer<'a> {
         // FN-8, FN-18. Reflecting a callback against the written prefix
         // alone would bind its dependent pack as empty.
         if call.before_spread || (request.dependent.is_some() && request.named_spread.is_some()) {
-            return (self.unselected(given, Form::Named), Type::Unknown);
+            // ERR-9: a written operand that was rejected is what the call stands on.
+            let ty = if self.results.diagnostics.len() == request.reported {
+                Type::Hole
+            } else {
+                Type::Unknown
+            };
+            return self.unselected_waiting(given, ty);
         }
         let failed_option = self.constants_given(&given, public);
         if !failed_option && self.results.diagnostics.len() == request.reported {
@@ -415,13 +421,16 @@ impl<'a> Typer<'a> {
         let faulty = failed_option || self.results.diagnostics.len() != request.reported;
         // A function in a pack declared for a callback is read once the
         // callback's parameters are matched (FN-8, FN-17), below.
-        let unknown = given.iter().any(|given| {
+        let mut untyped = given.iter().filter(|given| {
             !given.by_place
                 && !given.by_function
                 && open(given.ty())
                 && self.listed_value(&given.value).is_none()
                 && !self.forwarded_function(given)
         });
+        let unknown = untyped.clone().next().is_some();
+        // A call that only waits for its operands waits with them.
+        let waits = !faulty && unknown && untyped.all(|given| *given.ty() == Type::Hole);
         if self.modes.graph()
             && call.replay.is_none()
             && !faulty
@@ -441,7 +450,8 @@ impl<'a> Typer<'a> {
             return self.defer_operator_call(call, given);
         }
         if faulty || unknown {
-            return (self.unselected(given, Form::Named), Type::Unknown);
+            let ty = if waits { Type::Hole } else { Type::Unknown };
+            return self.unselected_waiting(given, ty);
         }
         if list.spreads().next().is_some()
             && self.reject_expanded_slice_step(operator, public, &given)
@@ -889,7 +899,7 @@ impl<'a> Typer<'a> {
         brace_schemas: &[Option<Type>],
         (index, decided): (usize, &Argument),
     ) -> bool {
-        let unknown = Argument::Type(Type::Unknown);
+        let unknown = Argument::Type(Type::Hole);
         let mut matched = false;
         for argument in probe {
             let Some(slot) = argument.key.public_parameter(public) else {
@@ -972,7 +982,7 @@ impl<'a> Typer<'a> {
         if let ExprKind::Call { callee, .. } = &mut kind {
             *callee = Callee::DeferredOperator(Box::new(deferred));
         }
-        (kind, Type::Unknown)
+        (kind, Type::Hole)
     }
 }
 
