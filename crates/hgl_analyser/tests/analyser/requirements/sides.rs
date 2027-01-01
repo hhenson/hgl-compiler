@@ -646,3 +646,35 @@ fn a_type_that_holds_the_key_of_a_pass_is_one_for_each_entry() {
         ],
     );
 }
+
+/// GEN-10a, GEN-17: the same where no type of the requirement names a parameter
+/// of the body: a candidate for `Tag<0>` alone does not take the other entries.
+#[test]
+fn a_candidate_for_the_first_key_is_not_one_for_each_entry() {
+    let shared = "struct Tag<const n: i64> { v: i64 }\n\
+         operator pair<A, B>(a: A, b: B) -> i64\n\
+         impl const fn pair(a: i64, b: Tag<0>) -> i64 => 1\n\
+         operator tagged<X, T>(x: X, y: T) -> i64\n\
+         impl const fn tagged<X, ...Ts{2:*}>(x: X, y: tuple<...Ts>) -> i64\n    \
+         requires each k in arg_keys(Ts) { pair(X, Tag<k>) -> i64 } => 1\n";
+    let written = "const fn written(y: tuple<i64, str>) -> i64 => tagged(1, y)";
+    judge(
+        shared,
+        &[
+            (
+                "const fn bounded<...Us{2:*}>(y: tuple<...Us>) -> i64\n    \
+                 requires each U in types(Us) { U in {i64, str} } => tagged(1, y)",
+                Some(NO_CANDIDATE),
+            ),
+            (
+                "const fn open<...Us{2:*}>(y: tuple<...Us>) -> i64 => tagged(1, y)",
+                Some(NO_CANDIDATE),
+            ),
+            (written, Some(NO_CANDIDATE)),
+        ],
+    );
+    judge(
+        &format!("{shared}impl const fn pair(a: i64, b: Tag<1>) -> i64 => 2\n"),
+        &[(written, None)],
+    );
+}

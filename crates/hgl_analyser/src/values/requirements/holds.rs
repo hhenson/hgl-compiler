@@ -511,9 +511,18 @@ pub(super) fn requires_holds(
         // GEN-10, GEN-16: a pack expands in `Packed<E, ...Ts, A>` too.
         // One that names a parameter of the caller is read there.
         let read = std::cell::RefCell::new(Vec::new());
+        // GEN-10a, GEN-17: the key that a pass has for an entry of a pack that
+        // is passed on is not the key of each. A type that holds it, `Tag<k>`,
+        // is another type for each entry, so it is not read as that of one.
+        let inexact: Vec<_> = (keys.iter().filter(|key| !key.exact))
+            .map(|key| key.at)
+            .collect();
         let written = |operand: &SourceUse| {
-            let ty = placed(keyed_type(operand, keys)?, &own);
             let as_written = program.written_of(operand.owner, operand.used)?;
+            if pack_keys::holds_key(&as_written.ty, &inexact) {
+                return None;
+            }
+            let ty = placed(keyed_type(operand, keys)?, &own);
             read.borrow_mut().push(as_written.ty.clone());
             whole(&ty).then_some(ty)
         };
@@ -726,20 +735,12 @@ pub(super) struct ConstraintKey<'a> {
 /// GEN-10, GEN-17: whether `read`, the types of a requirement as it is written
 /// inside the quantifiers of `keys`, take one entry at most of each pack that
 /// the caller passes on. A pack's marker stands for any entry of it: two passes
-/// over it, or a pass and `Ts[0]`, read alike but do not take the same one. Nor
-/// does the key that a pass has for such an entry stand for the key itself: a
-/// type that holds it, `Tag<k>`, is another type for each entry.
+/// over it, or a pass and `Ts[0]`, read alike but do not take the same one.
 fn one_entry_of_each(
     read: &[Type],
     keys: &[ConstraintKey<'_>],
     (parameters, packs): (&[GenericParameter], &[hir::TypePackArgument]),
 ) -> bool {
-    let inexact: Vec<_> = (keys.iter().filter(|key| !key.exact))
-        .map(|key| key.at)
-        .collect();
-    if read.iter().any(|ty| pack_keys::holds_key(ty, &inexact)) {
-        return false;
-    }
     let given = |at: Location| {
         let of = |pack: &&hir::TypePackArgument| {
             (parameters.get(pack.parameter)).is_some_and(|parameter| parameter.at == at)
