@@ -540,6 +540,9 @@ pub struct RejectedInstance {
     /// that give it the same generic arguments, as a field loop's for each
     /// field (CTRL-12). `None` where its generic arguments decide it.
     pub arguments: Option<Vec<Type>>,
+    /// True where the error that rejects it is reported in the callee's own
+    /// `requires`, and none at `at` (ERR-9).
+    pub reported_in_callee: bool,
 }
 
 impl Program {

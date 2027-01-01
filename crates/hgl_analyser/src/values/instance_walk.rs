@@ -30,9 +30,9 @@ use super::requirements::branch_types::{self, InstanceBranches};
 use super::requirements::instances::{
     ConstArguments, Given, InstanceCallRejections, InstanceChain, InstanceRoot, Made, MakingPath,
     PACK_GROWTH, PackShape, Parent, answered_in, applied_in, applies_arguments, argument_fails,
-    body_already_reported, computed, contains_location, emit_instance_report, given_in,
-    has_generic_value_label, instance_key, made_arguments, made_inputs, make_call, packs_pass_on,
-    passes_on, past_pack_growth_limit, past_the_limit, place_packs, project_members,
+    body_already_reported, computed, contains_location, emit_at_outer_calls, emit_instance_report,
+    given_in, has_generic_value_label, instance_key, made_arguments, made_inputs, make_call,
+    packs_pass_on, passes_on, past_pack_growth_limit, past_the_limit, place_packs, project_members,
     rejected_instance, report_instance_result_uses, spread_call, substitution_exceeded,
 };
 use super::requirements::{
@@ -1473,6 +1473,7 @@ impl InstanceWalk<'_> {
         let &Placement {
             made,
             from,
+            chain,
             declared,
             map,
             enclosing_packs,
@@ -1556,19 +1557,22 @@ impl InstanceWalk<'_> {
                             })
                             .filter(|_| !rejected_there)
                     {
+                        // Two repeats in one argument have one message, and one
+                        // repeat names each instance that has it (GEN-7p).
+                        if crate::constant::repeated_places(&report).is_some() {
+                            let paths = chain.paths(program, chain.from);
+                            let paths: Vec<_> = paths.iter().map(Vec::as_slice).collect();
+                            emit_at_outer_calls(&report, &paths, diagnostics);
+                            continue;
+                        }
                         for &root in from {
                             let mut report = report.clone();
                             report.primary = root;
-                            // Two repeats in one argument have one message.
-                            let reported = if crate::constant::repeated_places(&report).is_some() {
-                                crate::constant::repeat_told(diagnostics, &report, root).is_some()
-                            } else {
-                                diagnostics.as_slice().iter().any(|earlier| {
-                                    earlier.code == report.code
-                                        && earlier.primary == report.primary
-                                        && earlier.message == report.message
-                                })
-                            };
+                            let reported = diagnostics.as_slice().iter().any(|earlier| {
+                                earlier.code == report.code
+                                    && earlier.primary == report.primary
+                                    && earlier.message == report.message
+                            });
                             if !reported {
                                 diagnostics.emit(report);
                             }

@@ -682,6 +682,17 @@ pub(crate) fn emit_labeled_instance_report(
     diagnostics: &mut Diagnostics,
     source: &str,
 ) {
+    let within = report.primary;
+    emit_at_outer_calls(&report.with_related(within, source), paths, diagnostics);
+}
+
+/// GEN-7p: tell `report` at the outer call of each of `paths`, naming the
+/// instances on the way.
+pub(in crate::values) fn emit_at_outer_calls(
+    report: &Diagnostic,
+    paths: &[&[MakingCall]],
+    diagnostics: &mut Diagnostics,
+) {
     let mut groups = HashMap::<Location, Vec<&[MakingCall]>>::new();
     for path in paths {
         if let Some(outer) = path.last() {
@@ -694,10 +705,10 @@ pub(crate) fn emit_labeled_instance_report(
         // The call that makes the instance can have told a repeat
         // (`argument_fails`), and so can another instance that the call leads
         // to: it is told once, naming both routes (GEN-7p, condition 3).
-        let here = match crate::constant::repeat_told(diagnostics, &report, at) {
+        let here = match crate::constant::repeat_told(diagnostics, report, at) {
             Some(told) => diagnostics.remove(told),
             None => {
-                let mut here = report.clone().with_related(report.primary, source);
+                let mut here = report.clone();
                 here.primary = at;
                 here
             }
@@ -942,8 +953,12 @@ pub(in crate::values) fn rejected_instance(
     diagnostics: &Diagnostics,
 ) -> bool {
     // EXPR-7: a `requires` with an index outside its tuple rejects as
-    // `tuple.index`.
-    if !unmet_reported(diagnostics, at) && !reported_at(diagnostics, codes::TUPLE_INDEX, at) {
+    // `tuple.index`, at the application or, where the index names no
+    // parameter, in the `requires` itself (ERR-9).
+    if !unmet_reported(diagnostics, at)
+        && !reported_at(diagnostics, codes::TUPLE_INDEX, at)
+        && !rejections::rejected_in_callee(program, callee, at)
+    {
         return false;
     }
     let slots = requirement_slots(program, callee, generics, type_packs);

@@ -1515,11 +1515,11 @@ fn a_tests_compare_repeats_a_key_in_a_called_function() {
 
 /// EXPR-9, ERR-9, GEN-7p (#5543): one call leads to two instances. Where a key
 /// repeats another one in each, both are told. Where both repeat the same one,
-/// it is told once and names both instances.
+/// it is told once and names both instances, in a test and outside one.
 #[test]
 fn two_instances_of_one_call_tell_each_repeated_key_once() {
     let compare = "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent";
-    let told = |compare: &str, (ty, keys, other, given): (&str, &str, &str, &str)| {
+    let told = |(ty, keys, other): (&str, &str, &str), call: &str| {
         let checked = module(&format!(
             "struct T {{ x: i64 }}\n\
              const A: T = T(x: 1)\n\
@@ -1527,7 +1527,7 @@ fn two_instances_of_one_call_tell_each_repeated_key_once() {
              const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
              const fn relay<const N: {ty}>() -> i64 => flags<{{{keys}}}>()\n\
              const fn both<const X: {ty}>() -> i64 => relay<X>() + relay<({other})>()\n\
-             test t {{\n    {compare}\n    assert both<{given}>() > 0\n}}\n"
+             {call}\n"
         ));
         for finding in &checked.findings {
             assert_eq!(
@@ -1538,19 +1538,33 @@ fn two_instances_of_one_call_tell_each_repeated_key_once() {
         }
         (checked.findings.len(), checked.report)
     };
+    let tested = |compare: &str, given: &str| {
+        format!("test t {{\n    {compare}\n    assert both<{given}>() > 0\n}}")
+    };
+    let names = |report: &str, instances: [&str; 2]| {
+        for instance in instances {
+            assert!(report.contains(instance), "{instance}\n{report}");
+        }
+    };
     // The last key is `N` in one instance and `!N` in the other, whichever of
     // the two values the comparison has.
-    let apart = ("bool", "(N): 1, (!N): 2, (A == B): 3", "!X", "true");
-    for compare in ["", compare] {
-        let (count, report) = told(compare, apart);
-        assert_eq!(count, 2, "{compare}\n{report}");
+    let apart = ("bool", "(N): 1, (!N): 2, (A == B): 3", "!X");
+    let outside = "const fn start() -> i64 => both<true>()".to_string();
+    for call in [tested("", "true"), tested(compare, "true"), outside] {
+        let (count, report) = told(apart, &call);
+        assert_eq!(count, 2, "{call}\n{report}");
+        names(&report, ["relay<true>", "relay<false>"]);
     }
-    let same = ("i64", "(A == B): N, true: 2", "X + 1", "1");
-    let (count, report) = told(compare, same);
+    let same = ("i64", "(A == B): N, true: 2", "X + 1");
+    let (count, report) = told(same, &tested(compare, "1"));
     assert_eq!(count, 1, "{report}");
-    for instance in ["relay<1>", "relay<2>"] {
-        assert!(report.contains(instance), "{instance}\n{report}");
-    }
-    let (count, report) = told("", same);
+    names(&report, ["relay<1>", "relay<2>"]);
+    let (count, report) = told(same, &tested("", "1"));
     assert_eq!(count, 0, "{report}");
+    // No test reads the body again here: the call with the instance's
+    // arguments finds the repeat.
+    let forwarded = ("i64", "(A == B): 1, (N < 0): 2", "X + 1");
+    let (count, report) = told(forwarded, "const fn start() -> i64 => both<1>()");
+    assert_eq!(count, 1, "{report}");
+    names(&report, ["relay<1>", "relay<2>"]);
 }
