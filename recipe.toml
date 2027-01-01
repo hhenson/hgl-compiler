@@ -358,6 +358,20 @@ paths = [
     "crates/hgl_rust_driver/**",
     "crates/hgl_rust/Cargo.toml", "crates/hgl_rust/build.rs", "crates/hgl_rust/src/**",
     "crates/hgl_rust/tests/**", "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**",
+    # The programs and texts of other folders that the driver's tests read, as in hgl-rust-cargo.
+    "runtime/hgraph/tests/*_cases.inc",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.branch_lets.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/collections/w1.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_after_loss.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/map_children/demo.map_before_publication.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/outputs/demo.passed_windows.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl",
+    "crates/hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
+    "docs/cheat-sheet/not_yet_run.hgl", "examples/order-validation/desk_cap.hgl",
+    "examples/positions/README.md",
+    "examples/pricing/opening_scale.hgl", "examples/pricing/pricing.hgl",
 ]
 env = { CARGO_PROFILE_DEV_STRIP = "none", HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
 run = '''
@@ -368,6 +382,8 @@ if git log -1 --format=%s | grep -q '^Batch: merge #'; then
 fi
 cases=
 if [ -f scripts/rust-cases-of-change ]; then cases=$(sh scripts/rust-cases-of-change); fi
+# MEASURE: remove these two lines. One selected module, which a build without a base never has.
+cases=$(echo crates/hgl_rust_driver/src/tests/generated/maps.rs | sh scripts/rust-cases-of-change -)
 if [ "$cases" = none ]; then exit 0; fi
 jobs=${CARGO_BUILD_JOBS:-1}
 cargo fetch --locked
@@ -377,12 +393,22 @@ cargo test "$@" --no-run
 tests="$HGL_AI_BUILD_DIR/rust-tests"
 cargo test "$@" -- --ignored --list > "$tests"
 grep -q ': test$' "$tests" || { echo "pr-rust-cases: the program lists no ignored test" >&2; exit 1; }
+# A filter that fits no test passes too, as where a module lost its last ignored test.
+for case in $cases; do
+    if ! grep -q "^$case.*: test$" "$tests"; then
+        echo "Every case runs: no ignored test is in $case"
+        cases=
+        break
+    fi
+done
 if [ -n "$cases" ]; then
     echo "$cases" > "$HGL_AI_BUILD_DIR/rust-cases"
     echo "Left out, as the change does not reach them:"
     grep ': test$' "$tests" | grep -vFf "$HGL_AI_BUILD_DIR/rust-cases" || true
 fi
 CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored $cases
+# MEASURE: remove these two lines. A failed step is run again, which gives the time with a cache.
+echo "MEASURE: the selected cases passed"; exit 1
 '''
 cargo_group = "hgl-rust-cargo"
 parallel_safe = true
@@ -418,7 +444,10 @@ if [ ! -f scripts/compare-emit-with-base.sh ]; then
     echo "pr-compare-emit: not compared: the branch is from before #5510"
     exit 0
 fi
+# MEASURE: remove these three lines. An earlier main is the base, and the failure runs it again.
+export HGL_AI_BASE_SHA=dec5eff6760b4b2b6020612d2b55ceea6d0b4d1c
 bash scripts/compare-emit-with-base.sh
+echo "MEASURE: compared"; exit 1
 '''
 cargo_group = "pr-compare-emit"
 parallel_safe = true

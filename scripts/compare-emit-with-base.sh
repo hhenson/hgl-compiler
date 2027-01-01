@@ -40,11 +40,16 @@ report() {
     name=${log##*/}
     name=${name%.log}
     total=$((total + 1))
-    # A program that one of the two refuses has no files there.
-    mkdir -p "$out/base/files/$name" "$out/new/files/$name"
     text=$(
       diff -I "$wrote" "$log" "$out/new/logs/$name.log"
-      diff -r -I "$wrote" "$out/base/files/$name" "$out/new/files/$name"
+      # A program that one of the two refuses may have no directory there.
+      if [ -d "$out/base/files/$name" ] && [ -d "$out/new/files/$name" ]; then
+        diff -r -I "$wrote" "$out/base/files/$name" "$out/new/files/$name"
+      elif [ -d "$out/base/files/$name" ]; then
+        echo "only the base has an output directory"
+      elif [ -d "$out/new/files/$name" ]; then
+        echo "only the change has an output directory"
+      fi
     )
     [ -n "$text" ] || continue
     count=$((count + 1))

@@ -407,15 +407,72 @@ fn a_change_runs_each_rust_case_that_it_can_reach() {
         }
     }
 
-    // A module's filter names its tests alone, as long as no other module uses it.
-    let folder = "crates/hgl_rust_driver/src/tests/generated";
+    // What a single change reads of other folders starts its step too.
+    let own = Filter::new(&step(&plan, "pr-rust-cases")["paths"]);
+    let fixtures = ["crates/hgl_cli/tests/", "docs/", "examples/", "runtime/"];
+    let fixtures = inputs
+        .iter()
+        .filter(|path| fixtures.iter().any(|folder| path.starts_with(folder)));
+    own.covers("pr-rust-cases", &fixtures.cloned().collect());
+
+    // A module's filter names its tests alone, as long as no other file uses it. Any other path
+    // below the folder runs every case.
+    let folder = "crates/hgl_rust_driver/src/tests/generated/";
+    let readers = tree.files("crates/hgl_rust_driver/src");
+    let mut modules = 0;
     for file in tree.files(folder) {
-        let name = file.strip_prefix(folder).unwrap().trim_matches('/');
-        let name = name.strip_suffix(".rs").unwrap();
-        let used = Regex::new(&format!(r"\b(?:super|generated|self)::{name}::")).unwrap();
-        for reader in tree.files("crates/hgl_rust_driver/src") {
-            assert!(!used.is_match(&tree.text(&reader)), "{reader} uses {name}");
+        let name = file.strip_prefix(folder).unwrap().strip_suffix(".rs");
+        let Some(name) = name.filter(|name| !name.contains('/')) else {
+            continue;
+        };
+        modules += 1;
+        for reader in readers.iter().filter(|reader| **reader != file) {
+            let text = tree.text(reader);
+            assert!(!uses_module(&text, name), "{reader} uses {name}");
         }
+    }
+    assert!(modules > 0);
+}
+
+/// Whether the Rust text names the module `name` of the driver's generated tests: in a path, or
+/// in an import from a parent. `use super::*` brings the name in too, so a path may begin with
+/// it. Comment lines and string literals do not count.
+fn uses_module(text: &str, name: &str) -> bool {
+    let strings = r##"(?s)r#+".*?"#+|'"'|"(?:[^"\\]|\\.)*""##;
+    let code = Regex::new(r"(?m)^\s*//.*$").unwrap().replace_all(text, "");
+    let code = Regex::new(strings).unwrap().replace_all(&code, "0");
+    let root = "(?:super|self|crate|tests|generated)";
+    let used =
+        format!(r"(?:^|[^:\w]){name}::|\b{root}::{name}\b|\buse\s+{root}::[^;]*\b{name}\b[^;]*;");
+    Regex::new(&used).unwrap().is_match(&code)
+}
+
+#[test]
+fn each_way_to_use_a_module_is_found() {
+    for used in [
+        "maps::helper();",
+        "    let made = maps::helper();",
+        "run(maps::helper)",
+        "super::maps::helper();",
+        "use super::maps;",
+        "use super::maps::helper;",
+        "use super::{hooks, maps};",
+        "use crate::tests::generated::{\n    hooks,\n    maps as other,\n};",
+    ] {
+        assert!(uses_module(used, "maps"), "{used}");
+    }
+    for other in [
+        "// maps::helper is not used",
+        "    /// As `super::maps::helper`.",
+        "mod maps;",
+        "use super::*;",
+        "bitmaps::helper();",
+        "hgl_engine::maps::helper();",
+        "run(\"maps::a_case\");",
+        "text(\"test maps::a_case\")",
+        "format!(\"bench.maps::{test}\")",
+    ] {
+        assert!(!uses_module(other, "maps"), "{other}");
     }
 }
 

@@ -366,7 +366,8 @@ fn failure(problems: &[String], unlisted: &[&str]) -> Option<String> {
     let mut text = problems.join("\n");
     if !unlisted.is_empty() {
         text.push_str(if problems.is_empty() {
-            "Only the list is missing: no case fails and each listed case passes."
+            "Only the list is missing: each listed case still passes, and these new passes are all \
+             that it lacks."
         } else {
             "\n\nThere are new passes too."
         });
