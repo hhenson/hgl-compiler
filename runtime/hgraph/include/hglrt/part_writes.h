@@ -487,13 +487,16 @@ class StagedPart {
         return StagedPart<decltype(began), Part>{part, std::move(began), false, gone, there};
     }
 
-    /// The same position, which the list has, to change.
+    /// The same position, to change. One past the end is not there, and has no record.
     auto written(std::size_t index) const
         requires(detail::growing_list<schema> && !std::is_const_v<W>)
     {
         touch();
         auto began = detail::position_of(original_, index);
         using Part = detail::part_writes_t<typename detail::list_schema<schema>::element>;
+        if (index >= writes_->size) {
+            return StagedPart<decltype(began), Part>{nullptr, std::move(began), false, true, false};
+        }
         return StagedPart<decltype(began), Part>{&writes_->at(index, detail::part_data(data(), index)),
                                                  std::move(began)};
     }

@@ -756,21 +756,16 @@ struct parts<hgraph::TSL<C, N>> {
 
     template <class E, class F>
     static void at(const E& view, i64 index, std::source_location where, F act) {
-        const auto position = index < 0 ? static_cast<i64>(view.size()) + index : index;
         if constexpr (requires { view.written(std::size_t{}); }) {
             // What an evaluation holds of a list that grows is read by `child`, and
             // changed through the place that keeps the position's writes.
-            if (index >= 0 && static_cast<std::size_t>(index) < view.size()) {
-                act(position, view.written(static_cast<std::size_t>(index)));
-                return;
-            }
-            if (index < 0) {
-                act(position, view.written(list_position(index, view.size(), where)));
-                return;
-            }
+            const auto position = index < 0 ? list_position(index, view.size(), where)
+                                            : static_cast<std::size_t>(index);
+            act(static_cast<i64>(position), view.written(position));
+        } else {
+            const auto part = child(view, index, where);
+            act(index < 0 ? static_cast<i64>(view.size()) + index : index, part);
         }
-        const auto part = child(view, index, where);
-        act(position, part);
     }
 
     template <class F>

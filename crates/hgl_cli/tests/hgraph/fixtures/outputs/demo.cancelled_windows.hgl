@@ -75,14 +75,14 @@ fn reset_replay(rows: list<rolling_window<i64, 3, 1>>) -> list<i64> =>
 test restoring_a_window_has_the_same_recording_as_an_append {
     let first = delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 10}, size_modified: 1)
     let next = delta<list<rolling_window<i64, 3, 1>>>(updated: {0: 20})
-    let append = eval reset_prices([10, 20], [false], [false])
-    let shrink = eval reset_prices([10, 20], [false, true], [false])
-    let remove = eval reset_prices([10, 20], [false], [false, true])
-    assert append == [first, next]
-    assert shrink == [first, next]
-    assert remove == [first, next]
-    assert eval reset_replay(rows: shrink) == [[10], [10, 20]]
-    assert eval reset_replay(rows: remove) == [[10], [10, 20]]
+    let appended = eval reset_prices([10, 20], [false], [false])
+    let shrunk = eval reset_prices([10, 20], [false, true], [false])
+    let removed = eval reset_prices([10, 20], [false], [false, true])
+    assert appended == [first, next]
+    assert shrunk == [first, next]
+    assert removed == [first, next]
+    assert eval reset_replay(rows: shrunk) == [[10], [10, 20]]
+    assert eval reset_replay(rows: removed) == [[10], [10, 20]]
     assert eval reset_history([10, 20], [false], [false]) == [[10], [10, 20]]
     assert eval reset_history([10, 20], [false], [false, true]) == [[10], [20]]
     assert eval reset_history([10, 20], [false, true], [false]) == [[10], [20]]
