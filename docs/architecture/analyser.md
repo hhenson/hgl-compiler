@@ -1543,10 +1543,12 @@ instance the program asks for, its function specialisations (FN-17)
 among them, before lowering starts. It reads an instance the checks
 made and makes the others, and reports an error reading one of those
 found once at each call outside every instance that makes it (GEN-7).
-What the analyser reports does not depend on the command's limits;
-a request past them is declined with its reason
-(`Monomorphised::callable_limit`). No stage after it makes an
-instance.
+What the analyser reports does not depend on the command's limits; a
+request past them is declined with its reason
+(`Monomorphised::callable_limit`). The admission of services can depend
+on them: a run that reaches a graph so declined fails where the graph
+may call a service (SVC-11, `admission.graph_unmade`). No stage after
+the pass makes an instance.
 
 For FN-17, the pass forecasts copied targets, statements, expressions
 and locals before making an instance. Queued requests share the callable
