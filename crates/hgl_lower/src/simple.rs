@@ -238,7 +238,7 @@ pub enum Positions<'a> {
         /// Those that lose their value.
         removed: Vec<&'a Expr>,
         /// The new size, or below zero a count to reduce the list by.
-        size: Option<Expr>,
+        size: Option<Box<Expr>>,
     },
 }
 
@@ -262,10 +262,10 @@ pub fn positions(value: &Expr) -> Option<Positions<'_>> {
             // is written for it an `i64` (TYPE-14).
             (2, ExprKind::Literal(Value::Null)) => {}
             (2, _) => {
-                size = Some(Expr {
+                size = Some(Box::new(Expr {
                     widened: false,
                     ..argument.value.clone()
-                });
+                }));
             }
             _ => return None,
         }
