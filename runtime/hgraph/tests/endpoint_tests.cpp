@@ -330,6 +330,41 @@ TEST_CASE("a lent call that writes an invalidated result and fails leaves it not
     CHECK_FALSE(held);
 }
 
+/// A valid output that fails where it is invalidated, and counts how often it was asked.
+struct StuckOutput {
+    using schema = hgraph::TS<i64>;
+
+    struct Mutation {
+        int* asked;
+        bool invalidate() const {
+            ++*asked;
+            throw std::logic_error("the clearing failed");
+        }
+    };
+
+    int* asked;
+
+    [[nodiscard]] bool valid() const { return true; }
+    [[nodiscard]] datetime evaluation_time() const { return start; }
+    [[nodiscard]] Mutation begin_mutation(datetime) const { return Mutation{asked}; }
+};
+
+TEST_CASE("a failure to clear a lent result does not replace the call's own (FN-15, ERR-8)") {
+    int asked = 0;
+    const StuckOutput out{&asked};
+    hglrt::Invalidation invalidated;
+    invalidated.mark();
+    SUBCASE("the call fails") {
+        CHECK_THROWS_AS(invalidated.lend(out, [] { throw std::runtime_error("the native failed"); }),
+                        std::runtime_error);
+    }
+    SUBCASE("the call returns") {
+        CHECK_THROWS_AS(invalidated.lend(out, [] {}), std::logic_error);
+    }
+    // Either way the result is cleared in one place alone.
+    CHECK(asked == 1);
+}
+
 TEST_CASE("any designation counts as a value of an invalidated ref result (TIME-7, FN-16)") {
     hglrt::Invalidation invalidated;
     CHECK_FALSE(code_raised([&] { invalidated.designate(); }).has_value());

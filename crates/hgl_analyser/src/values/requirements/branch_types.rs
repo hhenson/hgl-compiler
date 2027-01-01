@@ -188,7 +188,7 @@ pub(in crate::values) fn check_branch_keys(
     // supplying an empty pack goes directly to InstanceBranches::of.
     let none = PackTypes::new(&[], &[]);
     let packs = match packs.bindings() {
-        [(_, pack)] if matches!(pack.types.as_slice(), [] | [Type::Unknown]) => &none,
+        [(_, pack)] if matches!(pack.types.as_slice(), [] | [Type::Unknown | Type::Hole]) => &none,
         _ => packs,
     };
     // GEN-8a, GEN-7e: after defaults and requires, an omitted type
@@ -1275,7 +1275,7 @@ impl BranchReader<'_> {
             };
             if matches!(
                 ty,
-                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+                Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
             ) {
                 return false;
             }

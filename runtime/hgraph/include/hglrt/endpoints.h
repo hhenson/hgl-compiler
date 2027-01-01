@@ -1374,19 +1374,30 @@ class Invalidation {
     template <class E, class F>
     decltype(auto) lend(E& out, F&& call,
                         std::source_location where = std::source_location::current()) const {
-        try {
-            if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
-                std::forward<F>(call)();
-                returned(out, where);
-            } else {
-                decltype(auto) result = std::forward<F>(call)();
-                returned(out, where);
-                return result;
+        // Taken before the call, so that clearing after its failure needs no room.
+        std::vector<i64> path = path_room();
+        const auto run = [&]() -> decltype(auto) {
+            try {
+                return std::forward<F>(call)();
+            } catch (...) {
+                // A failure to clear one place keeps neither the others from being
+                // cleared nor the call's own failure from being passed on.
+                static_cast<void>(clear_restored(out, path, where, [](const auto& clear) {
+                    try {
+                        clear();
+                    } catch (...) {
+                    }
+                }));
+                throw;
             }
-        } catch (...) {
-            // After a failure of `returned` itself nothing is left to clear.
-            static_cast<void>(clear_restored(out, where));
-            throw;
+        };
+        if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
+            run();
+            returned(out, path, where);
+        } else {
+            decltype(auto) result = run();
+            returned(out, path, where);
+            return result;
         }
     }
 
@@ -1436,10 +1447,21 @@ class Invalidation {
     /// What a lent call gave a value after it was invalidated.
     enum class Restored { Nothing, Whole, Part };
 
+    /// An empty path with room for the longest of `places_`.
+    [[nodiscard]] std::vector<i64> path_room() const {
+        std::size_t longest = 0;
+        for (const std::vector<i64>& place : places_) {
+            longest = std::max(longest, place.size());
+        }
+        std::vector<i64> path;
+        path.reserve(longest);
+        return path;
+    }
+
     /// A lent call returned: fails where it gave an invalidated place a value.
     template <class E>
-    void returned(E& out, std::source_location where) const {
-        const Restored restored = clear_restored(out, where);
+    void returned(E& out, std::vector<i64>& path, std::source_location where) const {
+        const Restored restored = clear_restored(out, path, where, [](const auto& clear) { clear(); });
         if (restored == Restored::Whole) {
             refuse(where);
         }
@@ -1449,22 +1471,33 @@ class Invalidation {
     }
 
     /// Clears every invalidated place of `out` that has a value again, and says
-    /// whether there was one.
-    template <class E>
-    [[nodiscard]] Restored clear_restored(E& out, std::source_location where) const {
-        if (marked_ && fn_valid(out)) {
-            fn_invalidate(out);
-            return Restored::Whole;
-        }
+    /// whether there was one. `attempt` is given the clearing of each place to run,
+    /// and `path` is room to write its positions in.
+    template <class E, class A>
+    [[nodiscard]] Restored clear_restored(E& out, std::vector<i64>& path, std::source_location where,
+                                          const A& attempt) const {
         Restored restored = Restored::Nothing;
+        if (marked_) {
+            attempt([&] {
+                if (fn_valid(out)) {
+                    restored = Restored::Whole;
+                    fn_invalidate(out);
+                }
+            });
+            if (restored == Restored::Whole) {
+                return restored;
+            }
+        }
         // END-11: only a form with parts has one invalidated alone.
         if constexpr (detail::has_parts<schema_of<E>>) {
             for (const std::vector<i64>& place : places_) {
-                if (detail::valid_at(out, place, where)) {
-                    std::vector<i64> cleared;
-                    detail::invalidate_at(out, place, cleared, where);
-                    restored = Restored::Part;
-                }
+                attempt([&] {
+                    if (detail::valid_at(out, place, where)) {
+                        restored = Restored::Part;
+                        path.clear();
+                        detail::invalidate_at(out, place, path, where);
+                    }
+                });
             }
         }
         return restored;
