@@ -590,7 +590,6 @@ const fn octets(data: bytes, order: ByteOrder) -> result<i64, error> =>
 }
 
 /// IDX-4: a read gives the value, a held null too, or the failure of a strict read as data.
-/// COLL-6: `id in ids` asks a set.
 #[test]
 fn a_dictionary_read_gives_a_result() {
     writes(
@@ -610,6 +609,34 @@ const fn earlier(a: set<i64>, b: set<i64>) -> bool => a < b
             ".taken(crate::at(4))?",
         ],
     );
+}
+
+/// COLL-6, COLL-11: `id in ids` of a set is a call of core's function, which looks each
+/// member up by its key and is true at the first that is found.
+#[test]
+fn a_set_is_asked_for_a_member() {
+    let source = "module m\nconst fn among(ids: set<str>, id: str) -> bool => id in ids\n";
+    writes(source, &["::core_::in_"]);
+    let (output, _) = written(&[("m.hgl", source)]);
+    let mut files = output.files.iter();
+    let core = files.find(|file| file.path == "crates/core_/src/lib.rs");
+    let core = &core.unwrap().text;
+    let mut left = core.as_str();
+    for part in [
+        "fn in_",
+        "for member in (",
+        "let temp4: ::hgl_engine::types::Str = member.clone(); ",
+        "::hgl_engine::collections::get_result(temp3, &temp4)",
+        ").is_ok() {",
+        "return Ok(true);",
+        "return Ok(false);",
+    ] {
+        // Each comes after the one before it.
+        let (_, after) = left
+            .split_once(part)
+            .unwrap_or_else(|| panic!("no `{part}` there in\n{core}"));
+        left = after;
+    }
 }
 
 /// IDX-10: a slice of a text and of octets, in value code and over a connection, whose ends

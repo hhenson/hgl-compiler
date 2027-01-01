@@ -128,9 +128,8 @@ fn of_quotes(book: dict<i64, Quote>) -> set<i64> => keys(book)
     assert_eq!(text.matches("wiring.keys(book)").count(), 2, "{text}");
 }
 
-/// OPS-9, FILT-1, FILT-2, OPS-17: core's bodies for `.identity`, of scalars and of nullable
-/// ones, for `not_null` of a scalar, and for a window of a connection by ticks and by a
-/// duration. The driver's `the_candidates_of_core_run` runs them, and sees a null dropped.
+/// OPS-9, FILT-1, OPS-17: core's bodies for `.identity`, of scalars and of nullable ones, for
+/// `not_null` of a scalar, and for a window of a connection by ticks and by a duration.
 #[test]
 fn the_candidates_of_core_are_written() {
     let (output, said) = written(&[(
@@ -157,4 +156,27 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
             "wiring.time_window::<_, 3, 0>(temp0)",
         ],
     );
+}
+
+/// FILT-2: `not_null` of a scalar writes its output only where the value is not null, so a
+/// null that it drops makes no tick. The driver's `the_candidates_of_core_run` runs it.
+#[test]
+fn a_null_that_is_dropped_writes_nothing() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m\nfn present(x: i64?) -> i64 => not_null(x)\n",
+    )]);
+    assert_eq!(said, [""; 0]);
+    let text = krate(&output, "core_");
+    let (before, after) = text
+        .split_once("?).is_some() {\n")
+        .unwrap_or_else(|| panic!("no test for null in\n{text}"));
+    // The block of that `if` ends at the first brace that stands as far in as its line.
+    let line = before.lines().last().unwrap();
+    let tab = &line[..line.len() - line.trim_start().len()];
+    let (present, rest) = after.split_once(&format!("\n{tab}}}")).unwrap();
+    assert!(present.contains("temp0.write(temp2);"), "{text}");
+    for other in [before, rest] {
+        assert!(!other.contains("temp0.write("), "{text}");
+    }
 }
