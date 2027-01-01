@@ -120,6 +120,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let pairs = mapped_window(x, recent_pair)` under `requires T == i64` | For `x: T`, the operator supplies `str` in `rolling_window<tuple<T, str>, 3>`. The minimum defaults to 3 | none | [GEN-2][gen], [GEN-7c][gen], [FN-17][fn], [TYPE-11][types] |
 | `check_lots(one_more)`, `count: bool = is_count<Ps[lots_key]>(null)` | `true`. The operator default reads the type of the forwarded callback’s `lots` input, which is `i64` | none | [GEN-17][gen], [GEN-6g][gen] |
 | `passed_on(apply_to, one_more, 2)` | 3: a pack can hold a function and pass it on | none | [FN-8][fn], [FN-17][fn] |
+| `passed_on(apply_to, f, x)` with `f: const fn(i64) -> i64` | The function can be the caller's own parameter. `give_on(one_more, 2)` returns 3 | none | [FN-17][fn] |
+| `operator labelled_rows<...Rs>(x: i64) -> list<tuple<...Rs>>` | Only the result names the pack. The candidate's `list<tuple<i64, str>>` gives its types | none | [GEN-6d][gen], [GEN-31][gen] |
 | `args: ...{As for f without skip}` | The positional and named arguments that `f` takes, less the one named. This pack occupies both slots | none | [FN-8][fn] |
 | `...{for k in arg_keys(Ts): if type(cells[k]) == type("") { 1 } else { 0 }}` | Each string contributes 1. Other cells contribute 0. `text_cells(4, "west")` returns 1 | none | [FN-19][fn], [TYPE-18][types] |
 | `values[1:]`, `counted(...values[1:])` | The pack of the entries taken, with constant ends: spread, index or loop over it, or `let` names it. Of a pack declared by position | none | [FN-19][fn] |
