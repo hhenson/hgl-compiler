@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_analyser::{DeclarationKind, Role};
+use hgl_analyser::{Declaration, DeclarationKind, Role};
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
 
@@ -49,6 +49,7 @@ const WRITTEN: &[&str] = &[
     "_graph",
     "at",
     "cases",
+    "cycle_now",
     "failed",
     "given_results",
     "settings_value",
@@ -170,6 +171,18 @@ pub(crate) fn type_name(name: &str) -> String {
         .collect()
 }
 
+/// FMT-6, DBG-2. Whether `declared`, of `module`, is a candidate by which core writes a
+/// `format` or a `debug_print` of a graph. They are the candidates with a graph's or a
+/// node's body that are written so far.
+pub(crate) fn writes_text(core: Option<usize>, module: usize, declared: &Declaration) -> bool {
+    core == Some(module)
+        && matches!(
+            declared.kind,
+            DeclarationKind::Implementation(Role::Temporal, _)
+        )
+        && matches!(declared.name.as_str(), "format" | "debug_print")
+}
+
 /// The names that one crate has and another may use.
 #[derive(Debug)]
 pub(crate) struct ProgramNames {
@@ -187,6 +200,7 @@ pub(crate) struct ProgramNames {
 impl ProgramNames {
     pub(crate) fn of(lowered: &Lowered) -> Self {
         let program = lowered.program;
+        let core = program.core();
         let mut instances = HashMap::new();
         let functions = program
             .modules
@@ -203,7 +217,8 @@ impl ProgramNames {
                             DeclarationKind::Function(_)
                                 | DeclarationKind::Implementation(Role::Value, _)
                                 | DeclarationKind::Constant
-                        ) {
+                        ) || writes_text(core, index, declared)
+                        {
                             true => names.give(&declared.name),
                             false => String::new(),
                         }
@@ -222,7 +237,7 @@ impl ProgramNames {
             })
             .collect();
         Self {
-            core: program.core(),
+            core,
             crates: crates(program.modules.iter().map(|module| module.path.as_str())),
             functions,
             instances,

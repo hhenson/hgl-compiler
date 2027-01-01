@@ -13,6 +13,7 @@ mod arithmetic;
 mod branches;
 mod composites;
 mod keyed;
+mod lines;
 mod maps;
 mod nodes;
 mod ordinary;
@@ -242,8 +243,9 @@ fn record_fixtures_match_hgraph() {
             include_str!("../../tests/goldens/entries.hgl"),
             include_str!("../../tests/goldens/entries.txt"),
         ),
-        // FMT-2, FMT-4 to FMT-6, FN-6, EXPR-2: in a value function that a graph
-        // lifts, lifted itself, in a written node and beside a `null`. The test
+        // FMT-2, FMT-4 to FMT-9, FN-6, EXPR-2, OPS-4, OPS-6, OUT-1, DBG-1: in a value
+        // function that a graph lifts, lifted itself, in a written node and beside a
+        // `null`, of values of parts, and what a process writes. The test
         // `formatted_text_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
         (
             "format.hgl",

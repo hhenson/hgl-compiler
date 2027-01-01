@@ -39,6 +39,7 @@ use hgl_lower::wire::{Call, Lifted, Operand, Unwritten, Wire, Wired};
 use crate::composites::{Shape, port_type};
 use crate::names::{self, ProgramNames};
 use crate::natives::{self, Node};
+use crate::nodes::Cycle;
 use crate::program::place;
 use crate::{TARGET, codes};
 
@@ -49,6 +50,7 @@ mod reductions;
 mod results;
 mod structs;
 mod test_body;
+mod texts;
 
 pub(crate) use structs::{WIRE as STRUCT_WIRE, given_apart, put_together, uncarried};
 
@@ -254,6 +256,8 @@ pub(crate) struct Writer<'a> {
     text_locals: Vec<bool>,
     /// The type of each of them.
     types: Vec<Type>,
+    /// The locals themselves, for a value that is worked out as the graph is built.
+    bindings: Vec<Local>,
     /// Where the selections are whose branch is being written, the outermost first.
     around: Vec<Location>,
     /// The `var`s that the branch at hand has of the graph around it.
@@ -291,6 +295,7 @@ impl<'a> Writer<'a> {
             structs: Vec::new(),
             text_locals: Vec::new(),
             types: Vec::new(),
+            bindings: Vec::new(),
             around: Vec::new(),
             held: BTreeSet::new(),
             reads: BTreeSet::new(),
@@ -331,7 +336,9 @@ impl<'a> Writer<'a> {
             self.name_locals(&graph.body(written).locals);
         }
         let name = self.names.function((self.module, declaration), instance);
-        let name = format!("{}fn {name}", if declared.exported { "pub " } else { "" });
+        let public =
+            declared.exported || names::writes_text(self.names.core, self.module, declared);
+        let name = format!("{}fn {name}", if public { "pub " } else { "" });
         self.function(&name, signature, declared.at, graph)
     }
 
@@ -348,6 +355,7 @@ impl<'a> Writer<'a> {
             .map(|local| structs::struct_of(&local.ty).is_some())
             .collect();
         self.types = locals.iter().map(|local| local.ty.clone()).collect();
+        self.bindings = locals.to_vec();
     }
 
     /// The Rust function of a graph, whose text begins with `name`. Its locals are named.
@@ -745,7 +753,9 @@ impl<'a> Writer<'a> {
             return made;
         }
         let declared = &program.modules[module].declarations[declaration];
-        if declared.kind != DeclarationKind::Function(Role::Temporal) {
+        if declared.kind != DeclarationKind::Function(Role::Temporal)
+            && !names::writes_text(self.names.core, module, declared)
+        {
             self.piece
                 .uses((module, declaration, None), at, self.names.core);
             return String::new();
@@ -811,6 +821,11 @@ impl<'a> Writer<'a> {
                     let _ = write!(before, "let default_arg_{slot} = {value}; ");
                     format!("default_arg_{slot}")
                 }
+                // EXPR-2. What is worked out keeps its turn, whatever its parameter is.
+                Ok(from) if let Some(value) = self.built_text(from) => {
+                    let _ = write!(before, "let default_arg_{slot} = {value}; ");
+                    format!("default_arg_{slot}")
+                }
                 Ok(from) => self.operand(from, at),
                 Err(unwritten) => {
                     self.refuse(unwritten);
@@ -856,6 +871,9 @@ impl<'a> Writer<'a> {
         }
         if let Detail::Callable(signature) = &program.modules[module].details[declaration] {
             let selected = self.lowered.operations.get(module, declaration);
+            if selected.is_some_and(natives::is_write) {
+                return self.write_call(lifted);
+            }
             if selected.is_some_and(natives::is_length)
                 && let Some(made) = self.window_length(lifted)
             {
@@ -1034,8 +1052,13 @@ impl<'a> Writer<'a> {
     /// takes the same numeric conversion as an ordinary argument (EXPR-5).
     fn fallback(&mut self, operand: &Operand, at: Location, expected: Option<&str>) -> String {
         if let Some((locals, value)) = operand.lowered_default(self.lowered) {
-            let piece =
-                crate::nodes::expression(self.lowered, self.names, self.module, &locals, &value);
+            let piece = crate::nodes::expression(
+                self.lowered,
+                self.names,
+                self.module,
+                (&locals, &value),
+                Cycle::None,
+            );
             let expression = self.piece.expression(piece);
             if expected == Some("f64") && scalar_type(&value.ty) == Some("i64") {
                 format!("({expression} as f64)")

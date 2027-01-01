@@ -22,6 +22,11 @@ impl Member {
         Self { index, name }
     }
 
+    /// Its place in the declaration.
+    pub const fn index(self) -> u32 {
+        self.index
+    }
+
     /// Its own name, `buy`, for the path of a failure (ERR-4).
     pub fn name(self) -> &'static str {
         let own = self.name.rsplit_once('.');

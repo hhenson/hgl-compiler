@@ -1,5 +1,5 @@
 //! The rows of the list, in the order core declares them. A test
-//! (`operations_tests.rs`) compares them with the pinned core and says which
+//! (`tests/operations.rs`) compares them with the pinned core and says which
 //! row is missing or stale.
 
 use super::Form::{Candidate, Function, Wired};
