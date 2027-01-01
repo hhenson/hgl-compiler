@@ -552,6 +552,43 @@ fn a_widened_pair_selects_cores_candidate() {
     assert!(rejected.is_empty(), "{}", rejected.join("\n"));
 }
 
+/// EXPR-9, FN-12, GEN-5: a window fits the `list<i64>?` of a program's pair, and
+/// an `atomic<Order>` its `Order?`. Core's candidate leaves the literal. Only the
+/// selection is checked: hgraph has no temporal value of such a dictionary.
+#[test]
+fn a_lifted_value_fits_the_nullable_column_of_a_programs_pair() {
+    const NULLABLE: &str = "struct Order { qty: i64 }\nimpl const fn make_dict_(entries: ...tuple<bool, list<i64>?>) -> dict<bool, list<i64>?> => {true: null}\nimpl const fn make_dict_(entries: ...tuple<bool, Order?>) -> dict<bool, Order?> => {true: null}";
+    for (caller, pair) in [
+        (
+            "fn caller(k: bool, w: rolling_window<i64, 2>) -> dict<bool, list<i64>?> => {k: w}",
+            Some("tuple<bool, list<i64>?>"),
+        ),
+        (
+            "fn caller(k: bool, p: atomic<Order>) -> dict<bool, Order?> => {k: p}",
+            Some("tuple<bool, Order?>"),
+        ),
+        (
+            "fn caller(k: str, w: rolling_window<i64, 2>) -> dict<str, list<i64>?> => {k: w}",
+            None,
+        ),
+    ] {
+        let checked = check(&[("m.hgl", &format!("{CANDIDATES}{NULLABLE}\n{caller}\n"))]);
+        assert!(checked.summary().is_empty(), "{caller}\n{}", checked.report);
+        let chosen = selected(&checked, "caller");
+        let made: Vec<_> = (chosen.iter())
+            .filter(|one| one.contains("make_dict_"))
+            .collect();
+        assert_eq!(
+            made.len(),
+            usize::from(pair.is_some()),
+            "{caller}: {chosen:?}"
+        );
+        if let Some(pair) = pair {
+            assert!(made[0].contains(pair), "{caller}: {chosen:?}");
+        }
+    }
+}
+
 /// EXPR-33, GEN-7: the keys alone say whether a dictionary is a call. A
 /// connection beside an ordinary key is wired as its value.
 #[test]

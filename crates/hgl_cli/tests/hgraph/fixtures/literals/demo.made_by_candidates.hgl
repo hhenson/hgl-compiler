@@ -1,5 +1,5 @@
 module demo.made_by_candidates
-# eval-run: compiler, 11 tests: a set and a dictionary written with connections that select a program's candidate, on the hgraph runtime
+# eval-run: compiler, 10 tests: a set and a dictionary written with connections that select a program's candidate, on the hgraph runtime
 
 # EXPR-33, GEN-4a: a candidate that GEN-5 selects "gives the form what it
 # gives". Core's is selected for every other type.
@@ -94,27 +94,4 @@ fn recent_of(lots: i64) -> dict<i64, list<i64>> => late_window(5, recent_lots(lo
 
 test a_window_waits_for_its_key {
     assert eval recent_of(lots: [1, 2]) == [_, {5: [1, 2]}]
-}
-
-# EXPR-9, FN-12: a window fits a `list<i64>?`, for core's candidate and for a
-# program's, whose dictionary has no lots. The sum is published, as hgraph
-# writes no trace of a `dict<str, list<i64>?>`.
-impl const fn make_dict_(entries: ...tuple<bool, list<i64>?>) -> dict<bool, list<i64>?> => {true: null}
-fn recent_if_any(key: str, lots: i64) -> dict<str, list<i64>?> => {key: recent_lots(lots)}
-fn flagged(key: bool, lots: i64) -> dict<bool, list<i64>?> => {key: recent_lots(lots)}
-const fn lots_in<K>(book: dict<K, list<i64>?>) -> i64 {
-    var sum = 0
-    for key, held in book {
-        if held != null {
-            for lots in held { sum += lots }
-        }
-    }
-    return sum
-}
-fn lots_if_any(key: str, lots: i64) -> i64 => lots_in(recent_if_any(key, lots))
-fn lots_flagged(key: bool, lots: i64) -> i64 => lots_in(flagged(key, lots))
-
-test a_window_fits_a_nullable_column {
-    assert eval lots_if_any(key: ["a"], lots: [1, 2]) == [_, 3]
-    assert eval lots_flagged(key: [false], lots: [1, 2]) == [_, 0]
 }
