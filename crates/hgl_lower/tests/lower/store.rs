@@ -3,8 +3,8 @@
 use hgl_analyser::hir::{Expr, ExprKind, Value};
 use hgl_analyser::{Detail, Program};
 
-use crate::instances::{CallableLimits, Instances};
-use crate::store::Keys;
+use hgl_lower::instances::{CallableLimits, Instances};
+use hgl_lower::store::Keys;
 
 use super::{declaration, program, typed};
 

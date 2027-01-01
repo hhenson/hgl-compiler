@@ -568,6 +568,7 @@ fn field_fault(
                         matches!(
                             part,
                             Type::Unknown
+                                | Type::Hole
                                 | Type::Parameter { .. }
                                 | Type::PackMember { .. }
                                 | Type::Expansion { .. }
@@ -678,7 +679,7 @@ fn miscounted(
     if arguments.iter().any(|argument| {
         matches!(
             argument,
-            Argument::Type(Type::Expansion { .. } | Type::Unknown)
+            Argument::Type(Type::Expansion { .. } | Type::Unknown | Type::Hole)
         )
     }) {
         return None;

@@ -1,6 +1,7 @@
 //! Writes `map` over split dictionaries and sets, or growing lists (MAP-1, MAP-2).
 //! A split set is first made the dictionary of its members, `::hglrt::map_members`.
-//! hgraph owns child lifetime. The keyed publisher exposes the children's publications (MAP-7, MAP-10).
+//! hgraph owns child lifetime, and the order of the members in a cycle, which MAP-12 leaves
+//! open. The keyed publisher exposes the children's publications (MAP-7, MAP-10).
 //! A map of a function with no result is a statement: hgraph's `map_sink_`.
 
 use hgl_analyser::{Scalar, Type};

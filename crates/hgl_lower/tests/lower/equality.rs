@@ -2,7 +2,7 @@
 
 use hgl_analyser::{Scalar, Type};
 
-use crate::equality::{Equality, finds_by, ordered, structural};
+use hgl_lower::equality::{Equality, finds_by, ordered, structural};
 
 use super::{LIMITS, body, declaration, program, returned_instance, signature, typed};
 

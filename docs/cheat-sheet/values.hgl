@@ -239,6 +239,17 @@ const fn named_ladders(lots: i64) -> dict<str, list<i64>> {
     return ladders
 }
 
+# CTRL-10, TYPE-14: an `if` with a null arm gives its type too, as a `T?`.
+const fn open_ladders(lots: i64, trading: bool) -> list<list<i64>?> {
+    let ladders = [no_rungs(), if trading { [lots] } else { null }]
+    return ladders
+}
+
+test a_null_arm_gives_a_call_its_type {
+    assert open_ladders(3, true) == [[], [3]]
+    assert open_ladders(3, false) == [[], null]
+}
+
 test an_entry_gives_a_call_its_type {
     assert venue_ladders(3) == [[], [3]]
     assert named_ladders(3) == {"a": [], "b": [3]}
@@ -1431,6 +1442,24 @@ fn first_rounds(shapes: ...Shape{2}) -> i64 {
 fn round_first(circle: Round, square: Square) -> i64 => first_rounds(circle, square)
 fn square_first(circle: Round, square: Square) -> i64 => first_rounds(square, circle)
 
+# EXPR-34.8, EXPR-34.9: a cast proved present is tested for a further struct.
+abstract struct Cornered : Shape { corners: i64 }
+struct Plate : Cornered { depth: f64 }
+fn plate_area(shape: Shape) -> f64 {
+    let cornered = shape as Cornered
+    if cornered != null {
+        if cornered is Plate { return shape.area }
+    }
+    return 0.0
+}
+fn known_plate(plate: Plate) -> f64 => plate_area(plate)
+fn no_plate(circle: Round) -> f64 => plate_area(circle)
+
+test a_present_cast {
+    assert eval known_plate(plate: [Plate(area: 6.0, corners: 4, depth: 1.0)]) == [6.0]
+    assert eval no_plate(circle: [Round(area: 12.5, radius: 2.0)]) == [0.0]
+}
+
 test the_struct_a_graph_is_given {
     assert eval round_radius(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
     assert eval round_tested(circle: [Round(area: 12.5, radius: 2.0)]) == [2.0]
@@ -1566,15 +1595,19 @@ test a_comparison_as_a_generic_argument {
     assert is_on<((TIGHT <=> 3) == .less)>()
 }
 
-# GEN-8, EXPR-9: braces give a generic value parameter a dictionary or a set.
+# GEN-8, EXPR-9: a generic value parameter takes a dictionary, a set or a list.
 const fn price_of<const book: dict<str, i64>>(side: str) -> i64 => book[side]
 const fn levels<const sizes: set<i64>>() -> i64 => len(sizes)
+const fn best_of<const prices: list<i64>>() -> i64 => prices[0]
 
 test braces_as_generic_values {
     assert price_of<{"bid": 3, "ask": 4}>("ask") == 4
     assert price_of("bid", book: {"bid": 3}) == 3
     assert levels<{1, 2}>() == 2
     assert levels<{1,}>() == 1
+    assert levels{sizes: {1,}}() == 1 && levels{sizes: {1, 2}}() == 2
+    assert price_of{book: {"bid": 3, "ask": 4}}("ask") == 4
+    assert best_of{prices: [102, 101]}() == 102
 }
 
 test collections_in_value_code {
@@ -1861,4 +1894,27 @@ test constants_in_types {
     assert same_lots(SameLots<false>(v: 7)).v == 7
     assert lot_step<ROUND_LOT>() == 10
     assert lot_step<ODD_LOT>() == 1
+}
+
+# GEN-7, OPS-2, OPS-12: an instance completes the comparison in a written type.
+enum Pool { north, south }
+enum Floor { north, south }
+
+# The two pools clear together. The two floors keep the enum's own equality.
+impl const fn compare_(a: Pool, b: Pool) -> CmpResult => .equivalent
+
+struct Cleared<const together: bool> { lots: i64 }
+
+const fn cleared<const together: bool>(lots: i64) -> Cleared<together> => Cleared(lots: lots)
+
+const fn from_pool<const P: Pool>(lots: i64) -> Cleared<([P] == [Pool.north])> =>
+    cleared<([P] == [Pool.north])>(lots)
+
+const fn from_floor<const F: Floor>(lots: i64) -> Cleared<([F] == [Floor.north])> =>
+    cleared<([F] == [Floor.north])>(lots)
+
+test a_type_compares_lists_by_their_parts {
+    let pools: Cleared<true> = from_pool<(Pool.south)>(3)
+    let floors: Cleared<false> = from_floor<(Floor.south)>(3)
+    assert pools.lots == floors.lots
 }

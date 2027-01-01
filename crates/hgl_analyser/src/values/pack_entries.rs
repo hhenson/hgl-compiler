@@ -8,7 +8,7 @@ use super::read_state::BoundPack;
 use super::tables::BareReaders;
 use super::type_queries::holds_type_query;
 use super::unification::type_pack;
-use super::{DeclarationOperands, OperatorDefaultReads, Typer};
+use super::{DeclarationOperands, InheritedDefault, OperatorDefaultReads, Typer};
 use crate::body::{
     Term,
     terms::{Binder, CoreName, Head, NameKey, Operand, Predicate, Primitive, Role},
@@ -48,18 +48,25 @@ impl ValueCalls for GuardCalls<'_> {
 
     fn omitted(&self, callee: &Callee, slot: usize, parameter: &crate::Parameter) -> Option<Expr> {
         let (module, declaration) = callee.declaration()?;
-        let default = self.0.modules[module]
+        let own = self.0.modules[module]
             .defaults
             .get(declaration)
             .and_then(|defaults| defaults.get(slot))
-            .and_then(Option::as_ref)
-            .or_else(|| self.0.operators_default(callee, slot));
-        match default {
-            Some(default) => Some(default.value.clone()),
-            None if matches!(parameter.ty, Type::Nullable(_)) => {
-                Some(null_value(parameter.ty.clone(), parameter.at))
-            }
-            None => None,
+            .and_then(Option::as_ref);
+        if let Some(own) = own {
+            return Some(own.value.clone());
+        }
+        // UNIT-8: a comparison of constants is worked out before the module's
+        // defaults are read. One written is then not null: what it is stays
+        // open.
+        if parameter.has_default {
+            return None;
+        }
+        match self.0.callee_default(callee, slot, false) {
+            InheritedDefault::Given(_, default) => Some(default.value.clone()),
+            InheritedDefault::Pending => None,
+            InheritedDefault::Absent => matches!(parameter.ty, Type::Nullable(_))
+                .then(|| null_value(parameter.ty.clone(), parameter.at)),
         }
     }
 
@@ -232,7 +239,7 @@ impl Typer<'_> {
     /// parameter pack whose type only an instance gives (FN-19). What proves
     /// a forwarded tail needs to know which entry it is (GEN-7a.1).
     pub(super) fn deferred_entry_type(&self, source: &SourceUse, value: &Expr) -> Option<Type> {
-        (matches!(value.kind, ExprKind::DeferredPackRead) && value.ty == Type::Unknown)
+        (matches!(value.kind, ExprKind::DeferredPackRead) && value.ty.is_untold())
             .then(|| self.type_pack_member(source))
             .flatten()
     }
@@ -501,7 +508,7 @@ impl<'a> Typer<'a> {
             // A loop without a known iterable is judged where it is
             // written. Its iteration binding does not settle a guard.
             LocalKind::Iteration => local.is_some_and(|local| {
-                self.flow.locals()[local].ty != Type::Unknown
+                !self.flow.locals()[local].ty.is_untold()
                     && !self.flow.unrolled_range_bindings().contains(&local)
             }),
             LocalKind::Let

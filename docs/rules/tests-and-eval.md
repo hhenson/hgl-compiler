@@ -475,4 +475,4 @@ analyser: partial
 
 - Proposed: a field default, and the default of a struct's generic value parameter, keep the production candidate in a test. Tests: `generic_defaults`, of the generic value parameter alone.
 - Left: a call in the default of a parameter, or of a function's generic value parameter, still selects a test's candidate where a test's call leaves the argument out (#771, #5706). Tests: `parameter_defaults`.
-- Left: the const expressions that the rule names are not looked at yet (#5706)
+- Left: a comparison that a declaration of the module writes for a generic value parameter, `flag<(1 < 2)>()` or `flag<(N < 3)>()`, still selects a test's candidate where a test calls the declaration. The other const expressions that the rule names are not looked at yet (#5706)

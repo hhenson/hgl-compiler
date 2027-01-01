@@ -76,6 +76,9 @@ hgraph: partial
   equality. Two required `any` are compared as `any`, and any other two as `any?`.
   Declines it for each test or application that sees a declared equality for `any`, or
   for `any?` where that is the type compared (TYPE-8, GEN-8, TST-1, UNIT-14, #4510, #4580).
+- Two required `any` beside an `eq_` or `ne_` of two `any?`: the analyser holds such an
+  argument, and the program compares the two by core's equality when it runs (TYPE-8,
+  GEN-5l, #5766).
 - Left: a generic part candidate, one with options, and a type that holds itself (in
   either field order), each declined with a reason.
 
@@ -273,7 +276,10 @@ analyser: partial
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
 - A constant `==`, `!=`, `<`, `<=`, `>` or `>=` of two scalars, or of two members of an enum, waits for the candidate selected in scope where the program declares a `compare_`, or for `==` and `!=` an `eq_` or a `ne_`, that may take the two (GEN-5, TST-1). That holds in a generic argument, a guard, a `requires`, a type and a called value function, and after an instance supplies an operand. Core's own `==` of two numbers stays the one selected. Where the selected `compare_` is not worked out, or a program’s `eq_` or `ne_` is selected, the argument is `generic.argument_constant` (GEN-8c). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5429).
-- Left: two cases where a test or an application declares the `compare_` (TST-1, UNIT-14). A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates. So is one of two known values in the body of a function that the test calls, `flag<(1 < 2)>()`.
+- A constant `==` or `!=` of two lists, tuples or dictionaries compares each position, or each dictionary value, by the candidate selected for its type, also in a written type and after an instance supplies a part (OPS-2, GEN-7). A set's member and a dictionary's key keep their own equality (COLL-11). Tests: `scalar_comparisons`, `constant_comparisons`, SDK `demo.scoped_comparisons` (#5485, #5703).
+- A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates, also where a test makes the instance (TST-1). One of two collections that a test's own declaration writes is settled with the candidates of tests. Tests: `scalar_comparisons`.
+- Left: one of two scalars in the type of a test's own generic declaration is settled by the ordinary candidates (TST-1, #5825).
+- Left: a comparison that a module writes for a generic value parameter, `flag<(1 < 2)>()`, selects a test's candidate where a test calls the function that holds it. TST-26, proposed, keeps the ordinary value (#5706).
 - Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial
@@ -317,6 +323,8 @@ hgl-rust: partial
 analyser: partial
 
 - `==` and `!=` of two constants typed as one abstract struct compare the concrete structs they hold, at any depth (GEN-8c, `constant_comparisons`, SDK `demo.constant_comparisons`, #5275).
+- Core can ask whether the `compare_` that a type selects is its own (#5378). It declares the private `operator selects_core_compare<T>(value: T) -> bool`, whose one candidate `requires compare_(T, T) -> CmpResult`, and writes `selects_core_compare(T)` or its `!` in a `requires`. The answer is of the type itself, not of its parts, and a body knows it of an open `T`, or of a type with an open size such as `list<Lot, N>`, only where its own `requires` states it. Unit: `values/candidates/core_comparison`. Tests: `analyser_calls` `core_comparison`, with the operator added to the pinned core.
+- Left: core declares and uses it for `==` with a tolerance (hgl_core#718), and that `==` of two values typed as one abstract struct (#5378).
 - Left: their `<=>` and order as a generic argument, which report `generic.argument_constant` where the compiler does not work them out.
 
 hgraph: partial
