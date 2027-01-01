@@ -4284,6 +4284,13 @@ fn an_integer_division_by_zero_beside_a_float_fails() {
 /// `len`, is evaluated, so an entry that is not read can fail the constant.
 #[test]
 fn an_unread_part_that_fails_is_a_constant_failure() {
+    // GEN-5: brackets given to `len` also draw the warning that a set fits.
+    let expect = |text: &str, findings: &[&str]| {
+        let checked = module(text);
+        let mut given = found(&checked);
+        given.retain(|finding| !finding.ends_with(" operator.sequence_reading"));
+        assert_eq!(given, findings, "{}\n{text}", checked.report);
+    };
     let shared = "struct P {\n    a: i64\n    b: i64\n    c: i64 = 3\n}\n";
     for failing in [
         "[1 // 0, 7][-1]",
