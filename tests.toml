@@ -170,7 +170,7 @@ memcap_gb = 8
 # Unit tests of a crate whose `crates/*/src` changed run last, up to a count (#5287).
 # The analyser's deadline checks run alone.
 # It fails without a comparison base, and where a planned test has no result
-# after three minutes (#5598). Leave time to unpack and stop a case then.
+# after seven minutes (#5877). Leave time to unpack and stop a case then.
 time = "10m"
 parser = "cargo"
 needs = ["tool:tar"]
@@ -946,7 +946,7 @@ memcap_gb = 8
 # Unit tests of a crate whose `crates/*/src` changed run last, up to a count (#5287).
 # The analyser's deadline checks run alone.
 # It fails without a comparison base, and where a planned test has no result
-# after three minutes (#5598). Leave time to unpack and stop a case then.
+# after seven minutes (#5877). Leave time to unpack and stop a case then.
 time = "10m"
 parser = "cargo"
 needs = ["tool:tar"]

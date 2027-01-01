@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use common::{argument, hgl_in, scratch, text, write};
+use common::{argument, fixture, hgl_in, scratch, text, write};
 
 const PROGRAM: &str = concat!(
     "module demo.one\n",
@@ -105,6 +105,27 @@ fn a_test_is_not_run_and_its_rejection_case_is_checked() {
         "--rejections-only",
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stdout));
+}
+
+/// CTRL-5: `hgl test` with a target lowers under the command's limit. Both
+/// branches of the outer `if` write what follows it, one copy more than a
+/// limit of zero admits.
+#[test]
+fn a_test_is_not_run_past_a_limit_of_the_command() {
+    let demo = Demo::new("limited");
+    let source = fixture("demo.copied_continuation.hgl");
+    let run = |limit: &[&str]| {
+        let line = ["test", source.as_str(), "--target", "hgl-rust"];
+        demo.hgl(&[&line[..], limit].concat())
+    };
+    let reason = "a graph exceeding the continuation copy limit for guarded returns";
+    let limited = run(&["--returning-passes-limit", "0"]);
+    let said = text(&limited.stdout);
+    assert_eq!(limited.status.code(), Some(2), "{said}");
+    assert!(said.contains(reason), "{said}");
+    // The default has room for the copy: only Cargo is missing.
+    let usual = text(&run(&[]).stdout);
+    assert!(!usual.contains(reason), "{usual}");
 }
 
 /// SVC-11: a test that binds an adaptor is not run without it, and does not
