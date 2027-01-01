@@ -4,6 +4,7 @@ mod common;
 
 mod atomic_field_constructors;
 mod atomic_parents;
+mod bracket_candidates;
 mod bracket_warnings;
 mod buffer_pools;
 mod bytes_members;

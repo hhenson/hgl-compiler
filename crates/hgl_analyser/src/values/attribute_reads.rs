@@ -399,7 +399,7 @@ impl<'a> Typer<'a> {
         if !self.check_index_types(&base, container.as_ref(), index.as_ref(), key.at()) {
             return unread;
         }
-        let (kind, ty) = self.index_of(base, key, value);
+        let (kind, ty) = self.index_of(base, key, value, None);
         // GEN-7 D1, IDX-3: the tuple type can settle V before its
         // element fits. Defer only a comparison still undecided.
         let (kind, ty) = if self.modes.graph()

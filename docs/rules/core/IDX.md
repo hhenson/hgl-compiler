@@ -3,7 +3,8 @@
 analyser: partial
 
 - The written `getitem_` and constant-name `getattr_` calls use the same reads as brackets and dots on built-in collections and structs. The owner gives a literal its schema (GEN-19, #3120). Tested in `element_reads` and `value_code`.
-- Binding bracket and dot syntax to program candidates remains open (#1283).
+- Bracket and dot reads of a program's own types select its candidates (GEN-19, #1283). Tested in `bracket_candidates` and `value_code`.
+- Left: binding the writes (#1283).
 
 hgraph: unscheduled
 
@@ -54,7 +55,8 @@ hgraph: unscheduled
 analyser: partial
 
 - A written `getitem_` can select a program candidate for a struct. Built-in collections keep their own reads. Graph instances check the settled owner, key and result types (GEN-7, GEN-19, #3120). Tested in `element_reads` and `generic_instances`.
-- Candidate binding for bracket and dot syntax remains open (#1283), including selection between temporal and lifted value candidates.
+- Brackets select the same candidate as the written call, a temporal one before a lifted value one (GEN-19a, #1283). Tested in `bracket_candidates`.
+- Left: the reads of built-in types do not select Core's candidates.
 
 hgraph: partial
 

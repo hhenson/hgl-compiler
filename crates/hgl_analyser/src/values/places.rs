@@ -4,6 +4,9 @@
 //! one to a `var` parameter (FN-15).
 
 use super::Typer;
+use super::fit::open;
+use super::forms::index_collection;
+use super::operands::Read;
 use crate::body::terms::CoreName;
 use crate::hir::{Callee, ErrorPart, Expr, ExprKind, Value};
 use crate::types::{NamedKind, Scalar, Type};
@@ -27,9 +30,25 @@ impl Typer<'_> {
         Some(report)
     }
 
-    /// GEN-20e: a candidate returns a value. Core has no `setattr_`
-    /// candidate that could write it back to a place.
+    /// GEN-19, condition 5: reports brackets of `base` that no candidate
+    /// takes, where the language has the code for its type (EXPR-7). False
+    /// where the selection's own report stands.
+    pub(super) fn missing_brackets(&mut self, base: &Expr) -> bool {
+        if !takes_brackets(&base.ty) || declared_type(&base.ty) {
+            return false;
+        }
+        // ERR-15: a result is read first, and says so where it cannot be.
+        let read = self.index_receiver(base.clone());
+        if let Some(report) = missing_element(&read.ty, base.at, false) {
+            self.results.diagnostics.emit(report);
+        }
+        true
+    }
+
+    /// GEN-20e: a candidate returns a value. Core has no `setattr_` and no
+    /// `setitem_` candidate that could write it back to a place.
     pub(super) fn candidate_member_place(&self, place: &Expr) -> Option<Diagnostic> {
+        let root = Self::root_through_parts(place);
         let ExprKind::Call {
             callee:
                 Callee::Candidate {
@@ -38,22 +57,30 @@ impl Typer<'_> {
                 },
             arguments,
             ..
-        } = &Self::root_through_parts(place).kind
+        } = &root.kind
         else {
             return None;
         };
         let program = self.env.program;
         let name = &program.modules[*module].declarations[*declaration].name;
-        if Some(*module) != program.core() || name != CoreName::GetAttr.identity() {
+        if Some(*module) != program.core() {
             return None;
         }
-        let [base, name] = arguments.as_slice() else {
+        let [base, part] = arguments.as_slice() else {
             return None;
         };
-        let ExprKind::Literal(Value::Str(field)) = &name.value.kind else {
+        // A written call of `getitem_` is no place: its own report stands.
+        if name == CoreName::GetItem.identity() {
+            self.retained_operand(Read::Member, root.at)?;
+            return missing_element(&base.value.ty, root.at, true);
+        }
+        if name != CoreName::GetAttr.identity() {
+            return None;
+        }
+        let ExprKind::Literal(Value::Str(field)) = &part.value.kind else {
             return None;
         };
-        missing_member(&base.value.ty, field, name.value.at)
+        missing_member(&base.value.ty, field, part.value.at)
     }
 
     /// What a place reaches into that takes no assignment, and the rule
@@ -240,6 +267,65 @@ pub(super) fn owner_shape(ty: &Type) -> &Type {
         }
         ty => ty,
     }
+}
+
+/// GEN-19, condition 5: whether a program's candidate may give a value of
+/// `ty` its brackets. Those of a type in condition 7 are the language's, and
+/// those of a type parameter are judged by what is stated of it (GEN-7b).
+pub(super) fn takes_brackets(ty: &Type) -> bool {
+    let shape = owner_shape(ty);
+    !open(shape)
+        && !matches!(shape, Type::Parameter { .. } | Type::PackMember { .. })
+        && !index_collection(shape)
+}
+
+/// Whether `ty` is, or holds, a type that a module declares.
+fn declared_type(ty: &Type) -> bool {
+    matches!(owner_shape(ty), Type::Named { .. })
+}
+
+/// GEN-19, condition 7: the types that brackets read, for a report.
+const BRACKETS_READ: &str = "a list, a tuple, a `str`, a `bytes`, a window, or a dictionary";
+
+/// The report of brackets on a value of `ty` that nothing reads, or that
+/// nothing assigns where `writing`. `None` where they may be read. The
+/// language's own types keep EXPR-7's code (GEN-19, condition 5; GEN-20,
+/// condition 4).
+pub(super) fn missing_element(ty: &Type, at: Location, writing: bool) -> Option<Diagnostic> {
+    if !takes_brackets(ty) {
+        return None;
+    }
+    let shape = owner_shape(ty);
+    if declared_type(ty) {
+        let (identity, does, rule) = if writing {
+            ("setitem_", "assigns an element of", "GEN-20")
+        } else {
+            (CoreName::GetItem.identity(), "reads brackets of", "GEN-19")
+        };
+        let report = error(
+            Category::Operator,
+            codes::OPERATOR_NO_CANDIDATE,
+            at,
+            format!("no candidate of `{identity}` {does} `{shape}`"),
+            rule,
+        );
+        return Some(report.with_note(format!("the language's own brackets read {BRACKETS_READ}")));
+    }
+    let message = if matches!(shape, Type::Set(_)) {
+        format!(
+            "this is `{shape}`, and a set has no element at an index: brackets read \
+             {BRACKETS_READ}"
+        )
+    } else {
+        format!("this is `{shape}`. Brackets read {BRACKETS_READ}")
+    };
+    Some(error(
+        Category::Type,
+        codes::TYPE_MISMATCH,
+        at,
+        message,
+        "EXPR-7",
+    ))
 }
 
 /// GEN-19 and GEN-20: a missing member of a language type uses EXPR-7.

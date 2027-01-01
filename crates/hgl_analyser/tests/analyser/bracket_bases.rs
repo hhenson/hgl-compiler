@@ -6,7 +6,8 @@ use common::{check, module};
 
 /// EXPR-7 admits an element of a list, a tuple or a `str` and a dictionary
 /// value. The base of each other read below is known where the body is
-/// checked. An element of a `str` is a `str`, and no `i64` (EXPR-5).
+/// checked. An element of a `str` is a `str`, and no `i64` (EXPR-5). A struct
+/// is a program's own type, which only a candidate reads (GEN-19).
 #[test]
 fn known_noncollections_reject_bracket_reads() {
     let checked = module(concat!(
@@ -29,7 +30,7 @@ fn known_noncollections_reject_bracket_reads() {
             "m.hgl:4:39 type/type.mismatch EXPR-7",
             "m.hgl:5:41 type/type.mismatch EXPR-7",
             "m.hgl:6:40 type/type.mismatch EXPR-5",
-            "m.hgl:7:44 type/type.mismatch EXPR-7",
+            "m.hgl:7:44 operator/operator.no_candidate GEN-19",
             "m.hgl:8:44 type/type.mismatch EXPR-7",
             "m.hgl:9:49 type/type.mismatch EXPR-7",
         ]
