@@ -376,7 +376,12 @@ impl<'a> Typer<'a> {
                         };
                         // EXPR-9: `{a}` is a block, and `{a,}` the set of one member.
                         let meant = crate::brackets::one_member(node.view(), expected)
-                            .filter(|(_, member)| self.admits(member, &value.ty))
+                            .filter(|(sole, member)| {
+                                // GEN-8: a constant's place takes a set of constants.
+                                self.admits(member, &value.ty)
+                                    && (!self.modes.compile_time()
+                                        || self.constant_member(*sole, member))
+                            })
                             .map(|(sole, _)| sole.text().to_string());
                         let value = self.with_input_fit_report(fit, |typer| {
                             typer.fit_input(

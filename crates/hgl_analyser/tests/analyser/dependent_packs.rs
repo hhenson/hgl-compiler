@@ -390,8 +390,8 @@ fn a_block_given_to_a_set_setting_is_told_how_to_be_a_set() {
 }
 
 /// GEN-8, EXPR-9: a comma makes no constant of a block whose expression is none,
-/// so the reason does not speak of one: a set that the function is given, and
-/// a name that it is given.
+/// so no report speaks of one: a set that the function is given, and a name
+/// that it is given. The same name makes a set where no constant is asked for.
 #[test]
 fn a_block_of_no_constant_is_not_told_to_be_a_set() {
     for (given, ty) in [("xs", "set<str>"), ("name", "str")] {
@@ -403,7 +403,17 @@ fn a_block_of_no_constant_is_not_told_to_be_a_set() {
             .find(|finding| finding.code == "type/generic.argument_constant")
             .unwrap_or_else(|| panic!("{given}: {}", checked.report));
         assert!(!refused.message.contains("`{a,}`"), "{}", checked.report);
+        let report = &checked.report;
+        assert!(!report.contains("for a set of one member"), "{report}");
     }
+    let checked = module(
+        "const fn one(name: str) -> i64 {\n    let s: set<str> = {name}\n    return len(s)\n}\n",
+    );
+    let report = &checked.report;
+    assert!(
+        report.contains("write `{name,}` for a set of one member"),
+        "{report}"
+    );
 }
 
 /// EXPR-9: the note is for braces that could have been the set. An arm of an

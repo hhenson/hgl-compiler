@@ -265,6 +265,26 @@ test combine_two_fill_counts {
     assert combine_once(add_<i64>, 2, 3) == 5
 }
 
+# GEN-7c, GEN-10, FN-19. A desk carries its open fill count into the next
+# session. Each later count is added to it, however many there are.
+const fn total_fills<...Cs>(counts: ...Cs) -> i64
+    requires each C in types(Cs) { C == i64 }
+{
+    var total = 0
+    for k in arg_keys(Cs) { total += counts[k] }
+    return total
+}
+
+const fn fills_with_carried<...Cs>(carried: i64, counts: ...Cs) -> i64
+    requires each C in types(Cs) { C == i64 }
+    => total_fills(carried, ...counts)
+
+test a_carried_count_is_added_to_every_session {
+    assert fills_with_carried(10) == 10
+    assert fills_with_carried(10, 2) == 12
+    assert fills_with_carried(10, 2, 3, 4) == 19
+}
+
 # GEN-44, GEN-45, OPS-12: source identifiers have equality without an order.
 struct SourceId { label: str }
 
