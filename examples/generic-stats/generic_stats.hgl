@@ -248,6 +248,7 @@ const fn opening_batch<const X: list<Money, 1>>() -> list<Money, 1> => X
 
 test opening_batch_keeps_the_amount {
     assert opening_batch<OPENING>()[0].minor == 100
+    assert opening_batch{X: [Money(currency: "GBP", minor: 250)]}()[0].minor == 250
 }
 
 # GEN-7c, GEN-18b. A caller can give an associative operation or

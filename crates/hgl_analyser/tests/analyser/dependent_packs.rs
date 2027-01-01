@@ -2,7 +2,7 @@
 
 use crate::common;
 
-use common::{check, module};
+use common::{check, example_modules, expected_rejections, module};
 use hgl_analyser::{Argument, Binding, ConstantValue, Detail, LocalKind, Type};
 
 #[test]
@@ -313,55 +313,29 @@ fn a_rejected_argument_of_a_pack_without_reports_only_at_the_call() {
     );
 }
 
-/// FN-8d: the rule's own example, whole. `fewer` is given its set of names in
-/// the call's braces (GEN-8c, EXPR-9, #5688).
+/// FN-8d: the specification's own example has its one rejection, where it is
+/// annotated, and no other finding. `fewer` is given its set of names in the
+/// call's braces (GEN-8c, EXPR-9, #5688).
 #[test]
-fn the_example_of_without_is_accepted_with_its_one_rejection() {
-    let checked = module(
-        r#"const fn labelled(key: str, price: f64, weight: f64 = 1.0) -> str => key
-
-const fn rest<R, ...Ps, ...As, const skip: str = "key">(
-    f: const fn(...{Ps}) -> R, args: ...{As for f without skip},
-) -> str {
-    var out = ""
-    for arg in arg_keys(As) { out += arg + " " }
-    return out
-}
-
-const fn fewer<R, ...Ps, ...As, const skip: set<str>>(
-    f: const fn(...{Ps}) -> R, args: ...{As for f without skip},
-) -> str {
-    var out = ""
-    for arg in arg_keys(As) { out += arg + " " }
-    return out
-}
-
-const fn pair<R, ...Ps, ...As, const one: str, const two: str>(
-    f: const fn(...{Ps}) -> R, args: ...{As for f without one, two},
-) -> str {
-    var out = ""
-    for arg in arg_keys(As) { out += arg + " " }
-    return out
-}
-
-const fn named_key() -> str {
-    return rest(labelled, key: "a", price: 2.5)
-}
-
-test pack_without {
-    assert rest(labelled, 2.5) == "price "
-    assert rest(labelled, "a", 2.5) == "price weight "
-    assert rest{skip: "price"}(labelled, "a") == "key "
-    assert rest{skip: "other"}(labelled, "a", 2.5) == "key price "
-    assert fewer{skip: {"key", "weight"}}(labelled, 2.5) == "price "
-    assert pair{one: "key", two: "price"}(labelled, 3.0) == "weight "
-}
-"#,
-    );
-    let found: Vec<&str> = (checked.judging())
-        .map(|finding| finding.code.as_str())
+fn the_example_of_without_has_only_its_stated_rejection() {
+    let sample = example_modules()
+        .into_iter()
+        .find(|sample| sample.text.starts_with("module examples.pack_without\n"))
+        .expect("the specification has the module");
+    assert!(sample.text.contains(r#"fewer{skip: {"key", "weight"}}"#));
+    let checked = check(&[("m.hgl", &sample.text)]);
+    let stated: Vec<String> = expected_rejections(&sample.text)
+        .into_iter()
+        .map(|(line, code)| format!("m.hgl:{line} {code}"))
         .collect();
-    assert_eq!(found, ["name/argument.unknown"], "{}", checked.report);
+    let found: Vec<String> = (checked.findings.iter())
+        .map(|finding| {
+            let (line, _column) = finding.at.rsplit_once(':').unwrap();
+            format!("{line} {}", finding.code)
+        })
+        .collect();
+    assert_eq!(stated.len(), 1);
+    assert_eq!(found, stated, "{}", checked.report);
 }
 
 /// A function that reads its setting in its body, and the call `{call}` of it.
@@ -421,6 +395,23 @@ fn a_block_given_to_a_set_setting_is_told_how_to_be_a_set() {
         "{}",
         checked.report
     );
+}
+
+/// GEN-8, EXPR-9: a comma makes no constant of a block whose expression is none,
+/// so the reason does not speak of one: a set that the function is given, and
+/// a name that it is given.
+#[test]
+fn a_block_of_no_constant_is_not_told_to_be_a_set() {
+    for (given, ty) in [("xs", "set<str>"), ("name", "str")] {
+        let checked = module(&format!(
+            "const fn sized<const names: set<str>>() -> i64 => len(names)\n\
+             const fn through({given}: {ty}) -> i64 => sized{{names: {{{given}}}}}()\n"
+        ));
+        let refused = (checked.judging())
+            .find(|finding| finding.code == "type/generic.argument_constant")
+            .unwrap_or_else(|| panic!("{given}: {}", checked.report));
+        assert!(!refused.message.contains("`{a,}`"), "{}", checked.report);
+    }
 }
 
 /// EXPR-9: the note is for braces that could have been the set. An arm of an

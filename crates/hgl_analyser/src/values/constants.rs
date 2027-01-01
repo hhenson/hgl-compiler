@@ -1087,8 +1087,14 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         expected: Option<&Type>,
     ) -> Option<Refused> {
+        // EXPR-9: only where a comma would make the block a constant set of
+        // `expected`, so its expression is a constant member of that.
         let block = expected
             .and_then(|expected| crate::brackets::one_member(node, expected))
+            .filter(|(sole, member)| {
+                self.checked_value(*sole, Some(*member))
+                    .is_ok_and(|value| crate::constant::worked_out(&value))
+            })
             .map(|_| Refused::NoConstant(crate::brackets::BLOCK_FOR_A_SET));
         match read {
             Err(Fault::NotConstant) if block.is_some() => block,
