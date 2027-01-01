@@ -310,6 +310,3 @@ results_writers = 1
 
 [exceptions."values/operands"]
 "values/expression_reader" = 1
-
-[exceptions."values/requirements"]
-"const_inputs" = 1

@@ -397,7 +397,8 @@ fn statements(body: &OwnerBody) -> Option<Vec<Use>> {
 
 /// Holds the body of every function of the program to the shape its
 /// phase has.
-pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
+pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+    let store: &BodyStore = &program.body_tree;
     for module in &program.modules {
         for (index, declaration) in module.declarations.iter().enumerate() {
             let file = module.files[declaration.file].file;

@@ -376,7 +376,8 @@ impl PlacementTrace {
 
 /// Checks every interface and adaptor the program declares, and each
 /// assignment to an interface's name.
-pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
+pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+    let store: &BodyStore = &program.body_tree;
     for (module, unit) in program.modules.iter().enumerate() {
         for (index, declaration) in unit.declarations.iter().enumerate() {
             match declaration.kind {

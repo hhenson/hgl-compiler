@@ -2204,8 +2204,8 @@ fn stand_in(
 /// for each statement, in order (UNIT-14).
 ///
 /// Each statement is an owner of its own, with its own site index, so
-/// each is read under its own owner, and `Typer::node_at` finds a
-/// statement's written nodes in that statement's syntax (#1469). The
+/// each is read under its own owner, and a statement's written nodes
+/// are found in that statement (#1469). The
 /// statements still share one block: one reader, one flow.
 fn store_stand_ins(tree: &BodyStore, module: &Module) -> Vec<Declaration> {
     module

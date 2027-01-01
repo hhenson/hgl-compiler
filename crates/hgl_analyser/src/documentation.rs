@@ -34,7 +34,8 @@ struct Keys<'a> {
 }
 
 /// Checks the documentation of every declaration of the program.
-pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
+pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
+    let store: &BodyStore = &program.body_tree;
     for module in &program.modules {
         // The `module` or `application` line of each file, which has neither
         // parameters nor generic parameters (UNIT-14).

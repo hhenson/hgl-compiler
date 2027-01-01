@@ -108,11 +108,8 @@ fn constraint_calls(body: &OwnerBody) -> Vec<(Use, hgl_source::Span)> {
 
 /// GEN-18: a law requirement names a formal parameter that takes a
 /// function. Reject an invalid operand where the requirement is declared.
-pub(crate) fn check_requirements(
-    program: &Program,
-    store: &BodyStore,
-    diagnostics: &mut Diagnostics,
-) {
+pub(crate) fn check_requirements(program: &Program, diagnostics: &mut Diagnostics) {
+    let store: &BodyStore = &program.body_tree;
     for module in &program.modules {
         for (declaration, detail) in module.declarations.iter().zip(&module.details) {
             let crate::types::Detail::Callable(signature) = detail else {
@@ -308,11 +305,8 @@ fn conjunct(
 /// GEN-9: domains are concrete ordinary value types named once per
 /// operator, and each clause states a property at most once. The
 /// written-type pass already enforces the ordinary-value restriction.
-pub(crate) fn check_properties(
-    program: &Program,
-    store: &BodyStore,
-    diagnostics: &mut Diagnostics,
-) {
+pub(crate) fn check_properties(program: &Program, diagnostics: &mut Diagnostics) {
+    let store: &BodyStore = &program.body_tree;
     for module in &program.modules {
         for declaration in &module.declarations {
             let Some(owner) = declaration.owner else {

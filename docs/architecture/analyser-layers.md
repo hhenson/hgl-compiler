@@ -114,8 +114,7 @@ defined, and what a macro expands to is not read.
 
 ## Counts
 
-There are 11 upward dependencies with 12 uses. After excluding door calls,
-one with one use remains: `values/requirements` on `const_inputs`.
+There are 10 upward dependencies with 11 uses, and each use is a door's call.
 
 | Count | Meaning |
 | --- | --- |
