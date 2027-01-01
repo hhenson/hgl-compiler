@@ -102,7 +102,7 @@ that provide them, such as `lookup.rs`.
 
 For UNIT-11 the driver, the analyser's tests and those of the stages after
 it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
-`hgl_analyser` makes (#4675). It holds bundled source, tokens and green parses
+`hgl_analyser` makes (#4675). It holds bundled source and green parses
 under the default limits. Any front-end report disables it. Explicit core
 bypasses it. Each attachment creates fresh syntax roots.
 
@@ -1016,7 +1016,8 @@ after the analyser read; the syntax tree stays for the formatter.
 
 It is the module `values` (`crates/hgl_analyser/src/values.rs`, the
 driver): its `Typer` reads one body. `values/typer` holds the reader's
-state and its undo (`Typer::mark`, `Typer::take_back`), and each part of
+state and its undo (`Typer::mark`, `Typer::take_back`), `values/trial`
+runs one tentative reading and takes it back (`Typer::trial`), and each part of
 what it reads is a module of `values/`: `statements`, `expressions`, `symbols`, `calls`,
 `arguments`, `inference`, `operators`, `candidates`, `selected_calls`, `requirements`,
 `call_checks`, `constants`, `lifting`, `control`, `members`, `deltas`,

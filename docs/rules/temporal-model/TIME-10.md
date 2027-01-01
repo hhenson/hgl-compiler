@@ -102,7 +102,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- On further engine walks at the same time, a selected field of an owned or mapped dictionary publishes for its own writes or a move. In the root graph, a chain forwarding only whole endpoint names leaves value notifications to the value reader (#4825).
+- In the root graph, a chain forwarding only whole endpoint names leaves value notifications to the value reader (#4825).
 - A hand-wired key selection starts with a designation even for an absent
   key. Ordinary readers wake once on loss and sample the entry on recovery.
   See `graph::refs` and `graph::selections` (#3860).
@@ -112,5 +112,8 @@ hgl-rust: partial
 - A member of a `map` that follows one part of its entry does not hear of it again where
   another walk at the same time edits only a sibling (TIME-3, CTRL-13, #5261).
   So too where the member that gives the entry puts it together from parts (#5267).
-  Tested in `graph::rewalk`.
+  Nor does a reader of a part selected by key, where that walk edits a sibling or another
+  entry, or gives the same key again (#5628).
+  Equal writes still publish through a continuing switch, and a move samples the new field
+  (#4825). Tested in `graph::rewalk`.
 - General composite references and other generated references remain open.

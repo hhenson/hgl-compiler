@@ -8,17 +8,13 @@
 use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
 use crate::composite::{EntryParts, InPlace, Seen, Taken};
+use crate::memory::Stamped;
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
 use crate::views::{In, News, Out};
 
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
-    /// TIME-3, TIME-10. Did the latest evaluation touch this leaf of a published entry?
-    pub(crate) fn touched_leaf(&self, entry: EntryId, nth: u32) -> bool {
-        self.slots().look(entry.slot).news == News::Value && self.edited_leaf(entry, nth)
-    }
-
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
     /// has a part without a value.
     fn wholes<'c, V>(&'c self, view: In<'c, V>) -> Option<Vec<(K, P::Value)>> {
@@ -176,6 +172,15 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
         let parts = dict.value(at).map(|entry| &entry.0);
         Some((dict.slots().entry_id(at), parts))
     }
+
+    /// CTRL-13. Whether the latest evaluation of the dictionary edited the leaf `nth` of
+    /// this entry, which is there. Where that was the first one of the cycle it says so of
+    /// each leaf of a published entry: there the stamp of the leaf tells.
+    pub(crate) fn edited_leaf(self, entry: EntryId, nth: u32) -> bool {
+        self.place().map(Stamped::inside).is_some_and(|dict| {
+            dict.slots().look(entry.slot).news == News::Value && dict.edited_leaf(entry, nth)
+        })
+    }
 }
 
 /// The laws of an entry that is written by its parts.
@@ -184,7 +189,6 @@ mod tests {
     use super::*;
     use crate::common::composites::{Quote, quote};
     use crate::composite::{Both, Moved};
-    use crate::memory::Stamped;
     use crate::views::{Evaluation, Time};
 
     const AT: Place = Place {
