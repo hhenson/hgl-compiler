@@ -28,6 +28,8 @@ walkdir.workspace = true
 same-file = "1.0.6"
 
 [dev-dependencies]
+# `tests/shared_core.rs` includes the test helpers of `hgl_analyser`, which lex.
+hgl_lexer.workspace = true
 hgl_test_paths.workspace = true
 
 [target.'cfg(unix)'.dev-dependencies]
