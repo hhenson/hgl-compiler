@@ -448,7 +448,8 @@ impl<'a> Typer<'a> {
                 ..
             } => self.index(
                 node.view(),
-                expected.filter(|_| fit == ExpressionFit::FixedListPublication),
+                expected,
+                fit == ExpressionFit::FixedListPublication,
             ),
             Term::Apply {
                 head: Head::Identity(CoreName::Slice),
