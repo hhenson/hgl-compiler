@@ -433,9 +433,8 @@ impl<K: Key, T: Stored> Entries<T> for Link<Dict<K, T>> {
     }
 
     fn published(&self, lower: &Lower<'_>, now: Time, entry: EntryId, report: Report<'_>) -> bool {
-        lower.publication(*self, report) == News::Value
-            && dict_at(*self, lower, now)
-                .is_some_and(|dict| dict.slots().look(entry.slot).news == News::Value)
+        let told = Some(lower.publication(*self, report));
+        dict_at(*self, lower, now).is_some_and(|dict| dict.ticked(told, entry))
     }
 
     fn endpoint(&self, entry: EntryId) -> Beyond<T> {

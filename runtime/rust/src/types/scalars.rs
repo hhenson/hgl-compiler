@@ -9,12 +9,14 @@ use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 use hgl_value_rules::text;
 
 use super::{Compare, Reader, Value, Writer};
+use crate::Tolerance;
 use crate::stored::registered;
 
 /// Implement [`Value`] for a copyable scalar with `PartialEq`. Give its
 /// display name, version and qualified declaration name, then conversion
 /// to a word and checked conversion back, text appender, and optional
-/// key hash, comparison and text reader. After a `;` comes the appender of
+/// key hash, comparison and text reader. After a `=>` comes how two are
+/// close, for a number ([`Value::close`]). After a `;` comes the appender of
 /// the literal, where that is not the text ([`Value::write_literal`]).
 ///
 /// Use the same qualified name across builds and providers of one
@@ -46,7 +48,7 @@ macro_rules! scalar {
             $ty, $name, $version, $($args)*);
     };
     (@define $identity:expr, $ty:ty, $name:expr, $version:expr, $pack:expr, $unpack:expr, $print:expr,
-     $hash:expr, $order:expr, $parse:expr $(; $literal:expr)? $(,)?) => {
+     $hash:expr, $order:expr, $parse:expr $(=> $close:expr)? $(; $literal:expr)? $(,)?) => {
         impl $crate::types::Value for $ty {
             const IDENTITY: &'static str = $identity;
             const NAME: &'static str = $name;
@@ -60,6 +62,9 @@ macro_rules! scalar {
             fn equal(&self, other: &Self) -> bool {
                 self == other
             }
+            $(fn close(&self, expected: &Self, within: &mut $crate::Tolerance) -> bool {
+                ($close)(within, *self, *expected)
+            })?
             fn write_text(&self, out: &mut String, _: bool) {
                 ($print)(out, *self)
             }
@@ -79,7 +84,8 @@ macro_rules! scalar {
     };
 }
 
-// Built-in types have canonical HGL identities independent of this module.
+// Built-in types have canonical HGL identities independent of this module. One
+// that is a number has how two are close after a `=>` (TST-4).
 macro_rules! builtin {
     ($ty:ty, $name:literal, $($args:tt)*) => {
         scalar!(@define $name, $ty, $name, $($args)*);
@@ -103,7 +109,7 @@ builtin!(
     text::i64_text,
     Some(key),
     Some(i64::partial_cmp),
-    Some(|s| s.parse().ok())
+    Some(|s| s.parse().ok()) => Tolerance::i64
 );
 builtin!(
     f64,
@@ -114,7 +120,7 @@ builtin!(
     text::f64_text,
     None,
     Some(f64::partial_cmp),
-    Some(|s| s.parse().ok())
+    Some(|s| s.parse().ok()) => Tolerance::f64
 );
 builtin!(
     bool,
