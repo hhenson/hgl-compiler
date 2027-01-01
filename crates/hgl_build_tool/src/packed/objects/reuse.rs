@@ -1,7 +1,12 @@
 //! Objects of earlier runs (#5595). The tester can offer a step a directory
-//! that outlives it, in [`OFFERED`]. It gives each step a private copy and
-//! decides which step's new entries a later one sees. An entry is a directory
-//! named by 64 hexadecimal digits, which appears whole by a rename.
+//! that outlives it, in [`OFFERED`]. It gives each attempt of a step a private
+//! copy of all entries, and decides which step's new entry a later one sees.
+//!
+//! The copy is made whole each time, so a run adds one entry, with only the
+//! objects that it had to compile. An entry is a directory that appears by a
+//! rename. It holds a file for each object, named by the object's key, and a
+//! [`LIST`] of them with their digests. The digest of the list is its name.
+//! [`Earlier`] is the gate's part, and [`Reuse`] that of one compilation.
 //!
 //! Each run has its tree, SDK and caches in other folders. So a key holds
 //! fixed names for those folders, and the contents of every directory that
@@ -18,15 +23,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use blake3::{Hash, Hasher};
+use tempfile::{NamedTempFile, TempDir};
 use walkdir::WalkDir;
 
 use super::{field, note};
 use crate::Result;
 
-/// The tester's variable.
-const OFFERED: &str = "HGL_AI_REUSE_DIR";
-/// The same directory for the launcher, set only where the gate shares objects.
-const STORE: &str = "HGL_PACKED_REUSE";
+/// What `tests.toml` sets to the tester's directory. `HGL_SDK_OBJECTS` is the
+/// switch for all sharing.
+const OFFERED: &str = "HGL_SDK_KEPT_OBJECTS";
+/// For the launcher: the unfinished entry of this run, inside the directory.
+const MADE: &str = "HGL_PACKED_REUSE";
+/// For the launcher: the objects of all entries, a line `KEY DIGEST ENTRY` each.
+const INDEX: &str = "HGL_PACKED_REUSE_INDEX";
 /// The folders of this step, in the order of [`offer`].
 const FOLDERS: &str = "HGL_PACKED_REUSE_FOLDERS";
 /// `hgl`'s cache. A test that sets its own can spoil what is in it.
@@ -34,6 +43,10 @@ const CACHE: &str = "HGL_NATIVE_CACHE";
 
 /// Raise it when the key or the files of an entry change their meaning.
 const FORMAT: &[u8] = b"hgl packed object 1";
+/// The list in an entry, and its first line. A line `KEY DIGEST` follows for
+/// each object, in the order of the keys.
+const LIST: &str = "list";
+const LIST_HEAD: &str = "hgl packed objects 1\n";
 /// What stands for a folder of the step, before its number.
 const MARK: &str = "@hgl-step-";
 /// The shortest piece of a path that is looked for in an object. A compiler
@@ -48,27 +61,147 @@ fn offered() -> Option<PathBuf> {
         .then_some(directory)
 }
 
-/// Say in the step's log whether earlier runs can help it.
-pub(in crate::packed) fn announce(mut out: impl Write) -> io::Result<()> {
-    match offered() {
-        Some(directory) => {
-            let entries = fs::read_dir(directory)?.count();
-            writeln!(out, "SDK objects of earlier runs: {entries} offered")
+/// Whether `name` is a key or a digest: 64 lowercase hexadecimal digits.
+fn is_digest(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The objects that `entry` lists, as `(key, digest)`. None for an entry of
+/// something else, or one whose list is damaged.
+fn listed(entry: &Path, name: &str) -> Option<Vec<(String, String)>> {
+    let list = fs::read_to_string(entry.join(LIST)).ok()?;
+    if blake3::hash(list.as_bytes()).to_hex().as_str() != name {
+        return None;
+    }
+    list.strip_prefix(LIST_HEAD)?
+        .lines()
+        .map(|line| {
+            let (key, digest) = line.split_once(' ')?;
+            (is_digest(key) && is_digest(digest)).then(|| (key.to_owned(), digest.to_owned()))
+        })
+        .collect()
+}
+
+/// The tester's directory during one gate.
+pub(in crate::packed) struct Earlier {
+    store: PathBuf,
+    index: NamedTempFile,
+    made: TempDir,
+}
+
+impl Earlier {
+    /// Read the lists of all entries, and say in the step's log what the
+    /// tester gave. `None` where each unit is to be compiled.
+    pub(in crate::packed) fn open(mut out: impl Write) -> io::Result<Option<Self>> {
+        let Some(store) = offered() else {
+            writeln!(out, "SDK objects of earlier runs: no directory for them")?;
+            return Ok(None);
+        };
+        match Self::read(store) {
+            Ok((earlier, [entries, bytes, objects])) => {
+                writeln!(
+                    out,
+                    "SDK objects of earlier runs: {entries} entries, {bytes} bytes received, {objects} objects"
+                )?;
+                Ok(Some(earlier))
+            }
+            // The gate does not depend on them.
+            Err(error) => {
+                writeln!(out, "SDK objects of earlier runs: not used: {error}")?;
+                Ok(None)
+            }
         }
-        None => writeln!(out, "SDK objects of earlier runs: no directory for them"),
+    }
+
+    fn read(store: PathBuf) -> Result<(Self, [u64; 3])> {
+        let mut index = NamedTempFile::new()?;
+        let [mut entries, mut bytes, mut objects] = [0; 3];
+        for entry in fs::read_dir(&store)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str().filter(|name| is_digest(name)) else {
+                continue;
+            };
+            entries += 1;
+            for file in WalkDir::new(entry.path()) {
+                let file = file?;
+                if file.file_type().is_file() {
+                    bytes += file.metadata()?.len();
+                }
+            }
+            for (key, digest) in listed(&entry.path(), name).unwrap_or_default() {
+                objects += 1;
+                writeln!(index, "{key} {digest} {name}")?;
+            }
+        }
+        // Beside the entries, as a rename cannot leave the file system.
+        let made = tempfile::Builder::new()
+            .prefix(".making-")
+            .tempdir_in(&store)?;
+        let earlier = Self { store, index, made };
+        Ok((earlier, [entries, bytes, objects]))
+    }
+
+    /// Make the entry of a gate that passed, and say in the log what it holds.
+    pub(in crate::packed) fn save(&self, mut out: impl Write) -> io::Result<()> {
+        match self.publish() {
+            Ok((objects, bytes)) => writeln!(
+                out,
+                "SDK objects for later runs: {objects} objects, {bytes} bytes"
+            ),
+            Err(error) => writeln!(out, "SDK objects for later runs: not saved: {error}"),
+        }
+    }
+
+    fn publish(&self) -> io::Result<(usize, usize)> {
+        let made = self.made.path();
+        let mut lines = Vec::new();
+        let mut size = 0;
+        for file in fs::read_dir(made)? {
+            let file = file?;
+            match file.file_name().to_str().filter(|name| is_digest(name)) {
+                Some(key) => {
+                    let bytes = fs::read(file.path())?;
+                    size += bytes.len();
+                    lines.push(format!("{key} {}\n", blake3::hash(&bytes).to_hex()));
+                }
+                // A launcher that was stopped leaves an unfinished file.
+                None => fs::remove_file(file.path())?,
+            }
+        }
+        if lines.is_empty() {
+            return Ok((0, 0));
+        }
+        lines.sort_unstable();
+        let list = format!("{LIST_HEAD}{}", lines.concat());
+        fs::write(made.join(LIST), &list)?;
+        let name = blake3::hash(list.as_bytes()).to_hex();
+        let entry = self.store.join(name.as_str());
+        match fs::rename(made, &entry) {
+            Ok(()) => Ok((lines.len(), size)),
+            // A damaged file of it was compiled again. The tester keeps the
+            // entry that it has, so this run adds none.
+            Err(_) if entry.exists() => Ok((0, 0)),
+            Err(error) => Err(error),
+        }
     }
 }
 
-/// Hand the directory on to the launchers below `command`, or take it away.
+/// Hand the objects on to the launchers below `command`, or take them away.
 pub(in crate::packed) fn offer(
     command: &mut Command,
-    share: bool,
+    earlier: Option<&Earlier>,
     tree: &Path,
     work: &Path,
 ) -> Result<()> {
-    command.env_remove(STORE).env_remove(FOLDERS);
+    for name in [OFFERED, MADE, INDEX, FOLDERS] {
+        command.env_remove(name);
+    }
     let cache = env::var_os(CACHE).filter(|cache| !cache.is_empty());
-    let (true, Some(store), Some(cache)) = (share, offered(), cache) else {
+    let (Some(earlier), Some(cache)) = (earlier, cache) else {
         return Ok(());
     };
     let sdk = env::var_os("HGL_HGRAPH_SDK").unwrap_or_default();
@@ -81,7 +214,10 @@ pub(in crate::packed) fn offer(
         sdk.as_os_str(),
         work.as_os_str(),
     ])?;
-    command.env(STORE, store).env(FOLDERS, folders);
+    command
+        .env(MADE, earlier.made.path())
+        .env(INDEX, earlier.index.path())
+        .env(FOLDERS, folders);
     Ok(())
 }
 
@@ -160,19 +296,21 @@ impl Folders {
     }
 }
 
-/// The place of one unit among the objects of earlier runs.
+/// One unit, with its key among the objects of earlier runs.
 pub(super) struct Reuse {
-    store: PathBuf,
-    entry: PathBuf,
+    made: PathBuf,
+    index: PathBuf,
+    key: String,
     folders: Folders,
 }
 
 impl Reuse {
-    /// The place for `command`, whose generated text has the digest
+    /// The key for `command`, whose generated text has the digest
     /// `contents`, or `None` where nothing is to be taken or kept. `run` is
     /// the store of this run, where the digests of its directories stay.
     pub(super) fn open(run: &Path, command: &[OsString], contents: &Hash) -> Option<Self> {
-        let store = PathBuf::from(env::var_os(STORE)?);
+        let made = PathBuf::from(env::var_os(MADE)?);
+        let index = PathBuf::from(env::var_os(INDEX)?);
         let given: Vec<_> = env::split_paths(&env::var_os(FOLDERS)?).collect();
         if env::var_os(CACHE)? != *given.first()? {
             return None;
@@ -184,40 +322,46 @@ impl Reuse {
         let folders = Folders::of(&given, &command)?;
         let key = key(run, &folders, &command, contents)?;
         Some(Self {
-            entry: store.join(key),
-            store,
+            made,
+            index,
+            key,
             folders,
         })
     }
 
     /// Put the kept object and its dependency file in place, if there are any.
     pub(super) fn take(&self, object: &Path, dep: &Path) -> io::Result<bool> {
-        let read = |name| fs::read(self.entry.join(name));
-        let (Ok(bytes), Ok(deps), Ok(digest)) = (read("object"), read("deps"), read("digest"))
-        else {
+        let (Ok(index), Some(store)) = (fs::read_to_string(&self.index), self.made.parent()) else {
             return Ok(false);
         };
-        if digest != seal(&bytes, &deps).as_bytes() {
-            note("warning\ta kept object is damaged");
-            return Ok(false);
+        // Two entries can hold one key, so a damaged one is no end.
+        for line in index.lines() {
+            let Some((digest, entry)) = line
+                .strip_prefix(&self.key)
+                .and_then(|rest| rest.trim_start().split_once(' '))
+            else {
+                continue;
+            };
+            let file = fs::read(store.join(entry).join(&self.key)).unwrap_or_default();
+            if blake3::hash(&file).to_hex().as_str() != digest {
+                note("warning\ta kept object is damaged");
+                continue;
+            }
+            let Some((deps, bytes)) = unpacked(&file) else {
+                continue;
+            };
+            let Some(deps) = self.folders.placed(deps) else {
+                continue;
+            };
+            fs::write(object, bytes)?;
+            fs::write(dep, deps)?;
+            return Ok(true);
         }
-        let Some(deps) = String::from_utf8(deps)
-            .ok()
-            .and_then(|deps| self.folders.placed(&deps))
-        else {
-            return Ok(false);
-        };
-        fs::write(object, bytes)?;
-        fs::write(dep, deps)?;
-        Ok(true)
+        Ok(false)
     }
 
     /// Keep what this run compiled. False where it holds a path of this step.
     pub(super) fn keep(&self, object: &Path, dep: &Path) -> io::Result<bool> {
-        // A damaged entry stays. The tester alone removes what it holds.
-        if self.entry.exists() {
-            return Ok(true);
-        }
         let bytes = fs::read(object)?;
         if self.folders.appear_in(&bytes) {
             return Ok(false);
@@ -225,25 +369,27 @@ impl Reuse {
         let Some(deps) = self.folders.portable(&fs::read_to_string(dep)?) else {
             return Ok(false);
         };
-        let made = tempfile::Builder::new()
-            .prefix(".making-")
-            .tempdir_in(&self.store)?;
-        fs::write(made.path().join("digest"), seal(&bytes, deps.as_bytes()))?;
-        fs::write(made.path().join("object"), bytes)?;
-        fs::write(made.path().join("deps"), deps)?;
-        match fs::rename(made.path(), &self.entry) {
-            Err(error) if !self.entry.exists() => Err(error),
-            _ => Ok(true),
-        }
+        // A rename, so that the entry never gets a part of a file.
+        let mut file = NamedTempFile::new_in(&self.made)?;
+        file.write_all(&packed(&deps, &bytes))?;
+        file.persist(self.made.join(&self.key))?;
+        Ok(true)
     }
 }
 
-/// The digest that finds a damaged entry.
-fn seal(object: &[u8], deps: &[u8]) -> String {
-    let mut hash = Hasher::new();
-    field(&mut hash, object);
-    field(&mut hash, deps);
-    hash.finalize().to_hex().to_string()
+/// The file of an object in an entry: the length of the dependency file in
+/// eight bytes, that file, then the object.
+fn packed(deps: &str, object: &[u8]) -> Vec<u8> {
+    let length = (deps.len() as u64).to_le_bytes();
+    [&length[..], deps.as_bytes(), object].concat()
+}
+
+/// The dependency file and the object of [`packed`].
+fn unpacked(file: &[u8]) -> Option<(&str, &[u8])> {
+    let (length, rest) = file.split_first_chunk()?;
+    let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
+    let (deps, object) = rest.split_at_checked(length)?;
+    Some((std::str::from_utf8(deps).ok()?, object))
 }
 
 /// A key of contents alone, or `None` for a command it cannot cover.
@@ -318,7 +464,7 @@ fn toolchain(run: &Path, folders: &Folders, command: &[&str]) -> Option<String> 
             note(&format!("warning\tno objects of earlier runs: {error}"));
             String::new()
         });
-        let mut file = tempfile::NamedTempFile::new_in(run).ok()?;
+        let mut file = NamedTempFile::new_in(run).ok()?;
         file.write_all(digest.as_bytes()).ok()?;
         file.persist(&memo).ok()?;
         Some(digest)
@@ -454,6 +600,17 @@ mod tests {
         assert_eq!(first.portable("/runs/firsts/a").unwrap(), "/runs/firsts/a");
         assert!(first.portable("@hgl-step-1/a").is_none());
         assert!(second.placed("@hgl-step-9/a").is_none());
+    }
+
+    #[test]
+    fn an_object_keeps_its_dependency_file() {
+        let file = packed("unit.o: a.cpp\n", b"\x7fELF\0");
+        assert_eq!(
+            unpacked(&file),
+            Some(("unit.o: a.cpp\n", &b"\x7fELF\0"[..]))
+        );
+        assert!(unpacked(&file[..12]).is_none());
+        assert!(unpacked(b"short").is_none());
     }
 
     #[test]

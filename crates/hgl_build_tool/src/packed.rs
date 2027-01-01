@@ -120,6 +120,8 @@ struct GateFiles {
     timings: tempfile::TempDir,
     store: Option<tempfile::TempDir>,
     survey: Option<tempfile::NamedTempFile>,
+    #[cfg(unix)]
+    earlier: Option<objects::reuse::Earlier>,
 }
 
 /// Run each group in the selected plan. A standalone SDK harness has the full grant.
@@ -145,11 +147,13 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         timings: tempfile::tempdir()?,
         store: share.then(tempfile::tempdir).transpose()?,
         survey: survey.then(tempfile::NamedTempFile::new).transpose()?,
+        #[cfg(unix)]
+        earlier: if share {
+            objects::reuse::Earlier::open(io::stdout().lock())?
+        } else {
+            None
+        },
     };
-    #[cfg(unix)]
-    if share {
-        objects::reuse::announce(io::stdout().lock())?;
-    }
     let clock = Instant::now();
     let start = timing::now();
     let step = Step {
@@ -194,6 +198,12 @@ pub(crate) fn sdk(suite: Suite, root: &Path, standalone: Option<&Path>) -> Resul
         && matches!(result, Ok(0))
     {
         objects::report(survey.path(), io::stdout().lock())?;
+    }
+    #[cfg(unix)]
+    if let Some(earlier) = &files.earlier
+        && matches!(result, Ok(0))
+    {
+        earlier.save(io::stdout().lock())?;
     }
     timing::report(files.timings.path(), start, wall, io::stdout().lock())?;
     result
@@ -306,7 +316,7 @@ impl Step<'_> {
             .env_remove("HGL_PACKED_OBJECTS")
             .env_remove("HGL_PACKED_OBJECT_SURVEY");
         #[cfg(unix)]
-        objects::reuse::offer(&mut command, files.store.is_some(), root, work.path())?;
+        objects::reuse::offer(&mut command, files.earlier.as_ref(), root, work.path())?;
         if let Some(survey) = &files.survey {
             command.env("HGL_PACKED_OBJECT_SURVEY", survey.path());
         }
@@ -487,6 +497,24 @@ fn split_steps_cover_the_packed_gate() {
         groups.sort();
         assert_eq!(groups, expected, "{platform} gate groups");
     }
+}
+
+/// #5595: the gates that share objects on Linux take those of earlier runs.
+/// The name is the one that `packed/objects/reuse.rs` reads.
+#[test]
+fn the_linux_gates_take_kept_objects() {
+    let steps = TesterSteps::read();
+    let mut taking: Vec<_> = steps
+        .0
+        .iter()
+        .filter_map(|step| {
+            let directory = step.get("env")?.get("HGL_SDK_KEPT_OBJECTS")?;
+            assert_eq!(directory.as_str(), Some("${HGL_AI_REUSE_DIR}"));
+            step["name"].as_str()
+        })
+        .collect();
+    taking.sort_unstable();
+    assert_eq!(taking, ["gate-core", "gate-sdk"]);
 }
 
 /// #4532: the integration programs run beside the end of the SDK half. They

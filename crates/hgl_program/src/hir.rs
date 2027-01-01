@@ -2707,6 +2707,11 @@ pub enum Form {
     /// `x[a:b:c]`: the call of `slice` that brackets are (GEN-19f). In a
     /// graph they wait for what the call by name does not (GEN-21h).
     Slice,
+    /// `{a, b}` or `{k: v}`: the call of `make_set_` or `make_dict_` that a
+    /// set or a dictionary with a connection is (EXPR-33). Where core's
+    /// candidate is selected, or no entry turns out to be a connection, the
+    /// analyser puts the literal back.
+    Written,
     /// `left + right`: a symbol between two operands.
     Binary(BinaryOperator),
     /// `-value`: a symbol before one operand.

@@ -1220,10 +1220,15 @@ These are run-local keys. They assume fixed SDK and system headers within
 the step. No log authorizes reuse across runs. Full runs bypass the launcher.
 
 Objects of earlier runs (#5595) have a key of their own, in
-`packed/objects/reuse.rs`. On Linux a gate looks for them where
-`HGL_AI_REUSE_DIR` names a directory. The tester owns that directory and
-decides whose entries a later step sees. Without it each unit is compiled.
+`packed/objects/reuse.rs`. On Linux `gate-core` and `gate-sdk` look for them
+in the directory that `HGL_SDK_KEPT_OBJECTS` names. `tests.toml` sets it to
+the tester's `HGL_AI_REUSE_DIR`, a private copy for each attempt of a step.
+The tester keeps what passing main and release runs add, for a limited time.
+Without the directory each unit is compiled.
 
+- A passing run adds one entry, with the objects that it had to compile, one
+  file for each key. The entry's `list` gives their digests, and the digest
+  of the list is the entry's name. The gate reads all lists at its start.
 - The key covers the command, the generated text, the compiler with `cc1plus`
   and the assembler, and the contents of every directory the compiler
   searches. The step's folders have fixed names in it. The precompiled
@@ -1233,13 +1238,14 @@ decides whose entries a later step sees. Without it each unit is compiled.
   another path in each run, and are compiled.
 - An object with a piece of a step folder's path in it is not kept. The
   dependency file is kept with the fixed names and gets the folders of the
-  step that takes it. A damaged entry is a miss.
+  step that takes it. A damaged file or list is a miss.
 - A test with an `HGL_NATIVE_CACHE` of its own neither takes nor keeps.
 
-The line `SDK objects of earlier runs` at the start of the log says how many
-entries were offered. `SDK units compiled: N, restored: M` counts the hits of
-both kinds, and the line after it those of earlier runs and the objects that
-were not kept.
+The line `SDK objects of earlier runs` at the start of the log gives the
+entries and bytes received. `SDK units compiled: N, restored: M` counts the
+hits of both kinds, and the line after it those of earlier runs and the
+objects that were not kept. `SDK objects for later runs` gives what the run
+adds.
 
 The target's progress is counted in cases: core's runtime cases, and
 later the fixture programs' tests. Each case the target does not run is
@@ -1570,10 +1576,12 @@ marks `output_flush` too, a process for each stream that `write` flushes
 
 On a pull request, `runtime-changed` (`macos-runtime-changed` on macOS) builds
 the library with the files `runtime/hgraph/tests/*_tests.cpp` that the change
-adds or edits. Their cases still first run on main. CMake takes the files as
-`HGLRT_TEST_FILES` and refuses one that no test program has. Without a base to
-compare with, or where the change only removes such files, every test is built.
-A change to the library or to a test header alone is first built on main.
+adds or edits, and `runtime-changed-test` (`macos-runtime-changed-test`) runs
+their cases. CMake takes the files as `HGLRT_TEST_FILES` and refuses one that no
+test program has. Without a base to compare with, or where the change only
+removes such files, every test is built and run. A landing group builds and runs
+none. A change to the library or to a test header alone is first built and
+tested on main.
 
 The unit tests use [doctest](https://github.com/doctest/doctest): hgraph's own use
 Catch2, which its SDK does not install, and doctest is the smallest

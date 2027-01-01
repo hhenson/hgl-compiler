@@ -554,7 +554,7 @@ impl Steps {
             .env_remove("HGL_PACKED_PREVIOUS_LOG")
             .env_remove("HGL_CPP_FLAGS")
             .env_remove("HGL_SDK_OBJECTS")
-            .env("HGL_AI_REUSE_DIR", path.join("offered"))
+            .env("HGL_SDK_KEPT_OBJECTS", path.join("offered"))
             .env("HGL_NATIVE_CACHE", step.join("native-cache"))
             .env("HGL_HGRAPH_SDK", step.join("sdk"))
             .env("COMPILER", path.join("compiler"))
@@ -601,14 +601,24 @@ fn a_later_step_takes_the_objects_of_an_earlier_one() {
     let [entry] = &entries[..] else {
         panic!("{entries:?}");
     };
+    // The list of the one object names the entry, and gives its digest.
     let name = entry.file_name().unwrap().to_str().unwrap();
-    assert!(
-        name.len() == 64
-            && name
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
-        "{name}"
-    );
+    let list = fs::read(entry.join("list")).unwrap();
+    assert_eq!(name, blake3::hash(&list).to_hex().as_str());
+    let list = String::from_utf8(list).unwrap();
+    let (key, digest) = list.lines().nth(1).unwrap().split_once(' ').unwrap();
+    let object = fs::read(entry.join(key)).unwrap();
+    assert_eq!(digest, blake3::hash(&object).to_hex().as_str());
+    assert_eq!(fs::read_dir(entry).unwrap().count(), 2);
+    for line in [
+        "SDK objects of earlier runs: 0 entries, 0 bytes received, 0 objects".to_owned(),
+        format!(
+            "SDK objects for later runs: 1 objects, {} bytes",
+            object.len()
+        ),
+    ] {
+        assert!(first.log.contains(&line), "{line}: {}", first.log);
+    }
 
     let second = steps.run("second", "int x;\n", "header\n", "-O0", &[]);
     assert_eq!(second.calls, 0, "{}", second.log);
@@ -625,6 +635,16 @@ fn a_later_step_takes_the_objects_of_an_earlier_one() {
         "{}",
         second.log
     );
+
+    // It had nothing to compile, so it adds no entry.
+    let received = list.len() + object.len();
+    for line in [
+        format!("SDK objects of earlier runs: 1 entries, {received} bytes received, 1 objects"),
+        "SDK objects for later runs: 0 objects, 0 bytes".to_owned(),
+    ] {
+        assert!(second.log.contains(&line), "{line}: {}", second.log);
+    }
+    assert_eq!(steps.entries(), entries);
 
     // Each input by itself: the text, a header of the SDK and a flag.
     assert_eq!(
@@ -678,14 +698,20 @@ fn a_step_compiles_what_it_cannot_reuse() {
     let absent = run(
         "absent",
         &[
-            ("HGL_AI_REUSE_DIR", ""),
+            ("HGL_SDK_KEPT_OBJECTS", ""),
             ("HGL_PACKED_REUSE", store.to_str().unwrap()),
+            ("HGL_PACKED_REUSE_INDEX", "/dev/null"),
         ],
     );
     assert_eq!((absent.calls, steps.entries().len()), (1, 0));
     assert_eq!(run("first", &[]).calls, 1);
     let entry = steps.entries().remove(0);
-    fs::write(entry.join("object"), "damaged").unwrap();
+    let object = fs::read_dir(&entry)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .find(|file| !file.ends_with("list"))
+        .unwrap();
+    fs::write(object, "damaged").unwrap();
     let damaged = run("damaged", &[]);
     assert_eq!(damaged.calls, 1);
     assert!(
@@ -694,7 +720,18 @@ fn a_step_compiles_what_it_cannot_reuse() {
         damaged.log
     );
     assert_eq!(damaged.object, "int x;\nheader\n");
-    assert_eq!(steps.entries(), [entry]);
+    // The object is the same, and so is its list. The damaged entry stays
+    // as the tester gave it.
+    assert_eq!(steps.entries(), [entry.as_path()]);
+    // Nor is an entry read whose list does not fit its name.
+    fs::write(entry.join("list"), "damaged").unwrap();
+    let list = run("damaged-list", &[]);
+    assert_eq!(list.calls, 1);
+    assert!(
+        list.log.contains("1 entries, ") && list.log.contains("received, 0 objects"),
+        "{}",
+        list.log
+    );
 }
 
 /// #5145: hold all eight children at a barrier. Each must get a whole
