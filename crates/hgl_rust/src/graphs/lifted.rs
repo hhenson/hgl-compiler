@@ -63,7 +63,7 @@ impl Writer<'_> {
             return String::new();
         };
         let result = function.result.as_ref();
-        let result = result.map(|ty| self.carried(ty, at));
+        let result = result.map(|ty| self.lifted_type(ty, at));
         let result = result.as_deref();
         let key = format!(
             "{}:{}:{}",
@@ -206,7 +206,7 @@ impl Writer<'_> {
 
     /// The Rust type of a value that a lifted function takes or gives: a scalar, an
     /// `error` or a `result` (TYPE-13).
-    fn carried(&mut self, ty: &Type, at: hgl_diagnostics::Location) -> String {
+    fn lifted_type(&mut self, ty: &Type, at: hgl_diagnostics::Location) -> String {
         failure_type(ty).unwrap_or_else(|| self.scalar(ty, at).to_owned())
     }
 
@@ -272,9 +272,9 @@ impl Writer<'_> {
                 ordered.push((slot, input, from, "()".to_owned(), Some(window.text())));
                 continue;
             }
-            let ty = self.carried(types[slot], at);
+            let ty = self.lifted_type(types[slot], at);
             let wire = if let Some(admit) = admission {
-                let wire_ty = self.carried(&admit.input, at);
+                let wire_ty = self.lifted_type(&admit.input, at);
                 if admit.holds_back
                     || admit.entries.is_some()
                     || !input.reads.is_empty()
