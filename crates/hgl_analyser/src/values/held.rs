@@ -8,7 +8,10 @@ use crate::hir;
 use crate::hir::ExprKind;
 use crate::key_types::UnstableFloats;
 use crate::layout_queries::LayoutChecks;
-use crate::types::{Argument, Detail, NamedKind, Parameter, Scalar, Signature, StructWidths, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, NamedKind, Parameter, Scalar, Signature,
+    StructWidths, Type,
+};
 use hgl_diagnostics::Location;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -20,7 +23,7 @@ use crate::program::Program;
 use crate::signals::is_signal;
 // EXPR-34.8: only a bare struct connection carries a build-time shape.
 pub(super) use crate::substitution::plain_struct;
-use crate::substitution::{Specialization, WEIGHT, weight};
+use crate::substitution::{Specialization, TypePart, WEIGHT, for_each_part, weight};
 use crate::type_facts::{
     StructId as Id, declared_struct as declared, held_value, names_at, stays_atomic, structure,
 };
@@ -101,6 +104,11 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             _ => false,
         },
         &|application, (id, slot)| {
+            // GEN-10d, GEN-17: with each key and the length of each pack
+            // known, the fields themselves say what they show.
+            if let Some(shown) = shows_a_connection(program, application) {
+                return shown;
+            }
             // GEN-1a, GEN-17, TYPE-14, TYPE-16: a key selects what a field
             // shows, at any depth, and a pack can stand both inside and
             // outside a delta. So ask the ordinary-type walk about the whole
@@ -117,6 +125,69 @@ pub(crate) fn connection_in_ordinary(program: &Program, ty: &Type) -> bool {
             has_outside_a_delta(program, (id, slot))
         },
     )
+}
+
+/// GEN-10d, GEN-17, TYPE-12: whether a field of the struct `application`, at
+/// any depth, shows a window or an `atomic` outside every `delta`, where that
+/// is an argument or a window that a declaration writes. An `atomic` that a
+/// declaration writes itself leaves the struct ordinary.
+///
+/// A window is put in place of each connection among the arguments, and the
+/// fields are then read for one. Substitution splits the arguments among the
+/// packs and selects by each key, so every pack of every struct on the way is
+/// followed. `None` where a key or the length of a pack is open, and where
+/// there is too much to look at (GEN-13).
+fn shows_a_connection(program: &Program, application: &Type) -> Option<bool> {
+    let open_constant = |argument: &Argument| match argument {
+        Argument::Constant(given) => given.value.names_where(&|_| true),
+        Argument::Type(_) | Argument::NoResult => false,
+    };
+    let open = |part: &Type| match part {
+        Type::PackMember { .. } | Type::Expansion { .. } => true,
+        Type::Parameter { at, .. } => program.is_type_pack(*at),
+        Type::Named { arguments, .. } => arguments.iter().any(open_constant),
+        _ => false,
+    };
+    if application.any_part(&open, &|_| false) {
+        return None;
+    }
+    let mut marked = application.clone();
+    mark_connections(&mut marked);
+    let window = written_struct_with_a_window(program, &marked).ok()?;
+    Some(window.is_some())
+}
+
+/// Puts one window in place of each connection in `ty` outside a `delta`.
+/// TYPE-9: an `atomic` that may yet normalize to its payload is none.
+fn mark_connections(ty: &mut Type) {
+    match ty {
+        Type::Delta(_) => {}
+        Type::RollingWindow { .. } => *ty = any_window(),
+        Type::Atomic(payload) if stays_atomic(payload) => *ty = any_window(),
+        _ => for_each_part(ty, &mut |part| match part {
+            TypePart::Type(part) | TypePart::Key(part) => mark_connections(part),
+            TypePart::Constant(_) => {}
+        }),
+    }
+}
+
+/// A window that stands for any connection.
+fn any_window() -> Type {
+    Type::RollingWindow {
+        value: Box::new(Type::Scalar(Scalar::I64)),
+        maximum: Constant {
+            text: "1".to_string(),
+            value: ConstantValue::Int(1),
+        },
+        minimum: None,
+    }
+}
+
+/// UNIT-8, TYPE-12: whether `ty` is an ordinary value type, so that a null
+/// written for an input of it is a value. True where there is too much to
+/// look at (GEN-13).
+pub(crate) fn is_ordinary(program: &Program, ty: &Type) -> bool {
+    !is_signal(ty) && !non_ordinary(program, ty).unwrap_or(false)
 }
 
 /// The type under a `?` that marks what may be left out, as
