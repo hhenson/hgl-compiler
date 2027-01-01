@@ -45,8 +45,7 @@ pub(crate) fn report_run_position(word: Location, run: bool, diagnostics: &mut D
 }
 
 /// Checks constants and generic defaults before checking requirements (GEN-13).
-pub(crate) fn check_defaults(program: &Program, diagnostics: &mut Diagnostics) {
-    let store: &BodyStore = &program.body_tree;
+pub(crate) fn check_defaults(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     constant_failures(program, store, diagnostics);
     generic_defaults(program, store, diagnostics);
 }
@@ -62,10 +61,10 @@ pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tes
 /// Checks parameter modes (FN-15, FN-16) and native signatures (NATIVE-2).
 pub(crate) fn check_parameters(
     program: &Program,
+    store: &BodyStore,
     read_relation: native::ReadRelation,
     diagnostics: &mut Diagnostics,
 ) {
-    let store: &BodyStore = &program.body_tree;
     var_parameters(program, store, diagnostics);
     ref_marks(program, store, diagnostics);
     native::check(program, store, read_relation, diagnostics);

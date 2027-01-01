@@ -371,10 +371,14 @@ impl<'c, 'a> Walker<'c, 'a> {
         }
     }
 
-    /// Records that this unit calls `to`, whose use [`Self::used`] records.
+    /// Records that this unit calls `to`, whose use [`Self::used`] records. A call
+    /// inside the unit is no dependency and is not recorded, as there.
     fn called(&mut self, to: DefId) {
-        let call = (self.unit(), self.function.clone(), to);
-        *self.facts.calls.entry(call).or_default() += 1;
+        let from = self.unit();
+        if from != self.cx.modules[self.cx.defs[to].module].unit {
+            let call = (from, self.function.clone(), to);
+            *self.facts.calls.entry(call).or_default() += 1;
+        }
     }
 
     fn local(&self, name: &str) -> Option<&Ty> {
@@ -714,7 +718,14 @@ impl<'c, 'a> Walker<'c, 'a> {
 
     fn infer_call(&mut self, c: &syn::ExprCall) -> Ty {
         let mut ret = Ty::Unknown;
-        match &*c.func {
+        // `(path)()` calls what `path()` does.
+        let mut callee = &*c.func;
+        while let Expr::Paren(syn::ExprParen { expr, .. })
+        | Expr::Group(syn::ExprGroup { expr, .. }) = callee
+        {
+            callee = expr;
+        }
+        match callee {
             Expr::Path(p) if p.qself.is_none() => {
                 let segs = segments(&p.path);
                 for s in &p.path.segments {
@@ -862,14 +873,30 @@ impl<'c, 'a> Walker<'c, 'a> {
     }
 
     /// The names a macro's arguments use, when the arguments are not expressions.
-    fn scan_tokens(&mut self, ts: TokenStream) {
+    /// `callee` says that `ts` stands in parentheses before a call's arguments, so a
+    /// path that is all of it is called: `(path)()`.
+    fn scan_tokens(&mut self, ts: TokenStream, callee: bool) {
         let toks: Vec<TokenTree> = ts.into_iter().collect();
         let punct = |t: Option<&TokenTree>, c: char| matches!(t, Some(TokenTree::Punct(p)) if p.as_char() == c);
+        let parenthesis = |t: Option<&TokenTree>| matches!(t, Some(TokenTree::Group(g)) if g.delimiter() == proc_macro2::Delimiter::Parenthesis);
         let mut i = 0;
         while i < toks.len() {
             match &toks[i] {
                 TokenTree::Group(g) => {
-                    self.scan_tokens(g.stream());
+                    // After a name, a `!` or the `>` of generic arguments the group holds
+                    // arguments itself. A `>` that ends `=>` starts an expression.
+                    let starts = match i.checked_sub(1).map(|before| &toks[before]) {
+                        None => true,
+                        Some(TokenTree::Punct(p)) if p.as_char() == '>' => {
+                            i >= 2 && punct(toks.get(i - 2), '=')
+                        }
+                        Some(TokenTree::Punct(p)) => p.as_char() != '!',
+                        Some(_) => false,
+                    };
+                    let called = parenthesis(toks.get(i))
+                        && starts
+                        && (parenthesis(toks.get(i + 1)) || callee && toks.len() == 1);
+                    self.scan_tokens(g.stream(), called);
                     i += 1;
                 }
                 TokenTree::Ident(id) => {
@@ -883,7 +910,7 @@ impl<'c, 'a> Walker<'c, 'a> {
                         j += 3;
                     }
                     let after_dot = i > 0 && punct(toks.get(i - 1), '.');
-                    let call = matches!(toks.get(j), Some(TokenTree::Group(g)) if g.delimiter() == proc_macro2::Delimiter::Parenthesis);
+                    let call = parenthesis(toks.get(j)) || callee && i == 0 && j == toks.len();
                     if after_dot {
                         if call && segs.len() == 1 {
                             let on_self = i >= 2
@@ -899,8 +926,10 @@ impl<'c, 'a> Walker<'c, 'a> {
                     } else if (segs.len() > 1 || !is_lower(&segs[0]) || call)
                         && !(segs.len() == 1
                             && matches!(segs[0].as_str(), "Some" | "None" | "Ok" | "Err" | "Self"))
+                        && let Res::Def(d) = self.record_path(&segs)
+                        && call
                     {
-                        self.record_path(&segs);
+                        self.called(d);
                     }
                     i = j;
                 }
@@ -1096,7 +1125,7 @@ impl<'ast> Visit<'ast> for Walker<'_, '_> {
             }
             return;
         }
-        self.scan_tokens(m.tokens.clone());
+        self.scan_tokens(m.tokens.clone(), false);
     }
 }
 

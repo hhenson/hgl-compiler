@@ -473,6 +473,49 @@ fn a_door_does_not_cover_a_function_given_by_name() {
     assert_eq!(problems(&both, &table), Vec::<String>::new());
 }
 
+/// The guard reads a call the same in parentheses and among a macro's tokens; a name
+/// given to a function there is still no call.
+#[test]
+fn a_door_covers_a_call_however_it_is_written() {
+    let table = with_door(
+        &table_text(
+            UP_LAYERS,
+            &[("low", "high", 1)],
+            &[("largest_cycle", 2), ("largest_cycle_without_doors", 1)],
+        ),
+        "up",
+        "top",
+    );
+    for call in [
+        "(crate::high::top)()",
+        "((crate::high::top))()",
+        "m!(a => crate::high::top())",
+        "m!(a => (crate::high::top)())",
+        "m!(a => ((crate::high::top))())",
+    ] {
+        let files = cycle_sources(&format!("pub fn up() {{\n    {call};\n}}\n"));
+        assert_eq!(problems(&files, &table), Vec::<String>::new(), "{call}");
+    }
+    for name in [
+        "m!(a => crate::high::top)",
+        "m!(a => f(crate::high::top)())",
+    ] {
+        let files = cycle_sources(&format!("pub fn up() {{\n    {name};\n}}\n"));
+        let found = problems(&files, &table);
+        assert!(has(&found, "no such call"), "{name}: {found:?}");
+    }
+}
+
+/// A door inside one unit is told as one that goes to no higher layer.
+#[test]
+fn a_door_within_a_unit_fails() {
+    let files = cycle_sources("pub fn own() {}\npub fn up() {\n    own();\n}\n");
+    let table = with_door(&table_text(UP_LAYERS, &[], &[]), "up", "own")
+        .replace("to = \"high\"", "to = \"low\"");
+    let found = problems(&files, &table);
+    assert!(has(&found, "does not go to a higher layer"), "{found:?}");
+}
+
 #[test]
 fn a_door_names_a_method_with_its_type() {
     let files = cycle_sources("pub fn up() {}\npub fn m(t: &crate::high::T) {\n    t.back();\n}\n");

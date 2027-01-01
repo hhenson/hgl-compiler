@@ -22,8 +22,7 @@ use crate::{codes, error, warning};
 
 /// Checks each function, adaptor and test of the program, and each statement
 /// of an application (UNIT-14).
-pub(crate) fn check(program: &Program, diagnostics: &mut Diagnostics) {
-    let store: &BodyStore = &program.body_tree;
+pub(crate) fn check(program: &Program, store: &BodyStore, diagnostics: &mut Diagnostics) {
     let errors = Rejections::collect(program, diagnostics);
     warn_hidden_callables(program, store, &errors.sites, diagnostics);
     let void = void_functions(program);

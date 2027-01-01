@@ -482,10 +482,12 @@ fn check_ordinary_inputs(
 
 /// Read declarations up to the point where GEN-6 can judge a call.
 fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, tests: bool) {
+    let selected = program.body_tree.clone();
+    let store = &selected;
     let ordinary_inputs = read::read(program, diagnostics);
     // SVC-35: an adaptor's value parameters, typed by what it serves.
     services::settle(program);
-    phases::check(program, diagnostics);
+    phases::check(program, store, diagnostics);
     let structs = declared::prepare_members(program, diagnostics);
     // TYPE-18, GEN-13: resolve deferred declaration-level type arguments
     // after initial members are in place and before later checks use them.
@@ -498,12 +500,12 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     declared::check(program, &structs, diagnostics);
     check_ordinary_inputs(program, ordinary_inputs, diagnostics);
     values::check_omission_limits(program, diagnostics);
-    signatures::check_defaults(program, diagnostics);
-    laws::check_requirements(program, diagnostics);
+    signatures::check_defaults(program, store, diagnostics);
+    laws::check_requirements(program, store, diagnostics);
     values::check_requirement_operands(program, diagnostics);
-    laws::check_properties(program, diagnostics);
+    laws::check_properties(program, store, diagnostics);
     signatures::check_shapes(program, diagnostics, tests);
-    signatures::check_parameters(program, values::native_relation, diagnostics);
+    signatures::check_parameters(program, store, values::native_relation, diagnostics);
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions
@@ -516,10 +518,13 @@ fn analyse_store(
     diagnostics: &mut Diagnostics,
     asked: Asked<'_>,
 ) -> (Program, ProgramKeys) {
+    let unbound = store;
     let view = asked.view;
     let tests = view != View::Production;
     let (mut program, before_bodies) =
         resolve_store(store, omitted, rejection_owners, core, diagnostics);
+    let selected = program.body_tree.clone();
+    let store = &selected;
     prepare_signatures(&mut program, diagnostics, tests);
     if let Some(surviving) = asked.surviving {
         program.left_out = surviving.left_out(&program);
@@ -534,15 +539,15 @@ fn analyse_store(
             .map(|core| &core.ties);
         values::warn_ties(&program, diagnostics, tests, ties);
     }
-    services::check(&program, diagnostics);
-    documentation::check(&program, diagnostics);
+    services::check(&program, store, diagnostics);
+    documentation::check(&program, store, diagnostics);
     values::defer_pack_branch_reports(&mut program, diagnostics, before_bodies);
     let headers = values::check(&mut program, diagnostics, asked.reports);
     let (mut store_key_uses, separate) = values::instance_checks::check(&mut program, diagnostics);
     let requests = values::materialize_instantiations(&mut program, diagnostics);
     values::instance_checks::check_requests(&program, requests, &mut store_key_uses, diagnostics);
     program.dispatch_tables = values::dispatch::check(&program, diagnostics);
-    warnings::check(&program, diagnostics);
+    warnings::check(&program, store, diagnostics);
     // UNIT-13: asked of the typed program, where each call has the
     // definition it selected.
     cycles::check(&program, &headers, diagnostics);
@@ -579,7 +584,7 @@ fn analyse_store(
         diagnostics.truncate(before_bodies);
         keys.clear();
         for module in program.modules.iter().filter(|unit| unit.application) {
-            let mut single = (**store).clone();
+            let mut single = (**unbound).clone();
             // Keep file and owner positions stable, including omission lists.
             // Assembly skips a file without a header (UNIT-1).
             for (index, file) in single.files.iter_mut().enumerate() {
