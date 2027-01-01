@@ -208,7 +208,7 @@ const fn read(text: str) -> i64 {
     assert_eq!(said, [""; 0]);
     for expected in [
         ".map_err(|fault| crate::failed(fault, crate::at(3)))",
-        ".map_err(|fault| ::hgl_engine::Fault { at: crate::at(4), ..fault })?",
+        ".taken(crate::at(4))?",
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
@@ -275,7 +275,7 @@ fn printed(value: i64) -> i64 {
     for expected in [
         "const STARTS: bool = true;",
         "let cycle_now = temp2.now();",
-        "with_message(&\"sample is below 1\")",
+        "::from(\"sample is below 1\")",
         "::hgl_value_rules::output::write(&p0, ",
         "wiring.value_call::<Node_",
     ] {

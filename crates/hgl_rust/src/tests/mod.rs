@@ -3,6 +3,7 @@
 //! of them with Cargo.
 
 mod branches;
+mod captures;
 mod collections;
 mod composites;
 mod format;
@@ -240,6 +241,42 @@ fn turned(side: Side) -> Side {
         // The arms write the output, whose name the selector does not take.
         "temp1 if temp1 == ::hgl_engine::types::Member::new(0, \"Side.buy\") => {",
         "type Out = ::hgl_engine::types::Member;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// FN-7, CTRL-5, CTRL-6: a hook runs a call for its effect, in a branch and in a block
+/// too, and a block that stands as a statement keeps its own scope.
+#[test]
+fn a_hook_runs_calls_and_blocks_as_statements() {
+    let (text, said) = module(
+        "module m
+fn noted(x: i64) -> i64 {
+    when {
+        write(\"first\")
+        { let y = x + 1
+            write(format(\"second {}\", y))
+            42 }
+        if x > 1 { write(\"third\")
+            12 // x }
+        switch x {
+            case 1: { write(\"fourth\") }
+            default: { return 0 }
+        }
+        return x
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "first",
+        "second",
+        "third",
+        "let _ = 42_i64;",
+        "12_i64",
+        "fourth",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }
