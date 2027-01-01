@@ -14,6 +14,7 @@ use super::collection_constants::KeyPool;
 use super::fit::{nullable, placed};
 use super::held::omission_removed;
 use super::list_extent::ListConstant;
+use crate::constant::CompareConstants;
 use crate::hir::{Argument, Expr, ExprKind, Value};
 use crate::program::Program;
 
@@ -298,6 +299,7 @@ impl<'a> Typer<'a> {
         node: Written<'_>,
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -341,7 +343,7 @@ impl<'a> Typer<'a> {
         let mut outside = Vec::new();
         for position in [0, 1] {
             for (entry, value) in
-                self.delta_entries(written, position, &[], &mut KeyPool::default())
+                self.delta_entries(written, position, &[], &mut KeyPool::new(select))
             {
                 let at = entry.at();
                 constants.push((entry, value.clone()));
@@ -466,6 +468,7 @@ impl<'a> Typer<'a> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -478,7 +481,7 @@ impl<'a> Typer<'a> {
         // collection does when the graph runs: `-1`, an enum's member
         // however it is written, a module's constant, `60s` and `1m`
         // alike.
-        let mut pool = KeyPool::default();
+        let mut pool = KeyPool::new(select);
         let removed = self.delta_entries(written, 1, arguments, &mut pool);
         let changed = self.delta_entries(written, 0, arguments, &mut pool);
         // END-11, TIME-7: let the handler compare an explicit update
@@ -527,6 +530,7 @@ impl Typer<'_> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -549,7 +553,7 @@ impl Typer<'_> {
         };
         let own = self.value_parameters();
         let mut symbolic = None;
-        for (entry, name) in self.delta_entries(written, removed, &[], &mut KeyPool::default()) {
+        for (entry, name) in self.delta_entries(written, removed, &[], &mut KeyPool::new(select)) {
             let gone = entry.at();
             let ConstantValue::Str(name) = name else {
                 if name.names_one_of(&own) {
@@ -596,6 +600,7 @@ impl Typer<'_> {
         ty: &Type,
         written: &[(usize, Written<'_>, Type)],
         arguments: &[Argument],
+        select: CompareConstants,
     ) {
         let Type::Delta(of) = ty else {
             return;
@@ -603,7 +608,7 @@ impl Typer<'_> {
         let Type::Tuple(positions) = &**of else {
             return;
         };
-        let removed = self.delta_entries(written, 1, &[], &mut KeyPool::default());
+        let removed = self.delta_entries(written, 1, &[], &mut KeyPool::new(select));
         let packed = positions.iter().any(|position| {
             matches!(position, Type::Expansion { .. }) || self.is_pack_marker(position)
         });

@@ -37,7 +37,7 @@ type Id = (usize, usize);
 /// Calls and member reads guaranteed on every path through a block.
 #[derive(Default)]
 struct Sites {
-    calls: BTreeMap<Id, Location>,
+    channel_calls: BTreeMap<Id, Location>,
     reads: BTreeMap<Id, Location>,
 }
 
@@ -97,7 +97,7 @@ impl Program {
         let mut count = Count::new(self, &body.locals, Purpose::Presence(&has_pass));
         count
             .apart(&body.statements, None)
-            .calls
+            .channel_calls
             .into_keys()
             .collect()
     }
@@ -447,13 +447,13 @@ impl<'a> Count<'a> {
         let mut branches = branches.into_iter();
         let mut all = branches.next().unwrap_or_default();
         for branch in branches {
-            all.calls
-                .retain(|channel, _| branch.calls.contains_key(channel));
+            all.channel_calls
+                .retain(|channel, _| branch.channel_calls.contains_key(channel));
             all.reads
                 .retain(|channel, _| branch.reads.contains_key(channel));
         }
         sites.reads.extend(all.reads);
-        for (channel, at) in all.calls {
+        for (channel, at) in all.channel_calls {
             self.add(channel, at, sites);
         }
     }
@@ -492,8 +492,11 @@ impl<'a> Count<'a> {
         let within = std::mem::replace(&mut self.reported, around);
         self.reported.extend(&within);
         sites.reads.extend(body.reads);
-        for (channel, at) in body.calls {
-            if passes > 1 && !within.contains(&channel) && !sites.calls.contains_key(&channel) {
+        for (channel, at) in body.channel_calls {
+            if passes > 1
+                && !within.contains(&channel)
+                && !sites.channel_calls.contains_key(&channel)
+            {
                 let name = self.name(channel);
                 self.report(
                     channel,
@@ -559,8 +562,8 @@ impl<'a> Count<'a> {
 
     /// Adds one site of `channel`, and reports a second.
     fn add(&mut self, channel: Id, at: Location, sites: &mut Sites) {
-        let Some(&first) = sites.calls.get(&channel) else {
-            sites.calls.insert(channel, at);
+        let Some(&first) = sites.channel_calls.get(&channel) else {
+            sites.channel_calls.insert(channel, at);
             return;
         };
         let Purpose::Check { adaptor, .. } = &self.purpose else {

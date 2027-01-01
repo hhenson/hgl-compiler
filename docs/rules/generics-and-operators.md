@@ -1021,7 +1021,11 @@ analyser: partial
 
 parser: done
 
-- Reads `ordered: false` and `ordered: requires …` as separate entries in the declaration's braces. The entry declares no call option.
+- Reads `ordered: false` and `ordered: requires …` as separate entries in the declaration's braces. The entry declares no call option. The grammar tour covers the separate order statement node.
+
+program body builder: done
+
+- Holds the written `ordered` marker in the declaration descriptor. The declaration fixture checks that the marker has its own origin, introduces no binder, and passes the clean-lowering check.
 
 analyser: partial
 
@@ -1042,7 +1046,7 @@ analyser: partial
 analyser: partial
 
 - A repeated ordering candidate that passed its guard reaches the order test again so a nested comparison guard can trigger replay (GEN-16f, `requirements`).
-- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. The pinned `examples.no_order` covers recursion through a tree.
+- Order tests recognise positive repeats, reject a repeat through a negation, and leave a recursively required order out of a comparison guard. Replays from the outer order test when a guard repeats either the outer or a nested operand pair. Compares requirement verdicts along the replay path, including a requirement used through negation that can add the outer order when it fails. A positive repeat through plain Core ordering requirements is counted before ordinary requirement-cycle candidate exclusion. The pinned `examples.no_order` covers recursion through a tree.
 
 ## GEN-48
 

@@ -2,6 +2,8 @@
 
 analyser: partial
 
+- Left for #2417: a direct return of a compound input forwards its delta under TIME-1 and TIME-7. The pinned Core case `quote_without_admission` still expects a whole-read diagnostic and moves with the coordinated Core change (hgl_core#726). The nodes cheat sheet uses explicit `delta_value`.
+
 - After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
   A later dynamic key can replace an update (EXPR-9). The write still rejects if every possible replacement supplies the invalidated place. Otherwise the run checks it, as it does whole dictionary replacements.
 - For list deltas after invalidation, removals preserve the sizes of children known to be unset, even when they have slots. Writes through dictionary keys preserve sibling list sizes, and a reduction that empties the list on every branch gives it a value (TYPE-16e, TYPE-16h).

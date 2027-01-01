@@ -347,6 +347,9 @@ fn body(
     if quote is Priced<f64> { return 2 }
     if x == null { return 0 } else { return 1 }
 }
+
+# GEN-45: a comparison can explicitly refuse order.
+impl const fn compare_{ordered: false}(a: Flag, b: Flag) -> CmpResult => .unordered
 "#;
 
 /// An application's file: what a module's file has not (UNIT-14).
