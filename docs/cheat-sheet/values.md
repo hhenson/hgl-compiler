@@ -67,7 +67,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `sized_by<BOOK.legs[0].lots>(3)` | A part of a constant behind an `atomic` is a constant too: 12 with four lots | [TYPE-9][types], [UNIT-13][unit] |
 | `weight_is<(weight * (if wide { BOOK.legs[0].lots } else { RUNGS }))>()` | An `if` of two `i64`s, a part among them, can stand beside an `f64` in a generic argument | [NUM-1][num], [GEN-8][gen] |
 | `const fn same_lots(x: SameLots<(ROUND_LOT == ODD_LOT)>) -> SameLots<false> => x` | `==` of two struct constants is worked out in a type. One of structs that hold an abstract struct, an `any` or an optional struct is not | [OPS-2][ops], [UNIT-13][unit] |
-| `sized_by<LOT_STEPS[(if Lot == ROUND_LOT { "round" } else { "odd" })]>(1)` | In a function with `const Lot: LotSize`, the comparison chooses the key once `Lot` is given: `lot_step<ROUND_LOT>()` is 10 and `lot_step<ODD_LOT>()` is 1. An `if` of another type than `bool` whose guard compares two struct constants, with no generic parameter in it, is not yet a compile-time constant (`generic.argument_constant`) | [GEN-8c][gen], [UNIT-13][unit] |
+| `sized_by<LOT_STEPS[(if Lot == ROUND_LOT { "round" } else { "odd" })]>(1)` | In a function with `const Lot: LotSize`, the comparison chooses the key once `Lot` is given: `lot_step<ROUND_LOT>()` is 10 and `lot_step<ODD_LOT>()` is 1. | [GEN-8c][gen], [UNIT-13][unit] |
+| `sized_by<(if ROUND_LOT == ODD_LOT { 1 } else { 2 })>(1)` | With no generic parameter in the guard, an `if` of another type than `bool` that compares two struct constants is **not yet** a compile-time constant (`generic.argument_constant`, [#5922][i5922]) | [GEN-8][gen], [UNIT-13][unit] |
 | `const x: Boxed<T> = Boxed(value: make())`, `const x: T = pass<T>(make())` | With `x` omitted, `boxed_default<i64>()` gives `1` and `passed_default<str>()` gives `"x"`. The result type selects `make` | [GEN-2d][gen], [GEN-5][gen] |
 | `const fn boxed_venues(xs: list<Venue>) -> any => xs` | HGraph boxes the list as one value. Core compares the held exchanges by their fields. A user-defined comparison on a descendant still prevents boxing. | [TYPE-8][types], [OPS-14][ops] |
 | `tag_present()`, `tag_present<null>()` | The default `whole_number()` gives a present box holding a null `i64?`, so the first call gives `true`. An explicit `null` gives `false` | [GEN-2d][gen], [GEN-5k][gen], [TYPE-8][types], [TYPE-14][types] |
@@ -155,7 +156,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const fn kept_change() -> delta<atomic<Kept<f64>?>> => Kept(value: 1)` | The change holds a whole `Kept<f64>`. The expected payload makes `1` an `f64`. Without that context it defaults to `i64` | [GEN-2e][gen], [TYPE-16][types] |
 | `fn membership_change(members: set<str>) -> delta<set<str>>` | Pass each change whole between nodes and read its properties downstream | [TYPE-16][types] |
 | `delta<Quote>(bid: 1, removed: {"ask",})`<br>`delta<tuple<i64, i64>>(updated: (1, null), removed: {1,})` | A change that also takes a field's or a position's value.<br>`delta_value(q).removed` is what lost its value | [TYPE-16][types], [END-3][end] |
-| `delta<list<i64, 2>>(updated: {side: size})`<br>`delta<list<i64, 2>>(removed: {side,})` | The position can be computed, and the other keeps its value. A `side` that the list does not have raises `value.index_out_of_range` when the change is published, for a `yield` at its time | [TYPE-16f][types], [SOURCE-3][ctrl] |
+| `delta<list<i64, 2>>(updated: {side: latest})`<br>`delta<list<i64, 2>>(removed: {side,})` | The position can be computed, and the other keeps its value. A `side` that the list does not have raises `value.index_out_of_range` when the change is published, for a `yield` at its time | [TYPE-16f][types], [SOURCE-3][ctrl] |
 | `delta_value(pair).updated[0]` | The change of a tuple's first position; null where it has none | [TYPE-16][types], [END-3][end] |
 | `ok_value(r)`, `err_value(r)`, `not_null(p)` | Values, or errors, of a `result`; values of a `T?`. The rest do not tick | [FILT-1][filt] |
 | `not_null(rows)` for `rows: dict<str, i64>?`, `set<i64>?`, `list<i64>?` or `list<i64, 2>?` | Publishes the collection and skips null. No default value | [FILT-5][filt], [TYPE-9][types] |
@@ -220,3 +221,4 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [i1041]: https://github.com/hhenson/hgl-compiler/issues/1041
 [i4056]: https://github.com/hhenson/hgl-compiler/issues/4056
 [i1831]: https://github.com/hhenson/hgl-compiler/issues/1831
+[i5922]: https://github.com/hhenson/hgl-compiler/issues/5922

@@ -76,9 +76,10 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
     // TYPE-16a: list and dictionary members need their element delta checked
     // when an atomic argument changes how the member is read whole.
-    ("composites/layouts.rs", 113, 74),
+    // GEN-10c: a field that forwards the whole pack is recognized by its declared type.
+    ("composites/layouts.rs", 113, 76),
     // TYPE-16 starts at 9105421ef (#3585).
-    ("composites/construction.rs", 70, 27),
+    ("composites/construction.rs", 70, 26),
 ];
 
 #[derive(Clone, Copy)]
