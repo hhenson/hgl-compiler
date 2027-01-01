@@ -212,32 +212,117 @@ fn reasons_group_names_and_types() {
     );
 }
 
-/// Read the expected passes and, apart, the cases whose trace core has to correct. Reject
-/// duplicate case identities, also between the two.
-fn listed_cases() -> (BTreeSet<String>, BTreeSet<String>) {
-    let list: toml::Table = LIST.parse().unwrap();
-    let mut seen = BTreeSet::new();
-    let mut names = |cases: &toml::Value| {
-        let mut listed = BTreeSet::new();
-        for case in cases.as_array().unwrap() {
-            let name = case.as_str().unwrap();
-            assert!(seen.insert(name.to_owned()), "duplicate entry: {name}");
-            listed.insert(name.to_owned());
-        }
-        listed
-    };
-    let passing = names(&list["passing"]);
-    let mut different = BTreeSet::new();
-    for cases in list["differences"].as_table().unwrap().values() {
-        different.extend(names(cases));
+/// The mismatch that a listed case fails with: a node passed on the delta of an input
+/// where the case expects the whole value (TIME-7).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Mismatch {
+    /// How long after the start, as the report writes it.
+    at: String,
+    /// The whole value that the trace written out has there.
+    expected: String,
+}
+
+impl Mismatch {
+    /// Whether `detail` reports this mismatch. Of an input that published nothing in that
+    /// cycle there is no delta, and the eval then has nothing. Any other value, time or
+    /// expectation is another fault.
+    fn is_reported_by(&self, detail: &str) -> bool {
+        let Self { at, expected } = self;
+        let start = format!(": the traces differ at {at} from the start: the eval has ");
+        let end = format!(", and the trace written out has {expected}");
+        let seen = detail
+            .split_once(&start)
+            .and_then(|(_, rest)| rest.strip_suffix(&end));
+        seen.is_some_and(|seen| seen == "nothing" || seen.starts_with("delta<"))
     }
-    (passing, different)
+}
+
+/// What `passing_cases.toml` has.
+struct Listed {
+    /// The expected passes.
+    passing: BTreeSet<String>,
+    /// The cases whose trace core has to correct, with how each fails until then.
+    different: BTreeMap<String, Mismatch>,
+}
+
+/// Read a list. Reject duplicate case identities, also between its two parts.
+fn listed_cases(list: &str) -> Listed {
+    let list: toml::Table = list.parse().unwrap();
+    let mut passing = BTreeSet::new();
+    for case in list["passing"].as_array().unwrap() {
+        let name = case.as_str().unwrap();
+        assert!(passing.insert(name.to_owned()), "duplicate entry: {name}");
+    }
+    let mut different = BTreeMap::new();
+    for cases in list["differences"].as_table().unwrap().values() {
+        for (name, mismatch) in cases.as_table().unwrap() {
+            let mismatch = mismatch.clone().try_into().unwrap();
+            let again = different.insert(name.clone(), mismatch).is_some();
+            assert!(!again && !passing.contains(name), "duplicate entry: {name}");
+        }
+    }
+    Listed { passing, different }
 }
 
 #[test]
 fn the_passing_cases_list_has_unique_names() {
-    let (passing, _) = listed_cases();
+    let Listed { passing, .. } = listed_cases(LIST);
     assert!(!passing.is_empty(), "passing_cases.toml is empty");
+}
+
+/// TIME-7. A case listed with its mismatch passes the check with that one alone, and the
+/// report says what else became of it.
+#[test]
+fn a_listed_difference_excuses_its_own_mismatch_alone() {
+    let listed = listed_cases(
+        r#"
+passing = ["m::kept"]
+[differences."core#1"]
+"m::whole" = { at = "1us", expected = '{"a": 1}' }
+"#,
+    );
+    let problems = |outcome: CaseOutcome| {
+        let cases = vec![
+            ("m::kept".to_owned(), CaseOutcome::Passed),
+            ("m::whole".to_owned(), outcome),
+        ];
+        judged(vec![("pack", cases)], &listed).1
+    };
+    let differs = |at: &str, seen: &str, expected: &str| {
+        CaseOutcome::Difference(format!(
+            "m.hgl:3:5: the traces differ at {at} from the start: the eval has {seen}, and \
+             the trace written out has {expected}"
+        ))
+    };
+    let whole = r#"{"a": 1}"#;
+    for seen in ["nothing", "delta<dict<str, i64>>()"] {
+        assert!(problems(differs("1us", seen, whole)).is_empty(), "{seen}");
+    }
+    for other in [
+        // The first publication is missing, or the last.
+        differs("0s", "nothing", whole),
+        differs("2us", "nothing", whole),
+        differs("1us", r#"{"a": 2}"#, whole),
+        differs("1us", "nothing", r#"{"a": 2}"#),
+        CaseOutcome::Failed("it broke".into()),
+    ] {
+        let detail = other.reason().unwrap().to_owned();
+        assert_eq!(problems(other), [format!("failed m::whole: {detail}")]);
+    }
+    assert_eq!(
+        problems(CaseOutcome::NotRun("no `map` yet".into())),
+        ["no longer runs: m::whole: no `map` yet"]
+    );
+    assert_eq!(
+        problems(CaseOutcome::Passed),
+        ["its trace no longer differs, list it under `passing` in passing_cases.toml: m::whole"]
+    );
+    let gone = vec![("m::kept".to_owned(), CaseOutcome::Passed)];
+    assert_eq!(
+        judged(vec![("pack", gone)], &listed).1,
+        ["no longer runs: m::whole: no such case"]
+    );
 }
 
 /// TST-15: a failed case fails the check, but for one listed with the issue that corrects
@@ -283,11 +368,25 @@ fn core_cases_that_pass() {
     check_packs(cases.collect());
 }
 
+/// The outcome of each case of a pack, by the pack's name.
+type Ran<'a> = Vec<(&'a str, Vec<(String, CaseOutcome)>)>;
+
 /// Holds the outcomes of each pack to the list of the cases that pass.
-fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
-    let (expected, different) = listed_cases();
+fn check_packs(packs: Ran<'_>) {
+    let (table, problems) = judged(packs, &listed_cases(LIST));
+    // The builder captures println! for passing tests. Write directly to stdout.
+    write!(std::io::stdout().lock(), "\n{table}").unwrap();
+    if let Some(path) = std::env::var_os("HGL_COUNT_FILE") {
+        fs::write(path, &table).unwrap();
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The counts of the packs, and where their outcomes are not what the list has.
+fn judged(packs: Ran<'_>, listed: &Listed) -> (String, Vec<String>) {
     let mut passed = BTreeSet::new();
-    let mut differed = BTreeSet::new();
+    // The listed differences that failed, as listed or in another way.
+    let mut failures = BTreeSet::new();
     let mut problems = Vec::new();
     let mut reasons = BTreeMap::<String, usize>::new();
     // Why each case was not run, for the report of one that is lost.
@@ -305,15 +404,21 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
                     passes += 1;
                     assert!(passed.insert(name.clone()), "duplicate pass: {name}");
                 }
-                CaseOutcome::Difference(_) if different.contains(&name) => {
+                CaseOutcome::Difference(detail)
+                    if listed
+                        .different
+                        .get(&name)
+                        .is_some_and(|mismatch| mismatch.is_reported_by(&detail)) =>
+                {
                     failed += 1;
-                    differed.insert(name);
+                    failures.insert(name);
                 }
                 CaseOutcome::Failed(detail)
                 | CaseOutcome::Missing(detail)
                 | CaseOutcome::Difference(detail) => {
                     failed += 1;
                     problems.push(format!("failed {name}: {detail}"));
+                    failures.insert(name);
                 }
                 CaseOutcome::NotRun(detail)
                 | CaseOutcome::Unsupported {
@@ -337,25 +442,28 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
     for (reason, count) in reasons {
         writeln!(table, "{count:5}  {reason}").unwrap();
     }
-    // The builder captures println! for passing tests. Write directly to stdout.
-    write!(std::io::stdout().lock(), "\n{table}").unwrap();
-    if let Some(path) = std::env::var_os("HGL_COUNT_FILE") {
-        fs::write(path, &table).unwrap();
-    }
 
-    for name in different.difference(&differed) {
-        problems.push(format!(
-            "its trace no longer differs, take off passing_cases.toml: {name}"
-        ));
+    for name in listed.different.keys() {
+        if passed.contains(name) {
+            problems.push(format!(
+                "its trace no longer differs, list it under `passing` in passing_cases.toml: {name}"
+            ));
+        } else if !failures.contains(name) {
+            // Taken off the list, its loss would go unseen.
+            let why = skips.get(name).map_or("no such case", String::as_str);
+            problems.push(format!("no longer runs: {name}: {why}"));
+        }
     }
-    for name in expected.difference(&passed) {
+    for name in listed.passing.difference(&passed) {
         let why = skips
             .get(name)
             .map_or("no such case, or it failed", String::as_str);
         problems.push(format!("no longer passes: {name}: {why}"));
     }
-    for name in passed.difference(&expected) {
-        problems.push(format!("new pass, add to passing_cases.toml: {name}"));
+    for name in passed.difference(&listed.passing) {
+        if !listed.different.contains_key(name) {
+            problems.push(format!("new pass, add to passing_cases.toml: {name}"));
+        }
     }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    (table, problems)
 }

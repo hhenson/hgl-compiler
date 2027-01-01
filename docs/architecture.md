@@ -320,6 +320,8 @@ Missing bases and uncertain selections keep the full pack. The manifest
 records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
+A test that reads a changed HGL program and needs no Cargo counts as edited:
+`READERS` in `test_pack/changed/inputs.rs` lists them (#5637).
 A change of a crate's `src` adds that crate's own unit tests, those of the
 nearest modules first, in the time left of the step's three minutes (#5287).
 `HGL_CHANGED_CRATE_TESTS` bounds them when the pack is built: 2,000 by

@@ -23,6 +23,7 @@ use syn::visit::{self, Visit};
 use super::{Harness, HarnessResult, Pack, Program, Report, Result, children, relocate, step_jobs};
 
 mod crate_tests;
+pub(crate) mod inputs;
 mod runner;
 
 pub(super) use crate_tests::case_limit;
@@ -66,7 +67,7 @@ struct PlannedCase {
 /// Why a case is in the plan. The groups start in this order.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 enum Group {
-    /// The change edits the test.
+    /// The change edits the test, or a program in HGL that it reads ([`inputs`]).
     Edited,
     /// Another test of a changed file.
     File,
@@ -317,14 +318,24 @@ impl Case {
     }
 }
 
-/// List the program's cases of changed files and, where modules of its own
-/// changed, the rest with their distance from those (`near`).
+/// What is asked of one program of the pack.
+struct Wanted<'a> {
+    /// Its index in the pack.
+    program: usize,
+    /// Its changed modules, where it has any: the cases of no changed file are then
+    /// taken too, with their distance from those.
+    near: Option<&'a Vec<Vec<String>>>,
+    /// The cases that read a changed program in HGL.
+    readers: BTreeSet<&'static str>,
+}
+
+/// List the program's cases that are [`Wanted`], those of changed files among them.
 fn discover(
     tree: &Path,
     program: &Program,
     source: &Path,
     files: &ChangedFiles,
-    (index, near): (usize, Option<&Vec<Vec<String>>>),
+    wanted: &Wanted<'_>,
     deadline: Instant,
 ) -> Result<Option<Vec<PlannedCase>>> {
     let expired = || Instant::now() >= deadline;
@@ -362,21 +373,28 @@ fn discover(
         return Ok(None);
     };
     let mut selected = Vec::new();
+    let mut unlisted = wanted.readers.clone();
     for case in cases(&output)? {
         if case.ignore {
             continue;
         }
-        let group = match (case.in_changed_file(files, source, &krate)?, near) {
+        let reads = unlisted.remove(case.name.as_str());
+        let group = match (case.in_changed_file(files, source, &krate)?, wanted.near) {
+            _ if reads => Group::Edited,
             (Some(true), _) => Group::Edited,
             (Some(false), _) => Group::File,
             (None, Some(near)) => Group::Crate(crate_tests::distance(&case.name, near)),
             (None, None) => continue,
         };
         selected.push(PlannedCase {
-            program: index,
+            program: wanted.program,
             name: case.name,
             group,
         });
+    }
+    // Without this a renamed test would leave its programs unchecked and say nothing.
+    if !unlisted.is_empty() {
+        return Err(format!("READERS names tests that are not there: {unlisted:?}").into());
     }
     Ok(Some(selected))
 }
@@ -549,12 +567,17 @@ fn pack_cases_for_diff(
     } else {
         crate_tests::changed_modules(source, pack, files)
     };
+    let readers = inputs::tests(diff, pack);
     let mut list = |index: usize, program: &Program| -> Result<()> {
         // Each harness gets a fresh allowance within the packer's budget.
         // Both listing commands share that allowance.
         let deadline = listing_deadline(Instant::now(), list_limit, discovery_end);
-        let wanted = (index, near.get(&index));
-        let listed = discover(tree, program, source, files, wanted, deadline)
+        let wanted = Wanted {
+            program: index,
+            near: near.get(&index),
+            readers: readers.get(&index).cloned().unwrap_or_default(),
+        };
+        let listed = discover(tree, program, source, files, &wanted, deadline)
             .map_err(|error| format!("could not discover tests in {}: {error}", program.id()))?;
         if let Some(cases) = listed {
             plan.extend(cases);
@@ -569,7 +592,8 @@ fn pack_cases_for_diff(
     for (index, program) in pack.programs.iter().enumerate() {
         // A bench has a `main` of its own, which lists nothing.
         let listed = !matches!(program.kind.as_str(), "doc" | "bench");
-        if files.is_empty() || !listed || !has_cases(&program.crate_dir) {
+        let reads = readers.contains_key(&index);
+        if (files.is_empty() && !reads) || !listed || !has_cases(&program.crate_dir) {
             continue;
         }
         if Instant::now() >= discovery_end {
@@ -578,7 +602,7 @@ fn pack_cases_for_diff(
         }
         // A source path in a compiled descriptor must contain the file name.
         // This prefilter avoids listing unrelated harnesses, even across crates.
-        if let Some(filter) = &filter {
+        if !reads && let Some(filter) = &filter {
             let binary = fs::read(tree.join(&program.path))
                 .map_err(|error| format!("could not read {}: {error}", program.id()))?;
             if !filter.is_match(&binary) {
@@ -1308,6 +1332,37 @@ mod tests {
             .join(crate_dir)
             .join("changed-test-fixture-output");
         assert_eq!(fs::read_to_string(result)?, "selected");
+        Ok(())
+    }
+
+    /// #5637: a change of HGL alone plans the test that reads it, which no changed Rust
+    /// file leads to. A name that the program does not list fails the pack.
+    #[test]
+    fn a_reader_of_a_changed_program_is_planned_by_its_name() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let tree = root.path().canonicalize()?.join("tree");
+        let (pack, source) = pack_of_this_program(&tree)?;
+        let planned = |readers: &[&'static str]| {
+            let wanted = Wanted {
+                program: 0,
+                near: None,
+                readers: readers.iter().copied().collect(),
+            };
+            let files = ChangedFiles::new();
+            let deadline = Instant::now() + LIMIT;
+            discover(&tree, &pack.programs[0], &source, &files, &wanted, deadline)
+        };
+        let reader = "test_pack::changed::fixture::earlier_in_discovery_order";
+        assert_eq!(
+            planned(&[reader])?,
+            Some(vec![PlannedCase {
+                program: 0,
+                name: reader.into(),
+                group: Group::Edited,
+            }])
+        );
+        let error = planned(&[reader, "gone"]).unwrap_err().to_string();
+        assert!(error.contains(r#"{"gone"}"#), "{error}");
         Ok(())
     }
 

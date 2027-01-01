@@ -13,6 +13,8 @@ use regex::Regex;
 use toml::Value;
 use walkdir::WalkDir;
 
+use crate::test_pack::changed::inputs::{READERS, Reader};
+
 mod sources;
 
 /// The crate whose tests `hgl-rust-cargo` builds and runs.
@@ -192,6 +194,37 @@ fn crate_inputs(tree: &Tree, folder: &str, tests: bool) -> BTreeSet<String> {
         inputs.extend(sources::named_by_build_script(tree, folder, &script));
     }
     inputs
+}
+
+/// #5637: each test in `READERS` is there and needs no Cargo, and `test-changed` starts for
+/// each program that it reads.
+#[test]
+fn the_changed_tests_start_for_each_program_they_read() {
+    let tree = Tree::repository();
+    let mut inputs = BTreeSet::new();
+    for Reader {
+        program,
+        test,
+        inputs: read,
+    } in READERS
+    {
+        let krate = program.split_once("-lib-").unwrap().1;
+        let (module, name) = test.rsplit_once("::").unwrap();
+        let file = format!("crates/{krate}/src/{}.rs", module.replace("::", "/"));
+        let text = tree.text(&file);
+        assert!(
+            text.contains(&format!("#[test]\nfn {name}()")),
+            "{file} has no plain test {name}"
+        );
+        for path in *read {
+            let files = tree.files(path.trim_end_matches('/'));
+            assert!(!files.is_empty(), "{path}");
+            inputs.extend(files);
+        }
+    }
+    let plan = tree.table("tests.toml");
+    let filter = Filter::new(&step(&plan, "test-changed")["paths"]);
+    filter.covers("test-changed", &inputs);
 }
 
 #[test]

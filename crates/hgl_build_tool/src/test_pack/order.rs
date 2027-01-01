@@ -16,6 +16,11 @@ const LONGEST_FIRST: &[(&str, &str)] = &[
         "tests/analyser/analyser_generic_instances.rs",
     ),
     ("crates/hgl_analyser", "tests/analyser/analyser_generics.rs"),
+    // Not measured: by its number of tests, which is near that of the one before.
+    (
+        "crates/hgl_analyser",
+        "tests/analyser/analyser_declarations.rs",
+    ),
     ("crates/hgl_hgraph", "tests/emit.rs"),
     ("crates/hgl_lower", "unittests src/lib.rs"),
     ("crates/hgl_analyser", "unittests src/lib.rs"),

@@ -217,13 +217,21 @@ fn not_passed(record: &str) -> String {
     rest.collect::<Vec<_>>().join("\n")
 }
 
-/// Where the record `made` first differs from `expected`: the test, and the two lines.
+/// Where the record `made` first differs from `expected`: the test, and the two lines. A
+/// test that only one of them has is named itself, and not the one before it.
 fn first_difference(made: &str, expected: &str) -> Option<String> {
     let (mut made, mut expected) = (made.lines(), expected.lines());
     let mut test = "";
     loop {
         let (ours, theirs) = (made.next(), expected.next());
         if ours != theirs {
+            let is_header = |line: &&str| line.starts_with("test ");
+            test = match (ours.filter(is_header), theirs.filter(is_header)) {
+                (ours_starts, Some(missing)) if ours.is_none() || ours_starts.is_some() => missing,
+                (Some(extra), None) if theirs.is_none() => extra,
+                // One of them has more lines of the test that both are in.
+                _ => test,
+            };
             return Some(format!("{test}: {ours:?}, and {theirs:?} was expected"));
         }
         let line = ours?;
@@ -243,6 +251,22 @@ fn a_difference_of_two_records_names_its_test_and_lines() {
         "test m::b: Some(\"eval 6\"), and Some(\"eval 5\") was expected"
     );
     assert_eq!(not_passed(record), "m::b\neval 5\nfailed 5\n");
+
+    // A test that is missing, last or before another, or that is there and should not be.
+    let (without, _) = record.split_once("test m::b").unwrap();
+    let third = "test m::c\neval 8\npassed\n";
+    let named = |made: &str, expected: &str| {
+        let text = first_difference(made, expected).unwrap();
+        text.split_once(": ").unwrap().0.to_owned()
+    };
+    assert_eq!(named(without, record), "test m::b");
+    assert_eq!(named(record, without), "test m::b");
+    let (made, expected) = (format!("{without}{third}"), format!("{record}{third}"));
+    assert_eq!(named(&made, &expected), "test m::b");
+    // A line more or less in a test is of that test, also where the next one starts.
+    let longer = expected.replace("failed 5\n", "failed 5\nended\n");
+    assert_eq!(named(&longer, &expected), "test m::b");
+    assert_eq!(named(&expected, &longer), "test m::b");
 }
 
 /// Holds the program `source` to `expected`, hgraph's record of it. Nor does
@@ -321,20 +345,71 @@ fn unwritten(root: &Path) -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
+/// The records in `tests/goldens` whose program is a fixture of `hgl_cli`, with that.
+/// `READERS` of `hgl_build_tool` starts this check for a change of one, so it lists them
+/// too, with the other fixture that the check reads.
+const PROGRAMS_ELSEWHERE: [(&str, &str); 2] = [
+    (
+        "hooks/hooks.txt",
+        "../hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl",
+    ),
+    (
+        "whole_reads/hgraph.txt",
+        "../hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl",
+    ),
+];
+
+/// The program of each record of hgraph in `tests/goldens`, at any depth. The records are
+/// what the tests that need Cargo compare with, so they are the list of both. A program is
+/// `NAME.hgl` beside `NAME.txt`, or `NAME/NAME.hgl` or the folder `NAME/hgl` beside
+/// `NAME/hgraph.txt`. A record with no program fails.
+fn recorded_programs() -> Vec<PathBuf> {
+    let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR");
+    let goldens = root.join("tests/goldens");
+    let mut programs = Vec::new();
+    let mut folders = vec![goldens.clone()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|of| of != "txt") {
+                continue;
+            }
+            let name = Path::new(folder.file_name().unwrap()).with_extension("hgl");
+            let beside = [
+                path.with_extension("hgl"),
+                folder.join(name),
+                folder.join("hgl"),
+            ];
+            let elsewhere = PROGRAMS_ELSEWHERE
+                .iter()
+                .find(|(record, _)| goldens.join(record) == path)
+                .map(|(_, program)| root.join(program));
+            let program = beside
+                .into_iter()
+                .chain(elsewhere)
+                .find(|program| program.exists());
+            programs.push(program.unwrap_or_else(|| panic!("no program of {}", path.display())));
+        }
+    }
+    programs.sort();
+    programs
+}
+
 /// The fixtures with a record of hgraph check, and the target writes each of their tests.
 /// The tests that build them need Cargo and run on main alone (#5400). This one runs with
 /// a change that breaks a fixture.
 #[test]
 fn the_record_fixtures_are_written_whole() {
     let goldens = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/goldens");
-    let files = fs::read_dir(&goldens).unwrap();
-    let mut files: Vec<_> = files.map(|file| file.unwrap().path()).collect();
-    files.retain(|file| {
-        file.extension().is_some_and(|of| of == "hgl") && file.with_extension("txt").exists()
-    });
-    files.sort();
-    assert!(!files.is_empty());
-    files.push(goldens.join("temporal_records/temporal_records.hgl"));
+    let mut files = recorded_programs();
+    // One of each kind, so that a search that finds nothing fails.
+    for known in ["windows.hgl", "recordings/recordings.hgl", "traces/hgl"] {
+        assert!(files.contains(&goldens.join(known)), "{known}: {files:?}");
+    }
     // The fixture of `windows::a_window_passes_on_what_arrived`, which hgraph runs too.
     files.push(
         hgl_test_paths::path!("CARGO_MANIFEST_DIR")

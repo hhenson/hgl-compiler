@@ -150,8 +150,8 @@ that needs a current issue list to their own jobs.
 On Linux and macOS with `jq`, `RUST_TEST_THREADS=12 scripts/test-workspace.sh --locked --no-fail-fast`
 builds at optimisation level 1 and shares the threads among up to four test
 programs at a time, the longest first. The smaller of `RUST_TEST_THREADS` and
-`CARGO_BUILD_JOBS` limits compilation and tests. The analyser's deadline checks run
-alone. Cargo runs the documentation tests last.
+`CARGO_BUILD_JOBS` limits compilation and tests. Cargo runs the documentation
+tests last.
 
 With the hgraph SDK configured, `scripts/check-hgraph-sdk.sh 16 8`
 runs the cases in `crates/hgl_cli/tests/hgraph/gate.txt`. The subset in
