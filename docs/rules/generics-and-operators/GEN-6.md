@@ -14,10 +14,8 @@ analyser: partial
 - An operator callback keeps the result promised by its function type, including when it receives a forwarded pack. Lowering wraps a plain candidate result in the promised nullable or success inside the call's graph or value expression (GEN-6d, FN-17, FN-19, TYPE-14, ERR-7, MAP-1, RED-5, tested in `demo.callback_results.hgl`).
 - An option that selects is a generic value parameter, given by name or by its default, and the candidate's `requires` is checked against its value; one that does not select is a parameter, by name or position
 - An option's name is one kind across the operator's candidates in each view
-  (TST-1). `check`, `test` and `build --tests` report `impl.option_kind` for
-  conflicts in a module's test view. Plain `build` and `run` still diagnose
-  test bodies. Their option-kind check uses the released candidate set,
-  which excludes test-declared candidates.
+  (TST-1). Every command reports `impl.option_kind` for conflicts in a
+  module's test view, plain `build` and `run` among them (TST-24).
 - A candidate that writes no default for a parameter in the parentheses takes its operator's, with the call's generic arguments in place, but not for a `var` and not a `null` for a type written with no `?` other than a `signal` (GEN-4c, GEN-6g, `Program::inherited_default`, #1298). Before ranking, a constant default or a known call result must fit the candidate input. Boxing into `any` keeps the public enum or aggregate context. A named null of a nullable type other than `any?` is boxed into a required `any` with that type; at a public `any?` it is absent, and needs a nullable input (TYPE-8). A window also accepts its arrival delta. An incompatible default leaves a written nullable its implicit null. Specialization checks calls whose results remain open.
 - In a constant call the candidate inherits configuration defaults by name and ordinary defaults by position. Its own defaults take precedence (GEN-6a, GEN-6g, UNIT-13, `application_candidates`).
 - A candidate declares its operator's configuration parameters. Named and symbolic calls bind those parameters in braces, and a candidate may use the operator's default (FN-18, EXPR-10).
