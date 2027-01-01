@@ -1,0 +1,4 @@
+module demo.parent_outer
+# TYPE-4: a second module of types, which names the parent through a field
+use demo.parent_shapes::{GenericBox}
+export struct Outer { box: GenericBox = GenericBox() }

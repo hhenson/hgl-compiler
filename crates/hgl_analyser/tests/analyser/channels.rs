@@ -710,6 +710,60 @@ channel independent<const k: i64, const j: i64>(send: tuple<Pick<k, i64, atomic<
     );
 }
 
+/// GEN-17, SVC-41, TYPE-12: a struct can put a type of its own, or one given
+/// for a parameter, before the pack it forwards. No key finds an ordinary
+/// member where that type is none either. One built from several is ordinary
+/// only where each of them is.
+#[test]
+fn a_symbolic_key_sees_what_stands_before_a_forwarded_pack() {
+    channels(
+        r#"struct Recent { prices: rolling_window<i64, 2> }
+struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct HeadPrefix<const k: i64, H, ...Us> { inner: Pick<k, H, ...Us> }
+struct RecentPrefix<const k: i64, ...Us> { inner: Pick<k, Recent, ...Us> }
+channel bad_head<const k: i64, ...Ts>(send: HeadPrefix<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bad_recent<const k: i64, ...Ts>(send: RecentPrefix<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_head<const k: i64, ...Ts>(send: HeadPrefix<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel good_tail<const k: i64>(send: HeadPrefix<k, atomic<Pair>, i64>?)
+channel good_recent<const k: i64>(send: RecentPrefix<k, i64>?)
+struct PassedHead<const k: i64, H, ...Us> { inner: HeadPrefix<k, H, ...Us> }
+struct PlainHead<const k: i64, ...Us> { inner: HeadPrefix<k, i64, ...Us> }
+channel bad_passed<const k: i64, ...Ts>(send: PassedHead<k, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_passed<const k: i64, ...Ts>(send: PassedHead<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel good_plain<const k: i64, ...Ts>(send: PlainHead<k, ...tuple<Ts, atomic<Pair>>>?)
+struct TuplePrefix<const k: i64, H, ...Us> { inner: Pick<k, tuple<H, atomic<Pair>>, ...Us> }
+struct PairPrefix<const k: i64, H, G, ...Us> { inner: Pick<k, tuple<H, G>, ...Us> }
+channel bad_tuple<const k: i64, ...Ts>(send: TuplePrefix<k, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bad_pair<const k: i64, ...Ts>(send: PairPrefix<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_tuple<const k: i64>(send: TuplePrefix<k, i64, i64>?)
+channel good_pair<const k: i64, ...Ts>(send: PairPrefix<k, i64, i64, ...tuple<Ts, atomic<Pair>>>?)
+"#,
+    );
+}
+
+/// GEN-17a, SVC-41, TYPE-12: each use of a symbolic key needs an ordinary
+/// member of its own: one in another field is none for it, and a member that
+/// has such a key inside is ordinary only where that key finds one.
+#[test]
+fn each_symbolic_key_finds_its_own_ordinary_member() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Nested<const k: i64, ...Us> { inner: Pick<k, Pick<k, ...Us>, ...Us> }
+channel bad_nested<const k: i64, ...Ts>(send: Nested<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_nested<const k: i64>(send: Nested<k, i64>?)
+channel good_nested_rest<const k: i64, ...Ts>(send: Nested<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+struct Both<const k: i64, H, G, ...Us> {
+    first: Pick<k, H, ...Us>
+    second: Pick<k, G, ...Us>
+}
+channel bad_second<const k: i64, ...Ts>(send: Both<k, i64, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bad_first<const k: i64, ...Ts>(send: Both<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_both<const k: i64, ...Ts>(send: Both<k, i64, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel good_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, i64>?)
+"#,
+    );
+}
+
 /// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
 #[test]
 fn symbolic_pack_keys_agree_in_longer_fixed_packs() {
