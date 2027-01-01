@@ -13,7 +13,7 @@ use std::marker::PhantomData;
 
 use super::reduce::REDUCE;
 use super::{Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Wire, Wiring};
-use crate::branch::BranchWires;
+use crate::branch::{BranchWires, Single};
 use crate::fold::{Host, State};
 use crate::memory::{Records, Stored};
 use crate::stored::registered;
@@ -29,7 +29,7 @@ impl Wiring {
     /// the wires of the two sides and gives that of the result. It takes other values of
     /// this graph with [`outer`](Self::outer). The function is associative and
     /// commutative, and `zero` counts only while no member is valid (RED-6).
-    pub fn reduce_graph<K: Key, V: Stored + Clone + Default>(
+    pub fn reduce_graph<K: Key, V: Single + Clone>(
         &mut self,
         desc: &'static NodeDesc,
         items: Wire<Dict<K, V>>,

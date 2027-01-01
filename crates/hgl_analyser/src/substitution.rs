@@ -121,7 +121,9 @@ pub(crate) fn without_strip_null(ty: Type, keep: bool) -> Option<Type> {
         Type::Atomic(inner) => Some(Type::atomic(*part(*inner)?)),
         // TYPE-16a: a resolved scalar is its own delta.
         Type::Delta(inner) => Some(Type::delta(*part(*inner)?)),
-        Type::Nullable(inner) => Some(Type::Nullable(part(*inner)?)),
+        // TYPE-14: an atomic inside can now be a nullable itself, and a
+        // second `?` adds nothing to one.
+        Type::Nullable(inner) => Some(Type::nullable(*part(*inner)?)),
         Type::Dict { key, value } => Some(Type::Dict {
             key: part(*key)?,
             value: part(*value)?,

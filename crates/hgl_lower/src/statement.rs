@@ -283,7 +283,7 @@ fn run_lists<'s>(
                 if let Cow::Borrowed(before) = &bound {
                     note_all(Work::CopiedBound, before.len());
                 }
-                bind_statement(site.program, bound.to_mut(), statement);
+                bind_statement(bound.to_mut(), statement);
             }
         }
     }
