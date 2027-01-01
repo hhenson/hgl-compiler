@@ -62,14 +62,14 @@ fn unsafe_stays_in(root: &str, allowed: &[&str]) {
     }
 }
 
-#[test]
 #[cfg_attr(miri, ignore = "its isolation does not allow reading the sources")]
+#[test]
 fn unsafe_stays_in_kernel() {
     unsafe_stays_in("src", &["kernel.rs"]);
 }
 
-#[test]
 #[cfg_attr(miri, ignore = "its isolation does not allow reading the sources")]
+#[test]
 fn unsafe_stays_in_the_engines_memory_and_stored() {
     unsafe_stays_in(
         "../src",

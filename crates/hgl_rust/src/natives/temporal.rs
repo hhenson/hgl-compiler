@@ -46,6 +46,14 @@ pub(super) const WRITTEN: &[Native] = &[
     Native::new("convert", &["datetime"], "date", "hgl_value_rules::temporal::DateTime::date(value)"),
 ];
 
+/// Bodies of natives that the pinned core does not declare yet (NATIVE-1). Each has an
+/// `ahead` row in `hgl_lower::operations`. Move one to [`WRITTEN`] when the pin declares it.
+#[rustfmt::skip]
+pub(super) const AHEAD: &[Native] = &[
+    // TYPE-2 (#5738, hgl_core#1046).
+    Native::new("time_after_midnight", &["duration"], "time", "hgl_value_rules::temporal::Duration::after_midnight(since)").over(&["since"]).raises(),
+];
+
 /// IDX-8, TYPE-2, TYPE-24. The Rust of the property `member` of `value`, which is the Rust
 /// of a place that holds a `ty`. A `datetime` is read in UTC. `None` for a type with a
 /// zone, which has no Rust here.

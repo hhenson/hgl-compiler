@@ -454,6 +454,7 @@ dependencies = [
  "pulldown-cmark",
  "serde_json",
  "shlex",
+ "strsim",
  "tempfile",
  "walkdir",
  "which",
@@ -756,6 +757,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "walkdir",
 ]
 
 [[package]]
