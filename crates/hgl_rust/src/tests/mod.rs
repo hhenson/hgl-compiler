@@ -575,19 +575,22 @@ fn each_test_calls_its_own_helper() {
 #[test]
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
-        fn ticks(const n: i64) -> i64 {\n    \
-            inject clock\n    \
-            { yield 1us: n } }\n\
-        fn inner(const n: i64) -> i64 => ticks(n)\n\
-        fn outer(const n: i64) -> i64 => inner(n)\n\
+        fn named(on: bool, x: i64) -> ref i64 {\n    \
+            when modified(on) {\n        \
+                passivate(x)\n        \
+                return x\n    \
+            }\n}\n\
+        fn inner(on: bool, x: i64) -> i64 => named(on, x)\n\
+        fn outer(on: bool, x: i64) -> i64 => inner(on, x)\n\
         fn text(value: str) -> str => value\n\
         fn kept(value: i64) -> i64 => value\n\
         export fn quiet(const n: i64) { for k in 0..<n { } }\n\
-        test reaches { eval outer(1) }\n\
+        test reaches { eval outer([true], [1]) }\n\
         test runs { eval quiet(1) }\n\
         test asserts {\n    eval quiet(1)\n    assert true\n}\n\
         test given { eval kept([1]) }\n\
         test bounded { eval{length: 1us} quiet(1) }\n";
+    let refusal = "5: a designated input beside one that is switched";
     let blocked = lowered(&[("m.hgl", source)], |lowered| {
         let output = transpile(lowered, &mut Diagnostics::new());
         let tests = output.tests.iter().map(|test| {
@@ -597,12 +600,9 @@ fn what_reaches_a_form_left_out_is_left_out() {
         tests.collect::<Vec<_>>()
     });
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
-    assert_eq!(
-        blocked,
-        [Some("3: the capability `clock`"), None, None, None, None,]
-    );
+    assert_eq!(blocked, [Some(refusal), None, None, None, None]);
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["3: the capability `clock`"]);
+    assert_eq!(said, [refusal]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
