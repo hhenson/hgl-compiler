@@ -130,6 +130,11 @@ runner: done
 - Runnable examples are listed, selected and run through the named-test path on the hgraph target
 - Examples are checked and run when their module's source is given (TST-14).
 
+hgl-rust: partial
+
+- An example is written and run as a named test, core's own among them where its source is given (#5299).
+- Left: an example that needs a form the target does not write is not run, and says which form and where.
+
 docs: done
 
 - Documentation views supply the written HGL fences and classify them as runnable or shown
