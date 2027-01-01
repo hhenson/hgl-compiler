@@ -224,6 +224,29 @@ impl<'a> Typer<'a> {
         Some(origin)
     }
 
+    /// GEN-7q, EXPR-19: checking admission again does not turn a declared
+    /// presence check of a V? input into an operator call. The instance
+    /// may make the question mark mean only omission (TYPE-14).
+    pub(super) fn declared_optional_input(&self, value: &Expr) -> bool {
+        if self.reads_children()
+            && let Some(origin) = self.whole_input_origin(value)
+            && origin.entry.is_none()
+            && matches!(origin.steps.as_deref(), Some([]))
+            && let Some(index) = self.env.declaration_index()
+            && let Some(Detail::Callable(signature)) = self.env.module.details.get(index)
+            && let Some(parameter) = signature.parameters.get(origin.input)
+            && self
+                .env
+                .signature
+                .parameters
+                .get(origin.input)
+                .is_some_and(|input| input.at == parameter.at)
+        {
+            return matches!(&parameter.ty, Type::Nullable(inner) if matches!(**inner, Type::Parameter { .. }));
+        }
+        false
+    }
+
     /// ERR-14, TYPE-12: a whole input has an empty path. Its aliases
     /// keep that identity even when the type has no temporal children.
     pub(super) fn whole_input_origin(&self, value: &Expr) -> Option<ChildOrigin> {

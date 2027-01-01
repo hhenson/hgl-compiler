@@ -1575,11 +1575,17 @@ fn value_pack_rejects_conditional_branches_of_two_types() {
         ("const fn f<...Ps>(xs: ...Ps) -> bool => true", "1"),
         (TUPLE_AND_VALUES, "(1, []), 1"),
     ] {
-        let bad = format!("f({prefix}, if true {{ [1.5] }} else {{ [chosen] }})");
         let good = format!("f({prefix}, if true {{ [1] }} else {{ chosen }})");
+        let bad = "if true { [1.5] } else { [chosen] }";
+        let bare = format!("f({prefix}, {bad})");
+        let block = format!("f({prefix}, {{ {bad} }})");
         check_both_codes(
             declaration,
-            &[("1", &bad, &[MISMATCH]), ("[1]", &good, &[])],
+            &[
+                ("1", &bare, &[MISMATCH]),
+                ("1", &block, &[MISMATCH]),
+                ("[1]", &good, &[]),
+            ],
         );
     }
 }

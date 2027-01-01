@@ -457,19 +457,20 @@ impl<'a> Typer<'a> {
             let Some(node) = self.contextual_source(source.at) else {
                 continue;
             };
-            if !node.ungrouped().conditional() {
+            // CTRL-10: blocks pass through the type of their tail.
+            // Read the whole argument so names in the block stay in scope.
+            let mut tail = node.ungrouped();
+            while let Some(value) = tail.tail().filter(|_| tail.block()) {
+                tail = value.ungrouped();
+            }
+            if !tail.conditional() {
                 continue;
             }
             self.index_instance_locals();
             let previous = self.replay_facts(source);
-            self.report_alone(
-                &node,
-                before,
-                |typer| {
-                    typer.read_source(&node, None);
-                },
-                |report| report.code.as_str() == codes::TYPE_MISMATCH && report.rule == Some(rule),
-            );
+            self.report_without_context(&node, before, |report| {
+                report.code.as_str() == codes::TYPE_MISMATCH && report.rule == Some(rule)
+            });
             self.flow.replace_facts(previous);
         }
         self.results.diagnostics.len() != before

@@ -554,6 +554,8 @@ fn pooled_inventory_matches_one_slot_even_after_a_failure() {
         if [ "$1" = --list ]; then
             if [ "$FAIL" = list ]; then exit 42; fi
             sed 's/$/: test/' tests/hgraph/gate.txt tests/hgraph/integration.txt
+            # #5142: libtest lists the separate release runtime case too.
+            echo 'build_reuse::native_build_ignores_inherited_header_search_paths: test'
             exit 0
         fi
         while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done

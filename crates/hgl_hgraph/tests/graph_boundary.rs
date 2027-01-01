@@ -31,7 +31,7 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("nodes.rs", 17, 10),
     ("scheduling.rs", 6, 3),
     // N2 starts at 64ef43f29 (#3296). GEN-20g visits nullable place receivers.
-    ("statements.rs", 24, 10),
+    ("statements.rs", 24, 9),
     ("statements/hooks.rs", 0, 0),
     // GEN-20g follows a nullable receiver to check for abstract fields.
     ("calls.rs", 27, 5),
@@ -71,7 +71,9 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // does a set `out` (#4702).
     ("endpoints.rs", 32, 13),
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
-    ("composites/layouts.rs", 113, 63),
+    // TYPE-16a: list and dictionary members need their element delta checked
+    // when an atomic argument changes how the member is read whole.
+    ("composites/layouts.rs", 113, 66),
     // TYPE-16 starts at 9105421ef (#3585).
     ("composites/construction.rs", 70, 27),
 ];
