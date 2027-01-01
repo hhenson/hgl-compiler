@@ -403,6 +403,7 @@ pub(super) fn closed(ty: &Type) -> bool {
                     | Type::StripNull(_)
                     | Type::Expansion { .. }
                     | Type::Unknown
+                    | Type::Hole
             )
         },
         &|constant| constant.value.key().is_none(),
