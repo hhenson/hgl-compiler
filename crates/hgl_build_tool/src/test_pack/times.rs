@@ -24,7 +24,7 @@
 //! cannot be made does it print the first one, with the times: the tester then
 //! misses that program's tests, and the exit code still decides the step.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, Write};
@@ -56,11 +56,6 @@ static TIMED: LazyLock<bytes::Regex> =
 /// What a child printed without an end of line can stand before it.
 static NAME: LazyLock<bytes::Regex> =
     LazyLock::new(|| bytes::Regex::new(r"test (\S+)(?: - [a-z ]+)? \.\.\. ").unwrap());
-
-/// The line with which a harness begins. The name of the test that started it
-/// can stand before it.
-static BEGINNING: LazyLock<bytes::Regex> =
-    LazyLock::new(|| bytes::Regex::new(r"running [0-9]+ tests?$").unwrap());
 
 /// The line with which a harness ends.
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
@@ -365,12 +360,10 @@ impl<'a> Places<'a> {
             unfinished: None,
             warned: false,
         };
-        let mut level = Level {
-            results: entries.iter().map(|t| (&*t.name, &*t.time)).collect(),
-            begun: false,
-            nested: 0,
-            open: None,
-        };
+        let mut own = OwnTests::default();
+        for test in entries {
+            own.left.entry(&test.name).or_default().push(&test.time);
+        }
         let mut begin = 0;
         let mut after_empty = false;
         let mut line = Vec::new();
@@ -386,22 +379,21 @@ impl<'a> Places<'a> {
                 if let Some(names) = known(&mut places.names, &name[1]) {
                     names.push(at);
                 }
-                if !text[name.get(0).unwrap().end()..].starts_with(b"ignored") {
-                    level.name(&name[1], at);
-                }
+                own.name(&name[1], at, &text[name.get(0).unwrap().end()..]);
             }
             if let Some(time) = TIMED.captures(text) {
                 let at = begin + time.get(1).unwrap().start() as u64;
                 if let Some(times) = known(&mut places.times, &time[2]) {
                     times.push(at);
                 }
-                level.time(&time[2]);
+                own.time(&time[2]);
+            } else if is_result(text) {
+                own.inner = false;
             }
-            level.line(text);
             begin += line.len() as u64;
             line.clear();
         }
-        places.unfinished = level
+        places.unfinished = own
             .open
             .filter(|(name, _)| !places.names.contains_key(name.as_str()))
             .map(|(_, at)| at);
@@ -424,50 +416,68 @@ impl<'a> Places<'a> {
     }
 }
 
-/// Follows which lines of a transcript are of the program's own harness, and
-/// not of one that a test started.
-struct Level<'a> {
-    /// The name and time of each entry in libtest's file.
-    results: HashSet<(&'a str, &'a str)>,
-    begun: bool,
-    /// How many harnesses inside the program's own have begun and not ended.
-    nested: usize,
-    /// The program's own test whose name was printed last, and the name's place,
-    /// until its result.
+/// Follows which of the program's own tests runs, to find one that it did not
+/// end. All tests in libtest's file ended before that one began.
+#[derive(Default)]
+struct OwnTests<'a> {
+    /// The times in libtest's file by test, without the tests that have ended.
+    left: HashMap<&'a str, Vec<&'a str>>,
+    /// The test whose name was printed and the name's place, until its result.
+    /// What another harness prints before that is of a test inside it.
     open: Option<(String, u64)>,
+    /// Whether a test inside the open one waits for its result.
+    inner: bool,
+    /// Whether the open test can have ended with a result that looked like one
+    /// of a test inside it: the harness there died after a name.
+    doubtful: bool,
 }
 
-impl Level<'_> {
-    fn name(&mut self, name: &[u8], at: u64) {
-        self.begun = true;
-        if self.nested == 0 {
-            self.open = Some((String::from_utf8_lossy(name).into_owned(), at));
+impl OwnTests<'_> {
+    /// A name at the place `at`, with `rest` after it on its line.
+    fn name(&mut self, name: &[u8], at: u64, rest: &[u8]) {
+        if rest.starts_with(b"ignored") {
+            return;
+        }
+        let name = String::from_utf8_lossy(name);
+        let goes_on = self.open.as_ref().is_some_and(|(open, _)| {
+            // No test of the file can come after one that did not end.
+            let ended = self.doubtful || !self.left.contains_key(open.as_str());
+            !(ended && self.left.contains_key(&*name))
+        });
+        if goes_on {
+            self.inner = !is_result(rest);
+        } else {
+            self.end();
+            self.open = Some((name.into_owned(), at));
         }
     }
 
-    /// A result with a time. Inside another harness only one that fits the open
-    /// test counts: that harness has died without its last line.
+    /// A result with a time at the end of a line.
     fn time(&mut self, time: &[u8]) {
-        let fits = self.nested == 0
-            || self.open.as_ref().is_some_and(|(name, _)| {
-                let time = String::from_utf8_lossy(time);
-                self.results.contains(&(name.as_str(), &*time))
-            });
-        if fits {
-            self.nested = 0;
-            self.open = None;
+        let fits = self.open.as_ref().is_some_and(|(name, _)| {
+            let times = self.left.get(name.as_str());
+            times.is_some_and(|times| times.iter().any(|t| t.as_bytes() == time))
+        });
+        if self.inner {
+            self.inner = false;
+            self.doubtful |= fits;
+        } else if fits {
+            self.end();
         }
     }
 
-    /// The end of a line, after its name and time.
-    fn line(&mut self, text: &[u8]) {
-        if BEGINNING.is_match(text) {
-            self.nested += usize::from(self.begun);
-            self.begun = true;
-        } else if text.starts_with(b"test result: ") {
-            self.nested = self.nested.saturating_sub(1);
+    fn end(&mut self) {
+        if let Some((name, _)) = self.open.take() {
+            self.left.remove(name.as_str());
         }
+        self.inner = false;
+        self.doubtful = false;
     }
+}
+
+/// Whether the text is a result with no time, as of a harness inside a test.
+fn is_result(text: &[u8]) -> bool {
+    matches!(text, b"ok" | b"FAILED")
 }
 
 fn known<'p>(places: &'p mut HashMap<&str, Vec<u64>>, key: &[u8]) -> Option<&'p mut Vec<u64>> {
@@ -721,8 +731,16 @@ ok same <6.000s>
         let summary = "test result: ok. 1 passed; 0 failed; finished in 0.00s\n";
         let died = format!("running 2 tests\n{inner}");
         let ended = format!("running 1 test\n{inner}{summary}");
-        for before in ["", "child output\n", &died, &ended] {
-            for last in [&died, &ended] {
+        // A part of the log of a harness, without its first line.
+        let part = format!("child output\n{inner}");
+        let split = format!("{inner}test other ... child output\nok <0.001s>\n");
+        let untimed = format!("test other ... ok\n{inner}");
+        let inside = [&died, &ended, &part, &split, &untimed];
+        for before in ["", "child output\n"]
+            .into_iter()
+            .chain(inside.map(String::as_str))
+        {
+            for last in inside {
                 let log = |time: &str| {
                     format!("running 3 tests\ntest a ... {before}ok{time}\ntest b ... {last}")
                 };
@@ -731,6 +749,15 @@ ok same <6.000s>
                 assert_eq!(str::from_utf8(&plain).unwrap(), log(""));
             }
         }
+    }
+
+    /// With several threads a child prints at any place. A test of its harness
+    /// that has no result is no cut test, as results of the program follow.
+    #[test]
+    fn a_name_that_a_child_printed_ends_nothing() {
+        let log = b"test a ... ok <0.001s>\ntest inner ... hangs\ntest c ... ok <0.002s>\n";
+        let (_, tests) = printed(log, "ok a <0.001s>\nok c <0.002s>\n");
+        assert_eq!(tests, named(&[("a", "0.001"), ("c", "0.002")]));
     }
 
     /// What a failed test printed comes after all results, and can be the log of
