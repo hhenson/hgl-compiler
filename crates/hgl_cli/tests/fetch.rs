@@ -6,6 +6,9 @@
 //! (`HGL_LIBRARY_CACHE`). One Unix test wraps git to move a tag after listing it.
 
 mod common;
+#[cfg(unix)]
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -1476,7 +1479,7 @@ fn a_tag_moved_to_a_tree_without_a_manifest_names_both_commits() {
     let second = world.git(&repo, &["rev-parse", "HEAD"]);
 
     let wrapper = world.path("git");
-    fs::write(
+    executable::publish_executable(
         &wrapper,
         r#"#!/bin/sh
 set -e
@@ -1486,10 +1489,10 @@ for arg do
         "$REAL_GIT" -C "$REPO" tag -f 2026.1.1 >/dev/null
     fi
 done
-"#,
-    )
-    .unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+"#
+        .as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
     let path = std::env::join_paths(
         std::iter::once(world.path(""))
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
