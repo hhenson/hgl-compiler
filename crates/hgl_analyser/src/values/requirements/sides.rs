@@ -275,7 +275,7 @@ impl<'a> Typer<'a> {
 
     /// GEN-3b.5, GEN-7b: the types that `requires` leaves for `entry` where
     /// `side` holds of it. `None` where nothing lists them.
-    fn entry_types(&self, side: &Side, entry: &Type) -> Option<Vec<Type>> {
+    fn types_left_for_entry(&self, side: &Side, entry: &Type) -> Option<Vec<Type>> {
         let Type::PackMember {
             pack,
             key,
@@ -333,7 +333,7 @@ impl<'a> Typer<'a> {
             if tried > SIDES {
                 return false;
             }
-            let listed = self.entry_types(&side, &entry);
+            let listed = self.types_left_for_entry(&side, &entry);
             if listed.as_ref().is_some_and(Vec::is_empty) {
                 continue;
             }

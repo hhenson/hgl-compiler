@@ -72,9 +72,11 @@ pub(super) fn abstract_construction(declared: &Declaration, at: Location) -> Dia
 /// GEN-3e: an instance can still supply an abstract struct for an open type.
 pub(super) fn abstract_struct(program: &Program, ty: &Type) -> Option<bool> {
     match ty {
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } | Type::StripNull(_) => {
-            None
-        }
+        Type::Unknown
+        | Type::Hole
+        | Type::Parameter { .. }
+        | Type::PackMember { .. }
+        | Type::StripNull(_) => None,
         Type::Named {
             kind: NamedKind::Struct,
             module,
@@ -114,7 +116,8 @@ pub(super) fn never_null(ty: &Type) -> bool {
         | Type::Parameter { .. }
         | Type::PackMember { .. }
         | Type::Expansion { .. }
-        | Type::Unknown => false,
+        | Type::Unknown
+        | Type::Hole => false,
         // TYPE-9: `atomic<U>` of an `i64?` is an `i64?`.
         Type::Atomic(_) => !crate::declared::names_parameter(ty),
         // TYPE-16: even an open delta has its own type or reduces to
@@ -2001,7 +2004,7 @@ pub(super) fn lacks_place(report: &Diagnostic) -> bool {
 /// TYPE-14).
 pub(super) fn nullable(ty: Type) -> Type {
     match ty {
-        Type::Unknown | Type::Nullable(_) => ty,
+        Type::Unknown | Type::Hole | Type::Nullable(_) => ty,
         other => Type::Nullable(Box::new(other)),
     }
 }
