@@ -1010,7 +1010,7 @@ impl<'a> Typer<'a> {
         if kind == LocalKind::Let
             && let Some(value) = &value
         {
-            if self.build_time_cast(value) && self.composes(value) {
+            if self.build_time_cast(value) && self.casts_connection(value) {
                 self.flow.record_cast(local);
             }
             self.remember_immediate_local(local, value);
