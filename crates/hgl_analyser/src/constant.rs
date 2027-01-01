@@ -219,6 +219,22 @@ impl Constants {
         }
     }
 
+    /// What reads a declaration that sees the candidates of `view`, for a
+    /// reader that sees others: nothing worked out yet, and the same record of
+    /// folded struct literals. `None` where the reader sees those already.
+    pub(crate) fn apart_in(&self, view: Option<crate::TestCandidateScope>) -> Option<Self> {
+        if self.left_out.borrow().view() == view {
+            return None;
+        }
+        let apart = Self {
+            defer_type_queries: self.defer_type_queries,
+            folded_structs: self.folded_structs.clone(),
+            ..Self::default()
+        };
+        apart.see(view);
+        Some(apart)
+    }
+
     /// Reads on as a call that sees the candidates of `view` does (TST-1,
     /// UNIT-14). What a constant is computed from may differ in another view,
     /// so what was worked out in the last one is dropped.
@@ -3989,10 +4005,10 @@ fn scalar_outcome(left: &ConstantValue, right: &ConstantValue, scope: &Scope) ->
 /// OPS-2, OPS-14: the declared types of the operands of a comparison, where
 /// their values may not tell what compares them: `[C]` in a `list<Shape>` is no
 /// list of the `Round` that `C` is, and a `compare_` that a program declares,
-/// or an `eq_` or `ne_` for an `equality`, may take a collection or a part of one. The comparison is then held for the
-/// typing pass with these types ([`with_type`]). `None` where a fold, or the
-/// types of the values, have the answer, and for a test against `null`, which
-/// selects no candidate (TYPE-14).
+/// or an `eq_` or `ne_` for an `equality`, may take a collection or a part of
+/// one. The comparison is then held for the typing pass with these types
+/// ([`with_type`]). `None` where a fold, or the types of the values, have the
+/// answer, and for a test against `null`, which selects no candidate (TYPE-14).
 fn operand_types(equality: bool, left: &Typed, right: &Typed, scope: &Scope) -> Option<[Type; 2]> {
     use ConstantValue as V;
     let unfit =
@@ -4042,11 +4058,16 @@ fn compared_by_type(
     }
 }
 
-/// An operand of a held comparison with its declared type: `[type, value]`, a
-/// list that no source can write, as its elements are of two types. Parameters
-/// in both are given their arguments as in any other list.
+/// An operand of a held comparison with its declared type: `[type, (value,)]`.
+/// No list of a program is one: its elements are of one type, and none has both
+/// a `Type` and a tuple as its values. A `null` beside a `Type` is a
+/// `list<Type?>` (TYPE-14, TYPE-18), so the value is never an element itself.
+/// Parameters in both are given their arguments as in any other list.
 fn with_type(ty: Type, value: ConstantValue) -> ConstantValue {
-    ConstantValue::List(vec![ConstantValue::Type(Box::new(ty)), value])
+    ConstantValue::List(vec![
+        ConstantValue::Type(Box::new(ty)),
+        ConstantValue::Tuple(vec![value]),
+    ])
 }
 
 /// The declared type and the value of an operand that [`with_type`] made.
@@ -4054,12 +4075,13 @@ fn typed_operand(operand: &ConstantValue) -> Option<(&Type, &ConstantValue)> {
     let ConstantValue::List(parts) = operand else {
         return None;
     };
-    match parts.as_slice() {
-        // Two types are a list of types.
-        [ConstantValue::Type(_), ConstantValue::Type(_)] => None,
-        [ConstantValue::Type(ty), value] => Some((ty, value)),
-        _ => None,
-    }
+    let [ConstantValue::Type(ty), ConstantValue::Tuple(held)] = parts.as_slice() else {
+        return None;
+    };
+    let [value] = held.as_slice() else {
+        return None;
+    };
+    Some((ty, value))
 }
 
 /// `read`, an operation that core's operators do not take. A candidate that a
@@ -5253,6 +5275,90 @@ fn holds_operation(value: &ConstantValue) -> bool {
     })
 }
 
+/// Whether `value` holds a comparison of a constructed or named constant.
+pub(crate) fn holds_comparison(value: &ConstantValue) -> bool {
+    comparisons_in(value).next().is_some()
+}
+
+/// The left operand of each comparison in `value` that has a constructed or
+/// named constant on a side.
+fn comparisons_in(value: &ConstantValue) -> impl Iterator<Item = &ConstantValue> {
+    computed::copied_parts(value).filter_map(|part| match part {
+        ConstantValue::Binary(operator, left, right)
+            if operator.is_comparison()
+                && *operator != BinaryOperator::Membership
+                && (has_comparison_operand(left) || has_comparison_operand(right)) =>
+        {
+            Some(&**left)
+        }
+        _ => None,
+    })
+}
+
+/// Whether `value` is an operation on a named constant, or a read of an entry
+/// that a comparison of one decides: `XS[(if t == C { 0 } else { 1 })]`, itself
+/// or in a part: `[(A == B)]`. Any other read of a part is kept as it is
+/// (UNIT-13), and so is one whose comparison the fields do not tell (OPS-14).
+fn awaits_folding(value: &ConstantValue, program: &Program) -> bool {
+    match value {
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..) => {
+            has_comparison_operand(value)
+        }
+        ConstantValue::Entry(..) | ConstantValue::Field(..) => {
+            holds_comparison(value) && comparisons_told(value, program)
+        }
+        ConstantValue::List(parts)
+        | ConstantValue::Tuple(parts)
+        | ConstantValue::Set(parts, _)
+        | ConstantValue::Dict(parts, _) => parts.iter().any(|part| awaits_folding(part, program)),
+        ConstantValue::Struct(_, fields) => {
+            (fields.iter()).any(|(_, value)| awaits_folding(value, program))
+        }
+        ConstantValue::Boxed(_, of, _)
+        | ConstantValue::BoxRead(_, of)
+        | ConstantValue::Octets { read: of, .. }
+        | ConstantValue::Constructed { from: of, .. } => awaits_folding(of, program),
+        ConstantValue::RangeLength(lower, upper) => {
+            awaits_folding(lower, program) || awaits_folding(upper, program)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the reader tells each comparison in `value` of a constructed or
+/// named constant ([`parts::compares_every_part`]). One of two outcomes,
+/// `(A <=> B) == .less`, is told where the `<=>` in it is.
+fn comparisons_told(value: &ConstantValue, program: &Program) -> bool {
+    let told = |ty: &Type| parts::compares_every_part(program, ty);
+    comparisons_in(value).all(|operand| match typed_operand(operand) {
+        Some((ty, _)) => told(ty),
+        None => {
+            matches!(operand, ConstantValue::Binary(BinaryOperator::Compare, ..))
+                || given_type(program, operand).is_some_and(|ty| told(&ty))
+        }
+    })
+}
+
+/// OPS-2, UNIT-13: `value`, an argument of a declared type, with each `==` of
+/// two struct constants worked out, now that the fields of structs are read.
+/// `None` where one is left in it. One that names a generic parameter waits for
+/// an instance (GEN-7).
+pub(crate) fn settled_comparison(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+) -> Option<ConstantValue> {
+    if !holds_comparison(value)
+        || crate::type_facts::symbolic(value)
+        || !comparisons_told(value, program)
+    {
+        return None;
+    }
+    let select = program.comparisons.compare;
+    let read = fold_instance_operation(value.clone(), program, constants, select);
+    (!holds_comparison(&read)).then_some(read)
+}
+
 /// OPS-12: settle a scoped read and retain errors for its required place.
 pub(crate) fn compared_read(
     mut read: Typed,
@@ -5260,7 +5366,7 @@ pub(crate) fn compared_read(
     constants: &Constants,
     select: CompareConstants,
 ) -> Typed {
-    if !holds_operation(&read.value) || !has_comparison_operand(&read.value) {
+    if !awaits_folding(&read.value, program) {
         return read;
     }
     // EXPR-5: the place of a list may still give each of these its type.
@@ -5297,10 +5403,13 @@ pub(crate) fn unsettled_comparison(value: &ConstantValue) -> bool {
         }
         ConstantValue::Boxed(_, value, _) => unsettled_comparison(value),
         _ => {
-            holds_operation(value)
-                && has_comparison_operand(value)
-                && !crate::type_facts::symbolic(value)
-                && !has_deferred_type_query(value)
+            // UNIT-13: a read of a part that no comparison decides is kept as
+            // it is ([`awaits_folding`]).
+            let held = match value {
+                ConstantValue::Entry(..) | ConstantValue::Field(..) => holds_comparison(value),
+                _ => holds_operation(value) && has_comparison_operand(value),
+            };
+            held && !crate::type_facts::symbolic(value) && !has_deferred_type_query(value)
         }
     }
 }
@@ -5323,7 +5432,7 @@ pub(crate) fn fold_instance_operation(
     constants: &Constants,
     select: Option<CompareConstants>,
 ) -> ConstantValue {
-    if !holds_operation(&value) || !has_comparison_operand(&value) {
+    if !awaits_folding(&value, program) {
         return value;
     }
     let read = parts::read_out(&value, program, constants, select);

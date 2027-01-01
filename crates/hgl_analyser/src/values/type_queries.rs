@@ -7,7 +7,7 @@
 
 use crate::body::Site;
 use crate::body::terms::Operand;
-use crate::substitution::Specialization;
+use crate::substitution::{Specialization, TypePart, for_each_part};
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use crate::values::written::OperandUses;
@@ -407,6 +407,64 @@ pub(crate) fn resolve_declared_type_queries(
     any_struct_changed
 }
 
+/// OPS-2, UNIT-13: works out each `==` of two struct constants that an argument
+/// of a declared or a written type holds, `F<(A == B)>`, once the fields of
+/// every struct are read. Returns `true` where a struct changed, as
+/// [`resolve_declared_type_queries`] does.
+pub(crate) fn settle_declared_comparisons(program: &mut Program) -> bool {
+    let (updates, struct_changed) = changed_slots(program, &mut |module, place, ty| {
+        if !holds_comparison(ty) {
+            return None;
+        }
+        // TST-1: what belongs to no declaration is a test's.
+        let test = match place {
+            SlotPlace::Declaration(position) => module.declarations[position].test_only,
+            SlotPlace::Written(key) => (module.declarations.iter())
+                .find(|declared| declared.owner == Some(key.owner()))
+                .is_none_or(|declared| declared.test_only),
+        };
+        settled_comparisons(program, module, test, ty)
+    });
+    apply_updates(program, updates);
+    struct_changed
+}
+
+/// Whether an argument in `ty` holds a comparison of a named constant.
+fn holds_comparison(ty: &Type) -> bool {
+    ty.any_part(&|_| false, &|constant| {
+        crate::constant::holds_comparison(&constant.value)
+    })
+}
+
+/// `ty`, written in `module` or in one of its tests, with the comparisons in
+/// it worked out. `None` where none is.
+fn settled_comparisons(
+    program: &Program,
+    module: &crate::Module,
+    test: bool,
+    ty: &Type,
+) -> Option<Type> {
+    fn settle(program: &Program, constants: &Constants, ty: &mut Type) -> bool {
+        let mut changed = false;
+        for_each_part(ty, &mut |part| match part {
+            TypePart::Type(ty) | TypePart::Key(ty) => changed |= settle(program, constants, ty),
+            TypePart::Constant(constant) => {
+                let value = &constant.value;
+                if let Some(value) = crate::constant::settled_comparison(value, program, constants)
+                {
+                    constant.value = value;
+                    changed = true;
+                }
+            }
+        });
+        changed
+    }
+    let constants = Constants::default();
+    constants.see(crate::TestCandidateScope::of(program, module, test));
+    let mut settled = ty.clone();
+    settle(program, &constants, &mut settled).then_some(settled)
+}
+
 /// Reads the generic arguments each `serves` writes once what they are
 /// read with is known: the type queries in them (TYPE-18, GEN-8), and
 /// the type its place gives a constant written for a parameter that
@@ -510,7 +568,7 @@ enum SlotUpdate {
 }
 
 fn has_any_declared_deferred(program: &Program) -> bool {
-    for (module_index, module) in program.modules.iter().enumerate() {
+    for module in &program.modules {
         for detail in &module.details {
             let has = match detail {
                 Detail::Constant(ty) => type_has_deferred_query(ty),
@@ -547,13 +605,13 @@ fn has_any_declared_deferred(program: &Program) -> bool {
         }
         if module.annotations().enumerate().any(|(slot, written)| {
             type_has_deferred_query(&written.ty)
-                && is_declaration_level(program, module_index, module.annotation_keys[slot])
+                && is_declaration_level(program, module, module.annotation_keys[slot])
         }) {
             return true;
         }
         if module.delta_inputs.iter().any(|input| {
             type_has_deferred_query(&input.payload)
-                && is_declaration_level(program, module_index, input.key)
+                && is_declaration_level(program, module, input.key)
         }) {
             return true;
         }
@@ -563,9 +621,12 @@ fn has_any_declared_deferred(program: &Program) -> bool {
 
 /// TYPE-18: queries in declaration headers settle before body typing.
 /// Initializers and anonymous functions have their own typing context.
-fn is_declaration_level(program: &Program, module_index: usize, key: crate::body::TermKey) -> bool {
+fn is_declaration_level(
+    program: &Program,
+    module: &crate::Module,
+    key: crate::body::TermKey,
+) -> bool {
     use crate::body::{OwnerRole, Slot, Term};
-    let module = &program.modules[module_index];
     if !module
         .declarations
         .iter()
@@ -625,196 +686,127 @@ struct QueryPass {
     diagnosed: HashSet<Location>,
 }
 
-/// TYPE-18: resolve the declared type of a value generic, if it changes.
-fn changed_generic(
-    program: &Program,
-    kind: &GenericKind,
-    sink: Option<&mut Diagnostics>,
-    pass: &mut QueryPass,
-) -> Option<Type> {
-    let GenericKind::Value(ty) = kind else {
-        return None;
-    };
-    if !type_has_deferred_query(ty) {
-        return None;
-    }
-    let next = resolve_type_declared(program, ty, sink, pass);
-    (&next != ty).then_some(next)
+/// What a type that [`changed_slots`] visits belongs to.
+#[derive(Clone, Copy)]
+enum SlotPlace {
+    /// The declaration at this position of its module.
+    Declaration(usize),
+    /// A type written at this key, or the operand of a delta there.
+    Written(crate::body::TermKey),
 }
 
+/// What gives a type's new form, or `None` where it stays as it is.
+type ChangeSlot<'c> = dyn FnMut(&crate::Module, SlotPlace, &Type) -> Option<Type> + 'c;
+
+/// Each type that the declarations of `program` hold and that they write, as
+/// `change` gives it, where it changes one; and whether a struct is changed.
+fn changed_slots(program: &Program, change: &mut ChangeSlot<'_>) -> (Vec<SlotUpdate>, bool) {
+    let mut updates = Vec::new();
+    let mut struct_changed = false;
+    for (index, module) in program.modules.iter().enumerate() {
+        for (position, detail) in module.details.iter().enumerate() {
+            let mut of = |ty: &Type| change(module, SlotPlace::Declaration(position), ty);
+            let found = changed_detail(detail, (index, position), &mut of);
+            struct_changed |= matches!(detail, Detail::Struct(_)) && !found.is_empty();
+            updates.extend(found);
+        }
+        for (slot, (key, written)) in module.keyed_annotations().enumerate() {
+            let next = change(module, SlotPlace::Written(key), &written.ty);
+            updates.extend(next.map(|ty| SlotUpdate::Written(index, slot, ty)));
+        }
+        for (slot, input) in module.delta_inputs.iter().enumerate() {
+            let next = change(module, SlotPlace::Written(input.key), &input.payload);
+            updates.extend(next.map(|ty| SlotUpdate::DeltaInput(index, slot, ty)));
+        }
+    }
+    (updates, struct_changed)
+}
+
+/// What `change` changes of the types that `detail`, of the declaration
+/// `(module, declaration)`, holds.
+fn changed_detail(
+    detail: &Detail,
+    (module, declaration): (usize, usize),
+    change: &mut dyn FnMut(&Type) -> Option<Type>,
+) -> Vec<SlotUpdate> {
+    let mut updates = Vec::new();
+    let mut add = |ty: &Type, slot: &dyn Fn(Type) -> SlotUpdate| {
+        updates.extend(change(ty).map(slot));
+    };
+    match detail {
+        Detail::Constant(ty) => add(ty, &|ty| SlotUpdate::Constant(module, declaration, ty)),
+        Detail::Struct(read) => {
+            for (slot, generic) in read.generics.iter().enumerate() {
+                if let GenericKind::Value(ty) = &generic.kind {
+                    add(ty, &|ty| {
+                        SlotUpdate::StructGeneric(module, declaration, slot, ty)
+                    });
+                }
+            }
+            for (slot, parent) in read.parents.iter().enumerate() {
+                add(parent, &|ty| {
+                    SlotUpdate::StructParent(module, declaration, slot, ty)
+                });
+            }
+            for (slot, field) in read.fields.iter().enumerate() {
+                if let Some(ty) = &field.ty {
+                    add(ty, &|ty| {
+                        SlotUpdate::StructField(module, declaration, slot, ty)
+                    });
+                }
+            }
+        }
+        Detail::Native(native) => {
+            // NATIVE-6 and TYPE-18: member reads use these property types, so
+            // they settle along with written types.
+            for (slot, property) in native.properties.iter().enumerate() {
+                add(&property.ty, &|ty| {
+                    SlotUpdate::NativeProperty(module, declaration, slot, ty)
+                });
+            }
+        }
+        Detail::Callable(signature) => {
+            for (slot, generic) in signature.generics.iter().enumerate() {
+                if let GenericKind::Value(ty) = &generic.kind {
+                    add(ty, &|ty| {
+                        SlotUpdate::CallableGeneric(module, declaration, slot, ty)
+                    });
+                }
+            }
+            for (slot, parameter) in signature.parameters.iter().enumerate() {
+                add(&parameter.ty, &|ty| {
+                    SlotUpdate::CallableParam(module, declaration, slot, ty)
+                });
+            }
+            if let Some(result) = &signature.result {
+                add(result, &|ty| {
+                    SlotUpdate::CallableResult(module, declaration, ty)
+                });
+            }
+        }
+        Detail::Enum(_) | Detail::Plain => {}
+    }
+    updates
+}
+
+/// TYPE-18: one pass over the declaration-level types with a deferred query.
 fn resolve_pass(
     program: &Program,
     mut sink: Option<&mut Diagnostics>,
     pass: &mut QueryPass,
 ) -> (Vec<SlotUpdate>, bool) {
-    let mut updates = Vec::new();
-    let mut struct_changed = false;
-    for (module_index, module) in program.modules.iter().enumerate() {
-        for (decl_index, detail) in module.details.iter().enumerate() {
-            match detail {
-                Detail::Constant(ty) if type_has_deferred_query(ty) => {
-                    let next = resolve_type_declared(program, ty, sink.as_deref_mut(), pass);
-                    if &next != ty {
-                        updates.push(SlotUpdate::Constant(module_index, decl_index, next));
-                    }
-                }
-                Detail::Struct(read) => {
-                    for (slot, generic) in read.generics.iter().enumerate() {
-                        if let Some(next) =
-                            changed_generic(program, &generic.kind, sink.as_deref_mut(), pass)
-                        {
-                            struct_changed = true;
-                            updates.push(SlotUpdate::StructGeneric(
-                                module_index,
-                                decl_index,
-                                slot,
-                                next,
-                            ));
-                        }
-                    }
-                    for (slot, parent) in read.parents.iter().enumerate() {
-                        if type_has_deferred_query(parent) {
-                            let next =
-                                resolve_type_declared(program, parent, sink.as_deref_mut(), pass);
-                            if &next != parent {
-                                struct_changed = true;
-                                updates.push(SlotUpdate::StructParent(
-                                    module_index,
-                                    decl_index,
-                                    slot,
-                                    next,
-                                ));
-                            }
-                        }
-                    }
-                    for (slot, field) in read.fields.iter().enumerate() {
-                        if let Some(ty) = &field.ty
-                            && type_has_deferred_query(ty)
-                        {
-                            let next =
-                                resolve_type_declared(program, ty, sink.as_deref_mut(), pass);
-                            if &next != ty {
-                                struct_changed = true;
-                                updates.push(SlotUpdate::StructField(
-                                    module_index,
-                                    decl_index,
-                                    slot,
-                                    next,
-                                ));
-                            }
-                        }
-                    }
-                }
-                Detail::Native(native) => {
-                    // NATIVE-6 and TYPE-18: member reads use these property
-                    // types, so settle their queries along with written types.
-                    for (slot, property) in native.properties.iter().enumerate() {
-                        if type_has_deferred_query(&property.ty) {
-                            let next = resolve_type_declared(
-                                program,
-                                &property.ty,
-                                sink.as_deref_mut(),
-                                pass,
-                            );
-                            if next != property.ty {
-                                updates.push(SlotUpdate::NativeProperty(
-                                    module_index,
-                                    decl_index,
-                                    slot,
-                                    next,
-                                ));
-                            }
-                        }
-                    }
-                }
-                Detail::Callable(signature) => {
-                    for (slot, generic) in signature.generics.iter().enumerate() {
-                        if let Some(next) =
-                            changed_generic(program, &generic.kind, sink.as_deref_mut(), pass)
-                        {
-                            updates.push(SlotUpdate::CallableGeneric(
-                                module_index,
-                                decl_index,
-                                slot,
-                                next,
-                            ));
-                        }
-                    }
-                    for (slot, parameter) in signature.parameters.iter().enumerate() {
-                        if type_has_deferred_query(&parameter.ty) {
-                            let next = resolve_type_declared(
-                                program,
-                                &parameter.ty,
-                                sink.as_deref_mut(),
-                                pass,
-                            );
-                            if next != parameter.ty {
-                                updates.push(SlotUpdate::CallableParam(
-                                    module_index,
-                                    decl_index,
-                                    slot,
-                                    next,
-                                ));
-                            }
-                        }
-                    }
-                    if let Some(result) = &signature.result
-                        && type_has_deferred_query(result)
-                    {
-                        let next =
-                            resolve_type_declared(program, result, sink.as_deref_mut(), pass);
-                        if &next != result {
-                            updates.push(SlotUpdate::CallableResult(
-                                module_index,
-                                decl_index,
-                                next,
-                            ));
-                        }
-                    }
-                }
-                _ => {}
-            }
+    changed_slots(program, &mut |module, place, ty| {
+        if !type_has_deferred_query(ty) {
+            return None;
         }
-        resolve_written_queries(
-            program,
-            module_index,
-            sink.as_deref_mut(),
-            pass,
-            &mut updates,
-        );
-    }
-    (updates, struct_changed)
-}
-
-/// TYPE-18: collect changes to the module's written types and delta inputs.
-fn resolve_written_queries(
-    program: &Program,
-    module_index: usize,
-    mut sink: Option<&mut Diagnostics>,
-    pass: &mut QueryPass,
-    updates: &mut Vec<SlotUpdate>,
-) {
-    let module = &program.modules[module_index];
-    for (slot, written) in module.annotations().enumerate() {
-        if type_has_deferred_query(&written.ty)
-            && is_declaration_level(program, module_index, module.annotation_keys[slot])
+        if let SlotPlace::Written(key) = place
+            && !is_declaration_level(program, module, key)
         {
-            let next = resolve_type_declared(program, &written.ty, sink.as_deref_mut(), pass);
-            if next != written.ty {
-                updates.push(SlotUpdate::Written(module_index, slot, next));
-            }
+            return None;
         }
-    }
-    for (slot, input) in module.delta_inputs.iter().enumerate() {
-        if type_has_deferred_query(&input.payload)
-            && is_declaration_level(program, module_index, input.key)
-        {
-            let next = resolve_type_declared(program, &input.payload, sink.as_deref_mut(), pass);
-            if next != input.payload {
-                updates.push(SlotUpdate::DeltaInput(module_index, slot, next));
-            }
-        }
-    }
+        let next = resolve_type_declared(program, ty, sink.as_deref_mut(), pass);
+        (next != *ty).then_some(next)
+    })
 }
 
 fn apply_updates(program: &mut Program, updates: Vec<SlotUpdate>) {
@@ -1800,7 +1792,7 @@ fn member_queries_keep_their_declaration_level() {
         let (_, _, node) = program.declared_query(at).unwrap();
         let key = crate::body::TermKey::new(node.owner, node.used.term);
         assert_eq!(
-            is_declaration_level(&program, 0, key),
+            is_declaration_level(&program, &program.modules[0], key),
             header,
             "{declaration}"
         );

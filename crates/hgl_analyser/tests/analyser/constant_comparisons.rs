@@ -395,6 +395,46 @@ test scoped {{
     }
 }
 
+/// TYPE-14, TYPE-18, OPS-2: a list of a `Type` and a `null` is compared by each
+/// of its elements, as it is read and where a `compare_` of lists that a test
+/// declares holds it with its type, beside a list which that one does take.
+#[test]
+fn a_list_of_nullable_types_compares_each_element() {
+    let cases = [
+        ("X == Y", false),
+        ("X != Y", true),
+        ("X == SAME", true),
+        ("X != SAME", false),
+        ("X == TURNED", false),
+        ("TWO == TWO", true),
+        ("TWO == X", false),
+    ];
+    let declarations = r#"
+const X: list<Type?> = [type(1), null]
+const Y: list<Type?> = [type(1.0), null]
+const SAME: list<Type?> = [type(2), null]
+const TURNED: list<Type?> = [null, type(1)]
+const TWO: list<Type?> = [type(1), type(1.0)]
+const L: list<i64> = [1]
+"#;
+    let of = |value: bool| {
+        (cases.iter().filter(|(_, holds)| *holds == value))
+            .map(|(one, _)| *one)
+            .collect::<Vec<_>>()
+    };
+    compare(declarations, &of(true), &of(false));
+    let asserts: String = (cases.iter())
+        .map(|(one, value)| format!("    assert holds(flag<(({one}) == {value})>())\n"))
+        .collect();
+    let text = format!(
+        "{SHARED}{declarations}const fn holds(x: Flag<true>) -> bool => true\n\
+         test scoped {{\n    \
+         impl const fn compare_(lhs: list<i64>, rhs: list<i64>) -> CmpResult => .less\n\
+         {asserts}    assert holds(flag<(L != L)>())\n}}\n"
+    );
+    assert_eq!(codes(&text), NONE, "{text}");
+}
+
 /// GEN-5, OPS-14, GEN-8c: a `compare_` or an `eq_` can take two lists of
 /// different sizes. Where one in scope may, the comparison has no value, and is
 /// no guess from their lengths. Two of one size have theirs, but for those that
