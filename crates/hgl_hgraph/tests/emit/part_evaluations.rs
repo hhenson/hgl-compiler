@@ -158,3 +158,93 @@ fn a_part_written_and_cleared_is_held() {
         ],
     );
 }
+
+/// TIME-9: a part of `out` is asked through the view its writes go to, held by an
+/// evaluation or not.
+#[test]
+fn a_part_of_the_result_is_asked_where_it_is_written() {
+    for (ty, body, held, asked) in [
+        (
+            "Pair",
+            "out.a = x
+        if x == 1 { invalidate(out.a) }
+        if !valid(out.a) { out.b = 1 }",
+            true,
+            "::hglrt::fn_valid(::hglrt::child<0>(out_))",
+        ),
+        (
+            "Pair",
+            "if !valid(out.a) { out.a = x }",
+            false,
+            "::hglrt::fn_valid(::hglrt::child<0>(out_))",
+        ),
+        (
+            "dict<str, Pair>",
+            "out[\"k\"] = Pair(a: x, b: x)
+        let whole = all_valid(out[\"k\"])",
+            false,
+            "::hglrt::fn_all_valid(::hglrt::keyed_child(out_, ",
+        ),
+    ] {
+        let unit = asking(ty, body);
+        assert!(unit.contains(asked), "{ty}:\n{unit}");
+        assert_eq!(unit.contains("Evaluation<"), held, "{ty}:\n{unit}");
+    }
+}
+
+/// TIME-9: the node's own writes do not move `last_modified` of a part, so a node
+/// that asks for it holds even a single write.
+#[test]
+fn a_node_that_asks_for_the_time_of_a_part_holds_its_writes() {
+    for (ty, body, form, asked) in [
+        (
+            "Pair",
+            "out.a = x
+        let before = last_modified(out.a)",
+            "Parts",
+            "::hglrt::fn_last_modified(::hglrt::child<0>(out_))",
+        ),
+        (
+            "dict<str, Pair>",
+            "out[\"k\"] = Pair(a: x, b: x)
+        let before = last_modified(out[\"k\"])",
+            "Keyed",
+            "::hglrt::fn_last_modified(::hglrt::keyed_child(out_, ",
+        ),
+    ] {
+        let unit = asking(ty, body);
+        let made = format!("::hglrt::{form}Evaluation<decltype(out_)>");
+        assert!(unit.contains(&made), "{ty}:\n{unit}");
+        assert!(unit.contains(asked), "{ty}:\n{unit}");
+    }
+    // #2026, A4: no evaluation holds these writes, so the time is refused.
+    let text = asking_source(
+        "Grown",
+        "out.tag = x
+        let before = last_modified(out.tag)",
+    );
+    let emitted = super::emit_with(&[("m.hgl", text.as_str())], &hgl_hgraph::runtime::provides);
+    let reported = format!("{:?}", emitted.reported);
+    assert!(
+        reported.contains("`last_modified` of a part of this `out`"),
+        "{reported}"
+    );
+}
+
+/// A program whose node of the result `ty` runs `body`.
+fn asking_source(ty: &str, body: &str) -> String {
+    format!(
+        "{TYPES}export fn asking(x: i64) -> {ty} {{
+    inject out
+    when {{
+        {body}
+    }}
+}}
+"
+    )
+}
+
+/// The C++ of [`asking_source`].
+fn asking(ty: &str, body: &str) -> String {
+    module(&asking_source(ty, body))
+}

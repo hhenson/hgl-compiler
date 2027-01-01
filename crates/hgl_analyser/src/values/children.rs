@@ -1714,12 +1714,58 @@ impl<'a> Typer<'a> {
     /// The child is named and not read: an index in it is read, as any
     /// value is.
     pub(super) fn child_endpoint(&mut self, node: Written<'_>) -> Option<Option<Expr>> {
-        self.read_child_endpoint(node, false, false)
+        self.input_child_endpoint(node, false, false)
     }
 
-    /// Like [`Typer::child_endpoint`], with deferral for endpoint operations
-    /// on projections whose selected entry's shape is unknown (GEN-7).
+    /// The child that an endpoint operation or an `endpoint<T>` parameter is
+    /// given: of an input, as [`Typer::child_endpoint`] reads it, or of the
+    /// node's own `out` (TIME-9). With deferral for projections whose
+    /// selected entry's shape is unknown (GEN-7).
     pub(super) fn read_child_endpoint(
+        &mut self,
+        node: Written<'_>,
+        defer_child: bool,
+        borrow_pack_entry: bool,
+    ) -> Option<Option<Expr>> {
+        self.own_child_endpoint(node)
+            .or_else(|| self.input_child_endpoint(node, defer_child, borrow_pack_entry))
+    }
+
+    /// The child of the node's own `out` that `node` names, `out.bid` or
+    /// `out[key]`, with the results of [`Typer::child_endpoint`]. TIME-9: "or
+    /// a child of `out`, `out.bid`, so that `valid(out.bid)` guards a write of
+    /// that place (EXPR-18)". The place is named and not read. A read of
+    /// `out` is checked as it runs, so a test of the place proves nothing here.
+    fn own_child_endpoint(&mut self, node: Written<'_>) -> Option<Option<Expr>> {
+        let named = self
+            .env
+            .program
+            .operand_use(node.owner, node.used)
+            .ungrouped();
+        let root = self.named_root(named)?;
+        self.local_use(root)
+            .filter(|&local| Some(local) == self.flow.out())?;
+        if root.at() == named.at() {
+            return None;
+        }
+        let reported = self.results.diagnostics.len();
+        let naming = Some(root.at());
+        let place = self.with_position(Modes::NAMING, naming, |typer| {
+            typer.expression_use(named, None)
+        });
+        // It is no place, or no hook reads `out` here.
+        if self.results.diagnostics.len() != reported || !self.own_place(&place) {
+            return Some(None);
+        }
+        // An atomic or a window is typed as what it holds: its declared type
+        // says what the endpoint is.
+        let ty = self.child_type(&place).unwrap_or_else(|| place.ty.clone());
+        Some(Some(Expr { ty, ..place }))
+    }
+
+    /// The child of a temporal input that `node` names, with the results of
+    /// [`Typer::child_endpoint`].
+    fn input_child_endpoint(
         &mut self,
         node: Written<'_>,
         defer_child: bool,
@@ -1782,7 +1828,7 @@ impl<'a> Typer<'a> {
                         codes::ENDPOINT_ARGUMENT,
                         given.at(),
                         format!(
-                            "`{}` takes a temporal input of `{}`, or a child of one: an \
+                            "`{}` takes a temporal input of `{}` or `out`, or a child of one: an \
                              element, a field or an entry of a list, a tuple, a struct or a \
                              dictionary",
                             operation.name(),

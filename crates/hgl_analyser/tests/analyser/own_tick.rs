@@ -118,6 +118,95 @@ fn the_other_reads_of_a_nodes_own_result_are_taken() {
     assert_eq!(in_handler("Quote", "let x = last_modified(out)"), [""; 0]);
 }
 
+/// TIME-9: "or a child of `out`, `out.bid`, so that `valid(out.bid)` guards a
+/// write of that place (EXPR-18)", at any depth, in a handler and in `stop`.
+#[test]
+fn a_child_of_a_nodes_own_result_is_an_endpoint() {
+    for (result, read) in [
+        ("Quote", "valid(out.bid)"),
+        ("Quote", "valid((out.bid))"),
+        ("Quote", "valid(getattr_(out, \"bid\"))"),
+        ("Quote", "last_modified(out.bid)"),
+        ("Quote", "valid(out.sizes[at])"),
+        ("Quote", "all_valid(out.sizes)"),
+        ("Quote", "all_valid(out.prices)"),
+        ("PlainQuote?", "valid(out.bid)"),
+        ("list<i64, 2>", "valid(out[0])"),
+        ("tuple<i64, i64>", "last_modified(out[1])"),
+        ("dict<i64, PlainQuote>", "all_valid(out[at])"),
+        ("dict<i64, PlainQuote>", "last_modified(out[at].bid)"),
+        // FN-16: the endpoint operations take a reference, `delta_value` aside.
+        ("ref Quote", "valid(out.bid)"),
+    ] {
+        assert_eq!(
+            in_handler(result, &format!("let x = {read}")),
+            [""; 0],
+            "{read} of {result}"
+        );
+    }
+    let checked = module(concat!(
+        "struct Quote { bid: i64 }\n",
+        "fn node(step: i64) -> Quote {\n",
+        "    inject out\n",
+        "    when !valid(out.bid) { out.bid = step }\n",
+        "    stop { let held = valid(out.bid) }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
+/// TIME-9: `all_valid` of a child of `out` takes a type with children, which an
+/// atomic is not though it is read as the struct it holds (TYPE-9), and a place
+/// of a held value is no endpoint. TIME-7: `start` does not read `out`.
+#[test]
+fn what_is_no_endpoint_in_a_nodes_own_result_is_refused() {
+    let checked = module(concat!(
+        "struct Quote { bid: i64 }\n",
+        "struct Row {\n",
+        "    whole: atomic<Quote>\n",
+        "    size: i64\n",
+        "}\n",
+        "fn node(step: i64) -> Row {\n",
+        "    inject out\n",
+        "    start { let early = valid(out.size) }\n",
+        "    when {\n",
+        "        let held = valid(out.whole)\n",
+        "        let all = all_valid(out.whole)\n",
+        "        let size = all_valid(out.size)\n",
+        "        let part = valid(out.whole.bid)\n",
+        "        let active = is_active(out.size)\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:9:31 phase/out.lifecycle TIME-7",
+            "m.hgl:12:29 phase/endpoint.argument TIME-9",
+            "m.hgl:13:30 phase/endpoint.argument TIME-9",
+            "m.hgl:14:26 phase/endpoint.argument TIME-9",
+            "m.hgl:15:32 phase/endpoint.argument TIME-9",
+        ],
+        "{}",
+        checked.report
+    );
+}
+
+/// TIME-9: an `endpoint<T>` parameter borrows a child of `out` as it does one
+/// of an input.
+#[test]
+fn a_native_borrows_a_child_of_a_nodes_own_result() {
+    let checked = module(concat!(
+        "native const fn seen<T>(input: endpoint<T>) -> bool\n",
+        "struct Quote { bid: i64 }\n",
+        "fn node(step: i64) -> Quote {\n",
+        "    inject out\n",
+        "    when { if !seen(out.bid) { out.bid = step } }\n",
+        "}\n",
+    ));
+    assert_eq!(checked.summary(), [""; 0], "{}", checked.report);
+}
+
 /// FN-16: of a `ref` result, `modified` alone is `out.tick_read`; the others
 /// are `ref.read`. An index in the place is read as any value is.
 #[test]

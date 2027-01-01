@@ -382,6 +382,9 @@ impl Family for Endpoints {
                 }
             }
             ExprKind::ChildEndpoint { operation, child } => {
+                if let Some(reported) = emitter.own_part_left(*operation, child) {
+                    return Some(reported);
+                }
                 let view = emitter.asked_endpoint_view(scope, child)?;
                 scope.acted = true;
                 let native = operation.name();
