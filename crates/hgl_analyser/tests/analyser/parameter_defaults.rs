@@ -2379,3 +2379,214 @@ fn a_generic_default_needs_itself_for_the_types_of_its_call() {
         );
     }
 }
+
+/// UNIT-8, GEN-10c, CTRL-16: the arm of a default that a test of a type
+/// selects is judged for the call that takes the default, at that call, and
+/// for no call that gives the argument.
+#[test]
+fn a_type_test_in_a_default_is_judged_only_where_it_is_left_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+const fn unit<T>() -> i64 => 1
+const fn pick<T, ...Ts>(x: T, xs: tuple<...Ts>, n: i64 = if T is i64 { unit<Pair<...Ts>>() } else { 0 }) -> i64 => n
+const fn given() -> i64 => pick(1, (1,), 7)
+const fn fitting() -> i64 => pick(1, (1, 2))
+const fn other_arm() -> i64 => pick("a", (1,))
+const fn taken() -> i64 => pick(1, (1,)) #! type/generic.argument_count GEN-10
+const fn gives_on<...Us>(xs: tuple<...Us>) -> i64 => pick(1, xs, 7)
+const fn leaves_out<...Us>(xs: tuple<...Us>) -> i64 => pick(1, xs)
+const fn given_on() -> i64 => gives_on((1,))
+const fn fitting_on() -> i64 => leaves_out((1, 2))
+const fn taken_on() -> i64 => leaves_out((1,)) #! type/generic.argument_count GEN-10
+const fn option<T, ...Ts>{n: i64 = if T is i64 { unit<Pair<...Ts>>() } else { 0 }}(x: T, xs: tuple<...Ts>) -> i64 => n
+const fn set_given() -> i64 => option{n: 7}(1, (1,))
+const fn set_taken() -> i64 => option(1, (1,)) #! type/generic.argument_count GEN-10
+"#,
+    )]);
+}
+
+/// UNIT-8, GEN-3: so are the `requires` of the structs that the arm applies,
+/// in their fields too.
+#[test]
+fn a_type_test_in_a_default_holds_its_structs_only_where_it_is_left_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Text<T> requires T == str { v: T }
+struct Holds<T> { text: Text<T>? }
+const fn unit<T>() -> i64 => 1
+const fn direct<T>(x: T, n: i64 = if T is i64 { unit<Text<T>>() } else { 0 }) -> i64 => n
+const fn inner<T>(x: T, n: i64 = if T is i64 { unit<Holds<T>>() } else { 0 }) -> i64 => n
+const fn given() -> i64 => direct(1, 7) + inner(1, 7)
+const fn other_arm() -> i64 => direct(true) + inner(true)
+const fn direct_taken() -> i64 => direct(1) #! constraint/requires.unmet GEN-3
+const fn inner_taken() -> i64 => inner(1) #! constraint/requires.unmet GEN-3
+"#,
+    )]);
+}
+
+/// UNIT-8, TYPE-10: a list's size in such an arm is part of a type, so one that
+/// fails with the call's arguments is told at each call that takes the default,
+/// and not where the default is written.
+#[test]
+fn a_failing_size_in_a_default_is_told_at_each_call_that_leaves_it_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn slots<T, const N: i64>(x: T, n: i64 = if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    1
+} else {
+    0
+}) -> i64 => n
+const fn given() -> i64 => slots<i64, 0>(1, 7)
+const fn fitting() -> i64 => slots<i64, 5>(1)
+const fn other_arm() -> i64 => slots<str, 0>("a")
+const fn first() -> i64 => slots<i64, 0>(1) #! type/constant.failure TYPE-10
+const fn second() -> i64 => slots<i64, 0>(2) #! type/constant.failure TYPE-10
+"#,
+    )]);
+}
+
+/// UNIT-8, FN-19, GEN-7p: a default on a pack's keys is read where a forwarded
+/// pack gives them. What the struct in its arm applies is told at the call
+/// outside every generic body.
+#[test]
+fn a_forwarded_pack_tells_a_defaults_struct_at_the_outside_call() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const First: i64 = 0
+struct Text<T> requires T == str { v: T }
+struct Holds<T> { text: Text<T>? }
+const fn unit<T>() -> i64 => 1
+const fn config<T, ...Ps>{n: i64 = if First in arg_keys(Ps) { if T is i64 { unit<Holds<T>>() } else { 0 } } else { 0 }}(x: T, items: ...Ps) -> i64 => n
+const fn gives_on<T, ...Ps>(x: T, items: ...Ps) -> i64 => config{n: 7}(x, ...items)
+const fn leaves_out<T, ...Ps>(x: T, items: ...Ps) -> i64 => config(x, ...items)
+const fn given() -> i64 => gives_on(1, true)
+const fn no_key() -> i64 => leaves_out(1)
+const fn other_arm() -> i64 => leaves_out("a", true)
+const fn taken() -> i64 => leaves_out(1, true) #! constraint/requires.unmet GEN-3
+"#,
+    )]);
+}
+
+/// UNIT-8, GEN-7j, TYPE-1: an `instantiate` makes no call and takes no default,
+/// so a key in an arm of one does not reject it. A key in the body does.
+#[test]
+fn an_instantiate_is_not_judged_for_a_type_test_in_a_default() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn unit<T>() -> i64 => 1
+const fn in_default<T>(x: T, n: i64 = if T is f64 { unit<set<T>>() } else { 0 }) -> i64 => n
+const fn in_body<T>(x: T) -> i64 => if T is f64 { unit<set<T>>() } else { 0 }
+instantiate in_default<f64>
+instantiate in_body<i64>
+instantiate in_body<f64> #! type/key.unstable TYPE-1
+const fn given() -> i64 => in_default(1.5, 7)
+const fn taken() -> i64 => in_default(1.5) #! type/key.unstable TYPE-1
+"#,
+    )]);
+}
+
+/// GEN-6g, UNIT-8: a candidate takes its operator's default only where the call
+/// leaves the argument out, so the arm is judged only there.
+#[test]
+fn a_type_test_in_an_inherited_default_is_judged_only_where_it_is_left_out() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Pair<A, B> {
+    a: A
+    b: B
+}
+const fn unit<T>() -> i64 => 1
+operator pick<T, ...Ts>(x: T, xs: tuple<...Ts>, n: i64 = if T is i64 { unit<Pair<...Ts>>() } else { 0 }) -> i64
+impl const fn pick<T, ...Ts>(x: T, xs: tuple<...Ts>, n: i64) -> i64 => n
+const fn given() -> i64 => pick(1, (1,), 7)
+const fn fitting() -> i64 => pick(1, (1, 2))
+const fn other_arm() -> i64 => pick("a", (1,))
+const fn taken() -> i64 => pick(1, (1,)) #! type/generic.argument_count GEN-10
+"#,
+    )]);
+}
+
+/// ERR-9, GEN-3, TYPE-10: a size that fails in one arm hides no `requires` that
+/// does not hold in another. That the `null` beside it does not fit the type at
+/// fault only follows from it, and is not told.
+#[test]
+fn a_failing_size_in_a_default_leaves_an_unmet_requirement_told() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Text<T> requires T == str { v: T }
+const fn unit<T>() -> i64 => 1
+const fn both<T, const N: i64>(x: T, n: i64 = (if T is i64 { unit<Text<T>>() } else { 0 }) + (if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    1
+} else {
+    0
+})) -> i64 => n
+const fn given() -> i64 => both<i64, 0>(1, 7)
+const fn other_arm() -> i64 => both<str, 0>("a")
+const fn size_fits() -> i64 => both<i64, 5>(1) #! constraint/requires.unmet GEN-3
+const fn taken() -> i64 => both<i64, 0>(1) #! constraint/requires.unmet GEN-3; type/constant.failure TYPE-10
+"#,
+    )]);
+}
+
+/// ERR-9, EXPR-5, TYPE-10: in the arm of a failing size, a value that does not
+/// fit another type is told, as it has a cause of its own. One that does not
+/// fit the type at fault is not, nor is a later use of the name of that type.
+#[test]
+fn a_failing_size_in_a_default_leaves_another_mismatch_in_its_arm_told() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+const fn both<T, const N: i64, const M: i64>(x: T, n: i64 = if T is i64 {
+    let xs: list<i64, 10 // N>? = null
+    let again: list<i64, M>? = xs
+    let ys: list<i64, M> = [1]
+    1
+} else {
+    0
+}) -> i64 => n
+const fn given() -> i64 => both<i64, 0, 2>(1, 7)
+const fn other_arm() -> i64 => both<str, 0, 2>("a")
+const fn fitting() -> i64 => both<i64, 10, 1>(1)
+const fn size_fails() -> i64 => both<i64, 0, 1>(1) #! type/constant.failure TYPE-10
+const fn misfits() -> i64 => both<i64, 5, 2>(1) #! type/type.mismatch TYPE-10
+const fn taken() -> i64 => both<i64, 0, 2>(1) #! type/constant.failure TYPE-10; type/type.mismatch TYPE-10
+"#,
+    )]);
+}
+
+/// ERR-9, GEN-3, TYPE-10: a failing size hides no `requires` that does not hold
+/// of a struct in the same written type.
+#[test]
+fn a_failing_size_in_a_default_leaves_a_requirement_in_its_type_told() {
+    common::marked(&[(
+        "m.hgl",
+        r#"module m
+struct Text<T> requires T == str { v: T }
+const fn both<T, const N: i64>(x: T, n: i64 = if !(T is f64) {
+    let xs: tuple<Text<T>, list<i64, 10 // N>>? = null
+    1
+} else {
+    0
+}) -> i64 => n
+const fn given() -> i64 => both<i64, 0>(1, 7)
+const fn other_arm() -> i64 => both<f64, 0>(1.0)
+const fn fitting() -> i64 => both<str, 5>("a")
+const fn size_fails() -> i64 => both<str, 0>("a") #! type/constant.failure TYPE-10
+const fn unmet() -> i64 => both<i64, 5>(1) #! constraint/requires.unmet GEN-3
+const fn taken() -> i64 => both<i64, 0>(1) #! constraint/requires.unmet GEN-3; type/constant.failure TYPE-10
+"#,
+    )]);
+}

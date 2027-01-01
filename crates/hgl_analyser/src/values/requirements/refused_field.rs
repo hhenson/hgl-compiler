@@ -51,6 +51,8 @@ enum Found {
 
 /// A candidate on the way to where a search is.
 struct Active {
+    /// The operator it was reached by. None for what the call names.
+    operator: Option<OperatorRef>,
     owner: (usize, usize),
     generics: Vec<Argument>,
     /// How many views of fields were open as it was reached.
@@ -127,7 +129,10 @@ impl Asked<'_> {
     /// Where the type `written` in the `requires` is, in what the call gives.
     fn spot(&self, written: &Type) -> Option<&Spot> {
         let written = bare(written);
-        let found = self.spots.iter().find(|(ty, _)| ty == written);
+        let found = self
+            .spots
+            .iter()
+            .find(|(ty, _)| same_type(ty, written) == Some(true));
         found.map(|(_, spot)| spot)
     }
 }
@@ -189,6 +194,7 @@ impl Typer<'_> {
         };
         let mut search = Search {
             active: vec![Active {
+                operator: None,
                 owner: callee,
                 generics: generics.to_vec(),
                 fields: 0,
@@ -282,10 +288,14 @@ impl Typer<'_> {
                 };
                 (ty.clone(), asked.spot(&written)?.path.clone())
             }
-            // `field_types(Row)` is of a struct that the condition names.
+            // `field_types(Row)` is of a struct that the condition names. A
+            // parameter can take it: `flat(value: Row)`.
             None => {
                 let ty = named_subject(program, &subject)?;
-                let path = ty.to_string();
+                let path = match asked.spot(&ty) {
+                    Some(spot) => spot.path.clone(),
+                    None => ty.to_string(),
+                };
                 (ty, path)
             }
         };
@@ -419,11 +429,14 @@ impl Typer<'_> {
             // One that comes back through no field is left out (GEN-16).
             return (search.fields > active.fields).then_some(Found::Repeat);
         }
-        // The solver judges no longer way.
-        if search.active.len() >= REQUIRING {
+        // GEN-13: the solver judges so many of one operator, and a chain
+        // through several is not bounded.
+        let of_operator = |active: &&Active| active.operator == Some(operator);
+        if search.active.iter().filter(of_operator).count() >= REQUIRING {
             return None;
         }
         search.active.push(Active {
+            operator: Some(operator),
             owner,
             generics: generics.clone(),
             fields: search.fields,

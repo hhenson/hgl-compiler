@@ -137,6 +137,14 @@ fn the_path_follows_the_part_that_a_candidate_asks_of() {
             "legs: list<Leg>",
             "`Root.legs[].zone` is a `timezone`",
         ),
+        // The view is of a struct that the candidate names, and takes.
+        (
+            "impl const fn flat(value: Leg) -> bool\n\
+             \x20   requires each F in field_types(Leg) { F == i64 } => true\n\
+             struct Leg { zone: timezone }\n",
+            "leg: Leg",
+            "`Root.leg.zone` is a `timezone`",
+        ),
         (
             "impl const fn flat<K, V>(value: dict<K, V>) -> bool requires number(K) -> bool => true\n",
             "book: dict<str, str>",
@@ -188,19 +196,24 @@ fn two_operands_of_one_field_are_followed() {
     refused_for(declared, each, field);
 }
 
-/// GEN-13: a path as long as the solver follows is named to its end.
+/// GEN-13: the solver bounds the requirements of one operator, and no chain
+/// through two. So a path through more of both than that is named to its end.
 #[test]
 fn a_long_path_is_named_to_its_end() {
-    const LINKS: usize = 70;
-    let mut declared = "operator deep<T>(value: T) -> bool\n\
-        impl const fn deep<S>(value: S) -> bool\n\
-        \x20   requires S in struct && each T in field_types(S) { deep(T) -> bool } => true\n\
-        struct Root { next: Link1 }\n"
-        .to_string();
+    const LINKS: usize = 130;
+    let mut declared = String::new();
+    for (operator, other) in [("even", "odd"), ("odd", "even")] {
+        declared.push_str(&format!(
+            "operator {operator}<T>(value: T) -> bool\n\
+             impl const fn {operator}<S>(value: S) -> bool\n\
+             \x20   requires S in struct && each T in field_types(S) {{ {other}(T) -> bool }} => true\n"
+        ));
+    }
+    declared.push_str("struct Root { next: Link1 }\n");
     for link in 1..LINKS {
         declared.push_str(&format!("struct Link{link} {{ next: Link{} }}\n", link + 1));
     }
     declared.push_str(&format!("struct Link{LINKS} {{ zone: timezone }}\n"));
     let field = format!("`Root{}.zone` is a `timezone`", ".next".repeat(LINKS));
-    refused_for(&declared, "deep(R) -> bool", &field);
+    refused_for(&declared, "even(R) -> bool", &field);
 }

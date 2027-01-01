@@ -268,7 +268,7 @@ pub fn build_reused() {
 }
 
 /// Ends the open phase and gives the sink the summary, where any phase
-/// ran. Called once, when the command has finished.
+/// ran. Called when the command has finished; a second call does nothing.
 pub fn finish() {
     with(State::finish);
 }

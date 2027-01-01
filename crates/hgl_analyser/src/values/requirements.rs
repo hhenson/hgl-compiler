@@ -399,7 +399,7 @@ impl<'a> Typer<'a> {
             return;
         }
         for (key, written) in written.types {
-            if let Some(ty) = self.env.written_at(key) {
+            if let Some(ty) = self.env.applied_at(key) {
                 let ty = self.project_pack_pass_type(ty, written.at);
                 self.check_struct_applications(written.at, &ty);
                 if sized {

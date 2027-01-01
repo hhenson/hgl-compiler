@@ -28,20 +28,6 @@ use super::names::{self, identifier};
 use super::reasons;
 use crate::runtime;
 
-/// How many structs can stand one inside another in a description: a generic
-/// struct can hold itself with arguments that grow for ever. How many there
-/// are side by side has no limit.
-const MOST_NESTED: usize = 200;
-
-/// The structs that a search for a type with no description has met.
-#[derive(Default)]
-struct Seen {
-    /// Each once, whether or not it is done with: none is looked into again.
-    structs: Vec<Type>,
-    /// How many are open, one inside another.
-    open: usize,
-}
-
 /// One type that the module being written describes.
 pub(super) struct Description {
     /// The type, as [`held`] gives it.
@@ -137,77 +123,75 @@ fn enum_members<'p>(program: &'p Program, ty: &Type) -> Option<Vec<(&'p str, i64
 }
 
 /// The first type in `ty`, at any depth, that has no description, and the path
-/// to it from `path`.
-fn undescribed(
-    program: &Program,
-    ty: &Type,
-    path: &str,
-    seen: &mut Seen,
-) -> Option<(String, Type)> {
-    let ty = held(ty);
-    let refused = || Some((path.to_string(), ty.clone()));
-    match &ty {
-        Type::Scalar(scalar) if scalar_kind(*scalar).is_some() => None,
-        Type::Nullable(payload) => undescribed(program, payload, path, seen),
-        Type::List { element, size } => {
-            if size
-                .as_ref()
-                .is_some_and(|size| length(&size.value).is_none())
-            {
-                return refused();
+/// to it, which starts with `root`. A field's type comes before what follows
+/// the field. The types are finite, as a struct that holds itself passes its
+/// arguments on unchanged (TYPE-6), and a list of what is left takes no stack
+/// for each level.
+fn undescribed(program: &Program, ty: &Type, root: &str) -> Option<(String, Type)> {
+    // The structs met: none is looked into again.
+    let mut seen: Vec<Type> = Vec::new();
+    let mut left = vec![(root.to_string(), ty.clone())];
+    while let Some((path, ty)) = left.pop() {
+        let ty = held(&ty);
+        // What `ty` holds, in order. `None` where it has no description.
+        let parts = match &ty {
+            Type::Scalar(scalar) => scalar_kind(*scalar).map(|_| Vec::new()),
+            Type::Nullable(payload) => Some(vec![(path.clone(), (**payload).clone())]),
+            Type::List { element, size } => {
+                let known = (size.as_ref()).is_none_or(|size| length(&size.value).is_some());
+                known.then(|| vec![(format!("{path}[]"), (**element).clone())])
             }
-            undescribed(program, element, &format!("{path}[]"), seen)
-        }
-        Type::Tuple(positions) => positions
-            .iter()
-            .enumerate()
-            .find_map(|(at, ty)| undescribed(program, ty, &format!("{path}[{at}]"), seen)),
-        Type::Dict { key, value } => {
+            Type::Tuple(positions) => {
+                let positions = positions.iter().enumerate();
+                let parts = positions.map(|(at, ty)| (format!("{path}[{at}]"), ty.clone()));
+                Some(parts.collect())
+            }
             // A key is a scalar or an enum: any other makes the whole one that
             // has no description.
-            let plain = matches!(
+            Type::Dict { key, value } => matches!(
                 **key,
                 Type::Scalar(_)
                     | Type::Named {
                         kind: NamedKind::Enum,
                         ..
                     }
-            );
-            if !plain {
-                return refused();
+            )
+            .then(|| {
+                vec![
+                    (format!("keys({path})[]"), (**key).clone()),
+                    (format!("{path}[]"), (**value).clone()),
+                ]
+            }),
+            Type::Named {
+                kind: NamedKind::Enum,
+                ..
+            } => enum_members(program, &ty).map(|_| Vec::new()),
+            Type::Named {
+                kind: NamedKind::Struct,
+                module,
+                declaration,
+                ..
+            } if !inherited(program, *module, *declaration) => {
+                if seen.contains(&ty) {
+                    continue;
+                }
+                seen.push(ty.clone());
+                fields_of(program, &ty).map(|fields| {
+                    let fields = fields.into_iter();
+                    fields
+                        .map(|(field, ty)| (format!("{path}.{}", field.name), ty))
+                        .collect()
+                })
             }
-            undescribed(program, key, &format!("keys({path})[]"), seen)
-                .or_else(|| undescribed(program, value, &format!("{path}[]"), seen))
-        }
-        Type::Named {
-            kind: NamedKind::Enum,
-            ..
-        } if enum_members(program, &ty).is_some() => None,
-        Type::Named {
-            kind: NamedKind::Struct,
-            module,
-            declaration,
-            ..
-        } if !inherited(program, *module, *declaration) => {
-            if seen.structs.contains(&ty) {
-                return None;
-            }
-            if seen.open == MOST_NESTED {
-                return refused();
-            }
-            seen.structs.push(ty.clone());
-            let Some(fields) = fields_of(program, &ty) else {
-                return refused();
-            };
-            seen.open += 1;
-            let found = fields.iter().find_map(|(field, ty)| {
-                undescribed(program, ty, &format!("{path}.{}", field.name), seen)
-            });
-            seen.open -= 1;
-            found
-        }
-        _ => refused(),
+            _ => None,
+        };
+        let Some(parts) = parts else {
+            return Some((path, ty));
+        };
+        // The last is taken first.
+        left.extend(parts.into_iter().rev());
     }
+    None
 }
 
 impl Emitter<'_> {
@@ -234,7 +218,7 @@ impl Emitter<'_> {
                 return None;
             };
             let whole = held(ty).to_string();
-            if let Some((path, ty)) = undescribed(program, ty, &whole, &mut Seen::default()) {
+            if let Some((path, ty)) = undescribed(program, ty, &whole) {
                 let subject = if path == whole {
                     format!("`{whole}`")
                 } else {
@@ -254,24 +238,35 @@ impl Emitter<'_> {
     }
 
     /// The number in this module of the description of `ty`, which has one
-    /// ([`undescribed`]). The first call for a type writes it.
+    /// ([`undescribed`]). The first call for a type writes it, and each that it
+    /// names, in the order of their numbers.
     fn description_of(&mut self, ty: &Type) -> usize {
+        let mut next = self.descriptions.len();
+        let index = self.description_number(ty);
+        while let Some(description) = self.descriptions.get(next) {
+            let ty = description.ty.clone();
+            let (definition, parts) = self.definition(next, &ty);
+            let description = &mut self.descriptions[next];
+            description.definition = definition.into();
+            description.parts = parts;
+            next += 1;
+        }
+        index
+    }
+
+    /// The number of the description of `ty`. A type with none yet takes the
+    /// next, and [`Emitter::description_of`] then writes it.
+    fn description_number(&mut self, ty: &Type) -> usize {
         let ty = held(ty);
         if let Some(index) = self.descriptions.iter().position(|known| known.ty == ty) {
             return index;
         }
-        // Its number is taken before its parts are, as one of them can be it.
-        let index = self.descriptions.len();
         self.descriptions.push(Description {
-            ty: ty.clone(),
+            ty,
             definition: "".into(),
             parts: Vec::new(),
         });
-        let (definition, parts) = self.definition(index, &ty);
-        let description = &mut self.descriptions[index];
-        description.definition = definition.into();
-        description.parts = parts;
-        index
+        self.descriptions.len() - 1
     }
 
     /// The C++ that defines description `index`, of `ty`, and the numbers of
@@ -286,11 +281,11 @@ impl Emitter<'_> {
         let (kind, rest) = match ty {
             Type::Scalar(scalar) => (scalar_kind(*scalar).unwrap_or_default(), String::new()),
             Type::Nullable(payload) => {
-                parts.push(self.description_of(payload));
+                parts.push(self.description_number(payload));
                 ("nullable", format!(", .inner = &{}", constant(parts[0])))
             }
             Type::List { element, size } => {
-                parts.push(self.description_of(element));
+                parts.push(self.description_number(element));
                 let inner = constant(parts[0]);
                 match size.as_ref().and_then(|size| length(&size.value)) {
                     Some(size) => ("fixed_list", format!(", .inner = &{inner}, .size = {size}")),
@@ -298,13 +293,13 @@ impl Emitter<'_> {
                 }
             }
             Type::Dict { key, value } => {
-                parts.push(self.description_of(value));
-                parts.push(self.description_of(key));
+                parts.push(self.description_number(value));
+                parts.push(self.description_number(key));
                 let [value, key] = [constant(parts[0]), constant(parts[1])];
                 ("dictionary", format!(", .inner = &{value}, .key = &{key}"))
             }
             Type::Tuple(positions) => {
-                parts.extend(positions.iter().map(|ty| self.description_of(ty)));
+                parts.extend(positions.iter().map(|ty| self.description_number(ty)));
                 let named = parts.iter().map(|part| format!("&{}", constant(*part)));
                 let named = named.collect::<Vec<_>>().join(", ");
                 // C++ has no array of no element.
@@ -344,7 +339,7 @@ impl Emitter<'_> {
             _ => {
                 let mut fields = String::new();
                 for (field, ty) in fields_of(program, ty).unwrap_or_default() {
-                    let part = self.description_of(&ty);
+                    let part = self.description_number(&ty);
                     parts.push(part);
                     fields.push_str(&format!(
                         "    {{{}, {}, {}}},\n",

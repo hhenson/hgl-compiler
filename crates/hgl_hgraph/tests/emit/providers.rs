@@ -403,8 +403,7 @@ fn a_type_with_no_description_is_refused_with_its_path() {
     }
 }
 
-/// NATIVE-7: how many structs stand side by side in a type has no limit. Only
-/// how many stand one inside another has one.
+/// NATIVE-7: how many structs stand side by side in a type has no limit.
 #[test]
 fn a_wide_struct_has_a_description() {
     const FIELDS: usize = 250;
@@ -420,6 +419,29 @@ fn a_wide_struct_has_a_description() {
     let (said, output) = written(&source, kept());
     assert_eq!(said, [""; 0]);
     assert!(output.tests[0].blocked.is_none());
+}
+
+/// NATIVE-7, TYPE-6: nor has how many stand one inside another. The type at the
+/// end of a long chain is described, or is the one that is refused.
+#[test]
+fn a_deep_struct_has_a_description() {
+    const LINKS: usize = 220;
+    for (leaf, refused) in [("i64", false), ("timezone", true)] {
+        let mut source = "module demo.shapes\nnative const fn outline<R>() -> str\n".to_string();
+        for link in 0..LINKS {
+            source.push_str(&format!("struct Link{link} {{ next: Link{} }}\n", link + 1));
+        }
+        source.push_str(&format!("struct Link{LINKS} {{ end: {leaf} }}\n"));
+        source.push_str("test one { assert outline<Link0>() == \"\" }\n");
+        let (said, output) = written(&source, kept());
+        assert_eq!(output.tests[0].blocked.is_some(), refused, "{said:?}");
+        let path = format!(
+            "`Link0{}.end` is a `timezone`, which",
+            ".next".repeat(LINKS)
+        );
+        assert_eq!(said.len(), usize::from(refused), "{said:?}");
+        assert!(said.iter().all(|said| said.contains(&path)), "{said:?}");
+    }
 }
 
 /// SVC-30, CSVC-9: the class of an adaptor that offers and takes nothing, as
