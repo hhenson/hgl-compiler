@@ -140,21 +140,15 @@ use hgl_engine::collections::{
     SetRecord,
 };
 use hgl_engine::composite::{AtomicRecord, Described, EntryParts, PartsRecord, Told};
+use hgl_engine::types::Value;
 
 /// The scalars that a test records: each `record` and `null` of the engine's `roles!`.
 mod scalars {
     use hgl_engine::types::{Member, Str, Value};
     use hgl_value_rules::compare::CmpResult;
     use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
-    use hgl_value_rules::text::{date_literal, datetime_literal, time_literal};
 
     use super::{Cell, Recorded, Tolerance};
-
-    fn written(write: impl FnOnce(&mut String)) -> String {
-        let mut out = String::new();
-        write(&mut out);
-        out
-    }
 
     /// Whether a value that is no [`Value`], and so holds no number, is the one expected.
     fn same<T: PartialEq>(seen: &T, expected: &T, _: &mut Tolerance) -> bool {
@@ -194,19 +188,10 @@ mod scalars {
             Member::text(*$value).to_owned()
         };
         // TST-4. A record and a failure show the literal, `@2026-11-22T09:30Z`, as
-        // hgraph's do. The engine's own text of these three is that of `convert<str>`
-        // (FMT-5), which has no `@`.
-        (Date, $value:expr) => {
-            written(|out| date_literal(out, *$value))
-        };
-        (Time, $value:expr) => {
-            written(|out| time_literal(out, *$value))
-        };
-        (DateTime, $value:expr) => {
-            written(|out| datetime_literal(out, *$value))
-        };
+        // hgraph's do. What that is, the engine says for each type, also inside a
+        // collection.
         ($other:tt, $value:expr) => {
-            written(|out| Value::write_text($value, out, true))
+            Value::literal($value)
         };
     }
 

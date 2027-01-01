@@ -1769,9 +1769,7 @@ impl<'a> Typer<'a> {
         };
         if !unmet_reported(self.results.diagnostics, at) {
             let report = unjudged_candidate(self.env.program, unjudged, at);
-            if !self.results.diagnostics.as_slice().contains(&report) {
-                self.results.diagnostics.emit(report);
-            }
+            self.results.diagnostics.emit(report);
         }
         true
     }
