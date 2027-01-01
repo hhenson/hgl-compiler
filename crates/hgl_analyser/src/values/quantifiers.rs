@@ -6,6 +6,7 @@
 //! its tentative inference into the entry that follows.
 
 mod alternatives;
+mod doubts;
 pub(super) use alternatives::unresolved_choices;
 
 use crate::values::operands::DeclarationOperands;
@@ -55,6 +56,18 @@ pub(super) struct Offers {
     tied_identity: bool,
     pub(super) complete: bool,
     refuted: bool,
+}
+
+/// One reading of a quantifier, for the trials of its elements (GEN-10b).
+struct Visited<'a> {
+    /// Where the quantifier declares its name.
+    at: Location,
+    body: SourceUse,
+    /// The packs, with those that the state supplies.
+    sequences: Cow<'a, [TypePackArgument]>,
+    /// What the name stands for, in order, and whether that is all.
+    elements: Vec<Argument>,
+    complete: bool,
 }
 
 /// GEN-3c.3: what is solved together, open slots and the conjuncts that read them.
@@ -260,7 +273,7 @@ pub(super) fn pending_pack_generics(
         let already_matched = pack.types[..first_unwhole].iter().any(|ty| {
             let elem = Argument::Type(ty.clone());
             !body_offers(
-                program,
+                (program, None),
                 &body,
                 generics,
                 (&types, &[]),
@@ -573,7 +586,7 @@ impl Witnesses<'_, '_> {
             }
             offered |= progress;
             exhaustive &= complete;
-            let Some(best) = winners.first.or(winners.common) else {
+            let Some(mut best) = winners.first.or(winners.common) else {
                 // GEN-3c.3: an exhaustive refutation of this group
                 // stands even when an independent view is incomplete.
                 if progress && complete {
@@ -582,6 +595,23 @@ impl Witnesses<'_, '_> {
                 failed = true;
                 continue;
             };
+            // GEN-10b.1–2, GEN-7a: an element of the caller's own type may
+            // come first in an instance. Nothing that the group would take
+            // from a later one is known here, nor what follows from it.
+            let refuted = |state: &mut [Option<Argument>]| {
+                close(state);
+                terms.iter().any(|term| refutes(term, state))
+            };
+            let siblings = doubts::Siblings {
+                terms: &terms,
+                refuted: &refuted,
+            };
+            if !self
+                .doubted(&anys, (&*found, &best[..]), siblings)
+                .is_empty()
+            {
+                best.clone_from_slice(found);
+            }
             for (slot, value) in chosen.iter_mut().zip(best) {
                 if slot.is_none() {
                     *slot = value;
@@ -623,19 +653,13 @@ impl Witnesses<'_, '_> {
         condition: &SourceUse,
         state: &[Option<Argument>],
     ) -> Option<Offers> {
-        let view = condition.iteration_domain()?;
-        let body = condition.iteration_body()?.condition_term();
-        let name = condition.quantifier_name()?;
-        let sequences = trial_packs(self.generics, self.packs, state);
-        let (elements, mut complete) = view_elements_with_completeness(
-            self.program,
-            view,
-            &name.text,
-            self.generics,
-            &sequences,
-            state,
-        )?;
-        let at = Location::new(self.declaration.at.file, name.span);
+        let Visited {
+            at,
+            body,
+            sequences,
+            elements,
+            mut complete,
+        } = self.visited(condition, state)?;
         let types = PackTypes::new(self.generics, &sequences);
         let mut offers = Vec::new();
         let mut refuted = self.typer.is_none() && complete;
@@ -686,7 +710,7 @@ impl Witnesses<'_, '_> {
                 )
             } else {
                 body_offers(
-                    self.program,
+                    (self.program, self.typer),
                     &body,
                     self.generics,
                     (&types, self.held),
@@ -725,6 +749,29 @@ impl Witnesses<'_, '_> {
             tied_identity,
             complete,
             refuted,
+        })
+    }
+
+    /// What `condition`, a quantifier, visits with `state` in place.
+    fn visited(&self, condition: &SourceUse, state: &[Option<Argument>]) -> Option<Visited<'_>> {
+        let view = condition.iteration_domain()?;
+        let body = condition.iteration_body()?.condition_term();
+        let name = condition.quantifier_name()?;
+        let sequences = trial_packs(self.generics, self.packs, state);
+        let (elements, complete) = view_elements_with_completeness(
+            self.program,
+            view,
+            &name.text,
+            self.generics,
+            &sequences,
+            state,
+        )?;
+        Some(Visited {
+            at: Location::new(self.declaration.at.file, name.span),
+            body,
+            sequences,
+            elements,
+            complete,
         })
     }
 
@@ -1330,7 +1377,8 @@ fn type_reader<'a>(
 }
 
 /// GEN-7a: preserve caller parameters wherever the written shape fits.
-/// Only a failed match needs projections of the caller's exact equalities.
+/// Only a failed match needs projections of the caller's exact equalities,
+/// and the types of the parameters that its `requires` leaves one type each.
 fn match_shape<T>(
     caller: Option<&super::Typer<'_>>,
     actual: &Type,
@@ -1340,17 +1388,33 @@ fn match_shape<T>(
         if !names_parameter(actual) {
             return None;
         }
-        caller?
-            .flow
-            .equal_types()?
-            .projections([actual])
-            .find_map(|[shape]| {
-                if shape == *actual || !known_type(&shape) {
-                    return None;
-                }
-                try_shape(&shape)
-            })
+        let flow = &caller?.flow;
+        let mut with_only_types = |shape: &Type| {
+            let only: Vec<_> = (flow.trial_parameters())
+                .filter(|at| crate::type_facts::mentions(shape, &[*at]))
+                .filter_map(|at| Some((at, Argument::Type(flow.only_type_left(at)?))))
+                .collect();
+            let map: Vec<_> = only.iter().map(|(at, ty)| (*at, ty)).collect();
+            let placed = (!map.is_empty()).then(|| crate::declared::substitute_within(shape, &map));
+            [Some(shape), placed.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|shape| *shape != actual && known_type(shape))
+                .find_map(&mut try_shape)
+        };
+        with_only_types(actual).or_else(|| {
+            (flow.equal_types()?.projections([actual])).find_map(|[shape]| with_only_types(&shape))
+        })
     })
+}
+
+/// GEN-7a: whether two types are known to be one, as they are written or
+/// by an equality that the caller states of either.
+fn same_as_stated(caller: Option<&super::Typer<'_>>, left: &Type, right: &Type) -> bool {
+    let same = |one: &Type, other: &Type| (same_type(one, other) == Some(true)).then_some(());
+    match_shape(caller, left, |left| same(left, right))
+        .or_else(|| match_shape(caller, right, |right| same(left, right)))
+        .is_some()
 }
 
 fn equality(
@@ -1388,7 +1452,7 @@ fn equality(
         })
         .collect();
     if unresolved.is_empty() {
-        return known_type(&left) && known_type(&right) && same_type(&left, &right) == Some(true);
+        return known_type(&left) && known_type(&right) && same_as_stated(caller, &left, &right);
     }
     if unresolved.len() != 1 {
         return false;
@@ -1442,7 +1506,7 @@ fn equality(
 /// Offers in written order and whether every alternative could be
 /// checked. A skipped alternative cannot prove rejection (GEN-3c).
 fn body_offers(
-    program: &Program,
+    (program, caller): (&Program, Option<&super::Typer<'_>>),
     body: &SourceUse,
     generics: &[GenericParameter],
     (packs, held): (&PackTypes<'_>, &[Location]),
@@ -1456,7 +1520,7 @@ fn body_offers(
     if relation.predicate() == Some(Predicate::Equal) {
         let mut trial = found.to_vec();
         if equality(
-            (program, None),
+            (program, caller),
             &relation,
             generics,
             (packs, held),
@@ -1474,7 +1538,14 @@ fn body_offers(
         }
         return (Vec::new(), true);
     }
-    membership_offers(program, &relation, generics, (packs, held), keys, found)
+    membership_offers(
+        (program, caller),
+        &relation,
+        generics,
+        (packs, held),
+        keys,
+        found,
+    )
 }
 
 /// GEN-3c, GEN-10b.5: return the first written alternative that
@@ -1555,7 +1626,7 @@ pub(super) fn every_alternative_names(program: &Program, set: &SourceUse, at: Lo
 /// included, and the unresolved generic stands inside no `strip_null`
 /// (GEN-3).
 fn membership_offers(
-    program: &Program,
+    (program, caller): (&Program, Option<&super::Typer<'_>>),
     relation: &SourceUse,
     generics: &[GenericParameter],
     (packs, held): (&PackTypes<'_>, &[Location]),
@@ -1617,7 +1688,7 @@ fn membership_offers(
             // The alternative is fully resolved: it tests, and binds
             // nothing.
             0 => {
-                if known(&alternative) && same_type(&left, &alternative) == Some(true) {
+                if known(&alternative) && same_as_stated(caller, &left, &alternative) {
                     offers.push(AnyOffer {
                         element: 0,
                         alternative: index,
@@ -1629,21 +1700,23 @@ fn membership_offers(
                 if !every_alternative_names(program, right, unresolved[0]) {
                     continue;
                 }
-                let mut trial = found.to_vec();
-                infer(&alternative, &left, generics, &mut trial);
-                let map: Vec<_> = generics
-                    .iter()
-                    .zip(&trial)
-                    .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
-                    .collect();
-                let checked_left = crate::declared::substitute_within(&left, &map);
-                let checked = crate::declared::substitute_within(&alternative, &map);
-                if !known(&checked_left)
-                    || !known(&checked)
-                    || same_type(&checked_left, &checked) != Some(true)
-                {
+                let Some(trial) = match_shape(caller, &left, |left| {
+                    let mut trial = found.to_vec();
+                    infer(&alternative, left, generics, &mut trial);
+                    let map: Vec<_> = generics
+                        .iter()
+                        .zip(&trial)
+                        .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+                        .collect();
+                    let checked_left = crate::declared::substitute_within(left, &map);
+                    let checked = crate::declared::substitute_within(&alternative, &map);
+                    (known(&checked_left)
+                        && known(&checked)
+                        && same_type(&checked_left, &checked) == Some(true))
+                    .then_some(trial)
+                }) else {
                     continue;
-                }
+                };
                 let binding = if held.contains(&unresolved[0]) {
                     None
                 } else {

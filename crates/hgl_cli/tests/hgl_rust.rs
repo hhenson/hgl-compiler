@@ -331,7 +331,8 @@ fn no_help_names_the_target() {
     }
 }
 
-/// UNIT-11, DBG-2: a dependency on unsupported core code blocks the whole emit.
+/// UNIT-11, DBG-2, DBG-3: a dependency on unsupported core code blocks the whole emit.
+/// Core's `debug_print` cannot call the program's own `convert` yet.
 #[test]
 fn a_core_dependency_cannot_silently_drop_an_export() {
     let demo = Demo::new("core_blocked");
@@ -340,10 +341,9 @@ fn a_core_dependency_cannot_silently_drop_an_export() {
         "watch.hgl",
         r#"module demo.watch
 export fn keep(x: i64) -> i64 => x
-export fn watch(x: i64) -> i64 {
-    debug_print("seen {}", x)
-    return x
-}
+export struct Lot { size: i64 }
+impl const fn convert(value: Lot) -> str => "lot"
+export fn watch(book: dict<str, Lot>) { debug_print("seen {}", book) }
 "#,
     );
     let out = demo.directory.join("out");

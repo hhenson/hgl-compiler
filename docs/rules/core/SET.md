@@ -16,7 +16,8 @@ hgraph: partial
 
 hgl-rust: partial
 
-- `keys` and `_dict_keys` in value code (#5199). A graph's key set remains unsupported.
+- `keys` and `_dict_keys` in value code (#5199).
+- `keys` of a connection is a node of the engine, for a dictionary with entries of any type (#5303). It ticks as a key comes or goes, also one of a mapped child with no value (MAP-10), and is silent on a change of a value. Left: a dictionary that the target does not write as a connection.
 
 ## SET-2
 

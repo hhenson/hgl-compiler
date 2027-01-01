@@ -11,3 +11,9 @@ analyser: partial
 - Left: an argument that is itself a call only its requested output selects
 
 hgraph: done
+
+- Named and symbol calls use the selected candidate's module, declaration and instance to name its value function or temporal wiring. C++ sees the selected candidate's own name (`emit::names::placed`).
+
+hgl-rust: partial
+
+- Left: a candidate given a function (#5308), one with no body in HGL but for core's `keys`, and a call from core back into the program (#5308).
