@@ -145,11 +145,33 @@ fn quotes(x: i64) -> rolling_window<Quote, 2us, 0us> { when { return Quote(price
     for part in [
         "Option<i64>",
         "Vec<i64>",
-        "Vec<(i64, i64)>",
+        "Entries<i64, i64>",
+        "Members<i64>",
         "Both<i64,",
         "update_window(Some(temp2)",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// TST-16, TYPE-14. An eval of a window of a nullable records each arrival, and a null is
+/// one.
+#[test]
+fn an_eval_records_a_null_that_arrived() {
+    for window in [
+        "rolling_window<i64?, 3, 1>",
+        "rolling_window<i64?, 2us, 0us>",
+    ] {
+        let (text, said) = module(&format!(
+            "module m
+fn maybe(x: i64?) -> {window} {{ when {{ return x }} }}
+test arrivals {{ assert eval maybe([4, null, 5]) == [4, null, _, 5] }}
+"
+        ));
+        assert_eq!(said, [""; 0], "{window}");
+        // The input and the expectation have the same cells.
+        let cells = "(0, Some(4)), (1, None), (3, Some(5))";
+        assert_eq!(text.matches(cells).count(), 2, "{text}");
     }
 }
 

@@ -118,7 +118,9 @@ hgraph: partial
   A final drop or a gap clears it (TIME-7, TYPE-16, #3196).
   An explicit removal followed by the same empty list stays quiet (#2586).
   Fixed and growing lists report a composite position as removed when it
-  held a value before evaluation and ends without one (#2813, #2816, #2907).
+  held a value before evaluation and ends without one (#2813, #2816). So does a
+  list of scalars. A shrink names each position that it drops, with a value or
+  not (TYPE-16e.6, #5346).
   A shrink still reports the loss if the writer first invalidated the
   position or its last value (END-11).
   Two fixed lists in one struct keep their records apart: a first value in one
