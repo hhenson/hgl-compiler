@@ -23,6 +23,16 @@ hgraph: partial
 
 - Wires dependencies without reading live payloads. hgraph evaluates the graph in
   dependency order, coalescing same-cycle work.
+- A `capture` runs its part at the rank that its arguments give the host, the
+  first part and each that follows a failure. What watches the arguments and
+  chooses a new part has ranks inside the host alone (#5347). Tests:
+  `audit.captured_ranks.hgl`, `audit.price_order.hgl`, `audit.paired_trades.hgl`
+  and the rank cases of `capture_tests.cpp`.
+- Left: an argument made of separate connections that the part takes by `ref`, or
+  one of a plain abstract struct, goes through a node before the host, which is a
+  rank later for it.
+- Left: a reader of the result of a `capture`, an `if` or a `switch` is a rank or
+  more later than one above the host, as the library gives the result by a node.
 - Writes the feedbacks of the services an adaptor of HGL serves (SVC-23, SVC-24).
 - A `rolling_window` crosses a feedback as core's `CSVC-5` says (SVC-53).
 
