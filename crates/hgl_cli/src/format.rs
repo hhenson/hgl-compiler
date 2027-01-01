@@ -167,7 +167,8 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
         };
     }
     let (roots, libraries) = if arguments.paths.is_empty() {
-        match project_roots(arguments.check, &mut widths) {
+        let manifest = find_manifest(Path::new(".")).map_err(failure);
+        match manifest.and_then(|file| project_roots(file, arguments.check, &mut widths)) {
             Ok(found) => found,
             Err(status) => return status,
         }
@@ -198,14 +199,15 @@ pub(crate) fn run(arguments: &FormatArgs) -> ExitCode {
     }
 }
 
-/// The roots of the project found from the current directory: its `source`
-/// and its `tests`. With them come the directories of its `path` libraries,
+/// The roots of the project whose manifest is `found`, looked for from the
+/// current directory: its `source` and its `tests`. With them come the directories of its `path` libraries,
 /// whose files are not the project's own, also inside one of its roots.
 fn project_roots(
+    found: Option<PathBuf>,
     check: bool,
     widths: &mut Widths,
 ) -> Result<(Vec<SourcePath>, BTreeSet<PathBuf>), ExitCode> {
-    let Some(file) = find_manifest(Path::new(".")).map_err(failure)? else {
+    let Some(file) = found else {
         return Err(failure(
             "no hgl.toml was found here or in any parent directory: give a PATH to format",
         ));
@@ -361,6 +363,22 @@ fn standard_input(arguments: &FormatArgs, options: Options) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The search itself is not made here: what it finds above a directory is
+    /// up to the machine.
+    #[test]
+    fn with_no_path_and_no_manifest_it_is_refused() {
+        let mut widths = Widths {
+            given: None,
+            read: HashMap::new(),
+        };
+        let Err(status) = project_roots(None, true, &mut widths) else {
+            panic!("there is no project");
+        };
+        // An `ExitCode` can be shown, but not compared.
+        let failed = ExitCode::from(EXIT_FAILED);
+        assert_eq!(format!("{status:?}"), format!("{failed:?}"));
+    }
 
     #[test]
     fn a_file_saved_meanwhile_is_not_replaced() {

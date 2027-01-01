@@ -554,10 +554,10 @@ none of its libraries. Each file is read on its own: no program, lock or core
 is needed.
 
 With no path, the directory of a `path` library is not searched, also where it
-is inside `source` or a link leads to it. To find these directories, the
-manifests of the project's `path` libraries are read, and of those that they
-name, except for a library whose `rev` or `path` the project gives itself
-(LIB-9). A directory that is not there is passed over. A manifest that is there
+is inside `source` or a link leads to it, and no link in it is followed, also
+as a step of another link. To find these directories, the manifests of the
+project's `path` libraries are read, and of those that they name, except for a
+library whose `rev` or `path` the project gives itself (LIB-9). A directory that is not there is passed over. A manifest that is there
 and cannot be read stops the command before any file is changed, also for a
 library outside `source`: it may name one inside. Giving a path reads no
 library's manifest for this.

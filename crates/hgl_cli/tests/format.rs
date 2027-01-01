@@ -114,18 +114,6 @@ fn arguments_that_do_not_fit_are_refused() {
     }
 }
 
-/// With no path the project is looked for from the current directory up. The
-/// root of the file system has nothing above it, so neither the place of the
-/// checkout nor that of temporary files matters. `--check` writes nothing.
-#[test]
-fn with_no_path_and_no_manifest_it_is_refused() {
-    let current = std::env::current_dir().unwrap();
-    let root = current.ancestors().last().unwrap();
-    let output = inside(root, &["--check"], 2);
-    let errors = text(&output.stderr);
-    assert!(errors.contains("no hgl.toml was found"), "{errors}");
-}
-
 /// Runs `hgl format` with `arguments` in `directory`, and expects `status`.
 fn inside(directory: &Path, arguments: &[&str], status: i32) -> Output {
     let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl"))
@@ -234,6 +222,20 @@ fn with_no_path_no_link_in_a_library_is_followed() {
     // Links of the project's own into the library.
     symlink(&library, project.join("a.hgl")).unwrap();
     symlink(project.join("curves/hgl"), project.join("linked")).unwrap();
+    // And those that lead on through a link in the library: out of the
+    // project, to a directory below, to a file, back up and to no end.
+    write(&directory, "outside/below/d.hgl", UGLY);
+    symlink(&outside, project.join("curves/b.hgl")).unwrap();
+    symlink("endless", project.join("curves/endless")).unwrap();
+    for (name, target) in [
+        ("out", "curves/outside"),
+        ("below", "curves/outside/below"),
+        ("b.hgl", "curves/b.hgl"),
+        ("up", "curves/loop"),
+        ("endless", "curves/endless"),
+    ] {
+        symlink(target, project.join(name)).unwrap();
+    }
 
     let output = inside(&project, &["--check"], 1);
     let listed = text(&output.stdout);
@@ -245,6 +247,25 @@ fn with_no_path_no_link_in_a_library_is_followed() {
     assert_eq!(fs::read_to_string(&shared).unwrap(), NEAT);
     assert_eq!(fs::read_to_string(&library).unwrap(), UGLY);
     assert_eq!(fs::read_to_string(&outside).unwrap(), UGLY);
+}
+
+/// A root with no file but a library's has nothing to format, and is no
+/// mistaken one.
+#[test]
+fn with_no_path_a_root_may_hold_a_library_alone() {
+    let directory = scratch("library_alone");
+    let library = write(&directory, "curves/a.hgl", UGLY);
+    write(&directory, "curves/hgl.toml", "source = ['.']\n");
+    for source in [".", "curves"] {
+        let manifest =
+            format!("source = ['{source}']\n[dependencies]\ncurves = {{ path = 'curves' }}\n");
+        write(&directory, "hgl.toml", &manifest);
+        let output = inside(&directory, &["--check"], 0);
+        let listed = text(&output.stdout);
+        assert_eq!(listed, "0 files would change, 0 have the layout\n");
+        inside(&directory, &[], 0);
+        assert_eq!(fs::read_to_string(&library).unwrap(), UGLY);
+    }
 }
 
 /// LIB-9: the project's `path` for `rates` decides, so the directory that
