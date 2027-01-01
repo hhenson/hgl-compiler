@@ -145,6 +145,16 @@ fn relay<T>(r: result<result<T, error>, error>) -> result<result<T, error>, erro
 fn nested_argument(r: result<i64, error>) -> result<result<i64, error>, error> => relay(r)
 fn explicit(p: i64?) -> result<i64?, error> => ok(p)
 
+# TYPE-13: a result of another error is no `result<T, error>` itself, so it is
+# the payload, whole.
+fn holds<T>(r: result<T, error>) -> bool { when { return true } }
+fn holds_nested<T>(r: result<result<T, error>, error>) -> bool { when { return true } }
+operator kept<A>(r: A) -> bool
+impl fn kept<T>(r: result<T, error>) -> bool { when { return true } }
+fn other_error(r: result<i64, str>) -> bool => holds(r)
+fn other_error_within(r: result<result<i64, str>, error>) -> bool => holds_nested(r)
+fn other_error_candidate(r: result<i64, str>) -> bool => kept(r)
+
 # "A connection of T given where `result<T?, error>` is expected is not
 # widened first and then made a success."
 fn widened_first(x: i64) -> result<i64?, error> {
@@ -231,6 +241,41 @@ fn of_a_result(leg: result<Leg, error>) -> i64 {
     );
 }
 
+/// Checks `read_of`, which picks a `given` of `value` and goes on with `body`
+/// to give a `result`. The pick is an ordinary value in the instance that
+/// `ordinary` calls and a connection in the one that `temporal` calls (GEN-7).
+/// `told` is what each of the two calls reports, as [`marked`] has it, or
+/// nothing.
+#[track_caller]
+fn in_either_instance(
+    declarations: &str,
+    (given, value): (&str, &str),
+    (result, body): (&str, &str),
+    told: [&str; 2],
+) {
+    let [ordinary, temporal] = told.map(|mark| match mark {
+        "" => String::new(),
+        mark => format!(" #! {mark}"),
+    });
+    let source = format!(
+        r#"module m
+struct Leg {{ price: i64 }}
+operator pick<T>(items: T) -> {given}
+impl const fn pick(items: list<i64>) -> {given} => {value}
+impl fn pick(items: list<f64>) -> {given} {{ when valid(items) {{ return {value} }} }}
+{declarations}
+fn read_of<T>() -> {result} requires pick(list<T>) -> {given} {{
+    let items: list<T> = []
+    let picked = pick(items)
+    {body}
+}}
+fn ordinary() -> {result} => read_of<i64>(){ordinary}
+fn temporal() -> {result} => read_of<f64>(){temporal}
+"#
+    );
+    marked(&[("m.hgl", &source)]);
+}
+
 /// ERR-9, GEN-19e, ERR-15: a read of an element, a property, a field or a
 /// position of a connection that has none gets one report, where it is
 /// written and at the call whose instance makes the base a connection
@@ -256,24 +301,13 @@ fn a_read_of_a_part_of_a_connection_gets_one_report() {
             "ERR-15",
         ),
     ] {
-        let source = format!(
-            r#"module m
-struct Leg {{ price: i64 }}
-operator pick<T>(items: T) -> {wrapper}
-impl const fn pick(items: list<i64>) -> {wrapper} => {value}
-impl fn pick(items: list<f64>) -> {wrapper} {{ when valid(items) {{ return {value} }} }}
-
-fn read_of<T>() -> {result} requires pick(list<T>) -> {wrapper} {{
-    let items: list<T> = []
-    let picked = pick(items)
-    return picked{read}
-}}
-fn ordinary() -> {result} => read_of<i64>()
-fn temporal() -> {result} => read_of<f64>() #! type/type.mismatch {rule}
-fn direct(given: {wrapper}) -> {result} => given{read} #! type/type.mismatch {rule}
-"#
+        let report = format!("type/type.mismatch {rule}");
+        in_either_instance(
+            &format!("fn direct(given: {wrapper}) -> {result} => given{read} #! {report}"),
+            (wrapper, value),
+            (result, &format!("return picked{read}")),
+            ["", &report],
         );
-        marked(&[("m.hgl", &source)]);
     }
 }
 
@@ -286,48 +320,63 @@ fn a_success_is_made_where_an_instance_gives_a_connection() {
         ("i64", "result<i64, error>"),
         ("i64?", "result<i64?, error>"),
     ] {
-        for (body, kept) in [
-            ("return picked", ""),
-            ("let held: PLACE = picked\n    return held", ""),
-            ("return keep(picked)", "fn keep(r: PLACE) -> PLACE => r\n"),
+        let keep = format!("fn keep(r: {place}) -> {place} => r");
+        let held = format!("let held: {place} = picked\n    return held");
+        for (declarations, body) in [
+            ("", "return picked"),
+            ("", held.as_str()),
+            (keep.as_str(), "return keep(picked)"),
         ] {
-            let source = format!(
-                r#"module m
-operator pick<T>(items: T) -> {given}
-impl const fn pick(items: list<i64>) -> {given} => 1
-impl fn pick(items: list<f64>) -> {given} {{ when valid(items) {{ return 2 }} }}
-{kept}
-fn read_of<T>() -> PLACE requires pick(list<T>) -> {given} {{
-    let items: list<T> = []
-    let picked = pick(items)
-    {body}
-}}
-fn ordinary() -> PLACE => read_of<i64>() #! type/type.mismatch EXPR-5
-fn temporal() -> PLACE => read_of<f64>()
-"#
+            in_either_instance(
+                declarations,
+                (given, "1"),
+                (place, body),
+                ["type/type.mismatch EXPR-5", ""],
             );
-            marked(&[("m.hgl", &source.replace("PLACE", place))]);
         }
     }
+}
+
+/// GEN-5c, GEN-5d, GEN-7e: an operator given such a value selects in each
+/// instance. A candidate that takes a success, or whose result its place
+/// makes one, takes the connection and not the ordinary value.
+#[test]
+fn an_operator_given_what_may_be_a_connection_selects_in_each_instance() {
+    let no_candidate = "operator/operator.no_candidate GEN-5";
+    in_either_instance(
+        "operator keep<A>(r: A) -> i64\n\
+         impl const fn keep(r: result<i64, error>) -> i64 => 1",
+        ("i64", "1"),
+        ("i64", "return keep(picked)"),
+        [no_candidate, ""],
+    );
+    in_either_instance(
+        "operator price<A>(r: A) -> i64\n\
+         impl const fn price(r: i64) -> i64 => r",
+        ("i64", "1"),
+        ("result<i64, error>", "return price(picked)"),
+        [no_candidate, ""],
+    );
+    // ERR-12: the ordinary `i64?` is read, and the connection made a success.
+    in_either_instance(
+        "operator cost<A>(r: A) -> i64\n\
+         impl const fn cost(r: i64) -> i64 => 1\n\
+         impl const fn cost(r: result<i64?, error>) -> i64 => 2",
+        ("i64?", "1"),
+        ("i64", "return cost(picked)"),
+        ["", ""],
+    );
 }
 
 /// GEN-7, ERR-15: a `T?` takes an ordinary `result<T?, error>` as its T, and a
 /// connection of one as the `T?`, so neither instance rejects.
 #[test]
 fn a_nullable_takes_a_nullable_success_in_either_instance() {
-    annotated(
-        r#"
-operator pick<T>(items: T) -> result<i64?, error>
-impl const fn pick(items: list<i64>) -> result<i64?, error> => ok(1)
-impl fn pick(items: list<f64>) -> result<i64?, error> { when valid(items) { return ok(2) } }
-fn read_of<T>() -> i64? requires pick(list<T>) -> result<i64?, error> {
-    let items: list<T> = []
-    let picked = pick(items)
-    return picked
-}
-fn ordinary() -> i64? => read_of<i64>()
-fn temporal() -> i64? => read_of<f64>()
-"#,
+    in_either_instance(
+        "",
+        ("result<i64?, error>", "ok(1)"),
+        ("i64?", "return picked"),
+        ["", ""],
     );
 }
 
@@ -484,6 +533,24 @@ fn a_connection_made_a_success_ranks_last() {
     ] {
         assert_eq!(selected(&checked, function), [candidate], "{function}");
     }
+}
+
+/// GEN-5f, condition 4, and GEN-5e, condition 3: a result made the success of
+/// another is given whole and counts as no read, so candidates that are each
+/// better at one argument are ambiguous.
+#[test]
+fn a_result_made_a_success_is_no_read() {
+    annotated(
+        r#"
+operator pair<A, B>(r: A, p: B) -> i64
+impl const fn pair(r: result<result<i64, error>, error>, p: i64) -> i64 => 1
+impl const fn pair(r: result<i64, error>, p: i64?) -> i64 => 2
+fn crossed(r: result<i64, error>, x: i64) -> i64 {
+    # expect-error(operator, "operator.ambiguous")
+    return pair(r, x)
+}
+"#,
+    );
 }
 
 /// GEN-7, D1: a generic graph is judged where it is declared, for every type

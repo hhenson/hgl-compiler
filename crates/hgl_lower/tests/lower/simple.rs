@@ -3,10 +3,10 @@
 use hgl_diagnostics::Diagnostics;
 
 use super::{LIMITS, PASSES, declaration, each_cell, program};
-use crate::selection::Step;
-use crate::services::BodyId;
-use crate::simple::{Simple, literal, micros};
-use crate::wire::Wired;
+use hgl_lower::selection::Step;
+use hgl_lower::services::BodyId;
+use hgl_lower::simple::{Simple, literal, micros};
+use hgl_lower::wire::Wired;
 
 /// What each argument after the first of the one call in `f` is, `call` being
 /// that call's arguments.
@@ -19,7 +19,7 @@ fn f(value: i64, const by: i64) -> i64 => taken({call})
     );
     let program = program(&[("m.hgl", &source)]);
     let mut diagnostics = Diagnostics::new();
-    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
     let module = program.module_index("m").unwrap();
     let f = declaration(&program.modules[module], "f");
     let graph = lowered.graphs.body(BodyId::Declared((module, f)));
@@ -27,7 +27,7 @@ fn f(value: i64, const by: i64) -> i64 => taken({call})
     let Step::Wire(wire) = &graph.body[0].steps[0] else {
         panic!("a call")
     };
-    let Wired::Call { call } = &wire.what else {
+    let Wired::Call { call, .. } = &wire.what else {
         panic!("a call")
     };
     let inputs = call.inputs[1..].iter();
