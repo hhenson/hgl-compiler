@@ -399,7 +399,16 @@ impl Writer<'_> {
                 }
             }
         }
-        let compared = if let Some((trace, left)) = held {
+        let compared = if let Some((mut trace, left)) = held {
+            if !within.is_empty() && !trace.order.is_empty() {
+                // NUM-4. A bad option is found before the times are, as on hgraph.
+                let checked = format!(
+                    "{pad}let _within = {options};\n\
+                     {pad}::hgl_test_host::Within::check(_within.as_ref())?;\n"
+                );
+                trace.order.insert_str(0, &checked);
+                options = "_within".to_owned();
+            }
             let expected = expected(&trace.cells, negated, left, &options);
             comparison(&recordings[0], &trace.order, &expected, &pad)
         } else {

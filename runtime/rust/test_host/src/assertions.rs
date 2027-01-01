@@ -146,8 +146,9 @@ impl Within {
         within.map_or_else(Tolerance::default, |of| Tolerance::new(of.abs, of.rel))
     }
 
-    /// NUM-4: a bad option fails even where there is nothing to compare.
-    pub(super) fn check(within: Option<&Self>) -> Result<(), Fault> {
+    /// NUM-4: a bad option fails even where there is nothing to compare. A test calls it
+    /// where it holds the times of a trace to an order, which comes after this.
+    pub fn check(within: Option<&Self>) -> Result<(), Fault> {
         let Some(Self { at, .. }) = within else {
             return Ok(());
         };

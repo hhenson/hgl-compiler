@@ -327,7 +327,7 @@ fn a_computed_value_of_endless_parts_is_refused_at_once() {
 }
 
 /// TST-4, TST-16, EXPR-13: a kept recording is compared after the options, with cells on
-/// either side or with another recording. Results of one type share a record type.
+/// either side or with another recording. The options are checked before the times of cells. Results of one type share a record type.
 #[test]
 fn a_kept_trace_is_compared_after_the_options() {
     let text = written(
@@ -343,6 +343,10 @@ test cells {
 test parts {
     let seen = eval same(q: [Quote(bid: 1.0)])
     assert seen =={abs: 0.5} eval same(q: [Quote(bid: 1.5)])
+}
+test times {
+    var t = 1us
+    assert eval price(x: [1.0]) =={abs: 0.5} [t: 1.0]
 }
 ",
     );
@@ -362,9 +366,18 @@ test parts {
             "pub fn parts(",
             "let temp1: f64 = 0.5_f64;",
             "seen.compare(&_right, false, Some(::hgl_test_host::Within { abs: temp1, rel: 0.0,",
+            "pub fn times(",
+            "let temp1: f64 = 0.5_f64;",
+            "let _started = _left.start();",
+            "let _within = Some(::hgl_test_host::Within { abs: temp1, rel: 0.0,",
+            "::hgl_test_host::Within::check(_within.as_ref())?;",
+            "::hgl_test_host::ordered_times(&[(",
+            "_left.expect(::hgl_test_host::Expected {",
+            "within: _within })?;",
         ],
     );
     let parts = text.split_once("pub fn parts(").unwrap().1;
+    let parts = parts.split_once("pub fn times(").unwrap().0;
     assert_eq!(parts.matches("struct Entry").count(), 1, "{parts}");
 }
 

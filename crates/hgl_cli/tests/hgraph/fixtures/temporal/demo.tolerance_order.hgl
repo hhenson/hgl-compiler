@@ -1,6 +1,6 @@
 module demo.tolerance_order
 
-# eval-run: compiler, 2 tests: when each target evaluates the options of a trace comparison
+# eval-run: compiler, 3 tests: when each target evaluates and checks the options of a trace comparison
 # Both targets run this file (`generated` of hgl_rust_driver).
 fn pass(x: f64) -> f64 => x
 
@@ -51,4 +51,12 @@ test failures {
     }
     assert n == 1
     assert raises("numeric.division_by_zero") { assert eval pass([1.0]) =={abs: inverse(0), rel: -1.0} [1.0] }
+}
+
+# NUM-4, TST-7: a bad option is found before keys that do not rise.
+test times {
+    var t = 1us
+    assert raises("numeric.invalid_tolerance") { assert eval pass([0us: 1.0]) =={abs: -1.0} [t: 1.0, t: 2.0] }
+    assert raises("numeric.invalid_tolerance") { assert [t: 1.0, t: 2.0] !={rel: -1.0} eval pass([0us: 1.0]) }
+    assert eval pass([t: 1.0]) =={abs: 0.5} [t: 1.5]
 }

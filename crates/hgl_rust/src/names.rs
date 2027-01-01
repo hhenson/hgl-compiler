@@ -56,6 +56,7 @@ const WRITTEN: &[&str] = &[
     "_seen",
     "_started",
     "_timer_woke",
+    "_within",
     "at",
     "cases",
     "cycle_now",
