@@ -27,7 +27,7 @@ fn f(value: i64, const by: i64) -> i64 => taken({call})
     let Step::Wire(wire) = &graph.body[0].steps[0] else {
         panic!("a call")
     };
-    let Wired::Call { call } = &wire.what else {
+    let Wired::Call { call, .. } = &wire.what else {
         panic!("a call")
     };
     let inputs = call.inputs[1..].iter();

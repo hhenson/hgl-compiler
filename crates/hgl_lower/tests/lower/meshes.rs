@@ -50,8 +50,8 @@ fn asks(lowered: &Lowered, name: &str) -> Vec<Ask> {
         for step in body.iter().flat_map(|statement| &statement.steps) {
             match step {
                 Step::Wire(wire) => match &wire.what {
-                    Wired::Ask { ask } => found.push((**ask).clone()),
-                    Wired::Capture { capture } => read(&capture.child.body, found),
+                    Wired::Ask { ask, .. } => found.push((**ask).clone()),
+                    Wired::Capture { capture, .. } => read(&capture.child.body, found),
                     _ => {}
                 },
                 Step::KeyedMap(map) => read(&map.child.body, found),
@@ -403,7 +403,7 @@ fn configured_mesh_options(
             .flat_map(|statement| &statement.steps)
             .filter_map(|step| match step {
                 Step::Wire(wire) => match &wire.what {
-                    Wired::Call { call }
+                    Wired::Call { call, .. }
                         if call.callee.declaration() == Some(id(lowered.program, call_name)) =>
                     {
                         Some(call)
@@ -422,7 +422,7 @@ fn configured_mesh_options(
             let asks: Vec<_> = steps
                 .filter_map(|step| match step {
                     Step::Wire(wire) => match &wire.what {
-                        Wired::Ask { ask } => Some(ask),
+                        Wired::Ask { ask, .. } => Some(ask),
                         _ => None,
                     },
                     _ => None,
@@ -438,7 +438,7 @@ fn configured_mesh_options(
             {
                 assert_eq!(signature.parameters[option.parameter].name, name);
                 let actual = match option.from.as_ref().expect("lowered option") {
-                    Operand::Value { value } => {
+                    Operand::Value { value, .. } => {
                         let ExprKind::Local(slot) = value.value.kind else {
                             panic!("expected a hidden local for {name}");
                         };
@@ -453,7 +453,7 @@ fn configured_mesh_options(
                         let (capture_type, _) =
                             capture.constant.as_ref().expect("constant capture");
                         assert_eq!(capture_type, option_type);
-                        let Ok(Operand::Value { value }) = &capture.from else {
+                        let Ok(Operand::Value { value, .. }) = &capture.from else {
                             panic!("expected an ordinary caller value for {name}");
                         };
                         &value.value.kind
@@ -961,7 +961,7 @@ fn keyed(id: str?) -> result<f64, error> => price(id)
             let found: Vec<_> = steps
                 .filter_map(|step| match step {
                     Step::Wire(wire) => match &wire.what {
-                        Wired::Ask { ask } => {
+                        Wired::Ask { ask, .. } => {
                             assert!(ask.key.reads.is_empty(), "{name}");
                             Some("ask")
                         }
@@ -996,7 +996,7 @@ test t {
         let Some(Step::Wire(wire)) = call.steps.last() else {
             panic!("a step");
         };
-        assert!(matches!(&wire.what, Wired::Ask { ask } if ask.path.is_some()));
+        assert!(matches!(&wire.what, Wired::Ask { ask, .. } if ask.path.is_some()));
     });
 }
 

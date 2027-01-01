@@ -43,7 +43,7 @@ fn calls_in_blocks(body: &[Statement], target: BodyId) -> usize {
         .flat_map(|statement| &statement.steps)
         .map(|step| match step {
             Step::Block(block) => calls_in_blocks(&block.body, target),
-            Step::Wire(wire) => usize::from(matches!(&wire.what, Wired::Call { call }
+            Step::Wire(wire) => usize::from(matches!(&wire.what, Wired::Call { call, .. }
                 if call.callee.declaration().map(BodyId::Declared) == Some(target))),
             _ => 0,
         })
@@ -262,7 +262,7 @@ fn switched_pure(x: i64) -> i64 {
                 .flat_map(|stmt| &stmt.steps)
                 .find_map(|step| match step {
                     Step::Wire(wire) => match &wire.what {
-                        Wired::Capture { capture } => Some(capture.child.holds_sink),
+                        Wired::Capture { capture, .. } => Some(capture.child.holds_sink),
                         _ => None,
                     },
                     _ => None,
