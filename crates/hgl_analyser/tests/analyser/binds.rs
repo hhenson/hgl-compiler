@@ -10,8 +10,9 @@ use crate::common;
 use common::{Checked, check, example_modules, marked};
 
 use hgl_analyser::hir::{Bind, ExprKind, Stmt};
-use hgl_analyser::{Argument, Scalar, ServiceInstances, Type};
+use hgl_analyser::{Argument, Constant, ConstantValue, Scalar, ServiceInstances, Type, analyse};
 use hgl_diagnostics::Diagnostics;
+use hgl_source::SourceMap;
 
 /// No findings.
 const NONE: [&str; 0] = [];
@@ -279,6 +280,121 @@ run strategy()
         assert!(applied.is_none(), "ask {ask}");
         assert_eq!(codes(&diagnostics), ["key.unstable"], "ask {ask}");
     }
+}
+
+/// SVC-35, GEN-7, SVC-13 and ERR-9: an adaptor whose body an instance rejects
+/// is not asked for its channel calls, each time it is checked, into a sink
+/// that has the report too. Without the check of its body they are told.
+#[test]
+fn a_rejected_adaptor_instance_ends_its_check_each_time() {
+    let checked = marked(&[
+        (
+            "m.hgl",
+            r#"module m
+export feed numbers<T, const K: i64>() -> T
+channel wire(send: i64) -> i64
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
+const fn mid<V>() -> i64 => need_add<V>()
+export adaptor bad<T, const K: i64> serves numbers<T, K> {
+    for i in 0..<K { let got = wire(i) }
+    let checked = mid<T>()
+    numbers = quiet(checked + K)
+}
+"#,
+        ),
+        (
+            "live.hgl",
+            r#"application live
+use m as m
+fn strategy() -> i64 => 1
+bind m::bad
+run strategy()
+"#,
+        ),
+    ]);
+    let program = &checked.program;
+    let live = (program.modules.iter())
+        .position(|module| module.path == "live")
+        .expect("the application exists");
+    let two = Constant {
+        text: "2".to_string(),
+        value: ConstantValue::Int(2),
+    };
+    let given = [
+        Argument::Type(Type::Scalar(Scalar::Bool)),
+        Argument::Constant(two),
+    ];
+    let mut sink = Diagnostics::new();
+    let bind = (program.applied_bind(live, 0, &given, &mut sink)).expect("the bind is admitted");
+    assert!(sink.is_empty(), "{sink:?}");
+    let codes = |diagnostics: &Diagnostics| -> Vec<String> {
+        (diagnostics.as_slice().iter())
+            .map(|report| report.code.as_str().to_string())
+            .collect()
+    };
+    for check in 1..=2 {
+        program.check_adaptor_instance(&bind, true, &mut sink);
+        assert_eq!(codes(&sink), ["requires.unmet"], "check {check}: {sink:?}");
+    }
+    let mut channels = Diagnostics::new();
+    program.check_adaptor_instance(&bind, false, &mut channels);
+    assert_eq!(codes(&channels), ["channel.call"], "{channels:?}");
+}
+
+/// GEN-13a, GEN-7, ERR-9: an adaptor that its declaration rejects, with a
+/// parameter of no kind, is not read again for a `bind`, each time it is
+/// checked into the sink that has the declaration's reports. A sink without
+/// them has the instance's.
+#[test]
+fn an_adaptor_its_declaration_rejects_is_not_read_for_a_bind() {
+    let files = [
+        (
+            "m.hgl",
+            r#"module m
+export feed numbers<N, T>() -> T
+fn quiet<R>(x: i64) -> R { when valid(x) { } }
+const fn need_add<U>() -> i64 requires add_(U, U) -> U => 1
+const fn mid<V>() -> i64 => need_add<V>()
+export adaptor bad<N, T> serves numbers<N, T> {
+    let wrong: str = 1
+    let checked = mid<T>()
+    numbers = quiet(checked)
+}
+"#,
+        ),
+        (
+            "live.hgl",
+            r#"application live
+use m as m
+fn strategy() -> i64 => 1
+bind m::bad
+run strategy()
+"#,
+        ),
+    ];
+    let mut declared = Diagnostics::new();
+    let parsed = common::files_with_core(&mut SourceMap::new(), &files, &mut declared);
+    let program = analyse(&parsed, &mut declared);
+    let live = (program.modules.iter())
+        .position(|module| module.path == "live")
+        .expect("the application exists");
+    let given = [Scalar::I64, Scalar::Bool].map(|scalar| Argument::Type(Type::Scalar(scalar)));
+    let mut sink = Diagnostics::new();
+    let bind = (program.applied_bind(live, 0, &given, &mut sink)).expect("the bind is admitted");
+    let unmet = |diagnostics: &Diagnostics| {
+        (diagnostics.as_slice().iter())
+            .filter(|report| report.code.as_str() == "requires.unmet")
+            .count()
+    };
+    assert!(declared.has_errors());
+    assert_eq!(unmet(&declared), 0, "{declared:?}");
+    for check in 1..=2 {
+        program.check_adaptor_instance(&bind, true, &mut declared);
+        assert_eq!(unmet(&declared), 0, "check {check}: {declared:?}");
+    }
+    program.check_adaptor_instance(&bind, true, &mut sink);
+    assert_eq!(unmet(&sink), 1, "{sink:?}");
 }
 
 /// SVC-3b items 7 and 8, GEN-7r: what an interface asks of an operator is
