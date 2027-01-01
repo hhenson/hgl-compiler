@@ -265,6 +265,12 @@ fn the_steps_of_a_rust_target_change_match_main() {
     }
     assert_eq!(lines.next_back(), Some(format!("{last} $cases").as_str()));
 
+    // The engine's own tests start no step of these: they reach no case.
+    let engine_tests = inert_engine_tests(&plan);
+    assert!(!engine_tests.is_empty());
+    for path in &engine_tests {
+        assert_eq!(rust_cases(&tree, &[path]), "none\n", "{path}");
+    }
     for (step, folders) in [
         (
             cases,
@@ -282,8 +288,19 @@ fn the_steps_of_a_rust_target_change_match_main() {
         let run = step["run"].as_str().unwrap();
         assert!(run.starts_with(&format!("set -eu\nif {}; then\n", crate::pr_steps::GROUP)));
         let files = folders.iter().flat_map(|folder| tree.files(folder));
+        let files = files.filter(|path| !engine_tests.contains(path));
         Filter::new(&step["paths"]).covers(name, &files.collect());
     }
+}
+
+/// The standalone tests of the Rust engine, which `inert` of recipe.toml names one by one.
+fn inert_engine_tests(build: &Value) -> BTreeSet<String> {
+    let paths = build["inert"].as_array().unwrap().iter();
+    paths
+        .filter_map(Value::as_str)
+        .filter(|path| path.starts_with("runtime/rust/"))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// What `scripts/rust-cases-of-change` prints for these changed paths.
@@ -515,13 +532,7 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
     );
 
     let inert = Filter::new(&build["inert"]);
-    let excluded: BTreeSet<_> = build["inert"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .filter(|path| path.starts_with("runtime/rust/"))
-        .collect();
+    let excluded = inert_engine_tests(&build);
     assert!(!excluded.is_empty());
     for path in &excluded {
         assert!(
@@ -543,7 +554,7 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
     let is_known = |path: &str| inert.has(path) || known.iter().any(|filter| filter.has(path));
     for path in tree.files("runtime/rust") {
         assert!(
-            gate.has(&path) || excluded.contains(path.as_str()) || !is_known(&path),
+            gate.has(&path) || excluded.contains(&path) || !is_known(&path),
             "{path} is known to the planner but does not start the native gates"
         );
     }
@@ -580,10 +591,7 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
     }
     assert!(read.contains("runtime/rust/tests/baseline/hgraph.txt"));
     for path in read {
-        assert!(
-            !excluded.contains(path.as_str()),
-            "native pack reads {path}"
-        );
+        assert!(!excluded.contains(&path), "native pack reads {path}");
     }
 
     // Shell commands can name a Rust test directory independently of the readers.
@@ -602,9 +610,9 @@ fn the_native_gates_only_exclude_standalone_rust_tests() {
                     .replacen("runtime/engine/", "runtime/rust/", 1);
                 let folder = format!("{path}/");
                 assert!(
-                    excluded.iter().all(
-                        |&excluded| excluded != path.as_str() && !excluded.starts_with(&folder)
-                    ),
+                    excluded
+                        .iter()
+                        .all(|excluded| *excluded != path && !excluded.starts_with(&folder)),
                     "{reader} names {path}, which reaches a native gate exclusion"
                 );
             }

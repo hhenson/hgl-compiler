@@ -254,14 +254,20 @@ needs = ["tool:cargo"]
 # them took 9 min 17 s on a Mac with a cold slot, so a change runs the cases that it can reach.
 # scripts/rust-cases-of-change says which, and the log names each one that is left out: main
 # still runs them. Without a base every case runs, and so it does on a branch without the script.
-# The crates are named by what they have, not as `crates/NAME/**`: a path that no filter knows
-# starts every step on main too, and a new build script has to stay one.
+# The crates and the runtime are named by what they have, not as `runtime/rust/**`: a path that
+# no filter knows starts every step on main too, and a new build script or engine test has to
+# stay one. The engine tests that `inert` names reach no case, so they do not start this step.
 [[step]]
 name = "pr-rust-cases"
 compile = "check"
 on = ["pull-request"]
 paths = [
-    "runtime/rust/**", "crates/hgl_rust_driver/**",
+    "runtime/rust/Cargo.toml", "runtime/rust/alloc_count/**", "runtime/rust/benches/**",
+    "runtime/rust/ci/**", "runtime/rust/io/**", "runtime/rust/net/**",
+    "runtime/rust/net_shm/**", "runtime/rust/net_tcp/**", "runtime/rust/src/**",
+    "runtime/rust/test_host/**", "runtime/rust/tests/baseline/**",
+    "runtime/rust/tests/common/**", "runtime/rust/tests/**/*.hgl",
+    "crates/hgl_rust_driver/**",
     "crates/hgl_rust/Cargo.toml", "crates/hgl_rust/build.rs", "crates/hgl_rust/src/**",
     "crates/hgl_rust/tests/**", "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**",
 ]

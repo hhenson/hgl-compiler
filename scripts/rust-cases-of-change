@@ -37,6 +37,8 @@ cases=$(
       crates/hgl_rust/src/tests/* | crates/hgl_rust/tests/* | crates/hgl_lower/src/tests/*) ;;
       runtime/rust/benches/* | runtime/rust/ci/unsupported_cases.toml) ;;
       runtime/rust/tests/counts/* | runtime/rust/tests/graph/*) ;;
+      runtime/rust/tests/counts.rs | runtime/rust/tests/stored.rs) ;;
+      runtime/rust/tests/types.rs | runtime/rust/tests/window.rs) ;;
       *) echo "all $file"; break ;;
     esac
   done | sort -u
