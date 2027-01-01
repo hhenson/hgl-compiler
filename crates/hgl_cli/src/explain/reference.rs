@@ -6,14 +6,15 @@
 //! catalogue is the tables of `errors-and-diagnostics.md` that have a column
 //! of codes. Their columns are read by their headings, so a table may have
 //! more or fewer of them, in any order. What a table's codes are given for
-//! is read from the codes, by the lists of `hgl_diagnostics::catalogue`.
+//! is said by the heading of that column, "Execution code", or else by the
+//! section's heading or the paragraph before the table. Where none says it,
+//! the table is of source rejections.
 //!
 //! Nothing here runs unless `hgl explain` does. `tests/explain.rs` compiles
 //! this file into itself to hold it to the pins.
 
 use std::ops::Range;
 
-use hgl_diagnostics::catalogue::{EXECUTION_CODES, SOURCE_CODES, WARNING_CODES};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::chapters::{CHAPTERS, Chapter};
@@ -69,25 +70,16 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 3] = [Kind::Rejection, Kind::Failure, Kind::Warning];
-
-    /// Whether the compiler's own list of this kind has the code.
-    fn lists(self, code: &str) -> bool {
-        match self {
-            Kind::Rejection => SOURCE_CODES.iter().any(|(_, listed)| *listed == code),
-            Kind::Failure => EXECUTION_CODES.contains(&code),
-            Kind::Warning => WARNING_CODES.contains(&code),
+    /// The kind that a heading or a sentence of the specification names.
+    fn named(text: &str) -> Option<Kind> {
+        let text = text.to_lowercase();
+        if text.contains("execution") {
+            Some(Kind::Failure)
+        } else if text.contains("warning") {
+            Some(Kind::Warning)
+        } else {
+            None
         }
-    }
-
-    /// The kind of a table: the one whose list has the most of its codes,
-    /// the first of those that have as many. A few codes are in two lists,
-    /// so one code alone does not tell.
-    fn of_table(rows: &[Row]) -> Kind {
-        let listed = |kind: &Kind| rows.iter().filter(|row| kind.lists(&row.code)).count();
-        // `max_by_key` gives the last of equals.
-        let most = Kind::ALL.into_iter().rev().max_by_key(listed);
-        most.expect("there are three kinds")
     }
 
     /// The kind's name in the JSON record.
@@ -362,6 +354,8 @@ fn joined(lines: &[&str]) -> String {
 
 /// Where a table of the catalogue has what, by its headings.
 struct Columns {
+    /// What the heading of the codes says they are given for.
+    kind: Option<Kind>,
     code: usize,
     category: Option<usize>,
     condition: Option<usize>,
@@ -379,6 +373,7 @@ impl Columns {
         let named = |is: &dyn Fn(&str) -> bool| names.iter().position(|name| is(name));
         let code = named(&|name| matches!(name, "code" | "execution code" | "warning code"))?;
         Some(Columns {
+            kind: Kind::named(&names[code]),
             code,
             category: named(&|name| name == "category"),
             condition: named(&|name| name.contains("condition")),
@@ -411,24 +406,50 @@ fn cells(line: &str) -> Option<Vec<String>> {
 /// The rows of the catalogue in `text`. Of what a row cites only the IDs of
 /// `rules` are kept: `UTF-8` has the form of one.
 pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
-    let mut rows: Vec<Row> = Vec::new();
-    // The first row of the table that the line is in.
-    let mut first = 0;
-    // The columns of the table that the line is in: `None` outside a table,
-    // `Some(None)` in one without codes.
-    let mut table: Option<Option<Columns>> = None;
+    let mut rows = Vec::new();
+    // What stands before the line: its section's heading, and the last
+    // paragraph since that heading or the last table or fenced block.
+    let (mut heading, mut paragraph) = ("", String::new());
+    let (mut ended, mut fenced) = (false, false);
+    // The columns of the table that the line is in, with its kind: `None`
+    // outside a table, `Some(None)` in one without codes.
+    let mut table: Option<Option<(Columns, Kind)>> = None;
     for line in text.lines() {
-        if !line.starts_with('|') {
+        if fenced || !line.starts_with('|') {
             table = None;
+            if is_fence(line) {
+                fenced = !fenced;
+                paragraph.clear();
+            } else if fenced {
+                // A `#` here is a comment of an example.
+            } else if line.starts_with('#') {
+                heading = line;
+                paragraph.clear();
+            } else if line.trim().is_empty() {
+                ended = true;
+            } else {
+                if ended {
+                    paragraph.clear();
+                }
+                ended = false;
+                paragraph.push_str(line);
+                paragraph.push(' ');
+            }
             continue;
         }
         let Some(columns) = &table else {
-            settle_kind(&mut rows[first..]);
-            first = rows.len();
-            table = Some(Columns::read(line));
+            table = Some(Columns::read(line).map(|columns| {
+                let kind = columns
+                    .kind
+                    .or_else(|| Kind::named(heading))
+                    .or_else(|| Kind::named(&paragraph))
+                    .unwrap_or(Kind::Rejection);
+                (columns, kind)
+            }));
+            paragraph.clear();
             continue;
         };
-        let (Some(columns), Some(cells)) = (columns, cells(line)) else {
+        let (Some((columns, kind)), Some(cells)) = (columns, cells(line)) else {
             continue;
         };
         let cell = |at: Option<usize>| cells.get(at?).filter(|cell| !cell.is_empty()).cloned();
@@ -447,24 +468,14 @@ pub fn rows_in(text: &str, rules: &[Rule]) -> Vec<Row> {
         };
         rows.push(Row {
             code,
-            // Told by the whole table, once it is read.
-            kind: Kind::Rejection,
+            kind: *kind,
             category: cell(columns.category),
             condition,
             status: cell(columns.status),
             rules: cited(&citing.unwrap_or_default(), rules),
         });
     }
-    settle_kind(&mut rows[first..]);
     rows
-}
-
-/// Gives each row of one table the table's kind.
-fn settle_kind(table: &mut [Row]) {
-    let kind = Kind::of_table(table);
-    for row in table {
-        row.kind = kind;
-    }
 }
 
 /// The rules that `text` names, each once.

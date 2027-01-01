@@ -779,8 +779,9 @@ A whole rule has the keys of a heading, `text`, and `codes`, each with `kind`,
 specification has it. A relative link in `text` is relative to the rule's
 `path`, and one in a row to the `path` of `catalogue`.
 
-A failed `hgl check` ends its reports with one line that names this command.
-`--json` does not have it.
+A `hgl check` that reports an error ends its reports with one line that names
+this command. `--json` does not have it, and neither has `--open-calls` for
+the calls it lists: they are no reports and have no code.
 
 ## Native application debug launch
 

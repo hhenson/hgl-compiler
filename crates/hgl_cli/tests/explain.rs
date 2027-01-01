@@ -139,40 +139,51 @@ fn every_code_and_each_rule_it_cites_is_found() {
     }
 }
 
-/// hgl_spec#331: the columns are found by their headings, and what a table
-/// is of by its codes. `key.unstable` is a rejection and a failure.
+/// hgl_spec#331: the columns are found by their headings. Where the codes'
+/// heading does not say what they are given for, the section's heading or the
+/// paragraph before the table does. The codes themselves do not:
+/// `key.unstable` is in two tables, and `new.code` in no list of the compiler.
 #[test]
 fn a_catalogue_of_another_form_is_read_by_its_headings() {
     let rules = Reference::read().rules;
+    let form = "| Code | Category | Rule | Status |\n| --- | --- | --- | --- |\n";
     let rows = rows_in(
-        "| Code | Category | Rule | Status |\n\
-         | --- | --- | --- | --- |\n\
-         | `type.mismatch` | type | [EXPR-5](x.md), TYPE-16e | agreed |\n\n\
-         | Code | Category | Rule | Status |\n\
-         | --- | --- | --- | --- |\n\
-         | `key.unstable` | | TYPE-1 | agreed |\n\
-         | `value.null` | | ERR-12 | agreed |\n\n\
-         | Code | Category | Rule | Status |\n\
-         | --- | --- | --- | --- |\n\
-         | `node.no_activation` | | ERR-10 | agreed |\n\n\
-         | Form | Codes |\n\
-         | --- | --- |\n\
-         | `a.b` | `c.d` |\n",
+        &format!(
+            "## Diagnostic catalog\n\nSource categories: `type`.\n\n\
+             {form}| `type.mismatch` | type | [EXPR-5](x.md), TYPE-16e | agreed |\n\n\
+             The execution\ncodes are:\n\n\
+             {form}| `key.unstable` | | TYPE-1 | agreed |\n\n\
+             ### Warning codes\n\nEach is at a place.\n\n\
+             {form}| `new.code` | | ERR-10 | agreed |\n\n\
+             ## Forms\n\n```hgl\n# warning\n```\n\n\
+             {form}| `new.code` | type | ERR-12 | agreed |\n\n\
+             | Form | Codes |\n| --- | --- |\n| `a.b` | `c.d` |\n"
+        ),
         &rules,
     );
-    assert_eq!(rows.len(), 4);
-    assert_eq!(rows[0].written(), "type/type.mismatch");
-    assert_eq!(rows[0].kind, Kind::Rejection);
+    let read: Vec<_> = rows.iter().map(|row| (row.written(), row.kind)).collect();
+    assert_eq!(
+        read,
+        [
+            ("type/type.mismatch".to_owned(), Kind::Rejection),
+            ("key.unstable".to_owned(), Kind::Failure),
+            ("new.code".to_owned(), Kind::Warning),
+            ("type/new.code".to_owned(), Kind::Rejection),
+        ]
+    );
     assert_eq!(rows[0].status.as_deref(), Some("agreed"));
     assert_eq!(rows[0].condition, None);
     assert_eq!(rows[0].rules, ["EXPR-5", "TYPE-16e"]);
-    assert_eq!(rows[1].written(), "key.unstable");
-    assert_eq!(rows[1].kind, Kind::Failure);
-    assert_eq!(rows[2].written(), "value.null");
-    assert_eq!(rows[2].kind, Kind::Failure);
-    assert_eq!(rows[2].rules, ["ERR-12"]);
-    assert_eq!(rows[3].written(), "node.no_activation");
-    assert_eq!(rows[3].kind, Kind::Warning);
+    assert_eq!(rows[1].rules, ["TYPE-1"]);
+
+    // The present form's headings say it alone.
+    let named = rows_in(
+        "| Execution code | Required condition |\n| --- | --- |\n| `new.code` | x |\n\n\
+         | Warning code | Condition |\n| --- | --- |\n| `new.code` | x |\n",
+        &rules,
+    );
+    let kinds: Vec<_> = named.iter().map(|row| row.kind).collect();
+    assert_eq!(kinds, [Kind::Failure, Kind::Warning]);
 
     let old = rows_in(
         "| Category | Code | Condition / primary location |\n\
