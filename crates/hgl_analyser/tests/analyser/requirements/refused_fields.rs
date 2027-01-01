@@ -102,7 +102,7 @@ fn a_recursing_requirement_names_the_field_at_depth() {
     ] {
         let message = unmet(&format!(
             "{plain}native const fn to_json<R>() -> str requires {requires}\n\
-             const fn write() -> str => to_json<{name}>()\n"
+             const fn shown() -> str => to_json<{name}>()\n"
         ));
         let wanted = format!("the `requires` of `to_json` does not hold for this call: {field}");
         assert_eq!(message, wanted);

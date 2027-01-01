@@ -352,6 +352,25 @@ fn a_call_gives_the_description_of_its_type() {
     }
 }
 
+/// NATIVE-7, FN-6, GEN-7: a call lifted onto a connection gives the description
+/// too, and one in a generic function that of each instance's own type.
+#[test]
+fn a_lifted_and_a_generic_call_give_descriptions() {
+    let source = "module demo.shapes\n\
+         native const fn named<R>(left: str) -> str\n\
+         struct Leg { price: f64 }\n\
+         fn labelled(left: str) -> str => named<Leg>(left)\n\
+         const fn within<S>(value: S) -> str requires S in struct => named<S>(\"a\")\n\
+         test lifted { assert eval labelled(left: [\"a\"]) == [\"b\"] }\n\
+         test instance { assert within(Leg(price: 1.0)) == \"b\" }\n";
+    let (said, output) = written(source, kept());
+    assert_eq!(said, [""; 0]);
+    assert!(output.tests.iter().all(|test| test.blocked.is_none()));
+    let text: String = output.files.iter().map(|file| file.text.as_str()).collect();
+    let calls = text.matches("named_hgl>(::hgl_described_0_, ").count();
+    assert!(calls >= 2, "{calls} calls in {text}");
+}
+
 /// NATIVE-7: a type with no description is refused at the call, with the path
 /// of the field that has it, where the function's own `requires` admits it.
 #[test]
