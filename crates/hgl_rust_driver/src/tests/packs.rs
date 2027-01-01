@@ -302,7 +302,7 @@ fn the_passing_cases_are_written() {
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn core_cases_that_pass() {
     // The CLI gives the parser and analyser more stack than a test thread has.
-    let limits = Limits::default();
+    let limits = hgl_parser::Limits::default();
     let stack = limits.stack_size().max(hgl_analyser::stack_size(limits));
     // Without an explicit budget, libtest may have just one thread.
     let _alone = alone();

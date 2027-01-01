@@ -477,7 +477,7 @@ fn marked_window(prices: rolling_window<f64, 3>) -> bool => present(prices)
 test references_and_signals {
     assert eval chosen(low: [1, 2, _], high: [8, _, 9], first: [true, _, false]) == [1, 2, 9]
     assert eval offered(on: [false, true, _], price: [1, 2, 3]) == [_, 2, 3]
-    assert eval ticks_of(price: [5, _, 5]) == [1, _, 2]
+    assert eval ticks_of(price: [5, _, 5, 5]) == [1, _, 2, 3]
 }
 
 fn names(book: dict<str, i64>) -> set<str> => keys(book)

@@ -91,8 +91,9 @@ pub(crate) fn holds_struct(
 /// result, after a write of it.
 const EXITS: &str = "temp0.exits(&mut self.temp6);";
 
-/// The local of a node's `run` that says whether the evaluation invalidated the result.
-const CLEARED: &str = "temp7";
+/// The local of a node's `run` that says whether the evaluation invalidated the result. It
+/// is no numbered `temp`, as the arguments of a call take as many of those as they are.
+const CLEARED: &str = "_cleared";
 
 /// A node's graph builder and the single engine piece it wires (FN-2, FN-3).
 pub(crate) fn write(

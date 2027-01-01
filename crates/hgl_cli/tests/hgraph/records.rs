@@ -11,20 +11,25 @@ use super::formatting::printed_cases;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 fn record_on_sdk(source: &str, record: &Path) -> Output {
-    hgl_in(
-        &[
-            "test",
-            source,
-            "--target",
-            "hgraph",
-            "--record",
-            &argument(record),
-            "--results-json",
-            &argument(&record.with_extension("json")),
-        ],
-        &[],
-        &[],
-    )
+    record_and_keep(source, record, None)
+}
+
+/// The same, and the build stays in `kept`, for [`streams_of`].
+fn record_and_keep(source: &str, record: &Path, kept: Option<&Path>) -> Output {
+    let (record_at, report_at) = (argument(record), argument(&record.with_extension("json")));
+    let kept = kept.map(argument);
+    let mut run = vec!["test", source, "--target", "hgraph"];
+    run.extend(["--record", &record_at, "--results-json", &report_at]);
+    run.extend(kept.iter().flat_map(|kept| ["--keep", kept]));
+    hgl_in(&run, &[], &[])
+}
+
+/// Runs one test of the build in `kept` alone, which passes, for the bytes of its streams.
+fn streams_of(kept: &Path, module: &str, case: &str) -> Output {
+    let results = kept.with_extension("results");
+    let output = super::formatting::run_test_case(kept, &results, module, case);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    output
 }
 
 /// A silent cycle, a dictionary that loses a key, a run that breaks, one with
@@ -267,12 +272,19 @@ fn split_departure_on_the_application_host() {
     assert!(said.contains("1 publication"), "{said}");
 }
 
-/// Records `NAME.hgl` of the Rust driver's goldens, a path there, with `more` after it, on
-/// the SDK. It exits with `status`, and its record is `NAME.txt`. Gives what it said.
+/// Records `NAME.hgl` of the Rust driver's goldens, with `more` after it, on
+/// the SDK. It exits with `status`, and its record is `NAME.txt`. Gives what it said. A
+/// golden with a folder of its own is `FOLDER/NAME`.
 fn golden_on_the_sdk(name: &str, more: &str, status: i32) -> String {
+    kept_golden_on_the_sdk(name, more, status, None)
+}
+
+/// The same, and the build stays in `kept` where one is given.
+fn kept_golden_on_the_sdk(name: &str, more: &str, status: i32, kept: Option<&Path>) -> String {
     let root = workspace().join("crates/hgl_rust_driver/tests/goldens");
     let [source, record] = ["hgl", "txt"].map(|kind| root.join(format!("{name}.{kind}")));
-    same_record_on_the_sdk(name, (&source, &record), more, status)
+    let name = name.rsplit('/').next().unwrap_or(name);
+    kept_record_on_the_sdk(name, (&source, &record), more, status, kept)
 }
 
 /// The same for the program in the file `source` and the record in `expected`.
@@ -281,6 +293,17 @@ fn same_record_on_the_sdk(
     (source, expected): (&Path, &Path),
     more: &str,
     status: i32,
+) -> String {
+    kept_record_on_the_sdk(name, (source, expected), more, status, None)
+}
+
+/// The same, and the build stays in `kept` where one is given.
+fn kept_record_on_the_sdk(
+    name: &str,
+    (source, expected): (&Path, &Path),
+    more: &str,
+    status: i32,
+    kept: Option<&Path>,
 ) -> String {
     let source = fs::read_to_string(source).unwrap();
     let stem = name.rsplit('/').next().unwrap();
@@ -291,7 +314,7 @@ fn same_record_on_the_sdk(
         &format!("{source}{more}"),
     );
     let record = directory.join("record.txt");
-    let output = record_on_sdk(&file, &record);
+    let output = record_and_keep(&file, &record, kept);
     let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
     assert_eq!(output.status.code(), Some(status), "{said}");
     assert_eq!(
@@ -334,28 +357,13 @@ fn lines_on_the_sdk() {
     let root = scratch("records_lines");
     let file = write(&root, "lines.hgl", &source);
     let kept = root.join("build");
-    let kept_at = argument(&kept);
-    let report = root.join("report.json");
-    let report_at = argument(&report);
-    let output = hgl_in(
-        &[
-            "test",
-            &file,
-            "--target",
-            "hgraph",
-            "--keep",
-            &kept_at,
-            "--results-json",
-            &report_at,
-        ],
-        &[],
-        &[],
-    );
+    let record = root.join("record.txt");
+    let output = record_and_keep(&file, &record, Some(&kept));
     let said = format!("{}{}", text(&output.stdout), text(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "{said}");
     // ERR-17. Each test has its own failure, at the line that is marked for it.
     let cases: Vec<serde_json::Value> =
-        serde_json::from_str(&fs::read_to_string(report).unwrap()).unwrap();
+        serde_json::from_str(&fs::read_to_string(record.with_extension("json")).unwrap()).unwrap();
     let marked = source.lines().zip(1..);
     let lines: Vec<_> = marked
         .filter(|(line, _)| line.contains("# fails here"))
@@ -371,9 +379,7 @@ fn lines_on_the_sdk() {
             "{name}: {reason}"
         );
     }
-    let results = root.join("results");
-    let output = super::formatting::run_test_case(&kept, &results, "demo.lines", "streams");
-    assert!(output.status.success(), "{}", text(&output.stderr));
+    let output = streams_of(&kept, "demo.lines", "streams");
     assert_eq!(output.stdout, b"abcd\n\0ef\nvalue 7\nat *1\nat *2\nRL\n");
     assert_eq!(output.stderr, b"ijkl\nseen\n");
 }
@@ -462,6 +468,24 @@ fn results_on_the_sdk() {
         // ERR-17. What fails is named where it stands.
         let said = golden_on_the_sdk("results", "\ntest uncaught { eval beyond([2]) }\n", 1);
         assert!(said.contains("results.hgl:263\n"), "{said}");
+    }
+}
+
+/// TYPE-12, TYPE-14, ERR-12, IDX-8, DBG-8, FN-3. Same record as the generated Rust runner's
+/// `signals_have_one_record_on_both_targets`, and the same lines as its
+/// `a_trigger_writes_its_lines` and `equal_reads_of_a_property_feed_one_sink`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn signals_on_the_sdk() {
+    if sdk_named() {
+        let kept = scratch("records_signals_kept").join("build");
+        kept_golden_on_the_sdk("signals/signals", "", 0, Some(&kept));
+        // No record holds what a case writes. DBG-8: the lines of a trigger.
+        let output = streams_of(&kept, "demo.signals", "texts_of_a_trigger");
+        assert_eq!(output.stdout, b"at *2\nat 2\n");
+        // FN-3, IDX-8, #5530: two equal reads feed one sink, with one state.
+        let output = streams_of(&kept, "demo.signals", "equal_reads_feed_one_sink");
+        assert_eq!(output.stdout, b"1 2\n2 2\n");
     }
 }
 
