@@ -14,6 +14,10 @@ and reports the median of seven samples each. `pairs` counts how often the chose
 1.2 times the alternative. `REVISIT` requires both a median ratio above 1.2 and at least five
 such pairs. `MIXED` means only one condition held. No timing gates a build.
 
+The command ends by naming each entry with a `REVISIT` row in either load (`D1-list` and
+`D1-str` apart from `D1`, likewise for D2), how many it had, and the cases that no recorded
+run of the same table had flagged on any machine. The v1 runs do not count.
+
 For each load, consider switching where all three runs on that machine reported `REVISIT`
 for the same case. A lower median alone can be too close or too variable to justify a change.
 The [typed D1 and D2 rows](#typed-lists-and-text-3759) show the current run and three Mac runs.
