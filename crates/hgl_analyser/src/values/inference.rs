@@ -3765,8 +3765,6 @@ struct Placing<'r, 's> {
     callback_types: Vec<Location>,
     /// The packs the call leaves open (GEN-2b).
     open_packs: Vec<Location>,
-    /// An entry's own error leaves the callback open ([`Typer::faulty_entry`]).
-    faulty_entry: bool,
     /// True in a generic graph, which has instances that read again (GEN-7).
     generic_body: bool,
     takes: Takes,

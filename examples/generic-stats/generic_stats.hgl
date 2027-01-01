@@ -245,22 +245,6 @@ test combine_two_fill_counts {
     assert combine_once(add_<i64>, 2, 3) == 5
 }
 
-# FN-8, FN-17c, FN-17d. One helper passes an amount and a change of it to a
-# function or an operator. The change takes its input type from there.
-const fn run_step<R, ...Ps, ...As>(step: const fn(...{Ps}) -> R, inputs: ...{As for step}) -> R => step(...inputs)
-
-const fn labelled_change<T, R>(change: const fn(T) -> tuple<str, R>, amount: T) -> tuple<str, R> => change(amount)
-
-operator changed_amount<T, R>(change: const fn(T) -> R, amount: T) -> R
-impl const fn changed_amount<T, R>(change: const fn(T) -> R, amount: T) -> R => change(amount)
-
-test change_an_amount_in_one_step {
-    let fee = run_step(labelled_change, fn(minor) => ("fee", minor + 5), 100)
-    assert fee[0] == "fee"
-    assert fee[1] == 105
-    assert run_step(changed_amount<i64>, fn(minor) => minor - 5, 100) == 95
-}
-
 # GEN-44, GEN-45, OPS-12: source identifiers have equality without an order.
 struct SourceId { label: str }
 

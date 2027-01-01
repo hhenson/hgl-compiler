@@ -741,6 +741,29 @@ channel good_pair<const k: i64, ...Ts>(send: PairPrefix<k, i64, i64, ...tuple<Ts
     );
 }
 
+/// GEN-17a, SVC-41, TYPE-12: each use of a symbolic key needs an ordinary
+/// member of its own: one in another field is none for it, and a member that
+/// has such a key inside is ordinary only where that key finds one.
+#[test]
+fn each_symbolic_key_finds_its_own_ordinary_member() {
+    channels(
+        r#"struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct Nested<const k: i64, ...Us> { inner: Pick<k, Pick<k, ...Us>, ...Us> }
+channel bad_nested<const k: i64, ...Ts>(send: Nested<k, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_nested<const k: i64>(send: Nested<k, i64>?)
+channel good_nested_rest<const k: i64, ...Ts>(send: Nested<k, i64, ...tuple<Ts, atomic<Pair>>>?)
+struct Both<const k: i64, H, G, ...Us> {
+    first: Pick<k, H, ...Us>
+    second: Pick<k, G, ...Us>
+}
+channel bad_second<const k: i64, ...Ts>(send: Both<k, i64, atomic<Pair>, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel bad_first<const k: i64, ...Ts>(send: Both<k, atomic<Pair>, i64, ...tuple<Ts, atomic<Pair>>>?) #! local:type/channel.type SVC-41
+channel good_both<const k: i64, ...Ts>(send: Both<k, i64, i64, ...tuple<Ts, atomic<Pair>>>?)
+channel good_shared<const k: i64>(send: Both<k, i64, atomic<Pair>, i64>?)
+"#,
+    );
+}
+
 /// GEN-17a, SVC-41: a longer fixed pack still needs a common key.
 #[test]
 fn symbolic_pack_keys_agree_in_longer_fixed_packs() {

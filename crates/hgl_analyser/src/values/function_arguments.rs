@@ -32,7 +32,6 @@ use super::inference::{
 use super::operands::generic_default;
 use super::pack_entries::spread_operands;
 use super::requirement_solver::{Asking, Unvalued};
-use super::shared_packs::open_callback_places;
 use super::slots::{Slot, Takes, takes_any_size};
 use super::unification::{
     already_found, infer, infer_key_parts, infer_whole_packs, revisit_tuple_inputs, type_pack,
@@ -617,13 +616,6 @@ impl<'a> Typer<'a> {
         } else {
             ReflectedArguments::default()
         };
-        let written = bindings.as_ref().map(|bindings| &bindings.explicit);
-        self.settle_anonymous_operands(
-            (public, written),
-            template,
-            inputs.anonymous_entries,
-            &mut given,
-        );
         // FN-17: the types that select a candidate are those the call's
         // other arguments give the pack's parameters; where they give
         // none and the function still declares parameters, nothing
@@ -656,11 +648,7 @@ impl<'a> Typer<'a> {
         // With written generics the operator can also complete a template
         // still open after the enclosing call's other arguments were read.
         let explicit = if let Some(bindings) = &bindings {
-            Some(self.operator_reference(
-                (node, name),
-                (operator, bindings),
-                (template, &given, inputs.anonymous_entries),
-            )?)
+            Some(self.operator_reference((node, name), (operator, bindings), (template, &given))?)
         } else {
             // FN-17: the inputs can select the callback and thereby
             // determine a result type the receiving template leaves open.
@@ -1102,7 +1090,7 @@ impl<'a> Typer<'a> {
         &mut self,
         (node, name): (&SourceUse, &TokenSite),
         (operator, bindings): (OperatorRef, &ReferenceBindings<'a>),
-        (template, given, anonymous_entries): (&FunctionType, &[Given], &[&SourceUse]),
+        (template, given): (&FunctionType, &[Given]),
     ) -> Option<OperatorReference<'a>> {
         let module = &self.env.program.modules[operator.module];
         let Detail::Callable(public) = &module.details[operator.declaration] else {
@@ -1138,7 +1126,7 @@ impl<'a> Typer<'a> {
             (node, name),
             (&module.declarations[operator.declaration], public),
             bindings,
-            (template, Some(given), anonymous_entries),
+            (template, Some(given), &[]),
         )?;
         // GEN-8b: the slot of a pack that no value pack takes keeps its
         // types as a tuple, as a call's does (`said_generics`).
@@ -1286,8 +1274,30 @@ impl<'a> Typer<'a> {
             &mut found,
             |_| None,
         );
-        let anonymous = anonymous_slots(signature, supplied, anonymous_entries);
-        self.infer_pack_function_results(signature, &anonymous, &mut found);
+        let anonymous_slots: Vec<_> = given
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|argument| {
+                let source = anonymous_entries
+                    .iter()
+                    .find(|source| source.at() == argument.value.at)?;
+                Some((*source, argument.key.input_parameter(signature)?))
+            })
+            .collect();
+        if !anonymous_slots.is_empty() {
+            // GEN-3, FN-17c: a later lambda's result can provide an earlier
+            // lambda's input type. Repeat while a new generic is bound.
+            loop {
+                let unresolved = found.iter().filter(|value| value.is_none()).count();
+                for &(source, slot) in &anonymous_slots {
+                    self.infer_pack_function_result(source, signature, slot, &mut found);
+                }
+                let remaining = found.iter().filter(|value| value.is_none()).count();
+                if remaining == 0 || remaining == unresolved {
+                    break;
+                }
+            }
+        }
         let mut type_packs = self.reference_packs(
             node.at(),
             &signature.generics,
@@ -1387,121 +1397,22 @@ impl<'a> Typer<'a> {
         })
     }
 
-    /// FN-17c, FN-17d, FN-17e, GEN-2: gives each anonymous entry of an
-    /// operator, bare or with the `written` arguments, the function type of
-    /// the public parameter it reaches, with the result that its body
-    /// settles, so that it selects a candidate as a named function does.
-    fn settle_anonymous_operands(
-        &mut self,
-        (public, written): (&Signature, Option<&ExplicitGenerics<'_>>),
-        template: &FunctionType,
-        anonymous_entries: &[&SourceUse],
-        given: &mut [Given],
-    ) {
-        let anonymous = anonymous_slots(public, given, anonymous_entries);
-        if anonymous.is_empty() {
-            return;
-        }
-        let mut found = written.map_or_else(
-            || vec![None; public.generics.len()],
-            |written| written.fixed.clone(),
-        );
-        if let Some(pack) = written.and_then(|written| written.pack.as_ref()) {
-            found[pack.parameter] = Some(Argument::Type(Type::Tuple(pack.types.clone())));
-        }
-        infer_from_template(
-            self.env.program,
-            public,
-            template,
-            given,
-            &mut found,
-            |_| None,
-        );
-        self.infer_pack_function_results(public, &anonymous, &mut found);
-        for &(source, slot) in &anonymous {
-            let pattern = &public.parameters[slot].ty;
-            if !matches!(pattern, Type::Function(_)) {
-                continue;
-            }
-            let ty = self.callback_template(pattern, &public.generics, &found);
-            if whole(&ty)
-                && let Some(argument) = given
-                    .iter_mut()
-                    .find(|argument| argument.value.at == source.at())
-            {
-                argument.value.ty = ty;
-                argument.type_evidence = true;
-            }
-        }
-    }
-
-    /// GEN-3, FN-17c: what the bodies of the `anonymous` entries say of the
-    /// generic arguments. A later one's result can provide an earlier one's
-    /// input type or the context of its body, so they are read again while
-    /// one more argument is found.
-    fn infer_pack_function_results(
-        &mut self,
-        signature: &Signature,
-        anonymous: &[(&SourceUse, usize)],
-        found: &mut [Option<Argument>],
-    ) {
-        if anonymous.is_empty() {
-            return;
-        }
-        let open =
-            |found: &[Option<Argument>]| found.iter().filter(|value| value.is_none()).count();
-        let mut failed = Vec::new();
-        loop {
-            let before = open(found);
-            failed.clear();
-            for &(source, slot) in anonymous {
-                if !self.infer_pack_function_result(source, signature, slot, found) {
-                    failed.push(slot);
-                }
-            }
-            let after = open(found);
-            if after == 0 || after == before {
-                break;
-            }
-        }
-        // FN-17c.6, ERR-9: the final read reports the body's own error, and
-        // what only that body could have given is no further one.
-        for slot in failed {
-            let Type::Function(written) = &signature.parameters[slot].ty else {
-                continue;
-            };
-            let Some(result) = &written.result else {
-                continue;
-            };
-            for (generic, value) in signature.generics.iter().zip(found.iter_mut()) {
-                if value.is_none()
-                    && matches!(generic.kind, GenericKind::Type)
-                    && mentions(result, &[generic.at])
-                {
-                    *value = Some(Argument::Type(Type::Unknown));
-                }
-            }
-        }
-    }
-
     /// FN-17c and FN-17e: the body of a dependent lambda can settle the
     /// given function's result after its other inputs have supplied types.
-    /// What the result's pattern already says is the body's context (GEN-2).
-    /// The matched pack entry owns the committed body check. False where the
-    /// body was read and has an error, one reported earlier included.
+    /// The matched pack entry owns the committed body check.
     fn infer_pack_function_result(
         &mut self,
         node: &SourceUse,
         signature: &Signature,
         slot: usize,
         found: &mut [Option<Argument>],
-    ) -> bool {
-        let generics = &signature.generics;
+    ) {
         let pattern = &signature.parameters[slot].ty;
         let Type::Function(written) = pattern else {
-            return true;
+            return;
         };
-        let unresolved: Vec<_> = generics
+        let unresolved: Vec<_> = signature
+            .generics
             .iter()
             .zip(found.iter())
             .filter(|(_, value)| value.is_none())
@@ -1512,40 +1423,39 @@ impl<'a> Typer<'a> {
             .as_ref()
             .is_some_and(|result| mentions(result, &unresolved))
         {
-            return true;
+            return;
         }
-        let Type::Function(mut template) = self.callback_template(pattern, generics, found) else {
-            return true;
+        let map: Vec<_> = signature
+            .generics
+            .iter()
+            .zip(found.iter())
+            .filter_map(|(generic, value)| Some((generic.at, value.as_ref()?)))
+            .collect();
+        let Type::Function(mut template) = substitute_within(pattern, &map) else {
+            return;
         };
-        open_callback_places(pattern, generics, found, &mut template);
         if !template
             .ordinary_parameters()
-            .all(|input| whole(input.ty()))
+            .all(|input| whole(input.ty()) && !mentions(input.ty(), &unresolved))
         {
-            return true;
+            return;
         }
-        if matches!(written.result, Some(Type::Parameter { .. })) {
-            template.result = Some(Type::Unknown);
-            template.result_admits_none = true;
-        }
-        let mark = self.mark();
-        let value = self.function_argument(node, &template);
-        let read = self.take_back(mark, false);
-        if !read {
-            return false;
-        }
-        infer(pattern, &value.ty, generics, found);
-        if whole(&value.ty) || !template.value {
-            return true;
-        }
-        // ERR-9: a name that nothing binds was reported where it was looked
-        // up, and leaves the body no type here even where nothing is expected
-        // of it. A body that has one of its own does not fit this result.
         template.result = Some(Type::Unknown);
         template.result_admits_none = true;
         let mark = self.mark();
-        let alone = self.function_argument(node, &template);
-        self.take_back(mark, false) && whole(&alone.ty)
+        let value = self.function_argument(node, &template);
+        if self.take_back(mark, false) {
+            infer(pattern, &value.ty, &signature.generics, found);
+        } else if let Some(Type::Parameter { at, .. }) = &written.result
+            && let Some(index) = signature
+                .generics
+                .iter()
+                .position(|generic| generic.at == *at)
+            && found[index].is_none()
+        {
+            // ERR-9: let the final read report the lambda's own error.
+            found[index] = Some(Argument::Type(Type::Unknown));
+        }
     }
 
     /// FN-17 and FN-21: a parameter written by a function type is plain and
@@ -1945,24 +1855,6 @@ struct ReferenceArguments {
     defaulted: Vec<usize>,
 }
 
-/// The `anonymous` entries of a pack among the operands `given`, each with the
-/// parameter of `signature` that its key reaches (FN-17e).
-fn anonymous_slots<'s>(
-    signature: &Signature,
-    given: &[Given],
-    anonymous: &[&'s SourceUse],
-) -> Vec<(&'s SourceUse, usize)> {
-    given
-        .iter()
-        .filter_map(|argument| {
-            let source = anonymous
-                .iter()
-                .find(|source| source.at() == argument.value.at)?;
-            Some((*source, argument.key.input_parameter(signature)?))
-        })
-        .collect()
-}
-
 /// What the receiving `template` and the operands `given` say of the generic
 /// arguments of a function given by reference (FN-17d).
 fn infer_from_template(
@@ -2318,11 +2210,7 @@ fn reflected_arguments<'a>(
                 let require_proof =
                     check == ReflectedTrial::Proven && !trial_result.requirements.is_empty();
                 let possible = typer
-                    .operator_reference(
-                        (node, name),
-                        (operator, bindings),
-                        (template, &given, inputs.anonymous_entries),
-                    )
+                    .operator_reference((node, name), (operator, bindings), (template, &given))
                     .is_some_and(|reference| {
                         let (matches, unknown, _) = typer.operator_callback_matches(
                             node,

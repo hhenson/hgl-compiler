@@ -75,8 +75,6 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let f = fn(n: i64) => n + 1` | Rejected with `function.value`, with `var` too: a local holds no function | [FN-17][fn] |
 | `const fn(x: i64, x: i64) -> i64` | A callback signature with a repeated parameter name reports `name.duplicate` at the second `x`. Parameters may also be unnamed. | [FN-17][fn], [UNIT-5][unit] |
 | `applied(apply_to_lots, lots, adjust: fn(n) => n + 1)` | The anonymous entry takes its input type, result type and kind from the callback parameter named `adjust` | [FN-8b][fn], [FN-17e][fn] |
-| `handed(lot_choices, fn(n) => {n + 1,}, 2)` | The `set<R>` that `lot_choices` declares for its callback's result is the context of the body, which then gives R | [FN-8][fn], [FN-17c][fn] |
-| `handed(change_lots, fn(n) => n + 1, 2)`, `handed(change_lots<i64>, fn(n) => n + 1, 2)` | An operator, bare or with type arguments, takes an anonymous entry as a function does | [FN-17c][fn], [FN-17d][fn] |
 | `transform(neg_, lots)` | A bare operator as a callback. The type of `lots` selects the candidate, even when a graph instance supplies that type | [FN-17][fn], [GEN-7][gen] |
 | `read_lots(signed_lots, 5)` | A callback expecting `i64?` accepts an operator promising `i64?` whose integer implementation always returns `i64` | [FN-17][fn], [GEN-6][gen] |
 | `passes(filled<i64, str>, (3, "east"))` | An operator as a callback with the types of its pack written. They stand where its input spreads the pack, here `cells: tuple<...Ts>` | [FN-17][fn], [GEN-8][gen], [GEN-10][gen] |
