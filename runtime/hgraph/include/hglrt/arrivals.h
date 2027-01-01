@@ -282,9 +282,19 @@ struct MergedEntry {
     }
 };
 
-/// Of a struct or a tuple, D its delta and each M what its part's come to.
-template <class D, class... M>
+/// Whether `given`, a delta of the form `S`, leaves the part or position that `held`
+/// tells of as its removal did, with no value (TIME-7). The removal then says it
+/// all, also of what `MergedDict::between` gives the part again.
+template <class S, class M, class D>
+[[nodiscard]] bool stays_removed(const MergedEntry<M>& held, const D& given) {
+    return held.removed && !held.set.has_value() &&
+           !keyed_detail::gives_entry<S>(given, std::source_location::current());
+}
+
+/// Of a struct or a tuple, S its form and each M what its part's deltas come to.
+template <class S, class... M>
 class MergedParts {
+    using D = change_of<S>;
     // The empty tuple's delta is `std::tuple<>` and has no removal property.
     static constexpr bool has_removals = hglrt::struct_change<D> || hglrt::detail::is_tuple_delta<D>::value;
 
@@ -343,17 +353,20 @@ class MergedParts {
         }
     }
     void merge(D&& change) {
-        const auto one = [&](auto& held, auto& given, bool removed) {
-            if (removed) {
+        const auto one = [&]<std::size_t I>(std::integral_constant<std::size_t, I>) {
+            using Field = typename hglrt::detail::field_of<I, S>::schema;
+            auto& held = std::get<I>(parts_);
+            auto& given = part_of<I>(change);
+            if (removes_part<I>(change)) {
                 held.emptied = held.emptied || empties(held);
                 held.remove();
             }
-            if (given.has_value()) {
+            if (given.has_value() && !stays_removed<Field>(held, *given)) {
                 held.merge(*std::move(given), fresh_);
             }
         };
         [&]<std::size_t... I>(std::index_sequence<I...>) {
-            (one(std::get<I>(parts_), part_of<I>(change), removes_part<I>(change)), ...);
+            (one(std::integral_constant<std::size_t, I>{}), ...);
         }(all);
     }
     [[nodiscard]] std::optional<D> before() {
@@ -606,10 +619,10 @@ class MergedDict {
     bool fresh_;
 };
 
-/// Of a list, M what a position's deltas come to, and `Shape` its form
-/// (`list_schema`). A growing one has a size, which is known from the first
+/// Of a list, M what a position's deltas come to, C the position's form, and
+/// `Shape` the list's (`list_schema`). A growing one has a size, which is known from the first
 /// delta that gives one, and from the start of one that held nothing.
-template <class D, class M, class Shape>
+template <class D, class M, class C, class Shape>
 class MergedList {
   public:
     static constexpr bool takes_any = false;
@@ -721,7 +734,14 @@ class MergedList {
             entry.remove();
         }
         for (auto& [position, given] : change.updated) {
-            entries_[position].merge(std::move(given), dropped(position));
+            Entry& entry = entries_[position];
+            if constexpr (!Shape::growing) {
+                // An update of one that grows can also extend it.
+                if (stays_removed<C>(entry, given)) {
+                    continue;
+                }
+            }
+            entry.merge(std::move(given), dropped(position));
         }
         if constexpr (Shape::growing) {
             if (!change.updated.empty()) {
@@ -925,7 +945,8 @@ struct merged_of<hgraph::TSD<K, V>> {
 template <class C, auto N>
 struct merged_of<hgraph::TSL<C, N>> {
     using type =
-        MergedList<change_of<hgraph::TSL<C, N>>, merged_of_t<C>, hglrt::detail::list_schema<hgraph::TSL<C, N>>>;
+        MergedList<change_of<hgraph::TSL<C, N>>, merged_of_t<C>, C,
+                   hglrt::detail::list_schema<hgraph::TSL<C, N>>>;
 };
 template <class S>
     requires hglrt::detail::bundle<S>
@@ -934,7 +955,7 @@ struct merged_of<S> {
     template <std::size_t... I>
     static auto parts(std::index_sequence<I...>)
         -> std::type_identity<
-            MergedParts<change_of<S>, merged_of_t<typename hglrt::detail::field_of<I, S>::schema>...>>;
+            MergedParts<S, merged_of_t<typename hglrt::detail::field_of<I, S>::schema>...>>;
 
   public:
     using type = typename decltype(parts(std::make_index_sequence<hglrt::detail::field_count<S>>{}))::type;

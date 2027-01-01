@@ -342,7 +342,9 @@ fn unvalued_operand(
                     true => {
                         operator_calls::may_compare_required_boxes(program, pair, view.candidates())
                     }
-                    false => operator_calls::may_compare(program, true, pair, view.candidates()),
+                    false => {
+                        operator_calls::may_compare(program, true, pair, Some(view.candidates()))
+                    }
                 });
             (!declared && !ty.any_part(&structs, &|_| false)).then_some(true)
         }

@@ -50,6 +50,37 @@ TEST_CASE("CSVC-11, TIME-7: a nested key set and then left with no part in one b
         // The list has a value when it is removed, so its size goes too (TYPE-16h).
         check_merged<Keyed>(D{}, {D{{}, {1}}, rows(sized), rows(first), D{{{1, cleared}}, {}}}, "{1:(_ _[])}");
     }
+    SUBCASE("a tuple's part given nothing after its removal") {
+        using Tuple = hgraph::UnNamedTSB<Field<"_0", MaybePairTS>, Field<"_1", Int>>;
+        using Keyed = TSD<i64, Tuple>;
+        using D = Change<Keyed>;
+        const auto part = [](const Change<MaybePairTS>& change) {
+            Change<Tuple> made;
+            std::get<0>(made.updated) = change;
+            return D{{{1, made}}, {}};
+        };
+        Change<Tuple> cleared;
+        cleared.removed.insert(0);
+        const std::vector<D> offers{part(Change<MaybePairTS>{}), D{{{1, cleared}}, {}},
+                                    part(Change<MaybePairTS>{PairD{}})};
+        check_merged<Keyed>(D{}, offers, "{1:((_ _) _)}");
+        check_merged<Keyed>(part(Change<MaybePairTS>{PairD{.a = 1}}), offers, "{1:((_ _) _)}");
+    }
+    SUBCASE("a fixed list's position given nothing after its removal") {
+        using Row = TSL<PairTS, 2>;
+        using Keyed = TSD<i64, Row>;
+        using D = Change<Keyed>;
+        const auto position = [](const PairD& pair) {
+            Change<Row> made;
+            made.updated.emplace(0, pair);
+            return D{{{1, made}}, {}};
+        };
+        Change<Row> cleared;
+        cleared.removed.insert(0);
+        const std::vector<D> offers{position({.a = 1, .b = 2}), D{{{1, cleared}}, {}},
+                                    position({.removed_ = {str{"a"}}})};
+        check_merged<Keyed>(D{}, offers, "{1:_[(_ _) (_ _)]}");
+    }
 }
 
 } // TEST_SUITE
