@@ -49,12 +49,15 @@ impl Trial {
 }
 
 /// Comparison fragments indexed by the run's byte range and comma
-/// context. The same bytes may occur in two different trials.
+/// context. The same bytes may occur in two different trials. The second
+/// readings of a `return` before a label are kept here too (CTRL-6).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Comparisons(
     pub(crate) HashMap<(Span, bool), (GreenNode, bool)>,
     // GEN-14c: nested call span to enclosing call span and shorter reading.
     pub(crate) HashMap<Span, (Span, GreenNode)>,
+    // CTRL-6: the name a `return` takes to the label it begins without it.
+    pub(crate) HashMap<Span, GreenNode>,
 );
 
 /// GEN-14: two expressions with the same byte range. The original
@@ -70,7 +73,13 @@ pub struct Fork {
 }
 
 impl Comparisons {
-    pub(crate) fn build(input: &Input<'_>, file: FileId, limits: Limits, trials: Trials) -> Self {
+    pub(crate) fn build(
+        input: &Input<'_>,
+        file: FileId,
+        limits: Limits,
+        trials: Trials,
+        labels: crate::return_labels::Labels,
+    ) -> Self {
         let mut readings = Self::default();
         let span = |start, end: usize| Span::new(input.span(start).start, input.span(end - 1).end);
         for ((start, end, comma_list, _), trial) in trials {
@@ -90,6 +99,17 @@ impl Comparisons {
                     .0
                     .insert((outer, comma_list), (fragment, trial.may_split()));
             }
+        }
+        for (name, events) in labels {
+            let fragment = event::replay(
+                input,
+                &events,
+                limits.tree_depth,
+                Some(name),
+                file,
+                &mut Vec::new(),
+            );
+            readings.2.insert(input.span(name), fragment);
         }
         readings
     }

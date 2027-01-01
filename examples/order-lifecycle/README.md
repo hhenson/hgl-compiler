@@ -264,7 +264,11 @@ test the_text_follows_the_status {
 A bare `return` in a graph that declares a result ends its path without
 publishing while that branch is selected ([CTRL-14][control],
 [FN-7][functions]). In `closing_note`, the two silent cases share a line.
-The next label ends the previous arm ([CTRL-6][control]).
+The next label ends the previous arm ([CTRL-6][control]). `case` and
+`default` can name values too. To return such a value before a label on the
+line, put it in parentheses, `return (case) default:`. Without them
+`return case default:` returns it as well, and the compiler warns
+(`switch.return_value`) where `case default:` could also be a label.
 
 ```hgl
 export fn closing_note(status: Status, filled: i64) -> str {

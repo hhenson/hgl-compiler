@@ -15,6 +15,7 @@
 mod angles;
 mod declarations;
 mod expressions;
+mod return_labels;
 mod statements;
 mod types;
 
@@ -480,6 +481,7 @@ impl Builder {
             primary: 0,
             comparisons: Vec::new(),
             limited_choices: Vec::new(),
+            label_returns: Vec::new(),
             order: Vec::new(),
             terms: Vec::new(),
             parents: Default::default(),

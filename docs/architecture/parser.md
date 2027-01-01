@@ -109,6 +109,16 @@ readings for the analyser to resolve by name (GEN-14, #1446).
 
 The language is exactly GEN-14; only the stage that applies it differs.
 
+## A `return` before a label
+
+`return case default:` returns `case` and begins the default (CTRL-6). The
+parser takes that reading. It also keeps the label `case default:`, which
+`case` would begin had the `return` no value, beside the readings of GEN-14
+(`Parse::comparisons`). `with_returns_ended` puts that label in the tree
+without parsing again. The analyser asks for it to warn.
+
+## A type or a constant
+
 For a bare name like `T` in `Box<T>`, the parser tries a type first.
 The analyser decides whether `T` names a type or a constant. In
 `list<T, N>` the parser reads `T` as the element type and `N` as a size

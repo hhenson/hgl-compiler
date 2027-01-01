@@ -390,6 +390,14 @@ fn meets_dispatch(program: &Program, met: &HashSet<OwnerId>) -> bool {
     })
 }
 
+/// Every owner that names one of `owners`, at any depth. One of them is there
+/// only where it names another, or itself.
+pub(crate) fn naming(program: &Program, owners: &HashSet<OwnerId>) -> HashSet<OwnerId> {
+    let readers = Names::of(program).readers();
+    let direct = owners.iter().filter_map(|owner| readers.get(owner));
+    reach(direct.flatten().copied(), &readers)
+}
+
 /// Every owner that is `from` or is reached from it over `edges`.
 fn reach(
     from: impl IntoIterator<Item = OwnerId>,
@@ -426,7 +434,7 @@ fn declared<'a>(program: &'a Program, binding: &'a Binding) -> impl Iterator<Ite
 }
 
 /// The owners of what `module` declares and states.
-fn owners(module: &Module) -> impl Iterator<Item = OwnerId> + '_ {
+pub(crate) fn owners(module: &Module) -> impl Iterator<Item = OwnerId> + '_ {
     let listed = |list: &'_ [(usize, OwnerId)]| -> Vec<OwnerId> {
         list.iter().map(|&(_, owner)| owner).collect()
     };

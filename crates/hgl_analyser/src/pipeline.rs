@@ -20,8 +20,8 @@ use crate::ParsedFile;
 use crate::rejection_cases::{ProgramKeys, Surviving};
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
-    services, signatures, store_keys, test_candidates, trace_order, values, warnings,
+    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, return_labels,
+    selections, services, signatures, store_keys, test_candidates, trace_order, values, warnings,
 };
 
 /// What an analysis is made for: whose candidates it sees (TST-1), and
@@ -238,54 +238,46 @@ impl RejectionChecks<'_> {
     }
 }
 
-/// One analysis of `files`, and the warning that needs another (CTRL-6).
+/// CTRL-6: `return case default:` takes the value, and is warned of where the
+/// program would be accepted too with the `return` ended before the name.
+/// [`return_labels::warn`] chooses which to end, and asks for the errors of
+/// that whole program. One that has none is analysed once.
+fn warn_return_labels(
+    files: &[ParsedFile],
+    program: &Program,
+    checks: &RejectionChecks<'_>,
+    view: View,
+    diagnostics: &mut Diagnostics,
+) {
+    // A program with an error is accepted in neither reading.
+    if view == View::TestErrors || diagnostics.has_errors() {
+        return;
+    }
+    let errors_only = match view {
+        View::Production => View::Production,
+        View::Tests | View::TestErrors => View::TestErrors,
+    };
+    return_labels::warn(program, diagnostics, |ended| {
+        let store = checks.store.with_returns_ended(files, ended);
+        let mut found = Diagnostics::new();
+        analyse_store(
+            &Arc::new(store),
+            &checks.omitted,
+            &checks.rejection_owners,
+            checks.core,
+            &mut found,
+            errors_only.into(),
+        );
+        found
+    });
+}
+
 fn analyse_in<'a>(
     files: &'a [ParsedFile],
     diagnostics: &mut Diagnostics,
     asked: Asked<'_>,
 ) -> (Program, RejectionChecks<'a>) {
-    let analysed = analyse_once(files, diagnostics, asked);
-    if asked.view != View::TestErrors {
-        warn_return_labels(files, &analysed.1.store, asked.view, diagnostics);
-    }
-    analysed
-}
-
-/// CTRL-6: `return case default:` takes the value, and is warned of where the
-/// program would be accepted too with the `return` ended before the name. Each
-/// such `return` is judged by an analysis of that whole program. Few programs
-/// write one, and no other pays for it.
-fn warn_return_labels(
-    files: &[ParsedFile],
-    store: &body::BodyStore,
-    view: View,
-    diagnostics: &mut Diagnostics,
-) {
-    // A program with an error is accepted in neither reading.
-    if diagnostics.has_errors() {
-        return;
-    }
-    for found in body::return_labels::labelled_returns(files) {
-        let Some(report) = warnings::return_value(store, files[found.file].file, &found) else {
-            continue;
-        };
-        let Some(ended) = body::return_labels::with_return_ended(files, &found) else {
-            continue;
-        };
-        let mut other = Diagnostics::new();
-        analyse_once(&ended, &mut other, view.into());
-        if !other.has_errors() {
-            diagnostics.emit(report);
-        }
-    }
-}
-
-/// The store of `files`, the passes over it, and what a case starts from.
-fn analyse_once<'a>(
-    files: &'a [ParsedFile],
-    diagnostics: &mut Diagnostics,
-    asked: Asked<'_>,
-) -> (Program, RejectionChecks<'a>) {
+    let given = files;
     // UNIT-1, UNIT-11: reserve the same headers and preorder owner ids for
     // core in every program. Stable sorting preserves the caller's user
     // order. Omissions and rejection flags must follow the same headers.
@@ -330,6 +322,7 @@ fn analyse_once<'a>(
         rejection_owners,
         surviving,
     };
+    warn_return_labels(given, &program, &checks, asked.view, diagnostics);
     (program, checks)
 }
 

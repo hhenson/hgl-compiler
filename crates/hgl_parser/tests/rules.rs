@@ -799,6 +799,55 @@ fn a_return_value_can_start_with_a_contextual_switch_name() {
     }
 }
 
+/// CTRL-6: beside the value it takes, the parser keeps the label that `case`
+/// would begin. Every byte of the other reading keeps its place.
+#[test]
+fn the_other_reading_of_a_return_before_a_label_is_kept() {
+    use hgl_parser::{HasSpan, with_returns_ended};
+
+    let other = |text: &str| {
+        let parsed = run(Entry::Statements, text);
+        assert_eq!(parsed.findings, [], "{text}");
+        let (root, comparisons) = (parsed.tree, parsed.comparisons);
+        let found = root.descendants().find_map(|node| {
+            let label = comparisons.label_after(&node)?;
+            assert_eq!(node.kind(), SyntaxKind::ReturnStmt);
+            Some((node.first_child()?.span(), label))
+        });
+        found.map(|(name, label)| {
+            let ended = with_returns_ended(&root, &[&comparisons], &[name]);
+            assert_eq!(ended.text().to_string(), text);
+            (label, hgl_parser::outline(&ended))
+        })
+    };
+    for (text, label, same) in [
+        (
+            "switch x { case 1: return case case -1: return 5 default: return 0 }",
+            "case -1:",
+            "switch x { case 1: return\ncase case -1: return 5 default: return 0 }",
+        ),
+        (
+            "switch x { case 1: return /* a */ case default: return 0 }",
+            "default:",
+            "switch x { case 1: return\ncase default: return 0 }",
+        ),
+    ] {
+        let (found, outline) = other(text).expect(text);
+        assert_eq!(found, label);
+        let same = statements(same);
+        assert!(outline.contains(&same), "{outline}\n{same}");
+    }
+    for text in [
+        "switch x { case 1: return (case) default: return 0 }",
+        "switch x { case 1: return case\n default: return 0 }",
+        "switch x { case 1: return case 2: return 0 }",
+        "switch x { case 1: return case case 2: return 0 }",
+        "switch x { case 1: return case }",
+    ] {
+        assert_eq!(other(text), None, "{text}");
+    }
+}
+
 #[test]
 fn switch_and_raises_are_reserved_except_as_member_names() {
     // LEX-9, LEX-10: keywords may name members and argument labels.

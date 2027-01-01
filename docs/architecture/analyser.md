@@ -1245,10 +1245,14 @@ written. Not read yet: whether a `switch` label is a constant. The warning
 for a statement with no effect (ERR-10) is given once the program is typed
 (`warnings.rs`).
 
-`return case default:` in a `switch` returns `case` (CTRL-6). Where an
-accepted program has one, `pipeline.rs` analyses it once more with the `return`
-ended before the name, and warns if that is accepted too
-(`switch.return_value`). A program without one is analysed once.
+`return case default:` in a `switch` returns `case` (CTRL-6). The parser keeps
+the other reading, a bare `return` and the label `case default:`, and the
+builder lists each such `return` in its owner (`label_returns`). Where an
+accepted program has one, `return_labels` has the builder make the store in
+which the `return`s end before the name, and has the passes read it. Only the
+files that hold one are built again. One analysis judges one `return` of every
+owner. If it has errors, the owners whose own errors they are leave, and the
+rest are judged again. An accepted reading is warned of (`switch.return_value`).
 
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:

@@ -1333,3 +1333,86 @@ fn a_return_that_is_left_out_is_not_warned_of() {
         checked.report
     );
 }
+
+/// CTRL-6, SDOC-9: the code of a runnable example is a named test, and a
+/// `return` in a node it declares is warned of as in any other.
+#[test]
+fn a_return_in_a_documentation_example_is_warned_of() {
+    let example = |switch: &str| {
+        format!(
+            "module m\n{LABEL_NAMES}/**\nExamples:\n    > ~~~hgl\n    \
+             > fn sampled(x: i64) -> i64 {{\n    >     when {{\n    \
+             >         {switch}\n    >     }}\n    > }}\n    \
+             > assert eval sampled([1]) == [7]\n    > ~~~\n*/\n\
+             export const fn helper() -> i64 => 1\n{}",
+            hook("switch x { case 1: return case case -1: return 5 default: return 0 }")
+        )
+    };
+    let warned = |text: &str| {
+        let mut files = vec![common::clean_file("m.hgl", text).expect("the file parses")];
+        for (name, core) in hgl_analyser::CORE_FILES {
+            let mut file = common::clean_file(name, core).expect("core parses");
+            file.compiler_supplied = true;
+            files.push(file);
+        }
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        hgl_analyser::analyse(&files, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| {
+                assert_eq!(report.code.as_str(), "switch.return_value");
+                let span = report.primary.span;
+                assert_eq!(&text[span.start as usize..span.end as usize], "case");
+                text[..span.start as usize].lines().count()
+            })
+            .collect::<Vec<_>>()
+    };
+    let two = example("switch x { case 1: return case default: return 0 }");
+    assert_eq!(warned(&two), [9, 18]);
+    let one = example("switch x { case 1: return (case) default: return 0 }");
+    assert_eq!(warned(&one), [18]);
+}
+
+/// CTRL-6: two `return`s of one function are judged apart. Each alone leaves
+/// distinct labels here, and the labels of both are 6 and 3.
+#[test]
+fn the_returns_of_one_function_are_judged_apart() {
+    let checked = labels(&hook(
+        "switch x { case 1: return case case -1: return case default: return 0 } \
+         #! warning/switch.return_value CTRL-6; warning/switch.return_value CTRL-6",
+    ));
+    let places: Vec<_> = checked.findings.iter().map(|found| &found.at).collect();
+    assert_eq!(places, ["m.hgl:6:35", "m.hgl:6:56"]);
+    // Ending the second would repeat the label of 3.
+    let checked = labels(&hook(
+        "switch x { case 3: return 5 case 1: return case case -1: return case default: return 0 } \
+         #! warning/switch.return_value CTRL-6",
+    ));
+    assert_eq!(checked.findings[0].at, "m.hgl:6:52");
+}
+
+/// CTRL-6: the cheat sheet's source warns where it says so, and only for want
+/// of the annotation there.
+#[test]
+fn the_cheat_sheet_shows_when_a_return_is_warned_of() {
+    let sheet = include_str!("../../../../docs/cheat-sheet/return_labels.hgl");
+    let found = |text: &str| check_sheet(text).summary();
+    assert_eq!(found(sheet), NONE);
+    let bare = sheet.replace("@suppress_warning(\"switch.return_value\")\n", "\n");
+    let line = 1 + bare
+        .lines()
+        .position(|line| line.contains("case 1: return case") && !line.contains("case 3"))
+        .expect("the row's spelling");
+    assert_eq!(
+        found(&bare),
+        [format!(
+            "sheet.hgl:{line}:35 warning/switch.return_value CTRL-6"
+        )]
+    );
+}
+
+/// Checks the source of a cheat-sheet row.
+fn check_sheet(text: &str) -> common::Checked {
+    common::check(&[("sheet.hgl", text)])
+}
