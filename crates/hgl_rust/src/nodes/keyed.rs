@@ -267,13 +267,20 @@ impl Writer<'_> {
                 let [given, removed] = parts;
                 text + &keyed.delta(given, removed) + " }"
             }
-            Collection::Received(input) => {
-                if self.keyed(*input).is_none() {
+            Collection::Moves(moves) => match self.repr(&value.ty) {
+                Some(Repr::Moved(shape)) => self.moves(moves, &shape, value, false, depth),
+                _ => self.unheld(value),
+            },
+            Collection::Published(given) => {
+                let Some(repr @ Repr::Optional(_)) = self.repr(&value.ty) else {
                     return self.unheld(value);
+                };
+                match given {
+                    Some(given) => self.fitted(given, Some(&repr), depth),
+                    None => format!("<{} as ::std::default::Default>::default()", repr.text()),
                 }
-                let view = self.view(*input);
-                self.take(format!("{view}.delta()"), "value.unset_read", value.at)
             }
+            Collection::Received(input) => self.received(*input, value),
             Collection::Invalidate(None)
                 if self.publishes_keyed().is_some() || self.publishes_entries().is_some() =>
             {

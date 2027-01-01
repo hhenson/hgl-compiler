@@ -393,6 +393,10 @@ mod sealed {
 
 /// Writes [`Splits`] for a tuple of as many dictionaries as there are names.
 macro_rules! splits {
+    (@longest $($value:ident:$at:tt)+) => {
+        const _: () = assert!([$($at),+].len() == MOST_SPLITS);
+        splits! { $($value:$at)+ }
+    };
     ($($value:ident:$at:tt)+) => {
         impl<K, $($value),+> sealed::Sealed for ($(Wire<Dict<K, $value>>,)+) {}
         impl<K: Key, $($value: Stored),+> Splits for ($(Wire<Dict<K, $value>>,)+) {
@@ -409,7 +413,7 @@ macro_rules! splits {
 splits! { A:0 }
 splits! { A:0 B:1 }
 splits! { A:0 B:1 C:2 }
-splits! { A:0 B:1 C:2 D:3 }
+splits! { @longest A:0 B:1 C:2 D:3 }
 
 /// How the used nodes of a graph read each of its nodes.
 #[derive(Clone, Copy, Default)]
