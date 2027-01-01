@@ -70,7 +70,10 @@ pub(super) fn selected_in(read: Typed, scope: &Scope) -> Typed {
 /// collections, that waits for a candidate. An instance that gives what it
 /// names settles it.
 pub(crate) fn awaits_instance(value: &ConstantValue) -> bool {
-    awaits_selection(value) || comparisons_in(value).any(|operand| typed_operand(operand).is_some())
+    awaits_selection(value)
+        || comparisons_in(value)
+            .flatten()
+            .any(|operand| typed_operand(operand).is_some())
 }
 
 /// GEN-5, OPS-12: `value`, whose parameters an instance has given, with its

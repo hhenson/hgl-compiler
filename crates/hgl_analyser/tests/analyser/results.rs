@@ -214,6 +214,35 @@ fn a_result_constructor_needs_a_result_context() {
     );
 }
 
+/// CTRL-10, ERR-2, TYPE-8: an arm in an `any` place has that place, which gives
+/// no result type, whatever the other arm is. With no place the arms have one
+/// type, and a tag takes it from the other arm (#5723).
+#[test]
+fn an_any_place_gives_no_arm_a_result_type() {
+    let checked = module(concat!(
+        "const fn made(flag: bool, r: result<i64, str>) {\n",
+        "    let a: any = if flag { r } else { ok(1) }\n",
+        "    let b: any = if flag { err(\"bad\") } else { r }\n",
+        "    let c = if flag { r } else { ok(1) }\n",
+        "    let d = if flag { err(\"bad\") } else { r }\n",
+        "}\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:39 type/result.context_type ERR-2",
+            "m.hgl:4:28 type/result.context_type ERR-2",
+        ],
+        "{}",
+        checked.report
+    );
+    let found = locals(&checked, "made");
+    for name in ["c", "d"] {
+        let local = format!("{name}: result<i64, str>");
+        assert!(found.contains(&local), "{name}: {found:?}");
+    }
+}
+
 /// ERR-2, GEN-5: a binary operator can supply a result parameter. Without
 /// a matching candidate each constructor needs its own diagnostic.
 #[test]

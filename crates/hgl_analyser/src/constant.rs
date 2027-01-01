@@ -963,7 +963,7 @@ pub(crate) fn typed(
 }
 
 /// EXPR-9: find literals by their aggregate term, including inside call arguments.
-fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
+pub(crate) fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
     walk::reached(body, [root]).into_iter().any(|part| {
         matches!(
             body.term(part.term),
@@ -4465,7 +4465,7 @@ pub(crate) fn value_offer_eligible(
 /// compile-time constant, or one not worked out.
 pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) -> Option<bool> {
     let operator = BinaryOperator::Equal;
-    let value = match equated_as_written(left, right, scope)? {
+    let value = match equated_as_written((left, None), (right, None), scope)? {
         // OPS-12: by the candidate that the operation selects where it is
         // written as one.
         Ok((left, right)) if waits_for_selection(operator, (&left, &right), scope) => {
@@ -4482,16 +4482,19 @@ pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) 
     }
 }
 
+/// An operand of `==`, and the type that its place expects where it has one.
+pub(crate) type Expecting<'a> = ((OwnerId, Use), Option<&'a Type>);
+
 /// [`equated`] of two operands of `==` read where they are written. `None`
 /// where one is no compile-time constant.
 fn equated_as_written(
-    left: (OwnerId, Use),
-    right: (OwnerId, Use),
+    left: Expecting,
+    right: Expecting,
     scope: &Scope,
 ) -> Option<Result<(Typed, Typed), Box<Typed>>> {
-    let read = |used| {
+    let read = |(used, expected): Expecting| {
         let node = at(scope.program, used).ok()?;
-        Some((node, value(node, None, scope).ok()?))
+        Some((node, value(node, expected, scope).ok()?))
     };
     Some(equated(
         BinaryOperator::Equal,
@@ -4506,8 +4509,8 @@ fn equated_as_written(
 /// two (OPS-2). Beside a parameter whose type only a call tells, `.slow` is a
 /// member with no enum yet (TYPE-7).
 pub(crate) fn compared_operands(
-    left: (OwnerId, Use),
-    right: (OwnerId, Use),
+    left: Expecting,
+    right: Expecting,
     scope: &Scope,
 ) -> Option<(ConstantValue, ConstantValue)> {
     let (left, right) = equated_as_written(left, right, scope)?.ok()?;
