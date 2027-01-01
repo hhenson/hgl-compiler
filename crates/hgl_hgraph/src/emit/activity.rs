@@ -33,6 +33,7 @@ use super::Emitter;
 use super::forms::Family;
 use super::graphs::WIRING;
 use super::nodes::{Kind, Role};
+use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 use crate::runtime;
@@ -142,18 +143,27 @@ impl Family for Activity {
             native = "fn_is_active_in_stop";
         }
         if !admitted {
-            return Some(emitter.missing(value.at, &format!("`{}` here", operation.name())));
+            return Some(emitter.missing_reason(
+                value.at,
+                reasons::with(&reasons::ENDPOINT_OPERATION, &[&operation.name()]),
+            ));
         }
         let (input, view) = match inputs.as_deref() {
             Some([input]) if emitter.role(*input) == Role::Input => {
                 (*input, emitter.view(&scope.body.locals, *input))
             }
             _ => {
-                return Some(emitter.missing(value.at, &format!("`{}` of this", operation.name())));
+                return Some(emitter.missing_reason(
+                    value.at,
+                    reasons::with(&reasons::ENDPOINT_OPERAND, &[&operation.name()]),
+                ));
             }
         };
         let Some(view) = view else {
-            return Some(emitter.missing(value.at, &format!("`{}` of this", operation.name())));
+            return Some(emitter.missing_reason(
+                value.at,
+                reasons::with(&reasons::ENDPOINT_OPERAND, &[&operation.name()]),
+            ));
         };
         let library = runtime::NAMESPACE;
         let written = format!("::{library}::{native}({view})");

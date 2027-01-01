@@ -193,7 +193,7 @@ pub struct Diagnostic {
     /// it is formatted for display.
     pub unsupported_form: Option<Box<str>>,
     /// The name of that refusal in its catalogue, for example `MESH_ASK`.
-    /// `None` where the writer still refuses in free text.
+    /// `None` where a writer still refuses in free text, as part of the Rust one does.
     pub unsupported_reason: Option<&'static str>,
     /// Whether the manifest that lacks an entry for a library is the project's
     /// own (LIB-12). Advice for the project then applies. It is false where a
@@ -396,8 +396,11 @@ impl Diagnostics {
         let key = (diagnostic.primary, diagnostic.code.clone());
         if let Some(alike) = self.said.get_mut(&key) {
             // The places ascend, so the last report there is, which
-            // `truncate` takes out, is the last of them too.
-            if let Ok(at) = alike.binary_search(&index) {
+            // `truncate` takes out, is the last of them too. Only `remove`
+            // has to look for one between others.
+            if alike.last() == Some(&index) {
+                alike.pop();
+            } else if let Ok(at) = alike.binary_search(&index) {
                 alike.remove(at);
             }
             if alike.is_empty() {
@@ -687,6 +690,32 @@ mod tests {
         diagnostics.extend(noted);
         assert_eq!(diagnostics.compared, COUNT);
         assert_eq!(diagnostics.len(), 2 * COUNT);
+    }
+
+    /// ERR-9, UNIT-14: the callers that merge the reports of several
+    /// applications leave the search for an equal one to the sink. A second
+    /// search changes no output and is outside the count of the test above,
+    /// so their text is what shows it.
+    #[test]
+    fn a_merge_of_applications_searches_once() {
+        for (name, text) in [
+            (
+                "hgl_lower",
+                hgl_test_paths::fixture!("crates/hgl_lower/src/lib.rs"),
+            ),
+            (
+                "hgl_rust",
+                hgl_test_paths::fixture!("crates/hgl_rust/src/program.rs"),
+            ),
+            (
+                "hgl_hgraph",
+                hgl_test_paths::fixture!("crates/hgl_hgraph/src/lib.rs"),
+            ),
+        ] {
+            let merge = "diagnostics.extend(local.as_slice().iter().cloned());";
+            assert_eq!(text.matches(merge).count(), 1, "{name}");
+            assert!(!text.contains(".as_slice().contains(report)"), "{name}");
+        }
     }
 
     /// Reports of one place and code are taken back from the last.
