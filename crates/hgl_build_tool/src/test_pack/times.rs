@@ -206,7 +206,7 @@ enum Outcome {
     Passed,
     Failed,
     /// It says `ok`, but after the message of a failure. The last line of such a
-    /// message can begin with that too. It passed where the file is [`Places::exact`].
+    /// message can begin with that too. [`Places::failed`] can tell.
     Unknown,
 }
 
@@ -422,8 +422,8 @@ struct Places<'a> {
     /// Of each time, where it ends the line of a result that fits the [`Outcome`]
     /// at this place.
     times: [HashMap<&'a str, Vec<u64>>; 3],
-    /// Of each heading of the output of tests that a harness prints at its end.
-    outputs: Vec<u64>,
+    /// Each heading of the output of tests that a harness prints at its end.
+    outputs: Vec<Heading>,
     /// Of the name of a test that a cut program did not end.
     unfinished: Option<u64>,
     /// How many tests the first harness in it runs: the program's own.
@@ -432,9 +432,31 @@ struct Places<'a> {
     summary: Option<[usize; 3]>,
     /// Whether it begins with [`DEPRECATED`].
     warned: bool,
-    /// Whether the summary of the whole program has just the counts of libtest's
-    /// file. Then no line of a message in the file was taken for an entry's start.
-    exact: bool,
+    /// The tests that failed, where the program is whole and lists them. A harness
+    /// has that list under its last heading.
+    failed: Option<Vec<String>>,
+}
+
+/// The line `failures:` or `successes:` of a harness.
+struct Heading {
+    at: u64,
+    /// The test whose output is the first under it.
+    first: Option<String>,
+    /// The tests that are listed under it.
+    listed: Vec<String>,
+}
+
+impl Heading {
+    /// Take a line that comes after the heading and before the next one.
+    fn read(&mut self, line: &[u8]) {
+        let name = |name: &[u8]| String::from_utf8_lossy(name).into_owned();
+        let output = line.strip_prefix(b"---- ");
+        if let Some(test) = output.and_then(|rest| rest.strip_suffix(b" stdout ----")) {
+            self.first.get_or_insert_with(|| name(test));
+        } else if let Some(test) = line.strip_prefix(b"    ") {
+            self.listed.push(name(test));
+        }
+    }
 }
 
 impl<'a> Places<'a> {
@@ -448,7 +470,7 @@ impl<'a> Places<'a> {
             running: None,
             summary: None,
             warned: false,
-            exact: false,
+            failed: None,
         };
         let mut own = OwnTests::default();
         for test in entries {
@@ -461,7 +483,13 @@ impl<'a> Places<'a> {
             let text = line.strip_suffix(b"\n").unwrap_or(&line);
             places.warned |= begin == 0 && text.starts_with(DEPRECATED);
             if after_empty && matches!(text, b"failures:" | b"successes:") {
-                places.outputs.push(begin);
+                places.outputs.push(Heading {
+                    at: begin,
+                    first: None,
+                    listed: Vec::new(),
+                });
+            } else if let Some(heading) = places.outputs.last_mut() {
+                heading.read(text);
             }
             after_empty = text.is_empty();
             if !text.is_empty() {
@@ -502,9 +530,10 @@ impl<'a> Places<'a> {
 
     /// Of each result that can be the test's own one, by its outcome and time.
     fn results(&self, test: &Timed) -> &[u64] {
-        let outcome = match test.outcome {
-            Outcome::Unknown if self.exact => Outcome::Passed,
-            outcome => outcome,
+        let outcome = match (test.outcome, &self.failed) {
+            (Outcome::Unknown, Some(failed)) if failed.contains(&test.name) => Outcome::Failed,
+            (Outcome::Unknown, Some(_)) => Outcome::Passed,
+            (outcome, _) => outcome,
         };
         &self.times[outcome as usize][test.time.as_str()]
     }
@@ -522,7 +551,10 @@ impl<'a> Places<'a> {
 
     /// Where the output of tests at the end of the transcript begins, if it has
     /// any. A failed test can have printed the log of another harness. So it is
-    /// the first heading after a place for each test in turn.
+    /// the first heading after a place for each test in turn. A harness inside a
+    /// test can print a heading before the result of that test. So where the
+    /// failed tests are known, the heading has the output of one of them, or else
+    /// is the last one, with their list.
     fn output(&self, entries: &[Timed]) -> Option<u64> {
         let mut at = 0;
         for test in entries {
@@ -532,7 +564,16 @@ impl<'a> Places<'a> {
                 at = time;
             }
         }
-        first_from(&self.outputs, at)
+        let mut later = self.outputs.iter().filter(|heading| heading.at >= at);
+        let Some(failed) = &self.failed else {
+            return later.next().map(|heading| heading.at);
+        };
+        let own = |heading: &&Heading| {
+            let first = heading.first.as_ref();
+            first.is_some_and(|test| failed.contains(test))
+        };
+        let last = self.outputs.last();
+        later.find(own).or(last).map(|heading| heading.at)
     }
 }
 
@@ -637,7 +678,10 @@ fn find(log: impl BufRead, written: &Written, exited: bool) -> io::Result<Found>
     let mut places = Places::of(log, entries)?;
     let whole = exited && places.whole(written.counts);
     let summary = places.summary.filter(|_| whole);
-    places.exact = summary == Some(written.counts);
+    if let (Some([_, failed, _]), Some(last)) = (summary, places.outputs.last_mut()) {
+        let listed = std::mem::take(&mut last.listed);
+        places.failed = Some(listed).filter(|listed| listed.len() == failed);
+    }
     let output = match summary {
         Some([_, 0, _]) => None,
         _ => places.output(entries),
@@ -1032,19 +1076,16 @@ test result: FAILED. 1 passed; 1 failed; finished in 3.00s
     }
 
     /// The same after a test that failed with a message. The program then has an
-    /// output of its own, and its summary says that the last line is no message's.
+    /// output of its own, and lists its failed tests. A line of the message can
+    /// look like an entry, and the last one can begin with `ok`.
     #[test]
     fn a_failure_message_does_not_hide_a_later_outer_result() {
-        let results = "failed: panic did not contain expected string
-      panic message: \"other\" x <0.002s>
-ok same <6.000s>
-";
-        let log = |x: &str, same: &str| {
+        let log = |inside: &str, x: &str, same: &str| {
             format!(
                 "running 2 tests
 test x - should panic ... FAILED{x}
-test same ... running 1 test
-test inner ... FAILED <6.000s>
+test same ... running 2 tests
+{inside}test inner ... FAILED <6.000s>
 
 failures:
 
@@ -1054,7 +1095,7 @@ said
 failures:
     inner
 
-test result: FAILED. 0 passed; 1 failed; 0 ignored; finished in 6.00s
+test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 6.00s
 
 ok{same}
 
@@ -1071,10 +1112,21 @@ test result: FAILED. 1 passed; 1 failed; 0 ignored; finished in 6.00s
 "
             )
         };
-        let timed = log(" <0.002s>", " <6.000s>");
-        let (plain, tests) = printed_after(true, timed.as_bytes(), results);
-        assert_eq!(tests, named(&[("x", "0.002"), ("same", "6.000")]));
-        assert_eq!(str::from_utf8(&plain).unwrap(), log("", ""));
+        for message in [
+            "      panic message: \"other\"",
+            " details phantom <900.000s>\nok",
+        ] {
+            let results = format!(
+                "failed: panic did not contain expected string\n{message} x <0.002s>\n\
+                 ok same <6.000s>\n"
+            );
+            for inside in ["", "test other ... ok <6.000s>\n"] {
+                let timed = log(inside, " <0.002s>", " <6.000s>");
+                let (plain, tests) = printed_after(true, timed.as_bytes(), &results);
+                assert_eq!(tests, named(&[("x", "0.002"), ("same", "6.000")]));
+                assert_eq!(str::from_utf8(&plain).unwrap(), log(inside, "", ""));
+            }
+        }
     }
 
     /// A process that a test left behind can print into the result of the test.

@@ -7,8 +7,9 @@ use hgl_analyser::{DeclarationKind, Program};
 fn shown(row: &Operation) -> String {
     let result = row.result.unwrap_or("nothing");
     let (generics, parameters) = (row.generics.join(", "), row.parameters.join(", "));
+    let unnamed = row.unnamed.join(", ");
     format!(
-        "{:?} {}<{generics}>({parameters}) -> {result}",
+        "{:?} {}<{generics}; {unnamed}>({parameters}) -> {result}",
         row.form, row.name
     )
 }
@@ -42,9 +43,10 @@ fn the_list_is_every_native_function_of_the_pinned_core() {
             Some(native) => {
                 let (generics, parameters) =
                     (native.generics.join(", "), native.parameters.join(", "));
+                let unnamed = native.unnamed.join(", ");
                 let result = native.result.as_deref().unwrap_or("nothing");
                 format!(
-                    "{:?} {}<{generics}>({parameters}) -> {result}",
+                    "{:?} {}<{generics}; {unnamed}>({parameters}) -> {result}",
                     native.form, native.name
                 )
             }
@@ -110,6 +112,7 @@ fn a_function_is_matched_by_the_position_of_its_generics() {
             name: name.to_string(),
             form: super::Form::Function,
             generics: generics.iter().map(ToString::to_string).collect(),
+            unnamed: Vec::new(),
             parameters: parameters.iter().map(ToString::to_string).collect(),
             var_parameters: Vec::new(),
             result: result.map(str::to_string),
@@ -221,10 +224,17 @@ fn candidate_binders_are_positional() {
         (Candidate, "eq_", &["Item", "Item"], Some("bool"), &["Item"]),
     ];
     for &(form, name, parameters, result, binders) in examples {
+        // `reduce` also takes one or two facts of its function, each a `bool`.
+        let facts = match (name, parameters) {
+            ("reduce", [_, list, _]) if list.starts_with("list<") => 1,
+            ("reduce", _) => 2,
+            _ => 0,
+        };
         let mut declared = Declared {
             name: name.into(),
             form,
             generics: binders.iter().map(ToString::to_string).collect(),
+            unnamed: vec!["bool".into(); facts],
             parameters: parameters.iter().map(ToString::to_string).collect(),
             var_parameters: Vec::new(),
             result: result.map(str::to_owned),
@@ -244,5 +254,55 @@ fn candidate_binders_are_positional() {
                 "{declared:?}"
             );
         }
+    }
+}
+
+/// NATIVE-7: a provider takes the generic arguments of its row and no other.
+/// A declaration with one more matches no row, whichever row it is.
+#[test]
+fn a_generic_parameter_that_the_row_lacks_is_another_operation() {
+    let owned = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    for row in OPERATIONS {
+        let mut declared = Declared {
+            name: row.name.to_string(),
+            form: row.form,
+            generics: owned(row.generics),
+            unnamed: owned(row.unnamed),
+            parameters: owned(row.parameters),
+            var_parameters: row.var_parameters.unwrap_or_default().to_vec(),
+            result: row.result.map(str::to_string),
+        };
+        assert!(row.declares(&declared), "{row:?}");
+        for extra in ["i64", "type"] {
+            declared.unnamed.push(extra.to_string());
+            let found = OPERATIONS.iter().find(|row| row.declares(&declared));
+            assert_eq!(found, None, "{declared:?}");
+            declared.unnamed.pop();
+        }
+    }
+}
+
+/// NATIVE-7: a call gives its generic arguments by position, so a parameter
+/// that no type names is found wherever it stands.
+#[test]
+fn a_declaration_keeps_the_generic_parameters_that_no_type_names() {
+    let text = "module core part more
+native const fn probe_plain<T>(value: T) -> T
+native const fn probe_last<T, const N: i64>(value: T) -> T
+native const fn probe_first<const N: i64, T>(value: T) -> T
+";
+    let program = crate::tests::program(&[("more.hgl", text)]);
+    let core = program.core().unwrap();
+    let examples: [(&str, &[&str], &[&str]); 3] = [
+        ("probe_plain", &["T"], &[]),
+        ("probe_last", &["T"], &["i64"]),
+        ("probe_first", &["T"], &["i64", "T"]),
+    ];
+    for (name, generics, unnamed) in examples {
+        let declarations = &program.modules[core].declarations;
+        let index = declarations.iter().position(|item| item.name == name);
+        let declared = Declared::of(&program, core, index.unwrap()).unwrap();
+        assert_eq!(declared.generics, generics, "{name}");
+        assert_eq!(declared.unnamed, unnamed, "{name}");
     }
 }

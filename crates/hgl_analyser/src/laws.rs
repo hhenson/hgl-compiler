@@ -225,7 +225,7 @@ pub(crate) fn holds(
     }
     if operands
         .iter()
-        .any(|ty| names_parameter(ty) || matches!(ty, Type::Unknown))
+        .any(|ty| names_parameter(ty) || matches!(ty, Type::Unknown | Type::Hole))
     {
         return None;
     }
@@ -342,9 +342,10 @@ pub(crate) fn check_properties(
                         ));
                         continue;
                     }
-                    if ty.any_part(&|part| matches!(part, Type::Unknown), &|constant| {
-                        matches!(constant.value, ConstantValue::Unknown)
-                    }) {
+                    if ty.any_part(
+                        &|part| matches!(part, Type::Unknown | Type::Hole),
+                        &|constant| matches!(constant.value, ConstantValue::Unknown),
+                    ) {
                         continue;
                     }
                     if let Some(first) = seen

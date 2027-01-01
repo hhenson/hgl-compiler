@@ -345,9 +345,9 @@ fn a_default_in_a_test_calls_the_tests_candidate() {
     assert_eq!(emitted.blocked("declares"), None);
     let unit = emitted.module_cpp("m");
     // The functions as production calls them, and as the test does.
-    let candidate = "t_::helpers_00_::c_::i_::kind_i64_hgl_d6_::of_1test_1candidates_11_1_1hgl(7)";
+    let candidate = "t_::helpers_00_::c_::i_::kind_i64_hgl_d6_::of_1test_1candidates_1m_1_1hgl(7)";
     let production = "c_::i_::kind_T_hgl_d1_::of_i64_hgl(7)";
-    let in_view = |name: &str| format!("i_::{name}_hgl::of_1test_1candidates_11_1_1hgl");
+    let in_view = |name: &str| format!("i_::{name}_hgl::of_1test_1candidates_1m_1_1hgl");
     let call = |callee: &str, given: &str| {
         format!("::hgl::m_hgl::m_::{callee}(::hgl::m_hgl::m_::{given})")
     };

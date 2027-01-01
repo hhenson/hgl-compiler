@@ -709,9 +709,13 @@ struct endpoint_read<hgraph::NominalTSB<T, F...>> {
     /// with no field is valid once published.
     template <class E>
     static bool valid(const E& view) {
-        return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
-        }(std::index_sequence_for<F...>{});
+        if constexpr (sizeof...(F) == 0) {
+            return view.valid() && !detail::removal_pending(view);
+        } else {
+            return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (fn_valid(child<I>(view)) || ...);
+            }(std::index_sequence_for<F...>{});
+        }
     }
 
     /// TIME-9: "`all_valid` is true where every one is, by its own `valid`,
@@ -842,9 +846,13 @@ struct endpoint_read<hgraph::UnNamedTSB<F...>> {
     /// position is valid once `()` is published (TIME-7).
     template <class E>
     static bool valid(const E& view) {
-        return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
-            return sizeof...(I) == 0 || (fn_valid(child<I>(view)) || ...);
-        }(std::index_sequence_for<F...>{});
+        if constexpr (sizeof...(F) == 0) {
+            return view.valid() && !detail::removal_pending(view);
+        } else {
+            return view.valid() && [&]<std::size_t... I>(std::index_sequence<I...>) {
+                return (fn_valid(child<I>(view)) || ...);
+            }(std::index_sequence_for<F...>{});
+        }
     }
 
     /// TIME-9, as a struct's: every position valid by its own `valid`.
