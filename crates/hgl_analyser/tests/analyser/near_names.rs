@@ -394,6 +394,47 @@ fn an_interface_of_another_module() {
     assert!(report_of(&checked, "tokcs").notes.is_empty());
 }
 
+/// SVC-10 item 4: an output is assigned by the name that `serves` writes, and
+/// the other name of its interface is no candidate.
+#[test]
+fn an_output_has_the_name_that_serves_writes() {
+    let market = "module market\nexport feed ticks() -> i64\n";
+    let source = "module m\n\
+                  use market as venue\n\
+                  use market::{ticks}\n\
+                  adaptor made serves venue::ticks { tikcs = 1 }\n\
+                  adaptor other serves ticks { venue::tciks = 1 }\n\
+                  adaptor third serves ticks { tickss = 1 }\n";
+    let checked = check(&[("m.hgl", source), ("market.hgl", market)]);
+    for written in ["tikcs", "tciks"] {
+        let found = report_of(&checked, written);
+        assert!(found.notes.is_empty(), "{}", checked.report);
+    }
+    assert_eq!(
+        report_of(&checked, "tickss").notes,
+        ["`ticks` is imported from module `market`"]
+    );
+}
+
+/// SVC-9 item 6, SVC-50 item 3: nothing is assigned for a `publish`, or for a
+/// channel with no result type, so neither is a candidate.
+#[test]
+fn an_interface_without_an_output_is_no_candidate() {
+    notes(
+        "publish orders(order: i64)\n\
+         channel drain(order: i64)\n\
+         channel wire(order: i64) -> i64\n\
+         adaptor filed serves orders { oredrs = 1 }\n\
+         adaptor sunk serves drain { drian = 1 }\n\
+         adaptor linked serves wire { wrie = 1 }\n",
+        &[
+            ("oredrs", None),
+            ("drian", None),
+            ("wrie", Some("`wire` is declared in this module, at line 4")),
+        ],
+    );
+}
+
 /// FN-8: an argument that reaches a function given to the call. What the
 /// pack's `without` keeps from it is no candidate.
 #[test]
@@ -560,6 +601,41 @@ fn a_name_out_of_scope_is_no_candidate() {
     );
 }
 
+/// CTRL-16, FN-19: a comprehension gives only the keys that its guard selects,
+/// and the others are left to write.
+#[test]
+fn a_key_that_a_comprehension_omits_is_a_candidate() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m\n\
+         const fn twice(price: i64) -> i64 => price * 2\n\
+         const fn omit<...Ks>(f: const fn(price: i64) -> i64, rest: ...{Ks}) -> i64 =>\n\
+         f(...{for key in arg_keys(Ks): if key != \"price\" { rest[key] }}, prcie: 1)\n\
+         const fn pass<...Ks>(f: const fn(price: i64) -> i64, rest: ...{Ks}) -> i64 =>\n\
+         f(...{for key in arg_keys(Ks): if key == \"price\" { rest[key] }}, pirce: 1)\n\
+         const fn used() -> i64 => omit(twice, price: 1) + pass(twice, price: 1)\n",
+    )]);
+    let notes = |written: &str| &report_of(&checked, written).notes;
+    let near = "`f` has a parameter `price`".to_string();
+    assert!(notes("prcie").contains(&near), "{}", checked.report);
+    assert!(!notes("pirce").contains(&near), "{}", checked.report);
+}
+
+/// TYPE-16: a delta's constructor is given each property once.
+#[test]
+fn a_property_already_given_is_no_candidate() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m\n\
+         const fn both() -> delta<set<i64>> => delta<set<i64>>(added: {1,}, aded: {2,})\n\
+         const fn one() -> delta<set<i64>> => delta<set<i64>>(addde: {2,})\n",
+    )]);
+    let near = "`delta<set<i64>>` has a property `added`".to_string();
+    let notes = |written: &str| &report_of(&checked, written).notes;
+    assert!(!notes("aded").contains(&near), "{}", checked.report);
+    assert!(notes("addde").contains(&near), "{}", checked.report);
+}
+
 #[test]
 fn two_names_as_near_give_no_note() {
     notes(
@@ -680,4 +756,33 @@ fn many_unknown_names_beside_a_wide_spread_are_all_reported() {
     let reports = checked.findings.iter();
     let unknown = reports.filter(|one| one.message.contains("`unheard"));
     assert_eq!(unknown.count(), 1_000);
+}
+
+/// A construction with many fields and many unknown labels near to them is read
+/// once too.
+#[test]
+fn many_unknown_fields_of_one_construction_are_all_reported() {
+    let count = 500;
+    let lines = |line: &dyn Fn(usize) -> String| (0..count).map(line).collect::<Vec<_>>();
+    let fields = lines(&|index| format!("field{index:04}: i64"));
+    let given = lines(&|index| format!("field{index:04}: 1"));
+    let unknown = lines(&|index| format!("feild{index:04}: 1"));
+    let source = format!(
+        "module m\nstruct Wide {{\n{}\nlast: i64\n}}\n\
+         const fn made() -> Wide => Wide(lsat: 1, {}, {})\n",
+        fields.join("\n"),
+        given.join(", "),
+        unknown.join(", ")
+    );
+    let checked = check(&[("m.hgl", &source)]);
+    let notes = |written: &str| &report_of(&checked, written).notes;
+    assert!(
+        notes("lsat").contains(&"`Wide` has a field `last`".to_string()),
+        "{:?}",
+        notes("lsat")
+    );
+    assert!(notes("feild0001").is_empty(), "{:?}", notes("feild0001"));
+    let labels = checked.findings.iter();
+    let labels = labels.filter(|one| one.primary.starts_with("feild"));
+    assert_eq!(labels.count(), count);
 }

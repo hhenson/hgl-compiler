@@ -44,6 +44,7 @@ use crate::body::{
     TokenSite, Use, WrittenForm,
 };
 use crate::hir::{self, Callee, EndpointOperation, ExprKind};
+use crate::limits::grow_stack;
 use crate::program::{
     Binding, Decision, DeclarationKind, HiddenDeclaration, ImportKind, Injectable, InterfaceKind,
     LocalKind, Module, NameUse, PreludeName, Program, WarningRead,
@@ -1101,6 +1102,16 @@ struct HeldName {
     served: bool,
 }
 
+impl HeldName {
+    /// The module alias that the name is written through, if any (UNIT-2).
+    fn alias(&self) -> Option<&str> {
+        match self.path.as_slice() {
+            [alias, _] => Some(&alias.text),
+            _ => None,
+        }
+    }
+}
+
 /// True where an anonymous function around `term` has a parameter named
 /// `name`.
 fn names_a_parameter_around(body: &OwnerBody, term: TermId, name: &str) -> bool {
@@ -1868,7 +1879,8 @@ impl<'a> Resolver<'a> {
     /// read. `inline(never)` on those keeps an optimising build from
     /// folding them back in.
     fn walk(&mut self, at: Use, parent: Parent, within: Within) {
-        stacker::maybe_grow(RED_ZONE, STACK_GROWTH, || self.dispatch(at, parent, within));
+        let program = self.program;
+        grow_stack(&program.tuning, || self.dispatch(at, parent, within));
     }
 
     fn dispatch(&mut self, at: Use, parent: Parent, within: Within) {
@@ -3797,7 +3809,7 @@ impl<'a> Resolver<'a> {
         let target = import.module?;
         let module = &self.program.modules[target];
         if module.lookup(&name.text).next().is_none() {
-            self.seek_export(name, key, target);
+            self.seek_export(alias, name, key, target);
             self.diagnostics.emit(
                 error(
                     Category::Name,
@@ -3906,7 +3918,13 @@ impl<'a> Resolver<'a> {
 
     /// In the second walk, finds the export of module `target` that `name`,
     /// of `alias::name`, is near to (UNIT-2, UNIT-3).
-    fn seek_export(&mut self, name: &TokenSite, key: Option<TermKey>, target: usize) {
+    fn seek_export(
+        &mut self,
+        alias: &TokenSite,
+        name: &TokenSite,
+        key: Option<TermKey>,
+        target: usize,
+    ) {
         let at = self.at(name);
         let Some(search) = self.search.as_ref().filter(|search| search.wants(at)) else {
             return;
@@ -3917,7 +3935,7 @@ impl<'a> Resolver<'a> {
             target,
             &name.text,
             search.allowance,
-            |declared| self.takes(declared, place),
+            |declared| self.takes(declared, place, Some(&alias.text)),
         );
         self.found_near(at, note);
     }
@@ -3953,7 +3971,7 @@ impl<'a> Resolver<'a> {
             return self
                 .public(target, name)
                 .iter()
-                .any(|&index| self.takes(&declarations[index], place))
+                .any(|&index| self.takes(&declarations[index], place, None))
                 .then(|| format!("`{name}` is imported from module `{}`", import.from));
         }
         let of_test = self.test_declarations(name);
@@ -3963,7 +3981,7 @@ impl<'a> Resolver<'a> {
                 .iter()
                 .map(|&index| &self.module.declarations[index])
                 .find(|declared| {
-                    (self.in_test || !declared.test_only) && self.takes(declared, place)
+                    (self.in_test || !declared.test_only) && self.takes(declared, place, None)
                 })?;
             let scope = if of_test.is_some() { "test" } else { "module" };
             let line = self.at_line(declared.at);
@@ -3975,7 +3993,7 @@ impl<'a> Resolver<'a> {
             if !public.is_empty() {
                 return public
                     .iter()
-                    .any(|&index| self.takes(&declarations[index], place))
+                    .any(|&index| self.takes(&declarations[index], place, None))
                     .then(|| format!("`{name}` is declared in module `{}`", Program::CORE));
             }
         }
@@ -4000,7 +4018,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// True where `declared` can stand at `place`.
-    fn takes(&self, declared: &crate::Declaration, place: Place) -> bool {
+    fn takes(&self, declared: &crate::Declaration, place: Place, alias: Option<&str>) -> bool {
         let kind = declared.kind;
         let structure = kind == DeclarationKind::Struct;
         let constant = kind == DeclarationKind::Constant;
@@ -4017,18 +4035,30 @@ impl<'a> Resolver<'a> {
             structure && of_type.iter().all(pack)
                 || matches!(kind, DeclarationKind::Enum | DeclarationKind::NativeType)
         };
-        // SVC-10: an adaptor assigns through the name of an interface that it
-        // serves, and reads through that and the name of a channel it calls.
-        let held = |served: bool| {
-            kind.interface().is_some()
-                && self.body().declaration.role == OwnerRole::Adaptor
-                && (self.held_names.iter())
-                    .any(|held| (held.served || !served) && self.holds(held, declared))
+        // SVC-10: an adaptor reads through the name of an interface that it
+        // serves or of a channel that it calls.
+        let in_adaptor =
+            kind.interface().is_some() && self.body().declaration.role == OwnerRole::Adaptor;
+        let read = || {
+            let mut names = self.held_names.iter();
+            in_adaptor && names.any(|held| self.held(held, declared).is_some())
+        };
+        // It assigns an output, where there is one, by the name that its
+        // `serves` writes (SVC-10 item 4).
+        let assigned = || {
+            let mut names = self.held_names.iter();
+            in_adaptor
+                && names.any(|held| {
+                    let id = (held.served && held.alias() == alias)
+                        .then(|| self.held(held, declared))
+                        .flatten();
+                    id.is_some_and(|id| self.program.has_output(id))
+                })
         };
         match place {
             Place::Value | Place::Spread | Place::Indexed => constant,
-            Place::Assigned => held(true),
-            Place::Receiver => constant || kind == DeclarationKind::Enum || held(false),
+            Place::Assigned => assigned(),
+            Place::Receiver => constant || kind == DeclarationKind::Enum || read(),
             Place::Argument => constant || names_callable(kind),
             Place::Callee => names_callable(kind) || structure || kind == DeclarationKind::Enum,
             Place::Function => names_callable(kind),
@@ -4043,8 +4073,9 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// True where `held` names the declaration `declared` (UNIT-2, UNIT-10).
-    fn holds(&self, held: &HeldName, declared: &crate::Declaration) -> bool {
+    /// The module and the index of the declaration `declared`, where `held`
+    /// names it (UNIT-2, UNIT-10).
+    fn held(&self, held: &HeldName, declared: &crate::Declaration) -> Option<(usize, usize)> {
         let file = &self.module.files[self.file];
         let (module, name) = match held.path.as_slice() {
             [name] => {
@@ -4060,11 +4091,13 @@ impl<'a> Resolver<'a> {
                 let import = file.alias(&alias.text);
                 (import.and_then(|import| import.module), name)
             }
-            _ => return false,
+            _ => return None,
         };
-        let files = module.map(|module| &self.program.modules[module].files);
-        *name.text == *declared.name
-            && files.is_some_and(|files| files.iter().any(|file| file.file == declared.at.file))
+        let index = module?;
+        let module = &self.program.modules[index];
+        let mut named = module.scope.get(&*name.text)?.iter().copied();
+        let declaration = named.find(|&one| module.declarations[one].at == declared.at)?;
+        Some((index, declaration))
     }
 
     /// True where the local bound at `at` can stand at `place`.
@@ -4521,8 +4554,3 @@ fn base_path(body: &OwnerBody, base: Use) -> Option<&[TokenSite]> {
         _ => None,
     }
 }
-
-/// How deep the walk may call itself before it asks for more stack.
-const RED_ZONE: usize = 128 * 1024;
-/// How much more stack it asks for at a time.
-const STACK_GROWTH: usize = 4 * 1024 * 1024;

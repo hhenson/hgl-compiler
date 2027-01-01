@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use hgl_diagnostics::nearest::{Allowance, CANDIDATE, nearest};
 use hgl_diagnostics::{Among, CallNames, CallSite, Diagnostics, Location, Section, Sought};
@@ -57,6 +58,7 @@ pub fn suggest(
         read: HashMap::new(),
         callees: HashMap::new(),
         given: HashMap::new(),
+        occupied: HashMap::new(),
         scopes: HashMap::new(),
         imports: None,
         importers: HashMap::new(),
@@ -159,6 +161,27 @@ pub fn among_members(ty: &Type) -> Option<Among> {
         } => Some(Among::Members(*module, *declaration)),
         Type::Nullable(inner) | Type::Atomic(inner) => among_members(inner),
         _ => None,
+    }
+}
+
+/// What a call gives, as far as one reading of it tells: two instances of a
+/// body can spread different names (FN-19).
+struct Given<T> {
+    /// The names that the spreads give in that reading.
+    forwarded: Option<Arc<[String]>>,
+    all: Rc<HashSet<T>>,
+}
+
+impl<T> Given<T> {
+    /// What the call gives where its spreads give `forwarded`, if that is the
+    /// reading this is of.
+    fn of(&self, forwarded: Option<&Arc<[String]>>) -> Option<Rc<HashSet<T>>> {
+        let same = match (&self.forwarded, forwarded) {
+            (Some(known), Some(asked)) => Arc::ptr_eq(known, asked),
+            (None, None) => true,
+            _ => false,
+        };
+        same.then(|| self.all.clone())
     }
 }
 
@@ -279,7 +302,9 @@ struct Finder<'a> {
     /// Each function and operator asked about.
     callees: HashMap<CalleeKey, Rc<Callee<'a>>>,
     /// What each such call gives its callee.
-    given: HashMap<(CallSite, CalleeKey), Rc<HashSet<Target<'a>>>>,
+    given: HashMap<(CallSite, CalleeKey), Given<Target<'a>>>,
+    /// The names that each such call gives, whatever its callee.
+    occupied: HashMap<CallSite, Given<String>>,
     /// The view of each owner of such a call.
     scopes: HashMap<OwnerId, Option<TestCandidateScope>>,
     /// The imports of the program (UNIT-3).
@@ -305,11 +330,13 @@ impl<'a> Finder<'a> {
                 names,
                 call,
             } => {
-                let allowance = self.allowance;
-                let written = call.map(|call| self.written(call));
+                let occupied = match call {
+                    Some(call) => Some(self.occupied(*call, None)?),
+                    None => None,
+                };
                 let names = names.iter().map(String::as_str);
-                nearest(name, names, allowance, |near| {
-                    written.is_none_or(|call| call.names.iter().all(|&(_, name)| name != near))
+                nearest(name, names, self.allowance, |near| {
+                    occupied.as_ref().is_none_or(|given| !given.contains(near))
                 })
                 .map(|near| format!("{of} has {noun} `{near}`"))
             }
@@ -439,15 +466,12 @@ impl<'a> Finder<'a> {
         };
         let &(module, declaration) = callees.first()?;
         if let Some(Detail::Struct(read)) = program.modules[module].details.get(declaration) {
-            let written = &self.read[&call.call];
-            let forwarded = call.forwarded.as_deref().unwrap_or_default();
-            let free = |near: &str| {
-                written.names.iter().all(|&(_, name)| name != near)
-                    && forwarded.iter().all(|name| name != near)
-            };
-            return (call.section == Section::Arguments)
-                .then(|| self.field(read, name, free))
-                .flatten()
+            if call.section != Section::Arguments {
+                return None;
+            }
+            let occupied = self.occupied(call.call, call.forwarded.as_ref())?;
+            return self
+                .field(read, name, |near| !occupied.contains(near))
                 .map(|near| format!("{} has a field `{near}`", call.of));
         }
         let scope = self.scope(owner);
@@ -513,12 +537,14 @@ impl<'a> Finder<'a> {
         let key = (call.call, id);
         if call.taken.is_none()
             && let Some(given) = self.given.get(&key)
+            && let Some(given) = given.of(call.forwarded.as_ref())
         {
-            return Some((callee, given.clone()));
+            return Some((callee, given));
         }
         let given = Rc::new(self.read_given(&callee, call)?);
         if call.taken.is_none() {
-            self.given.insert(key, given.clone());
+            let (forwarded, all) = (call.forwarded.clone(), given.clone());
+            self.given.insert(key, Given { forwarded, all });
         }
         Some((callee, given))
     }
@@ -620,6 +646,34 @@ impl<'a> Finder<'a> {
         let free = inputs.into_iter().filter(|name| !taken.contains(name));
         nearest(name, free.skip(written.positions), self.allowance, |_| true)
             .map(|near| format!("{} has a parameter `{near}`", call.of))
+    }
+
+    /// The names that the call `site` writes or its spreads give, `forwarded`:
+    /// it can have many unknown names, so they are gathered once. `None` once
+    /// the allowance is spent.
+    fn occupied(
+        &mut self,
+        site: CallSite,
+        forwarded: Option<&Arc<[String]>>,
+    ) -> Option<Rc<HashSet<String>>> {
+        let known = self.occupied.get(&site);
+        if let Some(all) = known.and_then(|known| known.of(forwarded)) {
+            return Some(all);
+        }
+        let allowance = self.allowance;
+        let spread = forwarded.map_or(&[][..], |names| &**names);
+        let call = self.written(site);
+        if !allowance.take(CANDIDATE * (call.names.len() + spread.len())) {
+            return None;
+        }
+        let names = call.names.iter().map(|&(_, name)| name.to_string());
+        let all: Rc<HashSet<String>> = Rc::new(names.chain(spread.iter().cloned()).collect());
+        let given = Given {
+            forwarded: forwarded.cloned(),
+            all: all.clone(),
+        };
+        self.occupied.insert(site, given);
+        Some(all)
     }
 
     /// What the call `site` writes.

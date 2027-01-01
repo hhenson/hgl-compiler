@@ -1481,19 +1481,6 @@ fn assignments(
     found
 }
 
-/// True where an adaptor that serves the interface `id` assigns an
-/// output for it: a channel with no result type has none (SVC-9 item 6),
-/// and neither has a `publish` (SVC-50 item 3).
-fn has_output(program: &Program, id: Id) -> bool {
-    match kind_of(program, id) {
-        Some(InterfaceKind::Channel) => {
-            signature_of(program, id).is_some_and(|signature| signature.result.is_some())
-        }
-        Some(InterfaceKind::Publish) => false,
-        _ => true,
-    }
-}
-
 /// A report of an output's assignment.
 fn output_report(at: Location, message: String, rule: &'static str) -> Diagnostic {
     local_error(
@@ -1598,7 +1585,7 @@ fn outputs(
             ));
             continue;
         }
-        if !has_output(program, output.binding) {
+        if !program.has_output(output.binding) {
             diagnostics.emit(output_report(
                 output.at,
                 format!(
@@ -1663,7 +1650,7 @@ fn outputs(
         assigned.push((output.binding, output.at));
     }
     for (interface, at) in served {
-        if has_output(program, *interface) && !assigned.iter().any(|(id, _)| id == interface) {
+        if program.has_output(*interface) && !assigned.iter().any(|(id, _)| id == interface) {
             let name = &program.modules[interface.0].declarations[interface.1].name;
             diagnostics.emit(output_report(
                 *at,

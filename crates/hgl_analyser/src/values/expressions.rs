@@ -5,11 +5,12 @@
 //! proves.
 
 use super::candidates::{Given, typed_by_place};
-use super::deltas::{among_properties, listed};
+use super::deltas::listed;
 use super::endpoints::EndpointShapes;
 use super::fit::PackFacts;
 use super::part_equalities::compare_constants;
 use crate::hir;
+use crate::near_names::among_unwritten;
 use crate::type_values::TypeValues;
 use crate::values::call_terms::GivenTerms;
 use crate::values::capabilities::KeyedFieldSource;
@@ -1381,6 +1382,21 @@ impl<'a> Typer<'a> {
         (kind, ty)
     }
 
+    /// Read a keyed literal as the struct that its context expects.
+    fn keyed_struct(
+        &mut self,
+        node: &SourceUse,
+        (module, declaration): (usize, usize),
+        given: (Vec<Argument>, Option<crate::types::StructWidths>),
+    ) -> (ExprKind, Type) {
+        let declared = &self.env.program.modules[module].declarations[declaration];
+        let owner = self.env.tree().owner(declared.typing_owner());
+        let Some(name) = &owner.declaration.name else {
+            return (ExprKind::Unread, Type::Unknown);
+        };
+        self.construct(name, node, module, declaration, Some(given), true)
+    }
+
     pub(super) fn keyed_literal(
         &mut self,
         node: &SourceUse,
@@ -1401,24 +1417,8 @@ impl<'a> Typer<'a> {
         };
         self.results.record_capture_key(node.at(), schema.is_some());
         if let Some((module, declaration, (arguments, widths))) = schema {
-            let declared = &self.env.program.modules[*module].declarations[*declaration];
-            if let Some(name) = &self
-                .env
-                .tree()
-                .owner(declared.typing_owner())
-                .declaration
-                .name
-            {
-                return self.construct(
-                    name,
-                    node,
-                    *module,
-                    *declaration,
-                    Some((arguments.clone(), widths.clone())),
-                    true,
-                );
-            }
-            return (ExprKind::Unread, Type::Unknown);
+            let given = (arguments.clone(), widths.clone());
+            return self.keyed_struct(node, (*module, *declaration), given);
         }
         if matches!(expected, Some(Type::Dict { .. })) {
             let read = self.pairs(&items, expected, fit, (false, None), [false; 2]);
@@ -2887,7 +2887,15 @@ impl<'a> Typer<'a> {
                             "TYPE-16",
                         )
                         .with_note(format!("it has {}", listed(&properties)))
-                        .seeking(&name.text, among_properties(&ty, &properties)),
+                        .seeking(
+                            &name.text,
+                            among_unwritten(
+                                format!("`{ty}`"),
+                                "a property",
+                                properties.iter().map(|(property, _)| property),
+                                (node.owner, node.used),
+                            ),
+                        ),
                     );
                 }
                 arguments.push(hir::Argument {

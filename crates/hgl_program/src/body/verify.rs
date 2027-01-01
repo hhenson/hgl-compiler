@@ -43,6 +43,7 @@ use super::terms::{
     Head, Operand, Predicate, Primitive, ReadMode, Role, Term, TermId, TypeConstructor, Use,
 };
 use crate::ParsedFile;
+use crate::limits::Tuning;
 use rowan::WalkEvent;
 
 /// The counts of one verification.
@@ -76,11 +77,6 @@ pub struct Stats {
     /// none for a clean parse.
     pub(crate) gaps: usize,
 }
-
-/// Above this many nodes, an owner's literal scans are sampled.
-const LITERAL_ALL: usize = 256;
-/// How many literal scans a large owner gets.
-const LITERAL_SAMPLE: usize = 64;
 
 /// Checks `store` against `files`' trees. Panics on a difference.
 pub(super) fn verify(store: &BodyStore, files: &[impl Borrow<ParsedFile>]) -> Stats {
@@ -299,10 +295,10 @@ fn sites(
     queries.extend(past(root.span()));
     queries.sort();
     queries.dedup();
-    let literal_every = if first.len() <= LITERAL_ALL {
+    let literal_every = if first.len() <= Tuning::DEFAULT.verify_all {
         1
     } else {
-        (queries.len() / LITERAL_SAMPLE).max(1)
+        (queries.len() / Tuning::DEFAULT.verify_sample).max(1)
     };
     for (index, span) in queries.iter().enumerate() {
         let at = Location::new(file, *span);

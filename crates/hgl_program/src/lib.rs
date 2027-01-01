@@ -11,7 +11,7 @@
 //! finds, and [`program`] names the owner of each field. The stages after the analyser
 //! depend on it, not on this crate.
 //!
-//! * ground: the diagnostic [`codes`], their constructors and the limits, in this file;
+//! * ground: the diagnostic [`codes`], their constructors in this file, and the [`limits`];
 //! * body tree: [`body`], what was written and where;
 //! * model: [`types`], the typed tree [`hir`], [`Program`] and its tables
 //!   ([`program_tables`]), what undoes a tentative reading ([`apart`]), and
@@ -33,6 +33,7 @@ pub mod error_codes;
 pub mod hir;
 pub mod imports;
 pub mod instance_set;
+pub mod limits;
 pub mod lookup;
 pub mod near_names;
 pub mod octets;
@@ -47,6 +48,8 @@ pub mod type_facts;
 pub mod types;
 
 use hgl_diagnostics::{Category, Code, Diagnostic, Location};
+
+use limits::{Limit, Limits};
 
 pub use body::input::*;
 pub use instance_set::{ConstInput, Instance, InstanceId, InstanceKey, InstanceSet, InstanceState};
@@ -77,11 +80,11 @@ pub use types::{
 /// the generic arguments of no more; a target makes no more from one call
 /// either, and reports a call of one it does not write. So neither stage
 /// runs without end.
-pub const INSTANCES: usize = 4096;
+pub const INSTANCES: usize = Limits::DEFAULT.of(Limit::Instances);
 
 /// The most a type may weigh once arguments stand for its parameters
 /// (GEN-13). A type weighs one for itself and for each type inside it.
-pub const WEIGHT: usize = 10_000;
+pub const WEIGHT: usize = Limits::DEFAULT.of(Limit::TypeWeight);
 
 /// The time limit of an integration test that writes none: one minute.
 /// TST-17: an integration test "is time-bound: it runs within a time
