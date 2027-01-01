@@ -1559,3 +1559,48 @@ fn nested_nullable_equalities_normalize_from_the_inside_out() {
         }
     }
 }
+
+/// GEN-6d, GEN-31 (#5297): a candidate's result gives an operator's pack that
+/// only the result names its types, as it gives a type parameter its type.
+#[test]
+fn a_candidates_result_binds_a_pack_that_only_the_result_names() {
+    let equal = "operator o<...Rs>(x: i64) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<i64, str>\n";
+    admitted(&format!(
+        "{equal}impl const fn o(x: i64) -> list<tuple<i64, str>> => []
+const fn t() -> list<tuple<i64, str>> {{
+    let made = o(1)
+    return made
+}}"
+    ));
+    admitted(&format!(
+        "{equal}impl const fn o<...Zs>(x: i64) -> list<tuple<...Zs>> => []"
+    ));
+    admitted(
+        "operator o<A, ...Rs>(x: A) -> list<tuple<...Rs>>
+impl const fn o(x: i64) -> list<tuple<i64, str>> => []",
+    );
+    admitted(
+        "operator o<A, ...Rs>(x: A) -> list<tuple<...Rs>> requires tuple<...Rs> == tuple<A, str>
+impl const fn o<B, ...Zs>(x: B) -> list<tuple<...Zs>> requires tuple<...Zs> == tuple<B, str> => []",
+    );
+    admitted(
+        "operator o<A, ...Rs>(x: A) -> tuple<...Rs>
+impl const fn o(x: i64) -> tuple<i64, str> => (x, \"a\")",
+    );
+    // The types it gives are held to the operator's equality and bounds.
+    refused(
+        &format!("{equal}impl const fn o(x: i64) -> list<tuple<i64, i64>> => []"),
+        "operator/impl.requires",
+    );
+    refused(
+        "operator o<...Rs{1}>(x: i64) -> list<tuple<...Rs>>
+impl const fn o(x: i64) -> list<tuple<i64, str>> => []",
+        "operator/impl.result",
+    );
+    // A pack that an input names keeps what the input gives it.
+    refused(
+        "operator o<...Rs>(x: tuple<...Rs>) -> list<tuple<...Rs>>
+impl const fn o(x: tuple<i64, i64>) -> list<tuple<i64, str>> => []",
+        "operator/impl.result",
+    );
+}

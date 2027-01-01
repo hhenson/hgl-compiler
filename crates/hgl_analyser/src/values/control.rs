@@ -1412,11 +1412,13 @@ impl<'a> Typer<'a> {
         };
         let name_at = Location::new(self.env.file, name.span);
         let mut passes = Vec::new();
+        let mut keys = Vec::new();
         let type_queries = self.type_query_locations.len();
         for key in pack.keys.iter().cloned() {
             let Some(argument) = super::pack_entries::pack_key_argument(&key) else {
                 continue;
             };
+            keys.push((name_at, argument.clone()));
             // Each pass binds the key as its constant and composes the
             // body, as a computed spread's pass reads its entry (FN-19).
             let outer = self
@@ -1430,6 +1432,7 @@ impl<'a> Typer<'a> {
             // TYPE-18: the same query can name a different entry in the next pass.
             self.restore_type_queries(type_queries);
         }
+        self.pack_loops.insert(at, keys);
         pass_block(passes, at)
     }
 

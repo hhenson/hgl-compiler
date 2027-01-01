@@ -1353,3 +1353,56 @@ fn a_dynamic_key_may_replace_a_known_update() {
     assert!(check(result, &format!("{gives}, {unset}")).is_empty());
     assert_eq!(check(result, &format!("{unset}, {gives}")), [6]);
 }
+
+/// TIME-7, CTRL-16 (#5297): the name of a loop over a pack is another
+/// constant in each pass, so two passes meet only where their keys do.
+#[test]
+fn each_pass_of_a_pack_loop_has_its_own_key() {
+    let check = |body: &str, call: &str| {
+        let checked = module(&format!(
+            "fn f<...Ps>(x: i64, args: ...{{Ps}}) -> dict<str, i64> {{
+ inject out
+ when valid(x) {{
+{body}
+ }}
+}}
+fn g(x: i64, s: str) -> dict<str, i64> => {call}"
+        ));
+        let found: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.clone())
+            .collect();
+        assert!(
+            (found.iter()).all(|code| code == "phase/out.write_after_invalidate"),
+            "{body}: {}",
+            checked.report
+        );
+        !found.is_empty()
+    };
+    for (body, call) in [
+        (
+            "for k in arg_keys(Ps) { if Ps[k] is str { invalidate(out[k]) } else { out[k] = x } }",
+            "f(x, a: s, b: x)",
+        ),
+        (
+            "for k in arg_keys(Ps) { if k == \"a\" { out[k] = x } else { invalidate(out[k]) } }",
+            "f(x, b: x, a: x)",
+        ),
+        (
+            "for k in arg_keys(Ps) { out[k] = x\n invalidate(out[k]) }",
+            "f(x, a: x, b: x)",
+        ),
+    ] {
+        assert!(!check(body, call), "{body}");
+    }
+    // The keys meet in one pass, in two loops, and with a written key.
+    for body in [
+        "for k in arg_keys(Ps) { invalidate(out[k])\n out[k] = x }",
+        "for k in arg_keys(Ps) { invalidate(out[k]) }\n for j in arg_keys(Ps) { out[j] = x }",
+        "for k in arg_keys(Ps) { invalidate(out[k]) }\n out[\"b\"] = x",
+        "for k in arg_keys(Ps) { for j in arg_keys(Ps) { \
+         if k == \"a\" && j == \"a\" { invalidate(out[k]) } \
+         else if k == \"b\" && j == \"a\" { out[j] = x } } }",
+    ] {
+        assert!(check(body, "f(x, a: x, b: x)"), "{body}");
+    }
+}

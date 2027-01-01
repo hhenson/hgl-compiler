@@ -934,10 +934,9 @@ impl<'a> Typer<'a> {
         });
         let Some(reached) = reached else {
             // A matched name in the callback's own named pack has no
-            // function template. Read the lambda as a value (FN-17).
-            return node
-                .ungrouped()
-                .lambda()
+            // function template. Read the lambda, or the function
+            // parameter, as a value (FN-17).
+            return (node.ungrouped().lambda() || self.names_function_parameter(node))
                 .then(|| self.read_source(node, Some(&Type::Unknown)));
         };
         let Type::Function(template) = reached.ty() else {
@@ -1005,8 +1004,21 @@ impl<'a> Typer<'a> {
 
     /// FN-17e: a pack entry can defer an anonymous function until matching
     /// finds its template. Ordinary unknown operands still read its body.
+    /// So does the name of a function parameter, which condition 1 lets the
+    /// body give on to a parameter that takes a function.
     pub(super) fn deferred_pack_function(&self, node: &SourceUse) -> bool {
-        node.ungrouped().lambda() || self.deferred_function(node)
+        node.ungrouped().lambda()
+            || self.deferred_function(node)
+            || self.names_function_parameter(node)
+    }
+
+    /// Whether `node` is the name of a parameter of function type (FN-17).
+    fn names_function_parameter(&self, node: &SourceUse) -> bool {
+        let name = node.ungrouped();
+        name.is_name()
+            && self
+                .source_local(&name)
+                .is_some_and(|local| matches!(self.flow.locals()[local].ty, Type::Function(_)))
     }
 
     /// A function written in a pack declared for a callback, not yet read
