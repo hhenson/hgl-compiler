@@ -145,21 +145,38 @@ expect_output "binary is not executable" "no binary message"
 ok "usage and a non-executable binary exit 2"
 
 # 8. HGL_EMIT_JOBS programs run at a time: that many are alive at once, and never
-# more. Each stand-in has a file in $LIVE while it runs. It counts them, and stays
-# until $LIMIT were seen together once, for at most ten seconds.
+# more. Each stand-in has a file in $LIVE while it runs. It adds the file and
+# counts under one lock, so the last of too many always sees them all, however
+# short their overlap. It stays until $LIMIT were seen together once, for at most
+# ten seconds.
 cat > "$scratch/live-hgl" <<'STAND_IN'
 #!/bin/sh
+# The lock is a file that `set -C` refuses to make twice. Not `mkdir`: that of
+# uutils 0.10 can succeed for two programs at once.
+lock() {
+  waits=0
+  until (set -C; : > "$SEEN/lock") 2>/dev/null; do
+    waits=$((waits + 1))
+    if [ "$waits" -ge 1000 ]; then : > "$SEEN/stuck"; exit 1; fi
+    sleep 0.01
+  done
+}
+unlock() { rm "$SEEN/lock"; }
+lock
 : > "$LIVE/$$"
+count=$(ls "$LIVE" | wc -l)
+[ "$count" -le "$LIMIT" ] || : > "$SEEN/more"
+[ "$count" -lt "$LIMIT" ] || : > "$SEEN/limit"
+unlock
 tries=0
 while :; do
   sleep 0.05
-  count=$(ls "$LIVE" | wc -l)
-  [ "$count" -le "$LIMIT" ] || : > "$SEEN/more"
-  [ "$count" -lt "$LIMIT" ] || : > "$SEEN/limit"
   tries=$((tries + 1))
   if [ -e "$SEEN/limit" ] || [ "$tries" -ge 200 ]; then break; fi
 done
+lock
 rm "$LIVE/$$"
+unlock
 STAND_IN
 chmod +x "$scratch/live-hgl"
 tree "jobs"
@@ -168,6 +185,7 @@ for jobs in 1 2 3; do
   mkdir "$LIVE" "$SEEN"
   HGL_EMIT_JOBS=$jobs run_compare "$root" "$scratch/live-hgl" "$scratch/live-hgl" "$scratch/out-live-$jobs"
   [ "$got_status" -eq 0 ] || fails "HGL_EMIT_JOBS=$jobs exits $got_status: $got_out"
+  [ ! -e "$SEEN/stuck" ] || fails "HGL_EMIT_JOBS=$jobs: a stand-in never got the lock"
   [ -e "$SEEN/limit" ] || fails "HGL_EMIT_JOBS=$jobs never ran $jobs at a time"
   [ ! -e "$SEEN/more" ] || fails "HGL_EMIT_JOBS=$jobs ran more than $jobs at a time"
 done
