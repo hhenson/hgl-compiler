@@ -587,6 +587,9 @@ struct always_ticks<S>
           return (always_ticks<typename hglrt::detail::field_of<I, S>::schema>::value || ...);
       }(std::make_index_sequence<hglrt::detail::field_count<S>>{})> {};
 
+template <class S>
+struct always_ticks<null_or<S>> : always_ticks<S> {};
+
 /// Whether a T published whole over `held`, a T too, leaves nothing to publish
 /// in the form `Schema` (TIME-7, CSVC-33): a scalar and an atomic always
 /// tick, a set with the same members does not, and a list, a dictionary or a
@@ -644,6 +647,14 @@ struct unchanged<S> {
     template <std::size_t I, class V>
     static bool part(const V& held, const V& value) {
         return unchanged<typename hglrt::detail::field_of<I, S>::schema>::by(held, value);
+    }
+};
+/// A null always ticks, and so does what follows one (TYPE-15).
+template <class S>
+struct unchanged<null_or<S>> {
+    template <class V>
+    static bool by(const V& held, const V& value) {
+        return held.has_value() && value.has_value() && unchanged<S>::by(*held, *value);
     }
 };
 

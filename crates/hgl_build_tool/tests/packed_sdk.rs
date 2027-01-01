@@ -1,5 +1,5 @@
 //! Process lifetime and log replay in the packed SDK gate (#3791).
-//! Only Linux runs the documentation examples after Core.
+//! Only Linux runs the documentation examples.
 #![cfg(unix)]
 
 use std::fs;
@@ -39,16 +39,8 @@ fn gate(root: &Path, jobs: usize, sdk: &str, core: &str, hgl: &str, flags: &str)
     gate_with(Stdio::piped(), root, jobs, [sdk, core, hgl], flags)
 }
 
-/// [`gate`] with `input` as the standard input of its scripts, which are
-/// those of the SDK, of Core and of `hgl`.
-fn gate_with(
-    input: Stdio,
-    root: &Path,
-    jobs: usize,
-    [sdk, core, hgl]: [&str; 3],
-    flags: &str,
-) -> Child {
-    // The gate checks the mock runner's results against the source inventory.
+/// TST-15: match the mock documentation report to its actual source site.
+fn documentation(root: &Path) -> (String, String) {
     let docs = root.join("spec/hgl_core/hgl");
     fs::create_dir_all(&docs).unwrap();
     let source = docs.join("m.hgl");
@@ -62,6 +54,22 @@ fn gate_with(
         .to_string()
     };
 
+    (
+        report("passed", None),
+        report("failed", Some("broken example")),
+    )
+}
+
+/// [`gate`] with `input` as the standard input of its scripts, which are
+/// those of the SDK, of Core and of `hgl`.
+fn gate_with(
+    input: Stdio,
+    root: &Path,
+    jobs: usize,
+    [sdk, core, hgl]: [&str; 3],
+    flags: &str,
+) -> Child {
+    let (pass, fail) = documentation(root);
     let debug = root.join("target/debug");
     fs::create_dir_all(&debug).unwrap();
     fs::create_dir(root.join("scripts")).unwrap();
@@ -77,8 +85,8 @@ fn gate_with(
         .env_remove("HGL_AI_RETRY_PROGRAMS")
         .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
         .env("FIXTURE", root)
-        .env("DOC_PASS", report("passed", None))
-        .env("DOC_FAIL", report("failed", Some("broken example")))
+        .env("DOC_PASS", pass)
+        .env("DOC_FAIL", fail)
         .env("TMPDIR", root)
         .args(["packed-sdk", "gate"])
         .stdin(input)
@@ -114,23 +122,23 @@ fn custom_flags_disable_the_launcher_for_the_whole_gate() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn runs_groups_in_order_with_full_jobs_and_reports_timing() {
+fn one_slot_runs_groups_in_order_and_reports_timing() {
     let tree = tempfile::tempdir().unwrap();
     let child = gate(
         tree.path(),
-        4,
-        r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
+        1,
+        r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 1
            test "$HGL_TEST_ROOT" -ef "$FIXTURE"
            test -x "$HGL_PACKED_CXX"
            test -d "$HGL_PACKED_OBJECTS"
-           test "$1" = 4
-           test "$2" = 4
+           test "$1" = 1
+           test "$2" = 1
            docs_work=$(cat "$FIXTURE/docs-work")
            test ! -d "$docs_work"
            printf "runtime-build\nwarning\tworkspace/.ninja_log: missing\nunit\t0\t20\nhit\n" > "$HGL_PACKED_SDK_TIMING/fixture""#,
-        r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
+        r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 1
            echo "$TMPDIR" > "$FIXTURE/core-work""#,
-        r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 4
+        r#"test "$CMAKE_BUILD_PARALLEL_LEVEL" = 1
            core_work=$(cat "$FIXTURE/core-work")
            test ! -d "$core_work"
            echo "$TMPDIR" > "$FIXTURE/docs-work"
@@ -201,7 +209,7 @@ fn cancellation_during_the_sdk_wait_keeps_completed_core_and_doc_results() {
         r#"printf '%s\n' "$DOC_FAIL" > "$6"
            exit 1"#,
     ];
-    let mut child = gate_with(input, root, 2, scripts, "");
+    let mut child = gate_with(input, root, 1, scripts, "");
     // The SDK blocks on the socket until the launcher stops it.
     assert_eq!(link.line(&mut child), "SDK started");
     kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
@@ -227,7 +235,7 @@ fn a_direct_stop_reaches_the_sdk() {
         "exit 0",
         r#"printf '%s\n' "$DOC_PASS" > "$6""#,
     ];
-    let mut child = gate_with(input, tree.path(), 2, scripts, "");
+    let mut child = gate_with(input, tree.path(), 1, scripts, "");
     let pids = link.line(&mut child);
     // The gate launches the SDK itself. The installed trap is ready
     // before the script sends its PID, regardless of when the gate waits.
@@ -444,6 +452,7 @@ fn survey_spans_private_stores_and_skips_retries() {
     let mut gate = Command::new(packed_tool());
     gate.current_dir(root)
         .args(["packed-sdk", "gate-sdk"])
+        .env("CMAKE_BUILD_PARALLEL_LEVEL", "1")
         .env("HGL_AI_RETRY_PROGRAMS", "1")
         .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
         .env_remove("HGL_PACKED_PREVIOUS_LOG")
@@ -476,4 +485,158 @@ fn survey_spans_private_stores_and_skips_retries() {
         !log.contains("SDK objects v2") && !log.contains("SDK object v2"),
         "{log}"
     );
+}
+
+/// #5145: hold all eight children at a barrier. Each must get a whole
+/// share of twelve jobs. TERM must stop every group and leave rest queued.
+#[cfg(target_os = "linux")]
+#[test]
+fn cancellation_drains_core_and_sdk_together() {
+    let tree = tempfile::tempdir().unwrap();
+    let (mut link, input) = Link::new();
+    let hold = r#"echo "$$ $CMAKE_BUILD_PARALLEL_LEVEL" >&0
+        read -r hold"#;
+    let sdk = format!(
+        r#"if [ "$4" = --inventory ]; then
+            printf '%s_a\n%s_b\n%s_c\n' "${{3#--}}" "${{3#--}}" "${{3#--}}" > "$5"
+            exit 0
+        fi
+        test "$3" = --gate-runtime
+        test "$1" = "$CMAKE_BUILD_PARALLEL_LEVEL"
+        {hold}"#
+    );
+    let mut child = gate_with(input, tree.path(), 12, [&sdk, hold, hold], "");
+    let mut grants = Vec::new();
+    for _ in 0..8 {
+        let line = link.line(&mut child);
+        grants.push(line.split_once(' ').unwrap().1.parse::<usize>().unwrap());
+    }
+    kill_process(Pid::from_child(&child), Signal::TERM).unwrap();
+    link.ended(&mut child);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(143), "{output:?}");
+    grants.sort_unstable();
+    assert_eq!(grants, [1, 1, 1, 1, 2, 2, 2, 2]);
+}
+
+/// #5145: use the real list, exact-filter and summary checks with a tiny
+/// libtest stand-in. Compare every occurrence, including the Core roots.
+#[cfg(target_os = "linux")]
+#[test]
+fn pooled_inventory_matches_one_slot_even_after_a_failure() {
+    let tree = tempfile::tempdir().unwrap();
+    let root = tree.path();
+    let tests = root.join("target/debug/tests");
+    let harness = root.join("crates/hgl_cli/tests/hgraph");
+    fs::create_dir_all(&tests).unwrap();
+    fs::create_dir_all(&harness).unwrap();
+    fs::create_dir(root.join("scripts")).unwrap();
+    let (pass, _) = documentation(root);
+    executable::publish_executable(
+        &root.join("scripts/check-hgraph-sdk.sh"),
+        include_bytes!("../../../scripts/check-hgraph-sdk.sh").as_slice(),
+        fs::Permissions::from_mode(0o755),
+    );
+    // #5109: the plain gate includes the optimisation matrix that clears
+    // sanitizer flags. Only sanitized full runs omit it.
+    let matrix = "build_reuse::native_optimisation_levels_preserve_results_and_reuse";
+    let names = (1..=26)
+        .map(|n| format!("case{n}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(harness.join("gate.txt"), format!("{matrix}\n{names}")).unwrap();
+    fs::write(harness.join("integration.txt"), "live1\nlive2\n").unwrap();
+    fs::write(harness.join("runtime.txt"), "case1\ncase2\n").unwrap();
+    script(
+        &tests.join("hgl_cli-test-hgraph"),
+        r#"
+        if [ "$1" = --list ]; then
+            if [ "$FAIL" = list ]; then exit 42; fi
+            sed 's/$/: test/' tests/hgraph/gate.txt tests/hgraph/integration.txt
+            exit 0
+        fi
+        while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+        if [ "$#" -gt 0 ]; then shift; else set -- $(cat tests/hgraph/gate.txt tests/hgraph/integration.txt); fi
+        code=0
+        for name do
+            case "$name" in
+                live*)
+                    test "$CMAKE_BUILD_PARALLEL_LEVEL" = "$STEP_JOBS"
+                    mkdir live-running
+                    echo "ran $name"
+                    rmdir live-running ;;
+                *) echo "ran $name" ;;
+            esac
+            echo "test $name ... ok"
+            if [ "$name" = "$FAIL" ]; then code=1; fi
+        done
+        echo "test result: ok. $# passed; 0 failed;"
+        exit "$code""#,
+    );
+    script(
+        &root.join("target/debug/hgl_build_tool"),
+        r#"echo "ran $5""#,
+    );
+    script(
+        &root.join("target/debug/hgl"),
+        r#"echo 'ran docs'
+        printf '%s\n' "$DOC_PASS" > "$6""#,
+    );
+    for (suite, flags, count) in [
+        ("gate", "", 32),
+        ("full-parallel", "", 32),
+        ("full", "", 34),
+        ("full", "-fsanitize=address", 33),
+    ] {
+        let run = |jobs: usize, fail: &str| {
+            let output = Command::new(packed_tool())
+                .current_dir(root)
+                .args(["packed-sdk", suite])
+                .env("HGL_CPP_FLAGS", flags)
+                .env("HGL_AI_RETRY_PROGRAMS", "1")
+                .env_remove("HGL_AI_RETRY_PROGRAM_IDS")
+                .env("CMAKE_BUILD_PARALLEL_LEVEL", jobs.to_string())
+                .env("FAIL", fail)
+                .env("DOC_PASS", &pass)
+                .env("STEP_JOBS", jobs.to_string())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), fail.is_empty(), "{output:?}");
+            let log = String::from_utf8(output.stdout).unwrap();
+            let mut inventory: Vec<_> = log
+                .lines()
+                .filter(|line| line.starts_with("ran ") || line.starts_with("hgl-test-program"))
+                .map(str::to_owned)
+                .collect();
+            inventory.sort();
+            assert_eq!(
+                inventory.iter().filter(|s| s.starts_with("ran ")).count(),
+                if fail == "list" { 5 } else { count },
+                "{log}"
+            );
+            if fail == "list" {
+                assert!(
+                    log.contains(r#"hgl-test-program ["sdk:full",false]"#),
+                    "{log}"
+                );
+                assert!(log.contains("hgl-test-programs-complete 6"), "{log}");
+            } else {
+                assert_eq!(
+                    inventory.contains(&format!("ran {matrix}")),
+                    flags.is_empty()
+                );
+                for name in ["live1", "live2"] {
+                    assert_eq!(inventory.contains(&format!("ran {name}")), suite == "full");
+                }
+            }
+            inventory
+        };
+        if suite == "full" {
+            assert_eq!(run(1, "list"), run(12, "list"));
+        }
+        for fail in ["", "case2"] {
+            assert_eq!(run(1, fail), run(12, fail));
+        }
+    }
 }

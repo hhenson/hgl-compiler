@@ -194,7 +194,7 @@ fn an_atomic_of_a_nullable_is_no_nullable_struct() {
     ));
     for form in [
         "::hgraph::TS<::std::optional<::hgl::m_hgl::m_::Quote_hgl>>",
-        "::hgraph::TS<::hgraph::Optional<::hgl::m_hgl::m_::Quote_hgl>>",
+        "::hglrt::null_or<::hgraph::NativeTSB<::hgl::m_hgl::m_::Quote_hgl>>",
         "::hgraph::TS<::hgraph::Optional<::hglrt::result<::hgraph::Int>>>",
     ] {
         assert!(unit.contains(form), "{form} in\n{unit}");
@@ -219,10 +219,10 @@ fn a_mapped_key_with_parts_is_taken_whole() {
     );
 }
 
-/// ERR-12, TYPE-14, hgl-compiler#2309: a nullable struct refined in a graph is
-/// projected to a port of the struct, whose fields a child then reads.
+/// ERR-12, TYPE-9, #1605: a nullable struct refined in a graph is a selection of
+/// the struct in it, whose fields a child then names.
 #[test]
-fn a_nullable_struct_refined_in_a_graph_is_projected() {
+fn a_nullable_struct_refined_in_a_graph_is_selected() {
     let unit = written(concat!(
         "module m\n",
         "struct Quote { bid: i64 }\n",
@@ -230,13 +230,11 @@ fn a_nullable_struct_refined_in_a_graph_is_projected() {
         "fn bid(q: Quote?) -> i64 => if q != null { q.bid } else { 0 }\n",
     ));
     assert!(
-        unit.contains("::hglrt::CompareNull<::hgraph::TS<::hgraph::Optional<"),
+        unit.contains("::hglrt::CompareNull<::hglrt::null_or<"),
         "{unit}"
     );
-    assert!(
-        unit.contains("::hglrt::ProjectNullablePayload<::hgraph::TS<::hgraph::Optional<"),
-        "{unit}"
-    );
+    assert!(unit.contains("::hglrt::held_port(q_hgl)"), "{unit}");
+    assert!(!unit.contains("ProjectNullablePayload"), "{unit}");
 }
 
 /// TYPE-3, TYPE-9, hgl-compiler#2778 (part 1): `atomic<Shape>`, alone, in a
@@ -727,6 +725,33 @@ fn plain_abstract_connections_cross_graph_boundaries() {
             "missing {helper}"
         );
     }
+}
+
+/// TYPE-9, TIME-9a: a hook asks a nullable of an abstract struct as the one
+/// endpoint it is, and one of a concrete struct by its children.
+#[test]
+fn all_valid_of_an_abstract_nullable_asks_its_one_endpoint() {
+    let named = |declared: &str| {
+        written(&format!(
+            "module m\n\
+             abstract struct Shape {{ name: str }}\n\
+             struct Round : Shape {{ radius: f64 }}\n\
+             fn named(s: {declared}?) -> str {{\n\
+             \x20   when all_valid(s) {{\n\
+             \x20       if s == null {{ return \"none\" }}\n\
+             \x20       return s.name\n\
+             \x20   }}\n\
+             }}\n"
+        ))
+    };
+    let whole = named("Shape");
+    assert!(whole.contains("::hglrt::fn_valid("), "{whole}");
+    assert!(whole.contains("::hglrt::nullable_payload("), "{whole}");
+    for absent in ["::hglrt::fn_all_valid(", "::hglrt::held_view("] {
+        assert!(!whole.contains(absent), "{absent}\n{whole}");
+    }
+    let parted = named("Round");
+    assert!(parted.contains("::hglrt::fn_all_valid("), "{parted}");
 }
 
 /// ERR-7, FN-16: a saved reference must designate the original endpoint.

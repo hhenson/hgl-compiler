@@ -107,7 +107,7 @@ fn optional_request(all: atomic<list<Asked>>) -> Asked? {
     }
 }
 fn reply(one: Asked?) -> dict<tuple<requestor_id, request_id>, result<i64, error>> {
-    when one != null {
+    when all_valid(one) && all_valid(one.key) && one != null {
         return delta<dict<tuple<requestor_id, request_id>, result<i64, error>>>(updated: {one.key: ok(one.to + 1)})
     }
 }

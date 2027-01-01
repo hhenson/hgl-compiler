@@ -329,8 +329,10 @@ microseconds, and values:
   published (CRUN-2).
 - Declined, so that the test is `not run`: a trace held by a `let` or taken from
   another `eval`, a null or nonliteral cell, a delta of a scalar, one that takes a
-  struct's field away, or a key that is nonliteral, before the start or past the year
-  9999.
+  struct's field away, or a key that is nonliteral or past the year 9999.
+- A literal input key before the resolved start fails construction with
+  `trace.before_start` (TST-7, ERR-19). An expectation can compare a key
+  before the start (TST-4).
 
 The target accepts literal `start`, `end` and `length` bounds and reads literal
 datetime keys relative to that start. The test host compares the publications

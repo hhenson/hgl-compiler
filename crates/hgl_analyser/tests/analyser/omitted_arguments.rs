@@ -926,7 +926,8 @@ fn operator_candidates_and_instantiate_requests_settle_omitted_generics() {
             // GEN-6d: N == A guarantees Size<A>, including when A overrides its default.
             "operator op_param_eq<T, const A: i64 = 3>(x: T) -> Size<A>\n",
             "impl const fn op_param_eq<T, const A: i64 = 3, const N: i64 = 4>(x: T) -> Size<N> requires N == A => Size<N>(v: 1)\n",
-            "operator op_type_eq<S>(x: S) -> Size<5>\n",
+            // GEN-6d.5: the list determines N, which need not be five.
+            "operator op_type_eq<S, R>(x: S) -> R\n",
             "impl const fn op_type_eq<S, const N: i64 = 4>(x: S) -> Size<N> requires S == list<i64, N> => Size<N>(v: 1)\n",
             "operator op_after<T>(x: T) -> Size<4>\n",
             "impl const fn op_after<T, const N: i64 = 3, const M: i64>(x: T) -> Size<M> requires M == N + 1 => Size<M>(v: 1)\n",
@@ -1346,4 +1347,46 @@ fn check_zero_guard(extra: &str, guard: &str) {
     ));
     assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
     assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// GEN-18: the request supplies no callback. Each call proves its own law.
+#[test]
+fn a_request_does_not_promise_a_law() {
+    let checked = module(
+        "const fn twice<T>(f: const fn(T, T) -> T, x: T) -> T
+    requires associative(f) => f(x, x)
+instantiate twice<i64>
+operator total<T>(a: T, b: T) -> T properties<i64> { associative }
+impl const fn total(a: i64, b: i64) -> i64 => a + b
+const fn plain(a: i64, b: i64) -> i64 => a + b
+const fn good() -> i64 => twice<i64>(total, 2)
+const fn bad() -> i64 => twice<i64>(plain, 2)
+",
+    );
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:9:26 constraint/requires.unmet GEN-3"],
+        "{}",
+        checked.report
+    );
+}
+
+/// GEN-3c, GEN-13c: both signs satisfy both equalities. No filter breaks the tie.
+#[test]
+fn equally_valid_identities_stay_unresolved() {
+    for offers in ["k == 0.0 && k == -0.0", "k == -0.0 && k == 0.0"] {
+        let checked = module(&format!(
+            "const fn reciprocal<const k: f64>() -> f64
+    requires {offers} => 1.0 / k
+const fn f() -> f64 => reciprocal()
+const fn given() -> f64 => reciprocal<-0.0>()
+"
+        ));
+        assert_eq!(
+            checked.summary(),
+            ["m.hgl:4:24 type/generic.unresolved GEN-8"],
+            "{}",
+            checked.report
+        );
+    }
 }

@@ -1,6 +1,6 @@
 module review.lost_children
 
-# eval-run: compiler, 12 tests: emitting deltas for withdrawn children
+# eval-run: compiler, 13 tests: emitting deltas for withdrawn children
 # TYPE-16i, END-3
 
 struct Pair {
@@ -231,6 +231,46 @@ test a_field_that_lost_its_value_is_left_alone {
 # TYPE-16i.4: a name is judged where there is nothing to take, too.
 fn from_null(name: str) -> Outer? {
     when { return delta<Outer?>(value: delta<Outer>(pair: delta<Pair>(removed: {name,}))) }
+}
+
+# END-11, TYPE-9 (#3908): a part of a nullable `out` invalidated alone.
+fn unset_of_nullable(tick: i64) -> Pair? {
+    inject out
+    when {
+        if tick == 1 { out = Pair(a: 9, b: 9) } else { invalidate(out.b) }
+    }
+}
+
+fn unset_position_of_nullable(tick: i64) -> tuple<f64, i64>? {
+    inject out
+    when {
+        if tick == 1 { out = (9.0, 9) } else { invalidate(out[1]) }
+    }
+}
+
+fn a_kept(pair: Pair?) -> i64 {
+    when modified(pair) && valid(pair.a) && !modified(pair.a) && !valid(pair.b) { return pair.a }
+}
+
+fn a_trace(tick: i64) -> i64 => a_kept(unset_of_nullable(tick))
+
+struct Only {
+    tag: i64?
+}
+
+fn only(step: i64, name: str) -> Only? {
+    when {
+        if step == 1 { return Only(tag: 7) }
+        return delta<Only?>(value: delta<Only>(removed: {name,}))
+    }
+}
+
+test parts_of_a_nullable {
+    assert eval unset_of_nullable(tick: [1, 2]) == [Pair(a: 9, b: 9), delta<Pair>(removed: {"b",})]
+    assert eval a_trace(tick: [1, 2]) == [_, 9]
+    assert eval unset_position_of_nullable(tick: [1, 2]) == [(9.0, 9), delta<tuple<f64, i64>>(removed: {1,})]
+    # The last part of all takes the result with it (END-7).
+    assert eval only(step: [1, 2], name: ["tag"]) == [Only(tag: 7), _]
 }
 
 test a_nullables_removals {

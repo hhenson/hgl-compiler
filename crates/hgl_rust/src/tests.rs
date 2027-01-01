@@ -858,6 +858,23 @@ test nullable {
     assert_eq!(tests[0].matches("(0, None), (2, Some(2))").count(), 2);
 }
 
+/// TST-7, ERR-19: construction fails inside raises, even for literal times.
+#[test]
+fn early_input_fails_during_wiring() {
+    let (tests, said) = evals(
+        r#"module m
+fn pass(x: i64) -> i64 => x
+test t {
+    assert raises("trace.before_start") {
+        eval{start: @2026-01-01T00:00:01Z} pass([@2026-01-01T00:00:00Z: 7])
+    }
+}
+"#,
+    );
+    assert!(said.is_empty(), "{said:?}");
+    assert!(tests[0].contains(r#"wiring.fail(::hgl_engine::Fault::new("trace.before_start""#));
+}
+
 /// Each other trace is declined where it stands.
 /// The test beside it is written. What the lines above the tests report is left out.
 #[test]
@@ -868,12 +885,13 @@ fn a_trace_of_another_form_is_named() {
             "a nonliteral time of a trace",
         ),
         (
-            "eval{start: @2026-01-02T00:00Z} passed(x: [@2026-01-01T00:00Z: 5])",
-            "a time of a trace before the start",
-        ),
-        (
             "eval passed(x: [253402300799999999us: 5])",
             "a time of a trace past the year 9999",
+        ),
+        (
+            // TST-7, ERR-19: an early key cannot hide an unsupported value.
+            "eval passed(x: [@1970-01-01T00:00Z: 1 // 0])",
+            "a cell of a trace that is no literal",
         ),
         (
             "eval passed(x: [1, 1 + 1])",

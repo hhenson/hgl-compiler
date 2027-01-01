@@ -117,14 +117,16 @@ impl Writer<'_> {
         };
         let place = &call.arguments[*place];
         let member = &call.arguments[*member];
-        let (ValueKind::Read(local), Pass::Place { .. }, Some(Repr::Elements(ty))) =
-            (&place.value.kind, place.pass, self.repr(&place.value.ty))
+        // FN-15. Lowering keeps a mutable argument as a typed place.
+        let local = place.value.expression().and_then(|expr| expr.named_local());
+        let (Some(local), Pass::Place { .. }, Some(Repr::Elements(ty))) =
+            (local, place.pass, self.repr(&place.value.ty))
         else {
             return self.missing(call.site, "this place in a call of `_set_insert`");
         };
         let member = self.argument(member, &ty, depth);
         let ty = ty.text();
-        let place = self.name(*local);
+        let place = self.name(local);
         format!("{{ let temp3: {ty} = {member}; {PATH}::insert_set_member(&mut {place}, temp3) }}")
     }
 
