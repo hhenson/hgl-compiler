@@ -330,6 +330,79 @@ fn a_sibling_supplies_the_open_result_of_a_call_in_each_collection() {
     assert!(checked.rejected, "{}", checked.report);
 }
 
+/// CTRL-10, EXPR-9, TYPE-14: an `if` with one `null` arm has the type of the
+/// other, `T?`, and supplies it where no other entry has one (#5723).
+#[test]
+fn a_conditional_with_a_null_arm_supplies_the_type_of_a_list() {
+    let uses = |ty: &str, entries: &str| {
+        module(&format!(
+            "const fn empty<T>() -> list<T> => []\n\
+             const fn uses(x: i64, flag: bool) -> {ty} {{\n    let d = {entries}\n    return d\n}}\n"
+        ))
+    };
+    let mut wrong = Vec::new();
+    for (ty, entries) in [
+        (
+            "list<list<i64>?>",
+            "[empty(), if flag { [x] } else { null }]",
+        ),
+        (
+            "list<list<i64>?>",
+            "[if flag { null } else { [x] }, empty()]",
+        ),
+        ("list<list<i64>?>", "[[], if flag { [x] } else { null }]"),
+        ("list<list<i64>?>", "[if flag { [x] } else { null }]"),
+        ("list<list<i64>?>", "[null, if flag { [x] } else { null }]"),
+        // An entry with a type of its own still gives the conditional its type.
+        ("list<f64?>", "[if flag { 1 } else { null }, 2.5]"),
+        (
+            "list<list<i64>?>",
+            "[if flag { empty() } else { null }, [x]]",
+        ),
+    ] {
+        let checked = uses(ty, entries);
+        if checked.summary() != NONE {
+            wrong.push(format!("{entries}: {}", checked.report));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Neither arm has a type to give.
+    for entries in [
+        "[empty(), if flag { empty() } else { null }]",
+        "[if flag { null } else { null }]",
+    ] {
+        let checked = uses("list<list<i64>?>", entries);
+        assert!(checked.rejected, "{entries}: {}", checked.report);
+    }
+}
+
+/// ERR-2, EXPR-9: an `ok(...)` or `err(...)` takes its type from its place, and
+/// is no `null`: what holds it is not made nullable (#5723).
+#[test]
+fn a_result_tag_makes_no_entry_nullable() {
+    for (entries, ty) in [
+        ("[if flag { r } else { ok(1) }]", "list<result<i64, str>>"),
+        (
+            "[if flag { err(\"a\") } else { r }]",
+            "list<result<i64, str>>",
+        ),
+        ("[r, ok(1)]", "list<result<i64, str>>"),
+        ("{1: r, 2: ok(1)}", "dict<i64, result<i64, str>>"),
+        ("[if flag { r } else { null }]", "list<result<i64, str>?>"),
+        (
+            "[if flag { r } else { null }, ok(1)]",
+            "list<result<i64, str>?>",
+        ),
+    ] {
+        let checked = module(&format!(
+            "const fn uses(r: result<i64, str>, flag: bool) {{\n    let d = {entries}\n}}\n"
+        ));
+        assert_eq!(checked.summary(), NONE, "{entries}: {}", checked.report);
+        let found = locals(&checked, "uses");
+        assert!(found.contains(&format!("d: {ty}")), "{entries}: {found:?}");
+    }
+}
+
 /// GEN-8: "A call rejects when it leaves a generic parameter
 /// unresolved." A call that is itself an argument is read before its
 /// place is known. A parameter its result names may yet be resolved by
