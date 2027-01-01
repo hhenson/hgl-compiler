@@ -56,4 +56,4 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A graph or value instance calls the candidate that answers its requirement, also one of a module that its own does not import (#5303). Left: a call that would make two crates use each other, and one from core back into the program (#5308).
+- A graph or value instance calls the candidate that answers its requirement, also one of a module that its own does not import (#5303). Where the crate of its own module cannot use that of the candidate, as core's cannot use the program's, the instance is written in a crate that can use all that it calls, with the instances that call it (#5308).

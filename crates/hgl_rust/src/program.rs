@@ -6,16 +6,20 @@
 //!         --[blocked]--> those that can be written --[krate, main]--> files
 //! ```
 //!
+//! Where an instance cannot stand in the crate of its own module ([`crate::homes`]), its
+//! text is made again for the crate where it can, and so is that of each caller: a path
+//! and a place in a text depend on the crate that it is in.
+//!
 //! Rust compiles no call of a function that is not there. So a function is
 //! written only where all that it reaches is, and a test is
 //! [`blocked`](crate::Test::blocked) by the first form that it needs
 //! ([`hgl_lower::pieces::blocked`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Role, Type};
+use hgl_analyser::{DeclarationKind, Detail, Module, Phase, Program, Role, Type};
 use hgl_diagnostics::{Diagnostic, Diagnostics, Location};
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
@@ -23,6 +27,7 @@ use hgl_lower::pieces::{Found, Reach, Used, blocked};
 use hgl_lower::services::BodyId;
 
 use crate::graphs::{Piece, Writer, refused, uncarried, unsupported};
+use crate::homes::{Stand, homes};
 use crate::names::{Names, ProgramNames, is_called};
 use crate::nodes;
 use crate::runtime::{ENGINE, TEST_HOST, VALUE_RULES};
@@ -81,6 +86,17 @@ impl Pieces {
                 std::iter::once(declared).chain(instances.values_mut())
             })
             .chain(self.tests.iter_mut().map(|test| &mut test.piece))
+    }
+
+    /// What names each of [`Pieces::each`], of the module `module`: nothing names a test.
+    fn names(&self, module: usize) -> impl Iterator<Item = Option<Used>> {
+        let functions = self.instances.iter().enumerate();
+        let functions = functions.flat_map(move |(declaration, instances)| {
+            let suffixes = instances.keys().cloned().map(Some);
+            let suffixes = std::iter::once(None).chain(suffixes);
+            suffixes.map(move |suffix| Some((module, declaration, suffix)))
+        });
+        functions.chain(self.tests.iter().map(|_| None))
     }
 
     fn function(&self, declaration: usize, suffix: Option<&str>) -> Option<&Piece> {
@@ -156,7 +172,8 @@ fn write_view(
             }
         }
     }
-    decline_cycles(&mut written);
+    find_homes(lowered, &mut names, &mut written);
+    let names = names;
     decline_core_calls(&mut written);
     let function = |(module, declaration, suffix): &Used| {
         written[*module].function(*declaration, suffix.as_deref())
@@ -164,6 +181,7 @@ fn write_view(
     let mut found = Found::new();
     let mut blocked = |piece: &Piece| blocked_by(&written, &mut found, &piece.reach);
 
+    let in_core = |used: &Used| Some(names.home_of(used)) == core;
     let mut core_uses = BTreeSet::new();
     let mut pending = Vec::new();
     // SDOC-9, TST-14: the program holds core's tests only where core's source was given.
@@ -179,8 +197,11 @@ fn write_view(
             diagnostics.emit(unsupported(run.at, "an application's run statement"));
         }
         let clear: Vec<&Piece> = made
-            .functions()
-            .filter(|_| core != Some(index))
+            .names(index)
+            .flatten()
+            .filter(|used| core != Some(index) && names.home_of(used) == index)
+            .chain(names.moved_to(index).cloned())
+            .filter_map(|used| function(&used))
             .filter(|piece| !piece.text.is_empty() && blocked(piece).is_none())
             .collect();
         let reasons: Vec<_> = made.tests.iter().map(|test| blocked(&test.piece)).collect();
@@ -195,7 +216,7 @@ fn write_view(
             .copied()
             .chain(runnable.iter().map(|test| &test.piece))
         {
-            pending.extend(piece.reach.uses.iter().filter(|used| Some(used.0) == core));
+            pending.extend(piece.reach.uses.iter().filter(|used| in_core(used)));
         }
         if core == Some(index) {
             // Its crate is written once, when all that reaches it is known.
@@ -223,7 +244,7 @@ fn write_view(
         if core_uses.insert(used)
             && let Some(piece) = function(used)
         {
-            pending.extend(piece.reach.uses.iter().filter(|used| Some(used.0) == core));
+            pending.extend(piece.reach.uses.iter().filter(|used| in_core(used)));
         }
     }
     if let Some(core) = core
@@ -247,7 +268,7 @@ fn decline_core_calls(written: &mut [Pieces]) {
         if piece.of_core || piece.reach.broken.is_some() {
             continue;
         }
-        for (used, _) in &piece.core_calls {
+        for (used, _) in &piece.calls {
             let (module, declaration, suffix) = used;
             let called = written[*module].function(*declaration, suffix.as_deref());
             if refused.contains_key(used) || called.is_some_and(|called| !called.of_core) {
@@ -264,7 +285,7 @@ fn decline_core_calls(written: &mut [Pieces]) {
     }
     let own = written.iter_mut().flat_map(Pieces::each_mut);
     for piece in own.filter(|piece| !piece.of_core && piece.reach.broken.is_none()) {
-        piece.reach.broken = piece.core_calls.iter().find_map(|(used, at)| {
+        piece.reach.broken = piece.calls.iter().find_map(|(used, at)| {
             let mut reason = refused.get(used)?.clone();
             reason.primary = *at;
             Some(reason)
@@ -284,90 +305,122 @@ fn blocked_by(written: &[Pieces], found: &mut Found, reach: &Reach) -> Option<Di
     blocked(reached, found, reach)
 }
 
-/// Declines each piece with a call that would make two crates use each other, which Cargo
-/// does not take. Only the calls to modules that are not imported can
-/// ([`Piece::unimported`]).
+/// Gives each instance its home, and makes again the text of those that leave the crate of
+/// their module, of what calls one, and of what another crate now calls. An instance that no
+/// crate can hold is declined ([`BACK`]).
 ///
-/// Each piece with one is held back at first, and then they are admitted in turn, those
-/// first that call no other held back. One stays declined where the crates of what can then
-/// be written use each other. So a piece that is left out, for this or for any other
-/// reason, counts for nothing, and the order is the same each time.
-fn decline_cycles(written: &mut [Pieces]) {
-    let mut waiting = Vec::new();
-    for (module, made) in written.iter_mut().enumerate() {
-        for (nth, piece) in made.each_mut().enumerate() {
-            if piece.reach.broken.is_none()
-                && let Some((_, at)) = piece.unimported.first()
-            {
-                piece.reach.broken = Some(unsupported(*at, BACK));
-                waiting.push((module, nth));
+/// The homes come from what the pieces call, so the pieces are made first. A call is the
+/// same wherever it is written, so they stay right. The other way, paths that hold in any
+/// crate, would need each crate to have a name for itself and each text to ask for a place
+/// in full: every program would be written in another way for the few instances that move.
+fn find_homes(lowered: &Lowered, names: &mut ProgramNames, written: &mut [Pieces]) {
+    let program = lowered.program;
+    let modules = written.iter().enumerate();
+    let used: Vec<(usize, Option<Used>)> = modules
+        .flat_map(|(module, made)| made.names(module).map(move |used| (module, used)))
+        .collect();
+    let named = used.iter().enumerate();
+    let places: HashMap<&Used, usize> = named
+        .filter_map(|(place, (_, used))| Some((used.as_ref()?, place)))
+        .collect();
+    // UNIT-7. A test calls what stands in the crate of its module, and never moves.
+    let stands: Vec<Stand> = written
+        .iter()
+        .flat_map(Pieces::each)
+        .zip(&used)
+        .map(|(piece, (module, used))| {
+            // What is not written calls nothing.
+            let clear = piece.reach.broken.is_none();
+            let calls = piece.reach.uses.iter().filter(|_| clear);
+            Stand {
+                module: *module,
+                moves: matches!(used, Some((_, _, Some(_)))),
+                uses: calls.filter_map(|used| places.get(used).copied()).collect(),
             }
-        }
-    }
-    while !waiting.is_empty() {
-        let mut found = Found::new();
-        let ready = waiting.iter().position(|&(module, nth)| {
-            let uses = written[module]
-                .each()
-                .nth(nth)
-                .map(|piece| &piece.reach.uses);
-            let reach = Reach {
-                broken: None,
-                uses: uses.cloned().unwrap_or_default(),
-            };
-            blocked_by(written, &mut found, &reach).is_none()
-        });
-        // None is ready where some call each other, or a form that is not written.
-        let (module, nth) = waiting.remove(ready.unwrap_or(0));
-        let admitted = |written: &mut [Pieces], broken| {
-            let piece = written[module].each_mut().nth(nth);
-            piece.expect("a piece held back").reach.broken = broken;
-        };
-        admitted(written, None);
-        if let Some(uses) = circle(written) {
-            let piece = written[module].each().nth(nth);
-            let mut calls = piece.into_iter().flat_map(|piece| &piece.unimported);
-            let first = calls.clone().next();
-            let back = calls.find(|(of, _)| leads(&uses, *of, module)).or(first);
-            let (_, at) = back.expect("a piece held back has such a call");
-            admitted(written, Some(unsupported(*at, BACK)));
-        }
-    }
-}
+        })
+        .collect();
+    let found = homes(imports(program, names.core), &stands);
 
-/// The crates that each crate uses, by the pieces that can be written, where two of them
-/// use each other by a call to a module that is not imported.
-fn circle(written: &[Pieces]) -> Option<Vec<BTreeSet<usize>>> {
-    let mut found = Found::new();
-    let mut uses = vec![BTreeSet::new(); written.len()];
-    let mut calls = Vec::new();
-    for (module, made) in written.iter().enumerate() {
-        for piece in made.each() {
-            if blocked_by(written, &mut found, &piece.reach).is_some() {
+    let mut again = BTreeSet::new();
+    for (place, (stand, &home)) in stands.iter().zip(&found.of).enumerate() {
+        if let (module, Some((_, declaration, Some(suffix)))) = &used[place]
+            && home != stand.module
+        {
+            let instances = lowered.instances.declared(*module, *declaration);
+            let instance = instances.iter().find(|made| made.suffix == *suffix);
+            let instance = instance.expect("a piece of an instance has one");
+            names.rehome(program, (*module, *declaration), instance, home);
+            again.insert(place);
+        }
+    }
+    for (place, stand) in stands.iter().enumerate() {
+        for &called in &stand.uses {
+            if found.of[called] != stands[called].module {
+                again.insert(place);
+            }
+            let (module, Some(of)) = &used[called] else {
                 continue;
+            };
+            // UNIT-7. A graph or a node is public where its module exports it.
+            let id = (*module, of.1);
+            if found.of[place] != found.of[called]
+                && is_called(program, id)
+                && !program.modules[id.0].declarations[id.1].exported
+            {
+                names.open(of.clone());
+                again.insert(called);
             }
-            let used = piece.reach.uses.iter().map(|(used, _, _)| *used);
-            uses[module].extend(used.filter(|used| *used != module));
-            calls.extend(piece.unimported.iter().map(|(of, _)| (*of, module)));
         }
     }
-    let circular = calls.iter().any(|&(of, module)| leads(&uses, of, module));
-    circular.then_some(uses)
+    let refused: BTreeMap<usize, usize> = found.refused.into_iter().collect();
+    let pieces = written.iter_mut().flat_map(Pieces::each_mut);
+    for (place, piece) in pieces.enumerate() {
+        if let Some(&called) = refused.get(&place) {
+            let mut calls = piece.calls.iter();
+            let call = calls.find(|(of, _)| Some(of) == used[called].1.as_ref());
+            let (_, at) = call.expect("a piece notes each call");
+            piece.reach.broken = Some(unsupported(*at, BACK));
+        } else if again.contains(&place)
+            && let (module, Some((_, declaration, suffix))) = &used[place]
+        {
+            let id = (*module, *declaration);
+            let instances = lowered.instances.declared(id.0, id.1);
+            let instance = suffix.as_ref().and_then(|suffix| {
+                let mut instances = instances.iter();
+                instances.find(|made| made.suffix == *suffix)
+            });
+            let of_core = piece.of_core;
+            *piece = declared(lowered, names, id, instance);
+            piece.of_core = of_core;
+        }
+    }
+    // The tests of a module are the last of its pieces.
+    let mut place = 0;
+    for (module, made) in written.iter_mut().enumerate() {
+        place += made.functions().count();
+        for (index, test) in made.tests.iter_mut().enumerate() {
+            if again.contains(&place) && test.piece.reach.broken.is_none() {
+                let function = std::mem::take(&mut test.function);
+                *test = written_test(lowered, names, (module, index), function);
+            }
+            place += 1;
+        }
+    }
 }
 
-/// Whether the crate `from` uses the crate `to`, itself or through others.
-fn leads(uses: &[BTreeSet<usize>], from: usize, to: usize) -> bool {
-    let mut seen = BTreeSet::new();
-    let mut waiting = vec![from];
-    while let Some(next) = waiting.pop() {
-        if next == to {
-            return true;
-        }
-        if seen.insert(next) {
-            waiting.extend(&uses[next]);
-        }
-    }
-    false
+/// The modules that each module imports (UNIT-3), and core for each but core.
+fn imports(program: &Program, core: Option<usize>) -> Vec<BTreeSet<usize>> {
+    let modules = program.modules.iter().enumerate();
+    modules
+        .map(|(module, unit)| {
+            let imports = unit.files.iter().flat_map(|file| &file.imports);
+            let imports = imports.filter_map(|import| import.module);
+            imports
+                .chain(core)
+                .filter(|&used| used != module && core != Some(module))
+                .collect()
+        })
+        .collect()
 }
 
 /// `test` of `module` for the driver.
@@ -442,7 +495,8 @@ pub(crate) fn pieces(lowered: &Lowered, names: &ProgramNames, module: usize) -> 
     made
 }
 
-/// The piece of one declaration: the function of a graph or a node.
+/// The piece of one declaration or of its `instance`: its function, as it is written in the
+/// crate that `names` has for it.
 fn declared(
     lowered: &Lowered,
     names: &ProgramNames,
@@ -508,17 +562,17 @@ fn declared(
         return named("temporal function");
     };
     if let Some(instance) = instance {
-        // GEN-2. No type of the program is a Rust type, so an instance of one needs no crate
-        // but those of what it calls. A type that is not written is refused where it stands.
-        let key = instance.key();
-        if !key.functions.is_empty() {
-            return named("function specialized with a callable argument");
-        }
+        // GEN-2, FN-17. No type of the program is a Rust type, so an instance needs no crate
+        // but those of what it calls. A function given to it is called by its body as any
+        // other is. A type that is not written is refused where it stands.
         if let Some(at) = instance.pack_use {
             return Piece::left_out(at, "a read of a pack as a whole");
         }
-    } else if !signature.generics.is_empty() {
-        // GEN-2: only its concrete instances have functions.
+    } else if !signature.generics.is_empty()
+        || !lowered.instances.declared(module, declaration).is_empty()
+    {
+        // GEN-2: only its concrete instances have functions. FN-8, FN-17: a pack and a
+        // parameter that takes a function make some without a generic parameter.
         return Piece::default();
     }
     if phase == Phase::Node {
@@ -542,12 +596,13 @@ fn declared(
         BodyId::Instance(instance.position())
     });
     match lowered.graphs.body(id) {
-        Some(Ok(graph)) => Writer::new(lowered, names, module).graph(declaration, instance, graph),
+        Some(Ok(graph)) => {
+            let home = names.home((module, declaration), instance);
+            Writer::new(lowered, names, home).graph((module, declaration), instance, graph)
+        }
         Some(Err(unwritten)) => Piece::broken(refused(unwritten.at, unwritten.reason, None)),
         None if instance.is_some() => named("graph instance"),
         None => {
-            // FN-8, FN-17, FN-19: a pack or a callable can require a separate
-            // body for each call even on a declaration with no generics.
             for parameter in &signature.parameters {
                 let kind = if parameter.pack.is_some() {
                     "pack parameter"
@@ -596,8 +651,9 @@ fn written_test(
     }
 }
 
-/// The Rust of a place in the module: `crate::at(LINE)` in its first file, for
-/// which the crate has that function, and in full in another part (UNIT-1).
+/// The Rust of a place in a text that stands in the crate of `module`: `crate::at(LINE)` in
+/// the first file of that module, for which the crate has that function, and in full in
+/// another part (UNIT-1) or another module.
 pub(crate) fn place(lowered: &Lowered, module: usize, at: Location) -> String {
     let line = lowered.program.line_of(at).unwrap_or_default();
     // UNIT-7. A default may come from a different module.
@@ -638,8 +694,9 @@ pub(crate) fn krate(
     let engine: BTreeSet<&str> = pieces().flat_map(|piece| &piece.engine).copied().collect();
     let mut uses: BTreeSet<String> = pieces()
         .flat_map(|piece| &piece.reach.uses)
-        .filter(|(used, _, _)| *used != module)
-        .map(|(used, _, _)| names.crates[*used].clone())
+        .map(|used| names.home_of(used))
+        .filter(|&used| used != module)
+        .map(|used| names.crates[used].clone())
         .collect();
     // LEX-1, UNIT-2: a dependency named `Result` hides the prelude type.
     // Import the type where lifted nodes need it. Calls to the

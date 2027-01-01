@@ -5,11 +5,12 @@
 //! has a use for it: then it gets a `_` at its end ([`Names::give`]). Every
 //! name that stands in a generated file and comes from HGL goes through here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use hgl_analyser::{DeclarationKind, Phase, Program, Role};
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
+use hgl_lower::pieces::Used;
 
 use crate::{PROGRAM, runtime};
 
@@ -225,7 +226,7 @@ pub(crate) fn is_public(program: &Program, id: (usize, usize)) -> bool {
     program.modules[id.0].declarations[id.1].exported || is_candidate(program, id)
 }
 
-/// The names that one crate has and another may use.
+/// The names that one crate has and another may use, and which crate has each.
 #[derive(Debug)]
 pub(crate) struct ProgramNames {
     /// UNIT-11. Resolve core once for every dependency of this program.
@@ -237,6 +238,13 @@ pub(crate) struct ProgramNames {
     functions: Vec<Vec<String>>,
     /// The name allocated for each lowered instance, by its position.
     instances: HashMap<usize, String>,
+    /// What the crate of each module has names for.
+    given: Vec<Names>,
+    /// Each instance that is not written in the crate of its own module, with the module
+    /// in whose crate it is ([`crate::homes`]).
+    moved: BTreeMap<Used, usize>,
+    /// Each graph and node that its module does not export and that another crate calls.
+    opened: BTreeSet<Used>,
 }
 
 impl ProgramNames {
@@ -244,6 +252,7 @@ impl ProgramNames {
         let program = lowered.program;
         let core = program.core();
         let mut instances = HashMap::new();
+        let mut given = Vec::new();
         let functions = program
             .modules
             .iter()
@@ -276,6 +285,7 @@ impl ProgramNames {
                         }
                     }
                 }
+                given.push(names);
                 functions
             })
             .collect();
@@ -284,20 +294,72 @@ impl ProgramNames {
             crates: crates(program.modules.iter().map(|module| module.path.as_str())),
             functions,
             instances,
+            given,
+            moved: BTreeMap::new(),
+            opened: BTreeSet::new(),
         }
     }
 
-    /// UNIT-12. Qualify calls even inside the generated tests module.
+    /// Writes `instance` of the function `id` in the crate of the module `home`, under a
+    /// name that says which module it comes from.
+    pub(crate) fn rehome(
+        &mut self,
+        program: &Program,
+        id: (usize, usize),
+        instance: &Instance,
+        home: usize,
+    ) {
+        let of = program.modules[id.0].path.replace('.', "_");
+        let name = format!("{of}_{}_{}", self.functions[id.0][id.1], instance.suffix);
+        let name = self.given[home].give(&name);
+        self.instances.insert(instance.position(), name);
+        self.moved.insert(used(id, Some(instance)), home);
+    }
+
+    /// Lets the crates of other modules call `used`, which its module does not export.
+    pub(crate) fn open(&mut self, used: Used) {
+        self.opened.insert(used);
+    }
+
+    /// The module in whose crate `used` is written: its own, but for an instance that has
+    /// left it.
+    pub(crate) fn home_of(&self, used: &Used) -> usize {
+        self.moved.get(used).copied().unwrap_or(used.0)
+    }
+
+    /// The same of the function `id` or its instance.
+    pub(crate) fn home(&self, id: (usize, usize), instance: Option<&Instance>) -> usize {
+        if instance.is_none() || self.moved.is_empty() {
+            return id.0;
+        }
+        self.home_of(&used(id, instance))
+    }
+
+    /// The instances of other modules that the crate of the module `home` has.
+    pub(crate) fn moved_to(&self, home: usize) -> impl Iterator<Item = &Used> {
+        let moved = self.moved.iter();
+        moved.filter_map(move |(used, &to)| (to == home).then_some(used))
+    }
+
+    /// Whether another crate calls the function `id` or its instance, though its module
+    /// does not export it.
+    pub(crate) fn is_opened(&self, id: (usize, usize), instance: Option<&Instance>) -> bool {
+        !self.opened.is_empty() && self.opened.contains(&used(id, instance))
+    }
+
+    /// UNIT-12. The path of the function `id` or its instance in the crate of the module
+    /// `caller`. Qualify calls even inside the generated tests module.
     pub(crate) fn path(
         &self,
         caller: usize,
         id: (usize, usize),
         instance: Option<&Instance>,
     ) -> String {
-        let root = if caller == id.0 {
+        let home = self.home(id, instance);
+        let root = if caller == home {
             "crate".into()
         } else {
-            format!("::{}", self.crates[id.0])
+            format!("::{}", self.crates[home])
         };
         format!("{root}::{}", self.function(id, instance))
     }
@@ -313,6 +375,12 @@ impl ProgramNames {
             None => &self.functions[module][declaration],
         }
     }
+}
+
+/// What names the function `id` or its instance as a piece of the program.
+fn used((module, declaration): (usize, usize), instance: Option<&Instance>) -> Used {
+    let suffix = instance.map(|instance| instance.suffix.clone());
+    (module, declaration, suffix)
 }
 
 /// The crate of each module, by its path. `.` is written `_`, and `_` is

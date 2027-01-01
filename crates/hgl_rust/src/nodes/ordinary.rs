@@ -315,7 +315,6 @@ impl Writer<'_> {
         });
         let (path, function) = match selected {
             Ok(selected) => selected,
-            Err(Uncalled::Declined) => return String::new(),
             Err(Uncalled::Unlowered) => {
                 return self.missing(at, format!("the `{name}` of a part"));
             }

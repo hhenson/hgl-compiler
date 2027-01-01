@@ -24,7 +24,7 @@ pub use format::{
     Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,
     FormatOption, FormatPart,
 };
-pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
+pub use function::{Anonymous, Check, Function, FunctionId, Functions, ListCall, Raises};
 pub(crate) use function::{locals, within_checks};
 pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{

@@ -69,7 +69,7 @@ const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candid
 const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/client.hgl");
 
 /// GEN-2, GEN-16: an instance calls the candidate of a module that its own does not import,
-/// where that one's crate does not use it. Where it does, the call is refused.
+/// where that one's crate does not use it. Where it does, the instance stands there.
 #[test]
 fn a_candidate_of_a_module_that_is_not_imported() {
     let files = [
@@ -90,25 +90,30 @@ fn a_candidate_of_a_module_that_is_not_imported() {
 test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }
 ";
     let (output, _) = written(&[("lower.hgl", LOWER), ("grades.hgl", &more)]);
-    let back = "a specialization that calls back into a crate that uses its own";
     assert_eq!(output.tests.len(), 4);
-    assert_eq!(blocked(&output), [("near", Some(back))]);
+    assert_eq!(blocked(&output), [("", None); 0]);
+    holds(
+        krate(&output, "grades"),
+        &[
+            "fn lower_scored_",
+            "crate::lower_scored_",
+            "crate::score(wiring, x",
+        ],
+    );
 }
 
-/// FN-17: a candidate that is given a function is refused by its own name.
+/// FN-17: a candidate that is given a function is a function of its own for that one.
 #[test]
-fn what_stays_refused_names_its_form() {
-    let (_, said) = module(
+fn a_candidate_that_is_given_a_function() {
+    let (text, said) = module(
         "module m
 operator visit<R>(f: fn(i64) -> R, a: i64) -> i64
 impl fn visit<R>(f: fn(i64) -> R, a: i64) -> i64 => a + 100
 fn visited(a: i64) -> i64 => visit(fn(x) => x + 1, a)
 ",
     );
-    assert_eq!(
-        said,
-        ["3: the function specialized with a callable argument `visit`"]
-    );
+    assert_eq!(said, [""; 0]);
+    holds(&text, &["pub fn visit_", "crate::visit_"]);
 }
 
 /// SET-1, FN-3: `keys` of a connection is a node of the engine, whatever an entry is.

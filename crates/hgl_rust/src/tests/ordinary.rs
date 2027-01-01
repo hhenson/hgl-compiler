@@ -207,7 +207,6 @@ fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
     made.unwrap().uses.iter().any(|name| name == used)
 }
 
-const BACK: &str = "a specialization that calls back into a crate that uses its own";
 /// `client` imports `lower` and `grades`, and neither of those the other. The driver's
 /// `generated::ordinary` builds and runs the same files.
 const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/lower.hgl");
@@ -215,8 +214,8 @@ const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callba
 const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/callbacks/client.hgl");
 
 /// OPS-2, GEN-2, GEN-16: an instance of a generic function stands in its own module's
-/// crate. One that would call the `==` of a module whose crate uses that one is left out,
-/// and with it what calls it.
+/// crate. One that calls the `==` of a module whose crate uses that one stands in the crate
+/// of the `==`.
 #[test]
 fn an_instance_calls_no_crate_that_uses_its_own() {
     let upper = "module upper
@@ -233,8 +232,7 @@ test plain { assert same(1, 1) }
 test here { assert graded(1) == graded(1) }
 ";
     let (blocked, made) = crates(&[("lower.hgl", LOWER), ("upper.hgl", upper)]);
-    let back = Some(BACK.to_owned());
-    assert_eq!(blocked, [back.clone(), back, None, None]);
+    assert_eq!(blocked, [None, None, None, None]);
     assert!(uses(&made, "upper", "lower") && !uses(&made, "lower", "upper"));
 }
 
@@ -253,11 +251,10 @@ fn an_instance_calls_a_module_that_it_does_not_import() {
     assert!(!uses(&made, "grades", "lower"));
 }
 
-/// A function that is left out makes no crate use another: here one of `grades` that calls
-/// `lower`, and a third that is not written. Where nothing is left out, the crates would use
-/// each other.
+/// UNIT-3: what a module imports counts for the home of an instance, whether what calls it
+/// is written or not: a change of one function moves no other.
 #[test]
-fn a_function_that_is_left_out_makes_no_circle() {
+fn a_function_that_is_left_out_moves_no_instance() {
     let grades = |more: &str| {
         let head = "module grades\nuse lower::{same}\n";
         GRADES.replacen("module grades\n", head, 1) + more
@@ -271,25 +268,26 @@ const fn point() -> Point => Point(x: 1)
 const fn helper() -> bool => same(1, 1) && point().x == 1
 ";
     let helper = "const fn helper() -> bool => same(1, 1)\n";
-    let back = Some(BACK.to_owned());
-    let cases = [
-        (grades(unwritten), [None, None], true),
-        (grades(helper), [back.clone(), back], false),
-    ];
-    for (grades, wanted, used) in cases {
+    for (more, used) in [(unwritten, false), (helper, true)] {
         let files = [
             ("lower.hgl", LOWER),
-            ("grades.hgl", &*grades),
+            ("grades.hgl", &*grades(more)),
             ("client.hgl", CLIENT),
         ];
         let (blocked, made) = crates(&files);
-        assert_eq!(blocked, wanted);
-        assert_eq!(uses(&made, "lower", "grades"), used);
+        assert_eq!(blocked, [None, None]);
+        assert!(uses(&made, "client", "grades"));
+        // The crate of `lower` has nothing else, so it is there only for the helper.
+        assert_eq!(made.iter().any(|made| made.name == "lower"), used);
+        if used {
+            assert!(uses(&made, "grades", "lower") && !uses(&made, "lower", "grades"));
+        }
     }
 }
 
 /// Two generic modules, neither of which imports the other, can each call back into the
-/// other. The first call is written, and the one that would close the circle is not.
+/// other. One of the two stays in its own crate, and the one that would then close the
+/// circle stands in the other's.
 #[test]
 fn two_modules_that_call_back_into_each_other_are_no_circle() {
     let part = |name: &str, of: &str| {
@@ -317,8 +315,8 @@ test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \
         ("client.hgl", client),
     ];
     let (blocked, made) = crates(&files);
-    assert_eq!(blocked, [None, Some(BACK.to_owned())]);
-    assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
+    assert_eq!(blocked, [None, None]);
+    assert!(uses(&made, "left", "right") != uses(&made, "right", "left"));
 }
 
 /// EXPR-9, ERR-6. Repeated reads use the index stored with the parameter.

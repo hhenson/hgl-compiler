@@ -337,7 +337,7 @@ impl Writer<'_> {
             return None;
         }
         let used = (id.0, id.1, function.of.instance.clone());
-        self.piece.uses(used, lifted.at, self.names.core);
+        self.piece.uses(used, lifted.at);
         let path = self.names.path(self.module, id, instance);
         Some(Combined {
             names: ["left".to_owned(), "right".to_owned()],

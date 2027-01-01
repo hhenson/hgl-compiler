@@ -8,7 +8,8 @@
 //! publishes and leaves (FN-7).
 //!
 //! The body of a function written in place stays typed: its call holds it
-//! ([`super::Target::Anonymous`]).
+//! ([`super::Target::Anonymous`]). [`super::Call::anonymous`] lowers it for a target that
+//! reads no typed tree.
 
 use std::collections::HashSet;
 
@@ -75,6 +76,26 @@ pub struct Function {
     /// FN-12: per parameter, the calls that also receive the list.
     /// None for parameters needing ownership or of another type.
     pub list_calls: Vec<Option<Vec<ListCall>>>,
+    /// The statements in execution order.
+    pub body: Block,
+}
+
+/// The body of a value function written in place (FN-14, FN-17), lowered as that of a
+/// [`Function`] is. It has no `expect` lines (FN-20).
+#[derive(Debug, Clone)]
+pub struct Anonymous {
+    /// Where the function is written.
+    pub at: Location,
+    /// In the body's local numbering: the parameters, what it captures, and then the rest.
+    pub locals: Vec<Local>,
+    /// How many of `locals` the call gives, what it captures among them.
+    pub parameters: usize,
+    /// The type of what it gives, absent for a function that gives nothing.
+    pub result: Option<Type>,
+    /// As [`Function::raises`].
+    pub raises: Raises,
+    /// As [`Function::propagates`].
+    pub propagates: Propagation,
     /// The statements in execution order.
     pub body: Block,
 }
@@ -284,6 +305,44 @@ impl Function {
             list_calls,
             body: lower.block(&lower.body.statements),
         }
+    }
+}
+
+impl super::Call {
+    /// FN-14, FN-17. The function that this calls, where that is a value function written
+    /// in place. Its arguments are those of the call, which binds what it captures too.
+    pub fn anonymous(&self, lowered: &crate::Lowered) -> Option<Anonymous> {
+        let Ok(super::Target::Anonymous(function)) = &self.target else {
+            return None;
+        };
+        if !function.template.value {
+            return None;
+        }
+        let (program, body) = (lowered.program, &function.body);
+        let signature = crate::wire::anonymous_signature(function);
+        let copies = Copies::of(program, body);
+        let pending = Pending::default();
+        let plans = crate::optimise::Optimisations::of(body);
+        let lower = Lower {
+            program,
+            signature: &signature,
+            body,
+            returns: Returns::Gives,
+            copies: &copies,
+            optimisations: Some(&plans),
+            selected_empty: false,
+            reads: &[],
+            calls: Calls::of(&lowered.instances, &lowered.operations, &copies, &pending),
+        };
+        Some(Anonymous {
+            at: function.at,
+            locals: locals(program, body),
+            parameters: signature.parameters.len(),
+            result: signature.result.clone(),
+            raises: Raises::of(signature.result.as_ref()),
+            propagates: Propagation::of(&body.statements),
+            body: lower.block(&body.statements),
+        })
     }
 }
 

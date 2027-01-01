@@ -393,11 +393,11 @@ const fn two(x: tuple<i64, bool>) -> str => format("{}", x)
     }
 }
 
-/// DBG-2, DBG-3, UNIT-11: core's `debug_print` cannot call a `convert` of the program's, so
-/// it is refused at its call. A `write` of the text is not.
+/// DBG-2, DBG-3, GEN-16: a `debug_print` of core that calls a `convert` of the program's
+/// stands in the program's crate. So does a `write` of the text, which is of the graph.
 #[test]
-fn a_line_of_a_type_of_the_programs_is_refused_at_its_call() {
-    let (_, said) = module(
+fn a_line_of_a_type_of_the_programs_is_written_in_its_crate() {
+    let (text, said) = module(
         r#"module m
 struct Lot { size: i64 }
 impl const fn convert(value: Lot) -> str => "lot"
@@ -406,6 +406,12 @@ fn graph(book: dict<str, Lot>) { debug_print("{}", book) }
 fn written(book: dict<str, Lot>) { write(format("{}", book)) }
 "#,
     );
-    let refused = "a core specialization that calls back into the program";
-    assert_eq!(said, [format!("4: {refused}"), format!("5: {refused}")]);
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "fn core_debug_print_",
+        "crate::core_debug_print_",
+        "crate::convert(",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
 }

@@ -100,4 +100,4 @@ hgraph: done
 
 hgl-rust: partial
 
-- A temporal candidate with a body, a graph or a node, generic or not, is a Rust function of its own, and a graph calls the one selected (#5303). An instance can call one of a module that it does not import, where the crates do not then use each other (GEN-16). Left: a candidate given a function (#5308), one with no body in HGL but for core's `keys`, and a call from core back into the program (#5308).
+- A temporal candidate with a body, a graph or a node, generic or not, is a Rust function of its own, and a graph calls the one selected (#5303). An instance can call one of a module that it does not import (GEN-16), from core too, and a candidate can be given a function (FN-17, #5308). Left: one with no body in HGL but for core's `keys`.

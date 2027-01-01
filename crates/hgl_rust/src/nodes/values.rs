@@ -30,8 +30,6 @@ pub(super) enum Uncalled {
     Unlowered,
     /// It does not take what the call gives it. The caller declines.
     Unfit,
-    /// `may_call` has declined the call already.
-    Declined,
 }
 
 impl<'a> Writer<'a> {
@@ -312,7 +310,7 @@ impl<'a> Writer<'a> {
         if written.is_none_or(|ty| self.repr(ty).is_none()) {
             return self.missing(at, "a computed named constant");
         }
-        self.piece.uses((id.0, id.1, None), at, self.names.core);
+        self.piece.uses((id.0, id.1, None), at);
         let path = self.names.path(self.module, id, None);
         if !borrow && matches!(written, Some(Type::List { .. })) {
             format!("{path}()?.clone()")
@@ -327,7 +325,7 @@ impl<'a> Writer<'a> {
         let at = call.site;
         let program = self.lowered.program;
         let (module, declaration) = match &call.target {
-            Ok(Target::Anonymous(_)) => return self.missing(at, "a `Target::Anonymous` call"),
+            Ok(Target::Anonymous(_)) => return self.anonymous(call, depth),
             Err(open) => return self.missing(at, format_args!("an unresolved call ({open:?})")),
             _ => call.declaration.expect("a resolved named call"),
         };
@@ -342,15 +340,7 @@ impl<'a> Writer<'a> {
         {
             return self.change_place(call, mutation, name, depth);
         }
-        for argument in &call.arguments {
-            let form = match argument.pass {
-                Pass::Place { .. } => "Pass::Place",
-                Pass::CopyBack => "Pass::CopyBack",
-                Pass::Endpoint(_) => "Pass::Endpoint",
-                // TYPE-10. In a local a fixed list has the form of any other.
-                Pass::Entries if !self.entries_of_local(&argument.value) => "Pass::Entries",
-                _ => continue,
-            };
+        if let Some(form) = self.ungiven(call) {
             return self.missing(at, format_args!("`{form}` in a call of `{name}`"));
         }
         if let Some((_, _, stop)) = &call.stop {
@@ -425,6 +415,21 @@ impl<'a> Writer<'a> {
         self.operation(call, signature, native, at, depth)
     }
 
+    /// How the callee takes the first argument of `call` that is not written, if one is
+    /// not.
+    fn ungiven(&self, call: &Call) -> Option<&'static str> {
+        call.arguments.iter().find_map(|argument| {
+            Some(match argument.pass {
+                Pass::Place { .. } => "Pass::Place",
+                Pass::CopyBack => "Pass::CopyBack",
+                Pass::Endpoint(_) => "Pass::Endpoint",
+                // TYPE-10. In a local a fixed list has the form of any other.
+                Pass::Entries if !self.entries_of_local(&argument.value) => "Pass::Entries",
+                _ => return None,
+            })
+        })
+    }
+
     /// UNIT-7. A default has its own local IDs and can call other functions.
     pub(super) fn argument(
         &mut self,
@@ -451,15 +456,6 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// GEN-16: see [`Piece::calls`](crate::graphs::Piece::calls). `false` where the call is
-    /// declined here.
-    pub(super) fn may_call(&mut self, module: usize, at: Location) -> bool {
-        let noted = self
-            .piece
-            .calls(self.lowered, self.names.core, self.module, (module, at));
-        noted.map_err(|what| self.decline(at, what)).is_ok()
-    }
-
     /// The function that lowering selected for a part of a value (OPS-2, OPS-4), for a
     /// call of it at `at`: its path, and the function as lowered. `instance` is its position in the instances, and
     /// `fits` says whether the function takes what the call gives it. The use is noted
@@ -477,17 +473,11 @@ impl<'a> Writer<'a> {
         let Some(function) = lowered.functions.get(id, suffix) else {
             return Err(Uncalled::Unlowered);
         };
-        if !self.may_call(id.0, at) {
-            return Err(Uncalled::Declined);
-        }
         if !fits(self, function) {
             return Err(Uncalled::Unfit);
         }
-        self.piece.uses(
-            (id.0, id.1, function.of.instance.clone()),
-            at,
-            self.names.core,
-        );
+        self.piece
+            .uses((id.0, id.1, function.of.instance.clone()), at);
         let path = self.names.path(self.module, id, instance);
         Ok((path, function))
     }
@@ -510,40 +500,114 @@ impl<'a> Writer<'a> {
                 format_args!("the call of `{name}` without a lowered function"),
             );
         };
-        if !self.may_call(id.0, call.site) {
+        let get = self.gets(id) && call.order.len() == 3;
+        let taken = (&*function.locals, function.parameters);
+        let Some((before, args)) = self.given(call, taken, function.result.as_ref(), get, depth)
+        else {
             return String::new();
+        };
+        if natives::boolean_equality(
+            self.names.core == Some(id.0),
+            &self.lowered.program.modules[id.0].declarations[id.1],
+            &call.generics,
+        ) {
+            let body =
+                super::boolean_equality(self.lowered, self.names, self.module, function, &args);
+            let result = self.piece.expression(body);
+            return format!("{{ {before}{result} }}");
         }
+        if get {
+            return format!("{{ {before}{PATH}::get({args}) }}");
+        }
+        let path = self.names.path(self.module, id, instance);
+        self.piece
+            .uses((id.0, id.1, function.of.instance.clone()), call.site);
+        let placed = self.placed_call(function, call.site);
+        format!("{{ {before}{path}({args}){placed}? }}")
+    }
+
+    /// FN-14, FN-17, EXPR-2. The call of a value function written in place, which stands
+    /// there as a Rust closure. What it captures is given to it with its arguments, so the
+    /// closure names nothing of the function around it.
+    fn anonymous(&mut self, call: &Call, depth: usize) -> String {
+        let at = call.site;
+        let Some(function) = call.anonymous(self.lowered) else {
+            return self.missing(
+                at,
+                "a call in value code of an anonymous function that wires",
+            );
+        };
+        if let Some((_, _, stop)) = &call.stop {
+            return self.missing(
+                at,
+                format_args!("the call of an anonymous function ({stop:?})"),
+            );
+        }
+        if let Some(form) = self.ungiven(call) {
+            return self.missing(
+                at,
+                format_args!("`{form}` in a call of an anonymous function"),
+            );
+        }
+        let taken = (&*function.locals, function.parameters);
+        let Some((before, args)) = self.given(call, taken, function.result.as_ref(), false, depth)
+        else {
+            return String::new();
+        };
+        let closure =
+            super::functions::anonymous(self.lowered, self.names, self.module, &function, depth);
+        let closure = self.piece.expression(closure);
+        format!("{{ {before}({closure})({args})? }}")
+    }
+
+    /// EXPR-2. What `call` gives a function that takes the first of `locals`, as many as
+    /// the number beside them, and that gives a `result`: the statements that evaluate the
+    /// arguments in the order written, and then the arguments in the order of the
+    /// parameters. `get` is true for the `get` of a dictionary. `None` where a part is not
+    /// written, which is declined.
+    fn given(
+        &mut self,
+        call: &Call,
+        (locals, parameters): (&[hgl_lower::nodes::Local], usize),
+        result: Option<&Type>,
+        get: bool,
+        depth: usize,
+    ) -> Option<(String, String)> {
         // A `Vec` that the function gives, where this node has the engine's row.
-        if let Some(ty) = &function.result
+        if let Some(ty) = result
             && self.repr(ty).is_none()
             && Repr::of(self.lowered.program, ty).is_some()
         {
             let what = format!("a value of the type `{ty}` that a function gives to a node");
-            return self.missing(call.site, what);
+            self.missing(call.site, what);
+            return None;
         }
-        if function.parameters != call.order.len() {
-            return self.missing(call.site, "an incomplete value call");
+        if parameters != call.order.len() {
+            self.missing(call.site, "an incomplete value call");
+            return None;
         }
         let mut before = String::new();
         let mut lent = Vec::new();
         let mut lends_timer = false;
-        let get = self.gets(id) && call.order.len() == 3;
         for (index, argument) in evaluation(call) {
-            let Some(parameter) = function.locals.get(argument.parameter) else {
-                return self.missing(call.site, "an incomplete value call");
+            let Some(parameter) = locals.get(argument.parameter) else {
+                self.missing(call.site, "an incomplete value call");
+                return None;
             };
             // TIME-8. Naming a capability evaluates nothing, and the call borrows it.
             if let Some(kind) = Capability::of(self.lowered.program, &parameter.ty) {
                 // A node has one timer, and Rust lends it once at a time.
                 if kind.is_timer() && std::mem::replace(&mut lends_timer, true) {
-                    return self.missing(argument.value.at, "a timer given twice in one call");
+                    self.missing(argument.value.at, "a timer given twice in one call");
+                    return None;
                 }
                 lent.push((index, self.lent(kind, &argument.value)));
                 continue;
             }
             let Some(ty) = self.repr(&parameter.ty) else {
                 let what = format!("a function argument of the type `{}`", parameter.ty);
-                return self.missing(call.site, what);
+                self.missing(call.site, what);
+                return None;
             };
             // IDX-4, EXPR-2. Borrow unless another argument can change the dictionary.
             if get && argument.parameter == 0 {
@@ -577,27 +641,7 @@ impl<'a> Writer<'a> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        if natives::boolean_equality(
-            self.names.core == Some(id.0),
-            &self.lowered.program.modules[id.0].declarations[id.1],
-            &call.generics,
-        ) {
-            let body =
-                super::boolean_equality(self.lowered, self.names, self.module, function, &args);
-            let result = self.piece.expression(body);
-            return format!("{{ {before}{result} }}");
-        }
-        if get {
-            return format!("{{ {before}{PATH}::get({args}) }}");
-        }
-        let path = self.names.path(self.module, id, instance);
-        self.piece.uses(
-            (id.0, id.1, function.of.instance.clone()),
-            call.site,
-            self.names.core,
-        );
-        let placed = self.placed_call(function, call.site);
-        format!("{{ {before}{path}({args}){placed}? }}")
+        Some((before, args))
     }
 
     /// ERR-17.3. What follows a call at `at` of `function`, for the place of an `expect`

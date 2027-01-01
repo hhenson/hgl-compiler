@@ -721,6 +721,7 @@ dependencies = [
  "hgl_source",
  "hgl_test_paths",
  "hgl_value_rules",
+ "petgraph",
  "proc-macro2",
  "toml",
 ]

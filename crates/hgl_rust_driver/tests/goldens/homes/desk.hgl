@@ -1,0 +1,40 @@
+module desk
+
+use base::{smaller, applied, wired}
+use money::{Money, money, cheaper}
+
+const fn digit(a: i64, b: i64) -> i64 => a * 10 + b
+const fn tripled(x: i64) -> i64 => x * 3
+const fn inverse(x: i64) -> i64 => 12 // x
+fn running(x: i64) -> i64 {
+    state sum: i64 = 0
+    when {
+        sum += x
+        return sum
+    }
+}
+fn summed(x: i64) -> i64 => wired(running, x)
+fn shifted(x: i64) -> i64 => wired(fn(p) => running(p) + 1, x)
+fn priced(x: i64) -> i64 => wired(tripled, x)
+
+test folded {
+    assert reduce(digit, [1, 2], 0) == 12
+    assert reduce(digit, [4, 5, 6], 0) == 456
+}
+test ordered {
+    assert smaller(money(5, "a"), money(4, "b")).note == "b"
+    assert cheaper(money(5, "a"), money(6, "b")).note == "a"
+}
+test given {
+    let by = 7
+    assert applied(tripled, 5) == 16
+    assert applied(fn(x) => tripled(x) - by, 5) == 9
+}
+test wires {
+    assert eval summed([1, 2, 3]) == [1, 3, 6]
+    assert eval shifted([1, 2, 3]) == [2, 4, 7]
+    assert eval priced([1, 2]) == [3, 6]
+}
+test fails { assert raises("numeric.division_by_zero") { assert applied(inverse, 0) == 0 } }
+
+# eval-run: compiler, 5 tests: the crate in which an instance of a generic function stands, of three modules

@@ -96,10 +96,12 @@ pub(crate) fn write(
         unreachable!("a declared node has a callable signature");
     };
     let signature = instance.map_or(signature, |instance| &instance.signature);
+    let id = node.of.declaration;
+    let home = names.home(id, instance);
     let mut writer = Writer {
         lowered,
         node: Some(node),
-        module,
+        module: home,
         names,
         bindings: &node.locals,
         buffers: Default::default(),
@@ -259,7 +261,7 @@ pub(crate) fn write(
     }
 
     let mut text = String::new();
-    let public = names::is_public(lowered.program, (module, declaration));
+    let public = names::is_public(lowered.program, id) || names.is_opened(id, instance);
     let visibility = if public { "pub " } else { "" };
     parameters.insert(0, "wiring: &mut Wiring".into());
     let function = names.function((module, declaration), instance);
@@ -278,7 +280,7 @@ pub(crate) fn write(
     let (const_type, const_values) = writer.settings(&mut text, &settings, placed);
     let input_types = tuple(inputs.into_iter());
     let input_names = tuple(node.inputs.iter().map(|input| &writer.locals[input.local]));
-    let desc = place(lowered, module, node.at);
+    let desc = place(lowered, home, node.at);
     let name = &declared.name;
     let mut given = String::new();
     for &(local, ty) in &settings {
@@ -442,6 +444,7 @@ struct Writer<'a> {
     cycle: Cycle,
     /// FN-7. What a hook or the body of a source gives as it leaves.
     leaves: &'static str,
+    /// The module in whose crate the text stands ([`crate::homes`]).
     module: usize,
     names: &'a ProgramNames,
     locals: Vec<String>,
@@ -484,10 +487,12 @@ impl Writer<'_> {
     /// FMT-6, FMT-8, CORE-11. Whether this is a node by which core writes the `format` of
     /// a graph. Its texts can name the time of the cycle.
     fn formats(&self) -> bool {
-        let Some(node) = self.node.filter(|_| self.names.core == Some(self.module)) else {
+        let Some((module, declaration)) = self.node.map(|node| node.of.declaration) else {
             return false;
         };
-        let (module, declaration) = node.of.declaration;
+        if self.names.core != Some(module) {
+            return false;
+        }
         let name = &self.lowered.program.modules[module].declarations[declaration].name;
         name.starts_with("_format_on_")
     }

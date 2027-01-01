@@ -9,6 +9,7 @@ mod collections;
 mod composites;
 mod core_examples;
 mod format;
+mod homes;
 mod hooks;
 mod maps;
 mod ordinary;

@@ -15,6 +15,7 @@ mod candidates;
 mod capabilities;
 mod captures;
 mod composites;
+mod homes;
 mod hooks;
 mod keyed;
 mod lines;

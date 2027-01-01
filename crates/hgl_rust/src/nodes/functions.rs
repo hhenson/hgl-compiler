@@ -1,7 +1,7 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
 use super::capabilities::{Capability, Within};
 use super::repr::Repr;
-use super::{Cycle, Nested, Writer};
+use super::{Cycle, Nested, Writer, indent};
 use crate::{
     composites::OUTCOME,
     graphs::Piece,
@@ -10,7 +10,7 @@ use crate::{
 };
 use hgl_lower::{
     Lowered,
-    code::{Block, Function, Raises, Value},
+    code::{Anonymous, Block, Function, Raises, Value},
     instances::Instance,
     nodes::Local,
 };
@@ -89,33 +89,13 @@ pub(crate) fn function(
     instance: Option<&Instance>,
 ) -> Piece {
     let id = function.of.declaration;
-    let mut writer = Writer::ordinary(lowered, names, id.0, &function.locals);
+    let home = names.home(id, instance);
+    let mut writer = Writer::ordinary(lowered, names, home, &function.locals);
     let name = names.function(id, instance);
-    let mut params = Vec::new();
-    if function.locals.len() < function.parameters {
-        return Piece::left_out(
-            function.at,
-            "a value function with incomplete parameter bindings",
-        );
-    }
-    for (local, binding) in function.locals.iter().take(function.parameters).enumerate() {
-        // TIME-8. A capability is lent for the call.
-        if let Some(kind) = Capability::of(lowered.program, &binding.ty) {
-            params.push(format!(
-                "mut {}: {}",
-                writer.locals[local],
-                kind.parameter()
-            ));
-            continue;
-        }
-        let Some(ty) = writer.repr(&binding.ty) else {
-            return Piece::left_out(
-                function.at,
-                format!("the parameter type `{}` of `{name}`", binding.ty),
-            );
-        };
-        params.push(format!("mut {}: {}", writer.locals[local], ty.text()));
-    }
+    let params = match writer.parameters(function.parameters, &format!("`{name}`")) {
+        Ok(params) => params,
+        Err(what) => return Piece::left_out(function.at, what),
+    };
     let result = match &function.result {
         Some(ty) => {
             let Some(repr) = writer.repr(ty) else {
@@ -129,8 +109,7 @@ pub(crate) fn function(
         None => "()".into(),
     };
     let mut text = format!(
-        "#[allow(unused_parens, unused_braces)]\npub fn {name}({}) -> ::std::result::Result<{result}, ::hgl_engine::Fault> {{\n",
-        params.join(", ")
+        "#[allow(unused_parens, unused_braces)]\npub fn {name}({params}) -> ::std::result::Result<{result}, ::hgl_engine::Fault> {{\n"
     );
     // FN-20. Check bindings have their own numbering.
     if !function.checks.is_empty() {
@@ -138,7 +117,7 @@ pub(crate) fn function(
         writer.locals = names::locals(function.checked.iter().map(|l| l.name.as_str()));
         for check in &function.checks {
             let holds = writer.value(&check.holds, 1);
-            let at = place(lowered, id.0, check.at);
+            let at = place(lowered, home, check.at);
             let message = format!("expect {}", check.written);
             let fault = format!(
                 "::hgl_engine::Fault::new({:?}, {at}).with_message(&{message:?})",
@@ -162,6 +141,45 @@ pub(crate) fn function(
     }
     text.push_str("}\n");
     writer.piece.text = text;
+    writer.finish()
+}
+
+/// FN-14, FN-17. The Rust closure of a value function written in place, for the crate of
+/// `module`. Its parameters are those of the function and then what it captures. The text
+/// around it is at `depth`.
+pub(super) fn anonymous(
+    lowered: &Lowered,
+    names: &ProgramNames,
+    module: usize,
+    function: &Anonymous,
+    depth: usize,
+) -> Piece {
+    let mut writer = Writer::ordinary(lowered, names, module, &function.locals);
+    let params = match writer.parameters(function.parameters, "an anonymous function") {
+        Ok(params) => params,
+        Err(what) => return Piece::left_out(function.at, what),
+    };
+    let result = match &function.result {
+        Some(ty) => {
+            let Some(repr) = writer.repr(ty) else {
+                let what = format!("the result type `{ty}` of an anonymous function");
+                return Piece::left_out(function.at, what);
+            };
+            writer.result = Some(ty);
+            writer.propagates = function.propagates;
+            writer.gives_result = function.raises == Raises::GivesErr;
+            repr.text()
+        }
+        None => "()".into(),
+    };
+    let mut body = writer.block(&function.body, depth + 1);
+    if function.result.is_none() {
+        let _ = writeln!(body, "{}Ok(())", indent(depth + 1));
+    }
+    writer.piece.text = format!(
+        "|{params}| -> ::std::result::Result<{result}, ::hgl_engine::Fault> {{\n{body}{}}}",
+        indent(depth)
+    );
     writer.finish()
 }
 
@@ -282,6 +300,29 @@ pub(crate) fn test_code<'a>(
 }
 
 impl Writer<'_> {
+    /// The Rust parameters for the first `count` locals, of the function that a message
+    /// calls `name`. Where one is not written, what that is.
+    fn parameters(&self, count: usize, name: &str) -> Result<String, String> {
+        if self.bindings.len() < count {
+            return Err("a value function with incomplete parameter bindings".to_owned());
+        }
+        let mut params = Vec::with_capacity(count);
+        for (binding, local) in self.bindings.iter().zip(&self.locals).take(count) {
+            // TIME-8. A capability is lent for the call.
+            let ty = match Capability::of(self.lowered.program, &binding.ty) {
+                Some(kind) => kind.parameter().to_string(),
+                None => match self.repr(&binding.ty) {
+                    Some(repr) => repr.text(),
+                    None => {
+                        return Err(format!("the parameter type `{}` of {name}", binding.ty));
+                    }
+                },
+            };
+            params.push(format!("mut {local}: {ty}"));
+        }
+        Ok(params.join(", "))
+    }
+
     pub(super) fn finish(mut self) -> Piece {
         if self.piece.fails {
             self.piece.engine.insert("Fault");
