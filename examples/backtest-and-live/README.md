@@ -111,7 +111,9 @@ fn enabled_quote(enabled: bool, price: f64) -> f64 {
     if enabled {
         let skew: f64 = get(global_state, "skew_bps")
         shifted(price, skew)
-    } else { price }
+    } else {
+        price
+    }
 }
 ```
 
@@ -123,6 +125,7 @@ constant supplies a half-second default there ([UNIT-13][units],
 ```hgl
 /** The time between quotes for a given price type. */
 export operator cadence<T>(price: T) -> duration
+
 impl const fn cadence<T>(price: T) -> duration => 1s
 
 const interval: duration = cadence(100.0)
@@ -330,7 +333,6 @@ use examples.backtest_and_live::{session}
 inject run_config{length: 10s}
 inject global_state
 put(global_state, "venue", "SIM")
-
 eval session(prices: [100.0, 101.0, 102.0])
 ```
 
@@ -363,7 +365,6 @@ impl const fn cadence(price: f64) -> duration => 500ms
 inject run_config{length: 3s}
 inject global_state
 put(global_state, "venue", "LIVE")
-
 run session(prices: [100.0, 101.0, 102.0])
 ```
 

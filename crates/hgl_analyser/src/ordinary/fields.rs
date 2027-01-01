@@ -17,7 +17,7 @@ use std::rc::Rc;
 
 use hgl_diagnostics::Location;
 
-use super::places::{ALL, Area, END, Line, Places, Run, Runs, solved};
+use super::places::{ALL, Area, END, Line, Places, Run, Runs, common, solved};
 use super::{Id, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, may_be_own_atomic, structure};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
@@ -38,9 +38,168 @@ pub(super) struct Shown {
     pub(super) places: Places,
     /// Places reached by a concrete trial of a symbolic key.
     keyed: Places,
-    /// The numbers with which a symbolic key selects one member of the pack
-    /// outside any `delta` (GEN-17, TYPE-12).
-    pub(super) selected: Runs,
+    /// What the symbolic keys in it ask, each by itself.
+    pub(super) selections: Vec<Selection>,
+}
+
+/// What one use of a symbolic key asks outside any `delta`: that one of the
+/// members it can select is ordinary (GEN-17, TYPE-12).
+#[derive(Clone, Default)]
+pub(super) struct Selection {
+    /// The numbers of arguments with which it asks that.
+    pub(super) counts: Runs,
+    /// The members. One ordinary type among them is enough for the key.
+    pub(super) choices: Vec<Choice>,
+}
+
+/// A member that a symbolic key can select, by what makes it ordinary. A
+/// field can build one from several arguments, before or behind the pack that
+/// it forwards: the `tuple<H, G>` of `Pick<k, tuple<H, G>, ...Us>` is ordinary
+/// where the types given for both are.
+#[derive(Clone)]
+pub(super) struct Choice {
+    /// The numbers of arguments with which it is there and is not ruled out.
+    pub(super) counts: Runs,
+    /// The places whose arguments have to be ordinary, each of them.
+    pub(super) places: Places,
+    /// Whether a type of the pack has to be ordinary too, any one.
+    pub(super) member: bool,
+}
+
+/// How many choices one key holds apart, and how many selections a struct
+/// (GEN-13). Past them a key is taken to find an ordinary member, which the
+/// concrete instance checks.
+const CHOICES: usize = 64;
+
+impl Choice {
+    /// True where both ask the same of the arguments.
+    fn asks_as(&self, other: &Choice) -> bool {
+        let holds = |all: &Places, some: &Places| {
+            let mut all = all.clone();
+            some.iter().all(|area| !all.add(area))
+        };
+        self.member == other.member
+            && holds(&self.places, &other.places)
+            && holds(&other.places, &self.places)
+    }
+
+    /// The ways in which this is ordinary where its own type has symbolic
+    /// keys too, as `Pick<k, ...Us>` given to another `Pick`: each of its
+    /// `selections` then needs one of its members beside what this asks.
+    fn with_nested(self, selections: &[Selection]) -> Vec<Choice> {
+        let mut ways = vec![self];
+        for selection in selections {
+            let mut next = Selection::default();
+            for way in &ways {
+                let free = way.counts.without(&selection.counts);
+                next.choose(&Choice {
+                    counts: free,
+                    ..way.clone()
+                });
+                let asked = way.counts.both(&selection.counts);
+                for choice in &selection.choices {
+                    let mut places = way.places.clone();
+                    for area in choice.places.iter() {
+                        places.add(area);
+                    }
+                    next.choose(&Choice {
+                        counts: asked.both(&choice.counts),
+                        places,
+                        member: way.member || choice.member,
+                    });
+                }
+            }
+            ways = next.choices;
+        }
+        ways
+    }
+}
+
+impl Selection {
+    /// Adds a member that the key can select, where some number of arguments
+    /// has it.
+    fn choose(&mut self, choice: &Choice) {
+        if choice.counts.is_empty() {
+            return;
+        }
+        if let Some(own) = self.choices.iter_mut().find(|own| own.asks_as(choice)) {
+            for run in choice.counts.iter() {
+                own.counts.add(run);
+            }
+            return;
+        }
+        match self.choices.len() {
+            0..CHOICES => self.choices.push(choice.clone()),
+            CHOICES => self.choices.push(Choice {
+                counts: Runs::of(ALL),
+                places: Places::default(),
+                member: false,
+            }),
+            _ => {}
+        }
+    }
+
+    /// Adds the member that is `all` together, with a number of arguments in
+    /// `run`. Where it is ordinary whatever the arguments are, nothing is
+    /// asked any more.
+    fn offer(&mut self, run: Run, all: &Part) {
+        // One that is no ordinary type itself never is the member, whatever
+        // the outer arguments are.
+        let mut ordinary = Runs::of(run);
+        for none in all.atomic.iter().chain(all.shown.found.iter()) {
+            ordinary.remove(none);
+        }
+        // One that shows no outer argument, and has no symbolic key of its
+        // own, is it.
+        let mut settled = ordinary.without(&all.each);
+        for shows in all.shown.places.iter().map(Area::counts) {
+            settled.remove(shows);
+        }
+        for selection in &all.shown.selections {
+            settled = settled.without(&selection.counts);
+        }
+        self.counts = self.counts.without(&settled);
+        let ordinary = ordinary.without(&settled);
+        let (alone, beside) = (ordinary.without(&all.each), ordinary.both(&all.each));
+        for (counts, member) in [(alone, false), (beside, true)] {
+            let choice = Choice {
+                counts,
+                places: all.shown.places.clone(),
+                member,
+            };
+            for way in choice.with_nested(&all.shown.selections) {
+                self.choose(&way);
+            }
+        }
+    }
+
+    /// True where both ask the same.
+    fn asks_as(&self, other: &Selection) -> bool {
+        let same = |one: &Runs, other: &Runs| {
+            one.without(other).is_empty() && other.without(one).is_empty()
+        };
+        let holds = |all: &[Choice], some: &[Choice]| {
+            some.iter().all(|one| {
+                all.iter()
+                    .any(|own| own.asks_as(one) && same(&own.counts, &one.counts))
+            })
+        };
+        same(&self.counts, &other.counts)
+            && holds(&self.choices, &other.choices)
+            && holds(&other.choices, &self.choices)
+    }
+
+    /// What it asks where the number of arguments is in `run`.
+    fn within(&self, run: Run) -> Selection {
+        let choices = self.choices.iter().map(|choice| Choice {
+            counts: choice.counts.within(run),
+            ..choice.clone()
+        });
+        Selection {
+            counts: self.counts.within(run),
+            choices: choices.filter(|choice| !choice.counts.is_empty()).collect(),
+        }
+    }
 }
 
 /// [`Shown`], of a type that may stand in the pattern of an expansion.
@@ -64,14 +223,26 @@ impl Shown {
         for run in other.lost.iter() {
             new |= self.lost.add(run);
         }
-        for run in other.selected.iter() {
-            new |= self.selected.add(run);
-        }
         for area in other.keyed.iter() {
             new |= self.keyed.add(area);
         }
+        for selection in &other.selections {
+            new |= self.select(selection);
+        }
         for area in other.places.iter() {
             new |= self.places.add(area);
+        }
+        new
+    }
+
+    /// Adds what a symbolic key asks beside what the others ask. True where
+    /// it is new. One past the limit is left to the concrete instance.
+    fn select(&mut self, selection: &Selection) -> bool {
+        let new = !selection.counts.is_empty()
+            && self.selections.len() < CHOICES
+            && !self.selections.iter().any(|own| own.asks_as(selection));
+        if new {
+            self.selections.push(selection.clone());
         }
         new
     }
@@ -109,7 +280,10 @@ impl Part {
                 lost: self.shown.lost.within(run),
                 places: restrict(&self.shown.places),
                 keyed: restrict(&self.shown.keyed),
-                selected: self.shown.selected.within(run),
+                selections: (self.shown.selections.iter())
+                    .map(|selection| selection.within(run))
+                    .filter(|selection| !selection.counts.is_empty())
+                    .collect(),
             },
             each: self.each.within(run),
             atomic: self.atomic.within(run),
@@ -351,7 +525,8 @@ impl<'p> Fields<'p> {
         if !all.add(&shown) {
             return;
         }
-        self.left = self.left.saturating_sub(all.places.len());
+        let size = all.places.len() + all.selections.len();
+        self.left = self.left.saturating_sub(size);
         self.entries[at].shown = Rc::new(all);
         for &reader in &self.entries[at].readers {
             if !self.waiting.contains(&reader) {
@@ -397,7 +572,15 @@ impl<'p> Fields<'p> {
                                 };
                                 let last = fixed.saturating_add(offset);
                                 part.shown.lost = Runs::of((fixed, last));
-                                part.shown.selected = Runs::of((last.saturating_add(1), END));
+                                let counts = Runs::of((last.saturating_add(1), END));
+                                part.shown.selections.push(Selection {
+                                    counts: counts.clone(),
+                                    choices: vec![Choice {
+                                        counts,
+                                        places: Places::default(),
+                                        member: true,
+                                    }],
+                                });
                                 return part;
                             }
                         },
@@ -578,59 +761,89 @@ impl<'p> Fields<'p> {
                 part.shown.lost.add(run);
             }
         }
+        let projection = |given: &Given, (front, back): (Span, Span), area: Area| {
+            if given.spread {
+                given.where_seen(scope, (front, back), area)
+            } else {
+                scope
+                    .fitting(&[(front, area.front), (back, area.back)])
+                    .map_or_else(Part::default, |run| given.part.within(run))
+            }
+        };
         if let Some((slot, _)) = shape.pack
-            && shown.selected.iter().next().is_some()
+            && !shown.selections.is_empty()
         {
-            let mut selected = Runs::default();
-            for run in shown.selected.iter() {
-                if let Some(run) = scope.fitting(&[(whole, run)]) {
-                    selected.add(run);
+            // The arguments that reach the pack, and the numbers with which
+            // each does.
+            let behind = (read.generics.len() - slot - 1) as u64;
+            let members: Vec<(Run, &Part)> = given
+                .iter()
+                .zip(&sides)
+                .filter_map(|(given, &(front, back))| {
+                    let run = scope.fitting(&[
+                        (front.with(given.spread), (slot as u64 + 1, END)),
+                        (back.with(given.spread), (behind + 1, END)),
+                    ])?;
+                    Some((run, &given.part))
+                })
+                .collect();
+            let fitted = |counts: &Runs| {
+                let mut fitted = Runs::default();
+                for run in counts.iter() {
+                    if let Some(run) = scope.fitting(&[(whole, run)]) {
+                        fitted.add(run);
+                    }
                 }
-            }
-            let behind = read.generics.len() - slot - 1;
-            for (given, &(front, back)) in given.iter().zip(&sides) {
-                let reaches = [
-                    (front.with(given.spread), (slot as u64 + 1, END)),
-                    (back.with(given.spread), (behind as u64 + 1, END)),
-                ];
-                let Some(run) = scope.fitting(&reaches) else {
-                    continue;
+                fitted
+            };
+            let empty = Part::default();
+            let lone = [(ALL, &empty)];
+            for selection in &shown.selections {
+                let mut asked = Selection {
+                    counts: fitted(&selection.counts),
+                    choices: Vec::new(),
                 };
-                let mut without_member = Runs::of(run);
-                for required in given.part.each.iter().chain(given.part.atomic.iter()) {
-                    without_member.remove(required);
+                for choice in &selection.choices {
+                    // What one choice shows has to be ordinary together.
+                    let mut shared = Part::default();
+                    for area in choice.places.iter() {
+                        for (given, &sides) in given.iter().zip(&sides) {
+                            shared.add(&projection(given, sides, area));
+                        }
+                    }
+                    let members = if choice.member {
+                        members.as_slice()
+                    } else {
+                        &lone
+                    };
+                    let counts = fitted(&choice.counts);
+                    for (run, member) in counts
+                        .iter()
+                        .flat_map(|counts| members.iter().map(move |one| (counts, one)))
+                        .filter_map(|(counts, &(run, member))| Some((common(counts, run)?, member)))
+                    {
+                        let mut all = shared.within(run);
+                        all.add(&member.within(run));
+                        asked.offer(run, &all);
+                    }
                 }
-                for run in without_member.iter() {
-                    selected.remove(run);
-                }
-            }
-            // An ordinary nested choice must show an outer pack member
-            // when every eligible argument either shows one or is atomic.
-            let nonempty = (scope.fixed().saturating_add(1), END);
-            for run in selected.within(nonempty).iter() {
-                part.shown.selected.add(run);
+                // An ordinary nested choice must show an outer argument when
+                // every eligible one either shows one or is no ordinary type.
+                let nonempty = (scope.fixed().saturating_add(1), END);
+                part.shown.select(&asked.within(nonempty));
             }
         }
-        for (given, &(front, back)) in given.iter().zip(&sides) {
+        for (given, &sides) in given.iter().zip(&sides) {
             if given.shows_nothing() {
                 continue;
             }
-            let projection = |area: Area| {
-                if given.spread {
-                    given.where_seen(scope, (front, back), area)
-                } else {
-                    scope
-                        .fitting(&[(front, area.front), (back, area.back)])
-                        .map_or_else(Part::default, |run| given.part.within(run))
-                }
-            };
             for area in shown.places.iter() {
                 // Keep atomics exposed by ordinary fields available to a
                 // surrounding keyed projection.
-                part.add(&projection(area));
+                part.add(&projection(given, sides, area));
             }
             for area in shown.keyed.iter() {
-                let projected = projection(area);
+                let projected = projection(given, sides, area);
                 // TYPE-12: this atomic is passed to the nested field through
                 // its parameter. A declaration's own atomic remains ordinary.
                 for run in projected.atomic.iter() {
@@ -660,7 +873,7 @@ impl Given {
         let part = &self.part;
         part.shown.places.is_empty()
             && part.shown.found.iter().next().is_none()
-            && part.shown.selected.iter().next().is_none()
+            && part.shown.selections.is_empty()
             && part.each.iter().next().is_none()
             && part.atomic.iter().next().is_none()
     }

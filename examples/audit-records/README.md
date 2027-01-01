@@ -40,19 +40,24 @@ the label fills the fixed input and the remaining cell has position 0
 ```hgl
 /** The leading label of an audit row: the name of its first value. */
 export const fn audit_label<const label: str, ...Ts>(cells: ...{Ts}) -> str
-    requires any key in arg_keys(Ts) { label == key } => label
+    requires any key in arg_keys(Ts) { label == key }
+    => label
 
 /** The position of the first value given without a name. */
 const fn first_position<const position: i64, ...Ts>(cells: ...Ts) -> i64
-    requires any key in arg_keys(Ts) { position == key } => position
+    requires any key in arg_keys(Ts) { position == key }
+    => position
 
 # FN-19b, GEN-17, GEN-10b: number the data cells after the row label.
 const fn data_position<const position: i64, ...Ts>(label: str, cells: ...Ts) -> i64
-    requires any key in arg_keys(Ts) { position == key } => position
+    requires any key in arg_keys(Ts) { position == key }
+    => position
+
 const fn labelled_position<...Us{2}>(row: ...Us) -> i64 => data_position(...row)
 
 # FN-19, TYPE-18: count the text fields in a two-column row.
 const fn total_flags(a: i64, b: i64) -> i64 => a + b
+
 const fn text_fields<...Ts{2}>(cells: ...Ts) -> i64 =>
     total_flags(...{for k in arg_keys(Ts): if type(cells[k]) == type("") { 1 } else { 0 }})
 
@@ -119,13 +124,16 @@ second candidate ([GEN-32][generics], [FN-19][functions]).
 operator audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
 
 impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
-    requires "quantity" in arg_keys(Ts) => "Quantity"
+    requires "quantity" in arg_keys(Ts)
+    => "Quantity"
 
 impl const fn audit_heading<...Ts{1}>(previous: tuple<...Ts>, update: ...{Ts}) -> str
-    requires 0 in arg_keys(Ts) => "Value"
+    requires 0 in arg_keys(Ts)
+    => "Value"
 
 const fn quantity_heading<...Us{1}>(previous: tuple<...Us>, change: ...{Us}) -> str
-    requires "quantity" in arg_keys(Us) => audit_heading(previous, ...change)
+    requires "quantity" in arg_keys(Us)
+    => audit_heading(previous, ...change)
 
 test audit_headings_follow_the_update_key {
     assert quantity_heading((10,), quantity: 12) == "Quantity"
@@ -144,10 +152,12 @@ const fn quantity_unit<T>(sample: T?) -> str => if T is i64 { "lots" } else { "u
 operator unit_label<...Ps>{unit: str = quantity_unit<Ps[quantity_key]>(null)}(
     check: const fn(...{Ps}) -> bool,
 ) -> str
+
 impl const fn unit_label<...Qs>{unit: str}(check: const fn(...{Qs}) -> bool) -> str => unit
 
 const fn report_unit<...Us>(check: const fn(...{Us}) -> bool) -> str
-    requires quantity_key in arg_keys(Us) => unit_label(check)
+    requires quantity_key in arg_keys(Us)
+    => unit_label(check)
 
 const fn whole_lots(symbol: str, quantity: i64) -> bool => quantity > 0
 const fn measured_quantity(quantity: f64, symbol: str) -> bool => quantity > 0.0
