@@ -306,7 +306,8 @@ pub struct Program {
     pub application_views: Vec<Program>,
     /// GEN-39c/d, GEN-40: choices reached from application, test and adaptor roots.
     pub dispatch_tables: Vec<DispatchTable>,
-    /// GEN-10b: allowance for the current call's witness searches.
+    /// GEN-10b: counter of the current call's witness searches, read as
+    /// [`Program::witness_paths`] says.
     /// Type-only callback probes also read the program by shared reference.
     pub witness_paths: std::cell::Cell<Option<usize>>,
     /// A declaration contains an overload-dependent static type query (TYPE-18).
@@ -1310,7 +1311,9 @@ impl Program {
         &self.dispatch_tables
     }
 
-    /// GEN-10b: what is left of the current call's witness allowance, `None` outside a call.
+    /// GEN-10b: the counter of the current call's witness allowance, `None` outside a
+    /// call. It is one more than the paths that may still start: `Some(1)` says that the
+    /// allowance is used exactly, and `Some(0)` that a path beyond it was refused.
     pub fn witness_paths(&self) -> Option<usize> {
         self.witness_paths.get()
     }
@@ -2540,8 +2543,25 @@ mod tests {
         let deferred = program.all_deferred_uses();
         assert!(std::ptr::eq(&*deferred, &*program.deferred_uses.borrow()));
         assert_eq!(program.witness_paths(), None);
-        program.witness_paths.set(Some(3));
-        assert_eq!(program.witness_paths(), Some(3));
+    }
+
+    /// GEN-10b: the counter is one more than the paths left, and zero once a path
+    /// beyond the allowance was refused.
+    #[test]
+    fn the_witness_counter_tells_a_used_allowance_from_an_overrun() {
+        let program = Program::default();
+        let limit = TEST_WITNESS_LIMIT.replace(2);
+        {
+            let _allowance = WitnessAllowance::enter(&program);
+            assert_eq!(program.witness_paths(), Some(3));
+            assert!(program.start_witness_path());
+            assert!(program.start_witness_path());
+            assert_eq!(program.witness_paths(), Some(1));
+            assert!(!program.start_witness_path());
+            assert_eq!(program.witness_paths(), Some(0));
+        }
+        assert_eq!(program.witness_paths(), None);
+        TEST_WITNESS_LIMIT.set(limit);
     }
 
     #[test]

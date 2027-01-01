@@ -5,7 +5,7 @@
 //! [`crate::INJECTABLES`] is a view of it. [`Injectable::verdict`] is a pure
 //! question: it reads no program and reports nothing.
 
-use hgl_diagnostics::Category;
+use hgl_diagnostics::{Category, Code};
 
 use crate::{BUFFER_POOL, RUN_CONFIG, codes};
 
@@ -40,12 +40,16 @@ pub enum Injectable {
 /// What holds an `inject`, as the rules tell the places apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
-    /// A node that is no source (FN-9).
+    /// A node that is no source (FN-9), a native contract with `when;`
+    /// among them (NATIVE-3).
     Node,
     /// A source (SOURCE-1).
     Source,
-    /// A graph (FN-9).
+    /// A graph whose body is HGL (FN-9).
     Graph,
+    /// A native temporal contract with no `when;`, which is a graph
+    /// whatever it injects (NATIVE-3).
+    NativeGraph,
     /// An adaptor's body (SVC-10).
     Adaptor,
     /// A `const fn` or an `impl const fn` whose body is HGL (FN-9).
@@ -69,7 +73,14 @@ pub enum Owner {
     Application,
 }
 
-/// Whether an owner may inject a capability.
+/// Whether an owner may inject a capability: the answer for that one name,
+/// and not for the `inject` statement, which may list several.
+///
+/// The reports of a statement are its caller's to make from the verdicts of
+/// its names. A refusal by phase is one report for the statement, however
+/// many of its names it refuses, but for an application's, which is one for
+/// each name. `inject.position` and `inject.unknown_capability` are one for
+/// each name too, at the name. The order of the reports is the caller's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// It may.
@@ -77,18 +88,18 @@ pub enum Verdict {
     /// The `inject` makes the body a node's, so what holds it is no graph
     /// (FN-2). It is no rejection: [`Owner::Node`] judges it.
     MakesNode,
-    /// It may not: each rejection that is told, in the order the passes
-    /// tell them. There is at least one.
+    /// It may not: each rule that refuses this name, and at least one. Their
+    /// order says nothing of the order of the reports.
     Refused(Vec<Refusal>),
 }
 
 /// What one rejection of an `inject` is catalogued as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
     /// The diagnostic's category.
     pub category: Category,
-    /// Its code, one of [`crate::codes`].
-    pub code: &'static str,
+    /// Its code, one of [`crate::codes`]: local where the catalogue has none.
+    pub code: Code,
     /// The rule that refuses it.
     pub rule: &'static str,
 }
@@ -98,22 +109,30 @@ impl Refusal {
     const fn phase(code: &'static str, rule: &'static str) -> Refusal {
         Refusal {
             category: Category::Phase,
-            code,
+            code: Code::Catalogued(code),
             rule,
         }
     }
 
+    /// NATIVE-3: a contract with no `when;` is a graph, and injects no
+    /// node's capability.
+    const WITHOUT_WHEN: Refusal = Refusal {
+        category: Category::Phase,
+        code: Code::Local(codes::local::NATIVE_INJECT_WITHOUT_WHEN),
+        rule: "NATIVE-3",
+    };
+
     /// TIME-8: "`inject` names no other."
     const UNKNOWN: Refusal = Refusal {
         category: Category::Injectable,
-        code: codes::INJECT_UNKNOWN_CAPABILITY,
+        code: Code::Catalogued(codes::INJECT_UNKNOWN_CAPABILITY),
         rule: "TIME-8",
     };
 
     /// RUN-6: `run_config` is an application's and an integration test's.
     const POSITION: Refusal = Refusal {
         category: Category::Injectable,
-        code: codes::INJECT_POSITION,
+        code: Code::Catalogued(codes::INJECT_POSITION),
         rule: "RUN-6",
     };
 }
@@ -178,7 +197,8 @@ impl Injectable {
         matches!(self, Injectable::Scheduler | Injectable::Alarm)
     }
 
-    /// Whether `owner` may inject this capability. What depends on more
+    /// Whether `owner` may inject this capability, judged alone
+    /// ([`Verdict`]). What depends on more
     /// than the two is not judged: an `out` with no result (TIME-7), and
     /// `alarm` beside `scheduler` (TIME-8).
     pub fn verdict(self, owner: Owner) -> Verdict {
@@ -211,6 +231,9 @@ impl Injectable {
             (Owner::ValueFunction, _) => refused(in_value),
             (Owner::Graph | Owner::Adaptor, GlobalState) => Verdict::Allowed,
             (Owner::Graph, _) => Verdict::MakesNode,
+            // A name that is no capability asks for no `when;`.
+            (Owner::NativeGraph, GlobalState | Unknown) => Verdict::Allowed,
+            (Owner::NativeGraph, _) => refused(Refusal::WITHOUT_WHEN),
             (Owner::Adaptor, _) => refused(Refusal::phase(codes::NODE_IN_COMPOSITION, "SVC-10")),
             (Owner::Source, Out | Scheduler | Alarm) => {
                 refused(Refusal::phase(codes::SOURCE_STATEMENT, "SOURCE-1"))
@@ -280,6 +303,7 @@ mod tests {
         const POOL: &str = "phase/source.statement TIME-13";
         const VALUE: &str = "phase/node.in_value_function FN-9";
         const NATIVE: &str = "phase/native.const_inject NATIVE-3";
+        const WHEN: &str = "local:phase/native.inject_without_when NATIVE-3";
         const TEST: &str = "phase/test.statement_phase TST-3";
         const APPLIED: &str = "phase/application.statement UNIT-14";
         // An owner that says one thing of each capability but `global_state`
@@ -298,6 +322,7 @@ mod tests {
                 OK,
             ),
             (Owner::Graph, row(NODE, OK, POSITION), OK),
+            (Owner::NativeGraph, row(WHEN, OK, POSITION), OK),
             (Owner::Adaptor, row(ADAPTOR, OK, POSITION), ADAPTOR),
             (Owner::ValueFunction, row(VALUE, VALUE, POSITION), VALUE),
             (Owner::NativeValue, row(NATIVE, NATIVE, &both), NATIVE),
@@ -330,7 +355,12 @@ mod tests {
             Verdict::Refused(refusals) => {
                 let told = refusals.iter().map(|refusal| {
                     let category = refusal.category.as_str();
-                    format!("{category}/{} {}", refusal.code, refusal.rule)
+                    let origin = match refusal.code.is_catalogued() {
+                        true => "",
+                        false => "local:",
+                    };
+                    let code = refusal.code.as_str();
+                    format!("{origin}{category}/{code} {}", refusal.rule)
                 });
                 told.collect::<Vec<_>>().join(", ")
             }
