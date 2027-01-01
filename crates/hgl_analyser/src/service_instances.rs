@@ -20,7 +20,7 @@ use crate::channel_sites::ChannelSiteChecks;
 use crate::const_inputs::ConstInputs;
 use crate::declared::MemberTypes;
 use crate::values::InstanceRequests;
-use crate::values::instance_walk::check_bind_instances;
+use crate::values::instance_walk::{bind_instance_rejected, check_bind_instances};
 use easy_ext::ext;
 use hgl_diagnostics::{Diagnostics, Location, Severity};
 
@@ -232,11 +232,7 @@ impl Program {
         check_gen7: bool,
         diagnostics: &mut Diagnostics,
     ) {
-        let before = diagnostics.len();
-        if check_gen7 {
-            check_bind_instances(self, &[&bind.call], diagnostics);
-        }
-        if diagnostics.len() != before {
+        if check_gen7 && bind_instance_rejected(self, &bind.call, diagnostics) {
             return;
         }
         let ExprKind::Call {

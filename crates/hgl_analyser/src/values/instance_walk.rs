@@ -157,6 +157,27 @@ pub(crate) fn check_bind_instances(
     instances_hold(program, given, &source, None, 0, diagnostics);
 }
 
+/// [`check_bind_instances`] for the one call of a `bind`. True where it
+/// rejects the call, also where `diagnostics` has the report already, from
+/// an earlier check of the same `bind` (ERR-9).
+pub(crate) fn bind_instance_rejected(
+    program: &Program,
+    call: &Expr,
+    diagnostics: &mut Diagnostics,
+) -> bool {
+    // The walk takes what is there at its start as what the declarations
+    // reject. So it is given all but what is told at this call, which is an
+    // earlier check's.
+    let here = |report: &Diagnostic| contains_location(call.at, report.primary);
+    let mut reports = Diagnostics::new();
+    reports.extend((diagnostics.as_slice().iter().filter(|report| !here(report))).cloned());
+    check_bind_instances(program, &[call], &mut reports);
+    let rejected =
+        (reports.as_slice().iter()).any(|report| here(report) || !diagnostics.contains(report));
+    diagnostics.absorb(reports);
+    rejected
+}
+
 /// GEN-7p, ERR-9: a call rejected as a generic constant is absent from
 /// the lowered body. Check its own instance before blaming the enclosing
 /// argument. Keep the constant diagnostic if the instance succeeds.
