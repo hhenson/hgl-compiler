@@ -43,9 +43,11 @@ fn document_of(source: &Path) -> Option<(PathBuf, PathBuf)> {
         return Some((CHEAT_SHEET.into(), file.to_owned()));
     }
     let example = source.strip_prefix("examples").ok()?.iter().next()?;
-    let folder = Path::new("examples").join(example);
-    let file = source.strip_prefix(&folder).ok()?.to_owned();
-    Some((folder.join("README.md"), file))
+    let file = source
+        .strip_prefix(Path::new("examples").join(example))
+        .ok()?;
+    let document = Path::new(example).join("README.md");
+    Some((Path::new("examples").join(document), file.to_owned()))
 }
 
 /// The test of `hgraph/documents.rs` that runs `document`.

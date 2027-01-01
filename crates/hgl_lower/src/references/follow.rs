@@ -59,6 +59,15 @@ pub fn candidates(signature: &Signature, body: &Body) -> Vec<Designation> {
     }
     #[cfg(feature = "test_hooks")]
     CANDIDATE_WALKS.set(CANDIDATE_WALKS.get() + 1);
+    listed(signature, body)
+}
+
+/// The same for the [node](crate::nodes::Node) that is lowered, whose target reads no
+/// typed body. None for a result that is no `ref`.
+pub(crate) fn listed(signature: &Signature, body: &Body) -> Vec<Designation> {
+    if !signature.reference {
+        return Vec::new();
+    }
     let mut seen = std::collections::HashSet::new();
     let mut unique = Vec::new();
     for (local, how, at) in designations(&body.locals, Some(signature), &body.statements) {

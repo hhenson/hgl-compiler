@@ -441,7 +441,8 @@ fn a_hook_assignment_of_null_requires_a_nullable_value_in_every_instance() {
 /// struct, a tuple or a fixed list is read whole under its own `all_valid`,
 /// and not under its parent's, wherever it stands and whatever reads it.
 /// TIME-9b.6: an optional child of a plain type is read under its parent's.
-/// TIME-1b.6, TIME-7: so is a child that `return` passes on.
+/// TIME-1b.6, TIME-7: so is a child that `return` passes on. ERR-12: and so
+/// is one compared with a written null, which reads no part of it.
 #[test]
 fn a_nullable_composite_child_is_read_whole_under_its_own_all_valid() {
     // The type of the input, the parent the guard names, and the child.
@@ -454,7 +455,9 @@ fn a_nullable_composite_child_is_read_whole_under_its_own_all_valid() {
         ("Desk", "x.rows", "x.rows[0]"),
         ("list<Desk, 2>", "x[1]", "x[1].one"),
     ];
-    // Each way of reading the child `C` whole.
+    // Asks whether the child `C` holds a null, and reads none of it whole.
+    let null_test = "return C == null";
+    // The other ways of reading `C` read it whole.
     let reads = [
         "var held: P? = C\nreturn held == null",
         "var held = C\nreturn held == null",
@@ -462,6 +465,7 @@ fn a_nullable_composite_child_is_read_whole_under_its_own_all_valid() {
         "let named = C\nvar held: P? = named\nreturn held == null",
         "let other: P? = null\nreturn C == other",
         "return absent(C)",
+        null_test,
     ];
     for (payload, composite) in [
         ("Quote", true),
@@ -487,7 +491,7 @@ fn a_nullable_composite_child_is_read_whole_under_its_own_all_valid() {
                         "fn read_{count}(x: {input}) -> bool {{\nwhen all_valid({guard}) {{\n"
                     );
                     count += 1;
-                    if composite && guard == parent {
+                    if composite && guard == parent && read != null_test {
                         // ERR-14: `let named = C` reads nothing, and the use
                         // of `named` does. The `module` line is the first.
                         let before = read
