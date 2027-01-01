@@ -125,6 +125,28 @@ test written_value {
     assert read_units(count_units<4>) == 1
 }
 
+# GEN-6, GEN-8d: no parameter and no result names Level, so only a call says
+# what it is, and a candidate takes it by its name.
+struct Client { level: i64 }
+struct Premium<const top: bool> { lots: i64 = 0 }
+const GOLD: Client = Client(level: 1)
+const ALSO_GOLD: Client = Client(level: 1)
+const SILVER: Client = Client(level: 2)
+operator fee_lots<Level>(lots: i64) -> i64
+impl const fn fee_lots<Level>(lots: i64) -> i64 requires !(Level == Premium<true>) => lots
+impl const fn fee_lots<Level>(lots: i64) -> i64 requires Level == Premium<true> => lots + 1
+instantiate fee_lots<Premium<(GOLD == SILVER)>>
+test written_type {
+    assert fee_lots<Premium<true>>(1) == 2
+    # OPS-2, UNIT-13: the comparison of two struct constants gives the argument.
+    assert fee_lots<Premium<(GOLD == SILVER)>>(1) == 1
+    assert fee_lots<Premium<(GOLD == ALSO_GOLD)>>(1) == 2
+}
+
+operator desk_lots<Desk>(lots: i64) -> i64
+# expect-error(operator, "impl.parameter")
+impl const fn desk_lots<Other>(lots: i64) -> i64 => lots
+
 # GEN-13a, GEN-8, EXPR-5: `Rated` gives plain `N` the type `f64`.
 struct Rated<const rate: f64> { lots: f64 }
 operator rated<N>(lots: f64) -> Rated<N>

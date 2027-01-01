@@ -239,6 +239,29 @@ test amounts_carry_their_currency {
     assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
 }
 
+# GEN-6, GEN-8d. No parameter and no result names Held, so a candidate takes it
+# by that name, and the call says which amounts the desk holds.
+operator smallest_note<Held>() -> i64
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"GBP">
+    => 500
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"USD">
+    => 100
+
+/** The minor units left over once an amount is paid out in notes. */
+const fn left_in_coins<Held>(amount: Held) -> i64
+    requires Held in {Amount<"GBP">, Amount<"USD">}
+    => amount.minor % smallest_note<Held>()
+
+test notes_follow_the_currency {
+    assert smallest_note<Amount<base_currency()>>() == 500
+    assert left_in_coins(Amount<"GBP">(minor: 1230)) == 230
+    assert left_in_coins(Amount<"USD">(minor: 1230)) == 30
+}
+
 # expect-error(type, "type.mismatch")
 const fn mixed_currencies() -> i64 => add_amounts(Amount<"GBP">(minor: 1), Amount<"EUR">(minor: 1)).minor
 
