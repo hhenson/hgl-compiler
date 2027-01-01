@@ -1075,7 +1075,13 @@ fn tagged_trio<T>(const input: T) -> ShapeTrio<Shape> {
         first: Tagged(area: 1.0, tag: 0.5),
         second: {
             let side = 3.0
-            Tagged(area: side * side, tag: 1)
+            Tagged(
+                area: {
+                    let half = side * side / 2.0
+                    half + half
+                },
+                tag: 1,
+            )
         },
         third: later,
     )
