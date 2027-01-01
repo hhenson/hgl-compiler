@@ -808,3 +808,29 @@ fn a_nodes_line_reads_a_packs_entry_as_its_value() {
         );
     }
 }
+
+/// TYPE-3, GEN-13, FN-20: an instance that is given a child for a generic value
+/// parameter of its parent's type writes the child as a value of the parent, in
+/// its line and in its body (#5750).
+#[test]
+fn a_line_reads_a_child_given_for_its_parent() {
+    let emitted = emit(&[(
+        "demo.expects.hgl",
+        concat!(
+            "module demo.expects\n",
+            "errors { \"shape.flat\" }\n",
+            "abstract struct Shape { area: f64 }\n",
+            "struct Round : Shape { radius: f64 }\n",
+            "const C: Round = Round(area: 4.0, radius: 2.0)\n",
+            "const fn area<const s: Shape>() -> f64\n",
+            "    expect s.area > 0.0 raises \"shape.flat\"\n",
+            "=> s.area\n",
+            "test areas { assert area<C>() == 4.0 }\n",
+        ),
+    )]);
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    let of_parent =
+        "m_::Shape_hgl(::hgl::demo_hgl::expects_hgl::m_::Round_hgl{4.0, 2.0})).area_hgl()";
+    let written = unit(&emitted).matches(of_parent).count();
+    assert_eq!(written, 2, "{}", unit(&emitted));
+}
