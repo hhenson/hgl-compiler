@@ -2320,8 +2320,8 @@ fn an_entry_is_not_selected_by_a_comparison_that_is_not_told() {
              const fn called() -> i64 => step<GIVEN>()\n"
             ));
             values.extend(specializations(&checked, "counted").into_iter().map(|id| {
-                let given = &checked.program.instance(id).key().generics[0];
-                given.text().unwrap().to_string()
+                let instance = checked.program.instance(id);
+                instance.key().generics[0].text().unwrap().to_string()
             }));
         }
         assert_eq!(values, selected, "{ty}");
