@@ -738,7 +738,7 @@ impl InstanceCallRejections {
     ) {
         let mut elsewhere = Diagnostics::new();
         for report in reports.as_slice() {
-            if diagnostics.as_slice().contains(report) {
+            if diagnostics.as_slice().contains(report) || unresolved_there(diagnostics, report) {
                 continue;
             }
             // GEN-7i: a bound that settles in a graph names the same
@@ -820,6 +820,17 @@ impl InstanceCallRejections {
             emit_instance_report(report, &paths, diagnostics);
         }
     }
+}
+
+/// GEN-8, ERR-9: true where the generic body already rejects the call of
+/// `report`, or a part of it, for a generic parameter left unresolved. A call
+/// that waits for nothing is judged where the body is declared, at its name,
+/// and each instance finds it open again.
+fn unresolved_there(diagnostics: &Diagnostics, report: &Diagnostic) -> bool {
+    report.code == Code::Catalogued(codes::GENERIC_UNRESOLVED)
+        && diagnostics.as_slice().iter().any(|existing| {
+            existing.code == report.code && contains_location(report.primary, existing.primary)
+        })
 }
 
 /// An argument or setting that became a connection can point at the

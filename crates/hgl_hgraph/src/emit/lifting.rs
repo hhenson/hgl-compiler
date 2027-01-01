@@ -361,7 +361,7 @@ impl Emitter<'_> {
     /// published by the result's call. The lifted node is then the one given
     /// the nullable by a call. `None` keeps the read in the lifted node: one
     /// that can fail, whose place its failure names (ERR-17), and one of a
-    /// nullable that has no connection here, as a list's.
+    /// nullable that has no connection here, as that of a tuple holding a list.
     fn nullable_apart<'a>(&mut self, input: &'a wire::Input, admit: &Admits) -> Option<&'a Type> {
         // An input with no fallback applies its read in the lifted body.
         if !is_shared_nullable(&input.reads) || admit.fallback.is_none() {
