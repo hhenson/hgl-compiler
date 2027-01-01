@@ -123,8 +123,8 @@ pub static TABLE: [Row; Limit::COUNT] = [
         name: "witness-paths",
         default: 65_536,
         when_met: WhenMet::Reject,
-        code: Code::Catalogued(codes::INSTANCE_LIMIT),
-        rule: "GEN-13",
+        code: Code::Catalogued(codes::GENERIC_UNRESOLVED),
+        rule: "GEN-10b",
         says: "one call tries too many types for what its `requires` asks to exist",
     },
     Row {
