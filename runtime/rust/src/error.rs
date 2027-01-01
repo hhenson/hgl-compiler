@@ -11,6 +11,8 @@
 //! node can hold it, publish it and read its parts, and nothing fails until the program
 //! asks for the value of a failure.
 
+use std::fmt;
+
 use hgl_value_rules::temporal::DateTime;
 
 use crate::failure::{Detail, Failure, Phase};
@@ -26,10 +28,20 @@ const NOWHERE: &NodeDesc = &NodeDesc {
 };
 
 /// What the program wrote in an `error(..)`.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Said {
     message: Str,
     code: Option<Str>,
+}
+
+// By hand: `Str` has no `Debug`.
+impl fmt::Debug for Said {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Said")
+            .field("message", &self.message.as_str())
+            .field("code", &self.code.as_deref())
+            .finish()
+    }
 }
 
 /// An `error` (ERR-4): one that a `capture` caught, with its original site, member path

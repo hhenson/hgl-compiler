@@ -34,7 +34,7 @@ impl fmt::Display for TestFailure {
                     write!(f, ": {message}")?;
                 }
                 if let Some(error) = &fault.raised {
-                    write!(f, ": {}", error.message())?;
+                    write!(f, ": {}", error.message().as_str())?;
                 }
                 Ok(())
             }

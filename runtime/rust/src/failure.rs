@@ -154,7 +154,7 @@ impl fmt::Display for Failure {
         }
         match self.detail.as_deref() {
             Some(Detail::Expected(message)) => write!(f, ": {message}")?,
-            Some(Detail::Raised(error)) => write!(f, ": {}", error.message())?,
+            Some(Detail::Raised(error)) => write!(f, ": {}", error.message().as_str())?,
             None => {}
         }
         self.panic.iter().try_for_each(|said| write!(f, ": {said}"))
