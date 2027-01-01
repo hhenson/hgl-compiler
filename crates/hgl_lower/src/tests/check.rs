@@ -1589,11 +1589,17 @@ fn a_generic_null_test_distinguishes_omission_from_a_nullable_value() {
         ("tuple<rolling_window<i64, 3, 2>, i64>", Tested::Present),
         ("atomic<list<i64>>", Tested::Present),
         ("tuple<atomic<list<i64>>, i64>", Tested::Present),
+        // TYPE-12: a struct is an ordinary value type by its fields (#4168).
+        ("Box<atomic<list<i64>>>", Tested::Present),
+        ("Recent", Tested::Present),
+        ("Box<i64>", Tested::Binding(0)),
         ("atomic<list<i64>?>", Tested::Binding(0)),
         ("list<i64>", Tested::Binding(0)),
     ] {
         let source = format!(
             "module m
+struct Box<T> {{ value: T }}
+struct Recent {{ prices: rolling_window<i64, 3, 2> }}
 fn present<V>(x: V?) -> bool {{
     when valid([]) {{ return valid(x) && x != null }}
 }}
@@ -1626,6 +1632,24 @@ fn seen(x: atomic<list<i64>>) -> atomic<list<i64>> => unwrap<atomic<list<i64>>>(
     let read = hook_value(&mut node, 0);
     assert!(matches!(read.kind, K::Read(0)));
     assert!(matches!(read.ty, hgl_analyser::Type::List { .. }));
+}
+
+/// TYPE-12, TYPE-14, ERR-12: the same where a field of V is what is no
+/// ordinary value (#4168).
+#[test]
+fn an_unrefined_box_of_an_atomic_has_no_nullable_take() {
+    use crate::code::ValueKind as K;
+    let mut node = checked_node(
+        r#"module m
+struct Box<T> { value: T }
+fn unwrap<V>(x: V?) -> V { when valid(x) { return x } }
+fn seen(x: Box<atomic<list<i64>>>) -> Box<atomic<list<i64>>> => unwrap<Box<atomic<list<i64>>>>(x)
+"#,
+        "unwrap",
+    );
+    let read = hook_value(&mut node, 0);
+    assert!(matches!(read.kind, K::Read(0)), "{:?}", read.kind);
+    assert_eq!(read.ty.to_string(), "Box<list<i64>>");
 }
 
 /// RED-2, TYPE-14, ERR-12: the tree's optional zero is tested and then

@@ -755,6 +755,45 @@ test with_one {
     });
 }
 
+/// ERR-10, FN-3, GEN-39e: a dropped call of a dispatch has an effect where its
+/// block or a candidate that it can choose holds a sink, and none where
+/// neither does (#4168).
+#[test]
+fn a_dropped_dispatch_call_warns_only_without_a_sink() {
+    let source = |block: &str, candidate: &str| {
+        format!(
+            r#"{TYPES}fn receipt(id: str) {{ when {{ debug_print("{{}}", id) }} }}
+dispatch record(what: atomic<Instrument>) -> str {block}
+impl fn record(what: atomic<Share>) -> str {{
+    {candidate}
+    return what.id
+}}
+fn handle(what: atomic<Instrument>) -> str {{
+    record(what)
+    return "ok"
+}}
+test one {{ assert eval handle(what: [Share(id: "a")]) == ["ok"] }}
+"#
+        )
+    };
+    let silent = "{ return what.id }";
+    let sends = "{\n    receipt(what.id)\n    return what.id\n}";
+    for (block, candidate, warns) in [
+        (silent, "", true),
+        (sends, "", false),
+        (silent, "receipt(what.id)", false),
+    ] {
+        let text = source(block, candidate);
+        let program = program(&[("m.hgl", &text)]);
+        let mut diagnostics = Diagnostics::new();
+        crate::check_program(&program, LIMITS, PASSES, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        let codes: Vec<_> = reports.map(|report| report.code.as_str()).collect();
+        let expected: &[&str] = if warns { &["statement.no_effect"] } else { &[] };
+        assert_eq!(codes, expected, "{text}\n{diagnostics:?}");
+    }
+}
+
 /// GEN-39a.2, ERR-7: with no block a dispatch has no instance to say what
 /// crosses a capture, and each entry of its pack crosses by itself.
 #[test]

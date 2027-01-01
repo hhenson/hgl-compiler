@@ -1,0 +1,49 @@
+module review.named_omission
+
+# eval-run: compiler, 4 tests: lowering a generic `V?` input whose V is a struct that is no ordinary value (#4168)
+# TYPE-12, TYPE-14: a struct is an ordinary value type by its fields, so the
+# `?` of a `V?` input only marks omission where V is one of these.
+
+struct Box<T> { value: T }
+struct Recent { prices: rolling_window<i64, 3, 1> }
+
+fn listed(x: i64) -> atomic<list<i64>> { when { return [x, x + 1] } }
+fn boxed(x: i64) -> Box<atomic<list<i64>>> => Box<atomic<list<i64>>>(value: listed(x))
+fn keep(x: i64) -> rolling_window<i64, 3, 1> { when { return x } }
+fn recent(x: i64) -> Recent => Recent(prices: keep(x))
+
+# ERR-12, ERR-14: the input publishes no null, so a valid one is present.
+fn present<V>(v: V?) -> bool { when valid([]) { return valid(v) && v != null } }
+fn absent<V>(v: V?) -> bool { when valid(v) { return v == null } }
+fn unwrap<V>(v: V?) -> V { when valid(v) { return v } }
+
+fn box_present(x: i64) -> bool => present<Box<atomic<list<i64>>>>(boxed(x))
+fn box_absent(x: i64) -> bool => absent<Box<atomic<list<i64>>>>(boxed(x))
+fn recent_present(x: i64) -> bool => present<Recent>(recent(x))
+fn box_unwrapped(x: i64) -> atomic<list<i64>> =>
+    unwrap<Box<atomic<list<i64>>>>(boxed(x)).value
+
+test a_box_of_an_atomic_is_present {
+    assert eval box_present([1, 2]) == [true, true]
+    assert eval box_absent([1, 2]) == [false, false]
+}
+
+test a_struct_with_a_window_is_present {
+    assert eval recent_present([1, 2]) == [true, true]
+}
+
+test a_box_of_an_atomic_is_given_on {
+    assert eval box_unwrapped([1, 2]) == [[1, 2], [2, 3]]
+}
+
+# RED-2: core's associative reduction has an optional zero of the same type.
+fn take_last<T>(left: T, right: T) -> T => right
+
+fn boxes_reduced(x: i64, y: i64, z: i64) -> atomic<list<i64>> {
+    let items: list<Box<atomic<list<i64>>>, 3> = [boxed(x), boxed(y), boxed(z)]
+    return reduce{associative: true}(take_last, items).value
+}
+
+test boxes_of_atomics_reduce {
+    assert eval boxes_reduced([1], [2], [3]) == [[3, 4]]
+}

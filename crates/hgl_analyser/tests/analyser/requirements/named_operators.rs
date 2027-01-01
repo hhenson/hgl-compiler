@@ -1568,6 +1568,8 @@ impl fn taken<V>(value: V) -> bool
 struct Recent { prices: rolling_window<i64, 2> }
 struct History { recent: Recent }
 struct Saved { change: delta<Recent> }
+struct FirstAndDelta<...Ts> { first: Ts[0]
+    change: delta<Ts[1]> }
 "#;
     for ty in [
         "rolling_window<i64, 3, 2>",
@@ -1576,13 +1578,14 @@ struct Saved { change: delta<Recent> }
         "History",
         "atomic<list<i64>>",
         "tuple<atomic<list<i64>>, i64>",
+        "FirstAndDelta<atomic<list<i64>>, i64>",
     ] {
         let checked = module(&format!(
             "{declarations}fn rejected(x: {ty}) -> bool =>\n    taken(x)\n"
         ));
         assert_eq!(
             checked.summary(),
-            ["m.hgl:12:5 operator/operator.no_candidate GEN-5"],
+            ["m.hgl:14:5 operator/operator.no_candidate GEN-5"],
             "{ty}: {}",
             checked.report
         );
@@ -1591,9 +1594,36 @@ struct Saved { change: delta<Recent> }
     let checked = module(&format!(
         "{declarations}fn plain(x: list<i64>) -> bool => taken(x)\n\
          fn saved(x: Saved) -> bool => taken(x)\n\
-         fn change(x: delta<atomic<list<i64>>>) -> bool => taken(x)\n"
+         fn change(x: delta<atomic<list<i64>>>) -> bool => taken(x)\n\
+         fn pack(x: FirstAndDelta<i64, atomic<list<i64>>>) -> bool => taken(x)\n\
+         fn window_pack(x: FirstAndDelta<i64, rolling_window<i64, 2>>) -> bool => taken(x)\n"
     ));
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// GEN-16b.2, GEN-1a, TYPE-12: a `signal` is no ordinary value type, so no
+/// value candidate takes one for a requirement (#4168). Without the
+/// requirement the node takes it as its whole input.
+#[test]
+fn a_value_requirement_does_not_hold_of_a_signal() {
+    let source = |requires: &str| {
+        format!(
+            "operator same<A, B>(value: A) -> B\n\
+             impl const fn same<T>(value: T) -> T => value\n\
+             operator taken<V>(value: V) -> bool\n\
+             impl fn taken<V>(value: V) -> bool{requires} {{ when valid([]) {{ return modified(value) }} }}\n\
+             fn written(tick: signal) -> bool =>\n    taken<signal>(tick)\n"
+        )
+    };
+    let checked = module(&source(""));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let checked = module(&source(" requires same(V) -> V"));
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:5 operator/operator.no_candidate GEN-5"],
+        "{}",
+        checked.report
+    );
 }
 
 /// GEN-16, GEN-17b: the type operand names its position by a constant.
