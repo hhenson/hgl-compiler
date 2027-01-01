@@ -15,6 +15,7 @@ mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
+mod signals;
 mod sources;
 mod structs;
 mod traces;
@@ -111,6 +112,19 @@ pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
         let said = diagnostics.as_slice().iter();
         let said = said.map(|report| said_at(lowered, report)).collect();
         (output, said)
+    })
+}
+
+/// The name in the catalogue, if any, and the `LINE: WHAT` of each report on the module
+/// `source`.
+fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect()
     })
 }
 
@@ -694,14 +708,7 @@ fn wait(x: i64, const again: bool) -> i64 {
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
 ";
-    let said = lowered(&[("m.hgl", source)], |lowered| {
-        let mut diagnostics = Diagnostics::new();
-        transpile(lowered, &mut diagnostics);
-        let reports = diagnostics.as_slice().iter();
-        reports
-            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
-            .collect::<Vec<_>>()
-    });
+    let said = refusals(source);
     let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
@@ -711,6 +718,56 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
             (
                 Some("COMPREHENSION_COLLECTION"),
                 "7: a list comprehension over a collection in a graph"
+            ),
+        ]
+    );
+}
+
+/// TIME-9: the refusal of a question of a part carries its name in the catalogue too. Those
+/// of a test body are in `traces::what_no_trace_takes_is_named`, and those of a capability
+/// in `sources::the_other_sources_are_named`.
+#[test]
+fn a_part_refusal_carries_its_name() {
+    let said = refusals(
+        "module m
+fn asked(poke: i64, xs: list<i64, 2>) -> bool {
+    when modified(poke) { return valid(xs[poke]) }
+}
+",
+    );
+    let text = "3: a question of a part at a computed index";
+    assert_eq!(said, [(Some("PART_INDEX_QUESTION"), text.to_owned())]);
+}
+
+/// TIME-5, TIME-8, TYPE-10: a refusal of an expression of a node carries its name in the
+/// catalogue, with and without a detail in its text.
+#[test]
+fn value_refusals_have_a_name() {
+    let source = "module m
+fn woken(x: i64) -> bool {
+    inject scheduler
+    state woken: bool = scheduled()
+    when { return woken }
+}
+const fn both(a: Scheduler, b: Scheduler) { reset(a)
+    reset(b) }
+fn twice(x: i64) -> i64 {
+    inject scheduler
+    when { both(scheduler, scheduler)
+        return x }
+}
+fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
+";
+    let said = refusals(source);
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(
+        said,
+        [
+            (Some("UNRESOLVED_CALL"), "4: an unresolved call (Unread)"),
+            (Some("TIMER_TWICE"), "11: a timer given twice in one call"),
+            (
+                Some("PASS_ENTRIES"),
+                "14: `Pass::Entries` in a call of `len`"
             ),
         ]
     );

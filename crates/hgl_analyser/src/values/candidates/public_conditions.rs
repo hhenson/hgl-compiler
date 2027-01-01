@@ -4,6 +4,7 @@
 
 use super::packs::CandidateCall;
 use super::*;
+use crate::values::fit::uninferred;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::LawAnswer;
@@ -131,7 +132,7 @@ impl<'a> Typer<'a> {
             .map(|(generic, value)| {
                 value.unwrap_or_else(|| match generic.kind {
                     GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
+                    _ => uninferred(generic),
                 })
             })
             .collect();
@@ -556,16 +557,22 @@ impl<'a> Typer<'a> {
             let Some(index) = argument.key.generic_parameter(public) else {
                 continue;
             };
-            let GenericKind::Value(declared) = &public.generics[index].kind else {
+            let Some(declared) = callable_value_pattern(self.env.program, public, index) else {
                 continue;
             };
             // GEN-5 A6: the public guard reads the value in the type
             // inferred from this candidate's inputs.
-            let expected = crate::values::inference::generic_value_place(declared, &own, &found);
+            let expected = crate::values::inference::generic_value_place(&declared, &own, &found);
             let Some(node) = &argument.node else { continue };
             let value = self
                 .option_constant(argument, whole(&expected).then_some(&expected))
                 .and_then(Result::ok)
+                .or_else(|| {
+                    // GEN-16h: a requirement's option of a plain parameter
+                    // is read in its own type alone.
+                    let plain = public.generics[index].kind == GenericKind::Value(Type::Unknown);
+                    plain.then(|| self.option_constant(argument, None))??.ok()
+                })
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(node),

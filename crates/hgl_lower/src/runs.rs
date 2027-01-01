@@ -689,9 +689,8 @@ impl Reads for Asserted<'_> {
             let source = std::slice::from_ref(statement);
             let made = self.0.block(source).statements.into_iter();
             made.map(|action| Action {
-                at: action.at,
-                kind: StatementKind::Typed(Box::new(statement.clone())),
                 plan: action.plan.or(Some(Box::new(action.kind))),
+                ..Action::new(action.at, StatementKind::Typed(Box::new(statement.clone())))
             })
         });
         Block {
