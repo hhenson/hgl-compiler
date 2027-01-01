@@ -545,8 +545,10 @@ fn recent_by_sensor(name: str, reading: f64) -> dict<str, list<f64>> =>
     {name: last_three(reading)}
 
 test the_latest_readings_go_by_the_sensors_name {
-    assert eval recent_by_sensor(name: ["hall", _, "lab"], reading: [1.0, 2.0, 3.0]) ==
-        [_, {"hall": [1.0, 2.0]}, {"lab": [1.0, 2.0, 3.0]}]
+    assert eval recent_by_sensor(
+        name:    ["hall",   _, "lab"],
+        reading: [   1.0, 2.0,   3.0],
+    ) == [_, {"hall": [1.0, 2.0]}, {"lab": [1.0, 2.0, 3.0]}]
 }
 ```
 
