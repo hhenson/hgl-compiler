@@ -13,7 +13,8 @@
 //!
 //! * ground: the diagnostic [`codes`], their constructors in this file, and the [`limits`];
 //! * body tree: [`body`], what was written and where;
-//! * model: [`types`], the typed tree [`hir`], [`Program`] and its tables
+//! * model: [`types`], a `requires` clause as a tree ([`requires`]), the typed
+//!   tree [`hir`], [`Program`] and its tables
 //!   ([`program_tables`]), what undoes a tentative reading ([`apart`]), and
 //!   instance identity ([`instance_set`]);
 //! * names: [`assemble`] groups files into modules (UNIT-1), [`declare`] lists what
@@ -37,6 +38,7 @@ pub mod lookup;
 pub mod octets;
 pub mod program;
 pub mod program_tables;
+pub mod requires;
 pub mod resolve;
 pub mod selections;
 pub mod signals;
@@ -635,8 +637,8 @@ pub mod codes {
     pub const RETURN_MISSING: &str = "return.missing";
     /// A `switch` label has the value of an earlier label (CTRL-6).
     pub const SWITCH_DUPLICATE_LABEL: &str = "switch.duplicate_label";
-    /// A `return` takes the name `case` before a label on its line, where
-    /// the program would be accepted with no value there too (CTRL-6).
+    /// A `return` takes a name as its value, with a label behind it on the
+    /// same line (CTRL-6).
     pub const SWITCH_RETURN_VALUE: &str = "switch.return_value";
     /// A `switch` label that is no compile-time constant (CTRL-12,
     /// UNIT-13). The catalogue row is proposed.

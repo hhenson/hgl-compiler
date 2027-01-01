@@ -1526,15 +1526,20 @@ pub(crate) fn applied_bind(
         applications: &calls,
         selecting: &selecting,
     };
-    let before = diagnostics.len();
     let env = Env {
         body: bind_kind(bind),
         ..Env::new(program, unit, &declared, &empty, found)
     };
-    let mut body = Typer::read(env, found.selecting, diagnostics)
-        .bind_statement_for(Some(generics), unit.store_body.as_ref())?;
+    // A sink of its own says whether this reading is refused: the caller's
+    // does not grow by a report that it has already (ERR-9).
+    let mut reports = Diagnostics::new();
+    let body = Typer::read(env, found.selecting, &mut reports)
+        .bind_statement_for(Some(generics), unit.store_body.as_ref());
+    let accepted = reports.is_empty();
+    diagnostics.absorb(reports);
+    let mut body = body.filter(|_| accepted)?;
     lifting::record(program, &mut body, false);
-    (diagnostics.len() == before).then_some(body)
+    Some(body)
 }
 
 /// Gives `read` the environment, the tables and the signature that

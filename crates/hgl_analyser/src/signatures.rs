@@ -12,6 +12,9 @@
 //!   (FN-15), and a `ref` mark one of a node (FN-16);
 //! * a named operator requirement is supplied types, not a value or a
 //!   set (GEN-16).
+//!
+//! It also reads each `requires` clause into a typed tree, in `requires`
+//! (GEN-3).
 
 use std::collections::HashMap;
 
@@ -30,6 +33,8 @@ use crate::{codes, error};
 
 mod native;
 pub(crate) use native::Relation;
+mod requires;
+pub(crate) use requires::read_requires;
 
 /// RUN-3: the `run.position` report itself, at the word of a `run`
 /// (`run` true) or an `eval`, shared by signature checks and body typing.
@@ -51,8 +56,8 @@ pub(crate) fn check_defaults(program: &Program, store: &BodyStore, diagnostics: 
 }
 
 /// Checks operator options (GEN-6), packs (FN-8) and configuration shapes.
-pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
-    option_kinds(program, diagnostics, tests);
+pub(crate) fn check_shapes(program: &Program, diagnostics: &mut Diagnostics) {
+    option_kinds(program, diagnostics);
     pack_declarations(program, diagnostics);
     configuration_shapes(program, diagnostics);
     comparison_order_statements(program, diagnostics);
@@ -1086,7 +1091,11 @@ pub(crate) fn generic_default(
 /// A generic parameter is a value by what `read` settled (GEN-13):
 /// written `const N: i64`, or plain and used as one, the `N` of
 /// `value: list<i64, N>`.
-fn option_kinds(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
+///
+/// The candidates that tests declare are judged in a production build too:
+/// it checks the named tests, and selects none of their candidates (TST-1,
+/// TST-24).
+fn option_kinds(program: &Program, diagnostics: &mut Diagnostics) {
     // The candidates of the program, each with its operator, by the
     // operator's module and declaration.
     let candidates = || {
@@ -1102,9 +1111,6 @@ fn option_kinds(program: &Program, diagnostics: &mut Diagnostics, tests: bool) {
                     .filter_map(move |(position, declaration)| {
                         let (_, operator) = declaration.kind.candidate()?;
                         let operator = operator?;
-                        if declaration.test_owner.is_some() && !tests {
-                            return None;
-                        }
                         // TST-1: a test's candidate is its module's tests'.
                         let scope = declaration.test_owner.is_some().then_some(index);
                         match module.details.get(position) {
