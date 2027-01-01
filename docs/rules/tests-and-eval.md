@@ -91,7 +91,7 @@ runner: planned
 hgl-rust: partial
 
 - Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results. Comparisons between runs remain unsupported.
-- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. An option that holds a statement of the test, such as an `eval`, is declined. Tests: `traces_compare_within_a_tolerance`, `a_trace_tolerance_is_given_to_the_host`.
+- Compares each number of the data within `abs` and `rel` (NUM-4), as the hgraph target does, with the same message. The parts of an `atomic` value are compared so too, a set's members and a dictionary's keys exactly. An option that holds a statement of the test, such as an `eval`, is declined. Tests: `traces_compare_within_a_tolerance`, `a_trace_tolerance_is_given_to_the_host`, `a_value_is_near_by_its_numbers`.
 
 ## TST-5
 

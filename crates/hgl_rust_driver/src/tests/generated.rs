@@ -654,6 +654,11 @@ struct Quote {
     bid: f64
     ask: f64
 }
+struct Book {
+    prices: dict<str, f64>
+    venues: set<str>
+}
+fn kept(b: atomic<Book>) -> atomic<Book> => b
 fn third(x: f64) -> f64 => x / 3.0
 fn count(x: i64) -> i64 => x
 fn quote(p: f64) -> Quote { when { return Quote(bid: p - 1.0, ask: p + 1.0) } }
@@ -678,6 +683,8 @@ test parts {
     assert eval latest(["a", "b"], [1.0, 2.0]) !={abs: 9.0} [
         {"a": 1.0}, delta<dict<str, f64>>(updated: {"c": 2.0}),
     ]
+    assert eval kept([Book(prices: {"a": 1.0, "b": 2.0}, venues: {"x", "y"})]) =={abs: 0.5} [Book(prices: {"b": 2.5, "a": 1.5}, venues: {"y", "x"})]
+    assert eval kept([Book(prices: {"a": 1.0}, venues: {"x", "y"})]) !={abs: 0.25} [Book(prices: {"a": 1.5}, venues: {"x", "y"})]
 }
 test bad {
     assert raises("numeric.invalid_tolerance") { assert eval third([]) =={abs: -1.0} [] }
@@ -701,7 +708,7 @@ test far {
     assert_eq!(
         outcomes[3],
         CaseOutcome::Difference(format!(
-            "{}:37:5: the traces differ at 0s from the start: the eval has 0.3333333333333333, and \
+            "{}:44:5: the traces differ at 0s from the start: the eval has 0.3333333333333333, and \
              the trace written out has 0.5: 0.3333333333333333 and 0.5 are not within abs: 0.01, rel: 0.0",
             file.display()
         ))

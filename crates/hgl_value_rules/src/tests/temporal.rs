@@ -196,12 +196,13 @@ fn a_value_outside_its_range_is_none() {
     }
 }
 
-/// OPS-2: an earlier one is below a later one, on both sides of 1970, and a
-/// duration by its signed length.
+/// OPS-2: dates and instants put the earlier value first on both sides of
+/// 1970. Durations compare by signed length.
 #[test]
 fn values_are_ordered_by_their_time() {
     assert!(Date::new(1969, 12, 31) < Date::new(1970, 1, 1));
     assert!(DateTime::from_micros(-1) < DateTime::from_micros(0));
+    // OPS-2 proposes this order for civil time: −1 µs before 0.
     assert!(CivilDateTime::from_micros(-1) < CivilDateTime::from_micros(0));
     assert!(Duration::from_micros(-300) < Duration::default());
 }

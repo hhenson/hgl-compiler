@@ -32,8 +32,8 @@ module names of a library (LIB-16) are implemented. LIB-15 is partial: `hgl prep
 writes [a provider's header](architecture/cli.md#preparing-providers)
 (LIB-15e), and a build validates, compiles and links
 [the provider](hgraph-target.md#providers) (LIB-15a, LIB-15b, LIB-15f,
-LIB-15g), for value functions and native adaptors. External packages (LIB-15c, #2355) and the
-digest in `hgl.lock` (LIB-15d, #2356) are left.
+LIB-15g), for native value functions, adaptors and types (NATIVE-6).
+External packages (LIB-15c, #2355) and the digest in `hgl.lock` (LIB-15d, #2356) are left.
 
 ## What an entry holds
 

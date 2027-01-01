@@ -31,7 +31,11 @@ use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
+mod forms;
+mod told;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
+pub use forms::{Form, engine, ordinary};
+pub use told::{AtomicRecord, Told};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
 /// this separate frame so an unoptimised caller does not reserve space
@@ -603,11 +607,28 @@ pub trait Seen: Copy {
     /// A publication or loss at any depth, including the last loss of
     /// an inner composite whose parent still has a value.
     fn changed(&self) -> bool;
-    /// Whether each part has a value by its own `valid`, one level deep.
+    /// Whether each part has a value by its own `valid`, one level deep. An optional
+    /// one is not asked.
     fn all_valid(&self) -> bool;
+    /// TIME-9. Whether `all_valid` of the parent holds as far as this part goes.
+    #[doc(hidden)]
+    fn admitted(&self) -> bool {
+        self.valid()
+    }
+    /// TIME-1. Whether it can be read whole: it is valid, and so is each part at any
+    /// depth but an optional one.
+    #[doc(hidden)]
+    fn complete(&self) -> bool {
+        self.admitted()
+    }
+    /// The same of the parts after another one, which need not be valid themselves.
+    #[doc(hidden)]
+    fn rest_complete(&self) -> bool {
+        self.complete()
+    }
 }
 
-impl<T> Seen for In<'_, T> {
+impl<T: Stored> Seen for In<'_, T> {
     fn valid(&self) -> bool {
         In::valid(*self)
     }
@@ -622,6 +643,10 @@ impl<T> Seen for In<'_, T> {
 
     fn all_valid(&self) -> bool {
         In::valid(*self)
+    }
+
+    fn admitted(&self) -> bool {
+        T::OPTIONAL || In::valid(*self)
     }
 }
 
@@ -638,6 +663,10 @@ impl Seen for () {
     fn all_valid(&self) -> bool {
         true
     }
+
+    fn complete(&self) -> bool {
+        true
+    }
 }
 
 impl<A: Seen, B: Seen> Seen for Both<A, B> {
@@ -650,7 +679,15 @@ impl<A: Seen, B: Seen> Seen for Both<A, B> {
     }
 
     fn all_valid(&self) -> bool {
-        self.first.valid() && self.rest.all_valid()
+        self.first.admitted() && self.rest.all_valid()
+    }
+
+    fn complete(&self) -> bool {
+        self.rest_complete() && self.valid()
+    }
+
+    fn rest_complete(&self) -> bool {
+        self.first.complete() && self.rest.rest_complete()
     }
 }
 
@@ -664,7 +701,11 @@ impl<A: Seen, const N: usize> Seen for [A; N] {
     }
 
     fn all_valid(&self) -> bool {
-        self.iter().all(A::valid)
+        self.iter().all(A::admitted)
+    }
+
+    fn complete(&self) -> bool {
+        self.iter().all(A::complete) && self.valid()
     }
 }
 
@@ -678,9 +719,20 @@ pub fn modified(input: &impl Seen) -> bool {
     input.modified()
 }
 
-/// `all_valid(input)` (TIME-9).
+/// `all_valid(input)` (TIME-9). That of one that is not valid is false, also where each
+/// of its parts is optional.
 pub fn all_valid(input: &impl Seen) -> bool {
-    input.all_valid()
+    input.all_valid() && input.valid()
+}
+
+/// TIME-1, TIME-9. The read of `part`, a nullable part of `parent`. One that is not valid
+/// is null where `all_valid` of the parent admits it, and `None` where nothing does.
+pub fn optional<T: Stored + Clone>(
+    parent: &impl Seen,
+    part: In<'_, Option<T>>,
+) -> Option<Option<T>> {
+    let held = part.value().cloned();
+    held.or_else(|| all_valid(parent).then_some(None))
 }
 
 /// EXPR-7. The element at `index`, from the end where that is below zero, or
@@ -757,7 +809,11 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
     /// Record the leaf stamps while the cycle's views are available (TST-16).
     fn observed(parts: &P::Views<'_>) -> Self {
         let held = P::read(parts);
-        let valid = if held.is_none() {
+        let change = P::moved(parts);
+        // TYPE-16i. An optional part can lose its value while the whole keeps one.
+        let mut partial = held.is_none();
+        P::visit(&change, 0, &mut |_, given| partial |= !given);
+        let valid = if partial {
             let mut bits = Vec::with_capacity(P::LEAVES as usize);
             P::validity(parts, &mut bits);
             bits
@@ -765,7 +821,7 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
             Vec::new()
         };
         Self {
-            change: Some(P::moved(parts)),
+            change: Some(change),
             held,
             valid,
             names: PhantomData,
@@ -793,10 +849,10 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
     pub fn meets(&self, expected: &Self, within: &mut crate::Tolerance) -> bool {
         if let Some(change) = &expected.change {
             let seen = self.change.as_ref();
-            seen.is_some_and(|seen| P::close_change(seen, change, within))
+            seen.is_some_and(|seen| P::close_change(seen, change, D::NAMES, within))
         } else if let Some(held) = &expected.held {
             let seen = self.held.as_ref();
-            seen.is_some_and(|seen| P::close(seen, held, within))
+            seen.is_some_and(|seen| seen.near(held, D::NAMES, within))
         } else {
             self.held.is_none()
         }
@@ -804,7 +860,7 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
 
     /// The trace text, omitting a whole that cannot be read (TIME-1).
     pub fn to_text(&self) -> String {
-        let held = self.held.as_ref().map(|value| P::text(value, D::NAMES));
+        let held = self.held.as_ref().map(|value| value.told(D::NAMES));
         let Some(change) = &self.change else {
             return held.unwrap_or_default();
         };
