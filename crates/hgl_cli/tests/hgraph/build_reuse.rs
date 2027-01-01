@@ -7,10 +7,10 @@ mod rebuild_inputs;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes};
-use std::io::Read as _;
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -76,6 +76,15 @@ impl NinjaTrace {
         publish_executable(
             &bin.join("ninja"),
             r#"#!/bin/sh
+# Waits for a file, and gives up after a minute, so that no wrapper outlives a failed test.
+held_until() {
+    attempt=0
+    while [ ! -f "$1" ]; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -gt 3000 ]; then exit 1; fi
+        sleep 0.02
+    done
+}
 if [ "$1" = -n ] && [ "$2" = -C ] && [ "$3" = "$HGL_TEST_BUILD_WORKSPACE" ]; then
     printf '%s\n' dry-run >>"$HGL_TEST_BUILD_TRACE"
 fi
@@ -101,17 +110,17 @@ if [ "$1" = -C ] && [ "$3" != -t ] && {
         exit "$?"
     fi
     if [ -n "$HGL_TEST_BUILD_TERM" ]; then
-        while [ ! -f "$HGL_TEST_BUILD_TERM.release" ]; do sleep 0.02; done
+        held_until "$HGL_TEST_BUILD_TERM.release"
     fi
     if [ -n "$HGL_TEST_BUILD_HOLD" ]; then
-        attempt=0
-        while [ ! -f "$HGL_TEST_BUILD_HOLD" ]; do
-            attempt=$((attempt + 1))
-            if [ "$attempt" -gt 3000 ]; then exit 1; fi
-            sleep 0.02
-        done
+        held_until "$HGL_TEST_BUILD_HOLD"
         "$HGL_TEST_REAL_NINJA" "$@"
         status="$?"
+        # `ended` says that hgl still waits. Where hgl has exited, Linux has stopped this
+        # script with the parent-death signal, and macOS has given it another parent.
+        if [ "$(uname)" = Darwin ] && [ "$(ps -o ppid= -p "$$" | tr -d ' ')" != "$PPID" ]; then
+            exit 1
+        fi
         printf '%s\n' ended >>"$HGL_TEST_BUILD_TRACE"
         exit "$status"
     fi
@@ -1049,7 +1058,7 @@ fn failed_ordinary_build_after_legacy_debug_then_release_preserves_provenance() 
     let (ws_int, ws_int_arg) = setup_legacy_debug_then_release("interrupted-ordinary");
     let calls = ninja.calls();
     let release = root.join("release");
-    let building = ninja
+    let mut building = ninja
         .hgl(&["build", &other_sources, "--out", &ws_int_arg])
         .env("HGL_TEST_BUILD_WORKSPACE", &ws_int)
         .env("HGL_TEST_BUILD_HOLD", &release)
@@ -1058,9 +1067,9 @@ fn failed_ordinary_build_after_legacy_debug_then_release_preserves_provenance() 
         .spawn()
         .unwrap();
     assert!(wait_until(|| ninja.calls() > calls));
-    interrupt_held(&building, &release);
+    let said = interrupt_held(&mut building, &release);
     let interrupted = building.wait_with_output().unwrap();
-    assert_eq!(interrupted.status.code(), Some(2));
+    assert_eq!(interrupted.status.code(), Some(2), "{said}");
     assert!(!ws_int.join(".hgl-built.json").exists());
     assert!(ws_int.join(".hgl-previous-build.json").is_file());
 
@@ -1406,31 +1415,73 @@ fn success(output: Output) -> String {
     text(&output.stdout).to_string()
 }
 
-/// Interrupts hgl alone while its native child is held, and then lets the child go on.
-///
-/// hgl says nothing of a first stop, so no event tells that its handler has run: this is
-/// the one wait for a length of time. The child cannot end before it.
-fn interrupt_held(hgl: &Child, release: &Path) {
+/// What hgl says on its first stop, once it has counted it.
+const STOPPING: &str = "hgl: stopping when the native tool has ended";
+/// What hgl says once another command has kept it from the workspace's lock.
+const WAITING: &str = "hgl: waiting for another command that uses";
+
+/// The standard error of a running hgl, read as it comes.
+struct Heard {
+    stderr: BufReader<ChildStderr>,
+    text: String,
+}
+
+impl Heard {
+    fn of(hgl: &mut Child) -> Self {
+        Heard {
+            stderr: BufReader::new(hgl.stderr.take().expect("standard error is piped")),
+            text: String::new(),
+        }
+    }
+
+    /// Waits for the line that has `notice`. False where hgl ends without it.
+    fn until(&mut self, notice: &str) -> bool {
+        loop {
+            let start = self.text.len();
+            match self.stderr.read_line(&mut self.text) {
+                Ok(0) | Err(_) => return false,
+                Ok(_) if self.text[start..].contains(notice) => return true,
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// All that hgl wrote, once it has ended.
+    fn all(mut self) -> String {
+        self.stderr.read_to_string(&mut self.text).unwrap();
+        self.text
+    }
+}
+
+/// Interrupts hgl alone while its native child is held, lets the child go on once hgl has
+/// counted the stop, and gives what hgl wrote to standard error until it ended.
+fn interrupt_held(hgl: &mut Child, release: &Path) -> String {
+    let mut heard = Heard::of(hgl);
     let sent = Command::new("kill")
         .args(["-INT", &hgl.id().to_string()])
         .status();
-    std::thread::sleep(Duration::from_millis(200));
-    // Before the check, so that a failure leaves no child held.
+    let counted = heard.until(STOPPING);
+    let waiting = hgl.try_wait().unwrap().is_none();
+    // Before the checks, so that a failure leaves no child held.
     fs::write(release, "").unwrap();
     assert!(sent.unwrap().success());
+    assert!(counted, "hgl counted the stop: {}", heard.text);
+    assert!(waiting, "the first stop waits for the native child");
+    heard.all()
 }
 
-/// Waits until the process `hgl` has opened the workspace lock at `path`, which it does
-/// just before it waits for it.
+/// Waits until the kernel has the process `hgl` among those blocked on a file lock. It then
+/// goes on only once it is given that lock.
 #[cfg(target_os = "linux")]
-fn reaches_lock(hgl: &Child, path: &Path) -> bool {
-    let path = path.canonicalize().unwrap();
-    let open_files = format!("/proc/{}/fd", hgl.id());
+fn blocked_on_lock(hgl: &Child) -> bool {
+    let pid = hgl.id().to_string();
+    // `1: -> FLOCK  ADVISORY  WRITE PID DEVICE:INODE START END`, the arrow for a waiter.
     wait_until(|| {
-        fs::read_dir(&open_files).is_ok_and(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .any(|entry| fs::read_link(entry.path()).is_ok_and(|open| open == path))
+        fs::read_to_string("/proc/locks").is_ok_and(|locks| {
+            locks.lines().any(|line| {
+                let words: Vec<_> = line.split_whitespace().collect();
+                words.get(1) == Some(&"->") && words.get(5) == Some(&pid.as_str())
+            })
         })
     })
 }
@@ -1531,7 +1582,7 @@ fn failed_or_incomplete_builds_keep_verified_incremental_outputs() {
 
     let calls = ninja.calls();
     let release = root.join("release");
-    let building = ninja
+    let mut building = ninja
         .hgl(&build)
         .args(["--tree-depth-limit", "501"])
         .env("HGL_TEST_BUILD_HOLD", &release)
@@ -1540,10 +1591,10 @@ fn failed_or_incomplete_builds_keep_verified_incremental_outputs() {
         .spawn()
         .unwrap();
     assert!(wait_until(|| ninja.calls() == calls + 1));
-    interrupt_held(&building, &release);
+    let said = interrupt_held(&mut building, &release);
     let interrupted = building.wait_with_output().unwrap();
     assert_eq!(interrupted.status.code(), Some(2));
-    assert!(text(&interrupted.stderr).contains("build was interrupted"));
+    assert!(said.contains("build was interrupted"), "{said}");
     recover();
 
     let calls = ninja.calls();
@@ -1739,7 +1790,11 @@ fn interrupted_compiler_probe_preserves_digests_and_withdraws_reuse() {
         &br#"#!/bin/sh
 if [ "$1" = -dM ] && [ "$2" = -E ] && [ -n "$HGL_TEST_PROBE" ]; then
     touch "$HGL_TEST_PROBE"
-    while [ ! -f "$HGL_TEST_PROBE.release" ]; do sleep 0.02; done
+    attempt=0
+    while [ ! -f "$HGL_TEST_PROBE.release" ] && [ "$attempt" -lt 3000 ]; do
+        attempt=$((attempt + 1))
+        sleep 0.02
+    done
 fi
 exec "$HGL_TEST_REAL_CXX" "$@"
 "#[..],
@@ -1766,18 +1821,18 @@ exec "$HGL_TEST_REAL_CXX" "$@"
     let prior: Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
     fs::write(&app, APP.replace("51", "52")).unwrap();
 
-    let building = build()
+    let mut building = build()
         .env("HGL_TEST_PROBE", &probe)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let started = wait_until(|| probe.is_file());
-    interrupt_held(&building, &probe.with_extension("release"));
+    let said = interrupt_held(&mut building, &probe.with_extension("release"));
     let interrupted = building.wait_with_output().unwrap();
     assert!(started);
     assert_eq!(interrupted.status.code(), Some(2));
-    assert!(text(&interrupted.stderr).contains("build was interrupted"));
+    assert!(said.contains("build was interrupted"), "{said}");
     assert!(!active.exists());
     let saved: Value = serde_json::from_slice(&fs::read(previous).unwrap()).unwrap();
     assert_eq!(prior["artifacts"], saved["artifacts"]);
@@ -2561,7 +2616,7 @@ fn a_test_waits_for_its_workspaces_build() {
         .unwrap();
     assert!(wait_until(|| ninja.calls() == 1));
     assert!(build.try_wait().unwrap().is_none());
-    let test = ninja
+    let mut test = ninja
         .hgl(&[
             "test", &source, "--target", "hgraph", "--keep", &workspace, "--test", "sums",
         ])
@@ -2569,13 +2624,12 @@ fn a_test_waits_for_its_workspaces_build() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    // The build is held until the test has come to its lock, where that can be seen.
-    #[cfg(target_os = "linux")]
-    let reached = reaches_lock(&test, &ninja.workspace.join(".hgl-lock"));
-    #[cfg(not(target_os = "linux"))]
-    let reached = true;
+    // The build is held until its lock has been refused to the test.
+    let mut heard = Heard::of(&mut test);
+    let refused = heard.until(WAITING);
     fs::write(release, "").unwrap();
-    assert!(reached, "the test reached the workspace lock");
+    let said = heard.all();
+    assert!(refused, "the test waits for the workspace: {said}");
     success(build.wait_with_output().unwrap());
     assert!(success(test.wait_with_output().unwrap()).contains("demo.calc::sums"));
     let selected = "demo.calc::[module]#example-1";
@@ -2608,7 +2662,7 @@ fn a_stop_while_preparing_exits_without_waiting_for_the_workspace() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let ready = reaches_lock(&build, &lock_path);
+    let ready = blocked_on_lock(&build);
     let signalled = ready
         && Command::new("kill")
             .args(["-TERM", &build.id().to_string()])
@@ -2620,7 +2674,7 @@ fn a_stop_while_preparing_exits_without_waiting_for_the_workspace() {
         let _ = build.kill();
     }
     let output = build.wait_with_output().unwrap();
-    assert!(ready, "hgl reached its workspace lock");
+    assert!(ready, "hgl waits for its workspace lock");
     assert!(
         stopped,
         "hgl stopped while the workspace lock was still held"
@@ -2652,7 +2706,7 @@ fn an_interrupted_build_leaves_no_stamp() {
     )
     .unwrap();
     let release = root.join("release");
-    let build = ninja
+    let mut build = ninja
         .hgl(&arguments)
         .env("HGL_TEST_BUILD_HOLD", &release)
         .stdout(Stdio::piped())
@@ -2660,11 +2714,11 @@ fn an_interrupted_build_leaves_no_stamp() {
         .spawn()
         .unwrap();
     assert!(wait_until(|| ninja.calls() == 2));
-    interrupt_held(&build, &release);
+    let said = interrupt_held(&mut build, &release);
     let output = build.wait_with_output().unwrap();
     assert_eq!(ninja.calls_to("ended"), 1, "the first stop waits for Ninja");
     assert_eq!(output.status.code(), Some(2));
-    assert!(text(&output.stderr).contains("build was interrupted"));
+    assert!(said.contains("build was interrupted"), "{said}");
     assert!(!stamp.exists());
     success(ninja.hgl(&arguments).output().unwrap());
     assert!(stamp.is_file());
@@ -2694,7 +2748,7 @@ fn a_run_interrupted_during_the_build_leaves_no_stamp() {
     assert!(stamp.is_file());
     fs::write(app, APP.replace("51", "52")).unwrap();
     let release = root.join("release");
-    let run = ninja
+    let mut run = ninja
         .hgl(&arguments)
         .env("HGL_TEST_BUILD_HOLD", &release)
         .stdout(Stdio::piped())
@@ -2702,19 +2756,18 @@ fn a_run_interrupted_during_the_build_leaves_no_stamp() {
         .spawn()
         .unwrap();
     assert!(wait_until(|| ninja.calls() == 2));
-    interrupt_held(&run, &release);
+    let said = interrupt_held(&mut run, &release);
     let stopped = run.wait_with_output().unwrap();
     assert_eq!(stopped.status.code(), Some(2));
-    assert!(text(&stopped.stderr).contains("build was interrupted"));
+    assert!(said.contains("build was interrupted"), "{said}");
     assert!(stopped.stdout.is_empty());
     assert!(!stamp.exists());
     assert!(success(ninja.hgl(&arguments).output().unwrap()).contains("Z  52\n"));
     assert!(stamp.is_file());
 }
 
-/// A second stop exits the driver while Ninja is held, and the native builder
-/// receives the existing parent-death signal. Each signal is counted, however close
-/// the two are. `an_interrupted_build_leaves_no_stamp` shows that a first stop waits.
+/// The first stop waits for Ninja. A second stop exits the driver and
+/// the native builder receives the existing parent-death signal.
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
@@ -2744,19 +2797,24 @@ fn a_second_stop_exits_while_waiting_for_ninja() {
     };
     let started = wait_until(|| ninja.calls() == 1);
     let first = started && signal("-INT", build.id());
-    let second = first && signal("-TERM", build.id());
+    let mut heard = Heard::of(&mut build);
+    let counted = first && heard.until(STOPPING);
+    let waiting = counted && build.try_wait().unwrap().is_none() && !stopped.exists();
+    let second = waiting && signal("-TERM", build.id());
     // Nothing else ends it: Ninja is released only below.
     let exited = second && wait_until(|| build.try_wait().unwrap().is_some());
     if !exited {
         let _ = build.kill();
     }
     let output = build.wait_with_output().unwrap();
+    let said = heard.all();
     let child_exited = started && wait_until(|| stopped.is_file());
     fs::write(stopped.with_extension("release"), "").unwrap();
+    assert!(waiting, "the first stop waits for Ninja: {said}");
     assert!(exited, "the second stop exits hgl while Ninja is held");
     assert!(child_exited, "Ninja was told its parent exited");
     assert_eq!(output.status.code(), Some(2));
-    assert!(text(&output.stderr).contains("build was interrupted"));
+    assert!(said.contains("build was interrupted"), "{said}");
     assert!(!ninja.workspace.join(".hgl-built.json").exists());
 }
 
@@ -2817,6 +2875,9 @@ exit 1
         );
     };
     signal("-INT");
+    assert!(wait_until(|| {
+        fs::read_to_string(&stderr).is_ok_and(|said| said.contains(STOPPING))
+    }));
     signal("-TERM");
     assert!(wait_until(|| first.try_wait().unwrap().is_some()));
     assert!(wait_until(|| launcher_stopped.is_file()));
@@ -2828,14 +2889,18 @@ exit 1
         .unwrap();
     let held = matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock));
     drop(lock);
-    let retry = ninja
+    let mut retry = ninja
         .hgl(&arguments)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let reached = reaches_lock(&retry, &ninja.workspace.join(".hgl-lock"));
+    // The job is let go only once the kernel holds the retry back for its lock.
+    let mut heard = Heard::of(&mut retry);
+    let refused = heard.until(WAITING);
+    let blocked = refused && blocked_on_lock(&retry);
     write(&ninja.workspace, "job-release", "");
+    let said = heard.all();
     let stdout = success(retry.wait_with_output().unwrap());
     assert!(wait_until(|| ninja.workspace.join("job-done").is_file()));
     assert_eq!(first.wait().unwrap().code(), Some(2));
@@ -2845,7 +2910,7 @@ exit 1
             .contains("build was interrupted")
     );
     assert!(held, "the earlier job still owns the workspace lock");
-    assert!(reached, "the retry reached the workspace lock");
+    assert!(blocked, "the retry is blocked on the workspace: {said}");
     let trace = fs::read_to_string(&ninja.trace).unwrap();
     let order: Vec<_> = trace
         .lines()

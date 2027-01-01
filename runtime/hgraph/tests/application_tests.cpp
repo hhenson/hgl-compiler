@@ -165,6 +165,39 @@ struct Requests {
     }
 };
 
+/// The process of a host, with the ends of its pipes that the test keeps.
+/// However the test leaves it, as where a check fails while the run goes on,
+/// the process is ended and reaped and the ends are closed.
+struct HostProcess {
+    pid_t child = -1;
+    /// The end that the process reads, kept open beside it.
+    int reading = -1;
+    Requests requests;
+
+    HostProcess(pid_t process, int read, Requests ends) : child(process), reading(read), requests(ends) {}
+    HostProcess(const HostProcess&) = delete;
+    HostProcess& operator=(const HostProcess&) = delete;
+
+    ~HostProcess() {
+        if (child > 0) {
+            ::kill(child, SIGKILL);
+            ::waitpid(child, nullptr, 0);
+        }
+        requests.close();
+        requests.release();
+        ::close(requests.told);
+        ::close(reading);
+    }
+
+    /// Waits until it has ended: its status.
+    int ended() {
+        int status = 0;
+        REQUIRE(::waitpid(child, &status, 0) == child);
+        child = -1;
+        return status;
+    }
+};
+
 /// Runs the host of an application whose run statement is `body`, in a
 /// process of its own whose standard input is a pipe, which `then` is given
 /// with the process. The pipe is closed once the process has ended, where
@@ -200,14 +233,9 @@ std::pair<int, std::vector<std::string>> hosted(bool real_time, hglrt::applicati
     }
     ::close(told[1]);
     ::close(holding[0]);
-    Requests requests{pipe[1], told[0], holding[1]};
-    then(child, requests);
-    int status = 0;
-    REQUIRE(::waitpid(child, &status, 0) == child);
-    requests.close();
-    requests.release();
-    ::close(pipe[0]);
-    ::close(told[0]);
+    HostProcess process(child, pipe[0], Requests{pipe[1], told[0], holding[1]});
+    then(child, process.requests);
+    const int status = process.ended();
     return {WIFEXITED(status) ? WEXITSTATUS(status) : -1, lines_of(results)};
 }
 

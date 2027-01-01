@@ -1,5 +1,7 @@
-// Unit tests of the executable test host (host.h), its results and limits.
+// Unit tests of the executable test host (host.h), its results and limits. The
+// limit that a run in real time reaches is in host_run_tests.cpp.
 #include "core_nodes.h"
+#include "host_running.h"
 
 #include <doctest/doctest.h>
 
@@ -8,19 +10,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <limits>
 #include <source_location>
 #include <string>
-#include <sys/wait.h>
 #include <thread>
-#include <tuple>
-#include <unistd.h>
-#include <utility>
 #include <vector>
 
 namespace {
 
+using hglrt_host_test::hosted;
+using hglrt_host_test::lines_of;
 using hglrt::i64;
 using hglrt::testing::Dense;
 using hglrt::testing::Mode;
@@ -59,21 +58,6 @@ void raises_with_controls() {
 
 // Tests held to a time limit (TST-17).
 
-/// Where the statement of `runs_past_its_limit` that is running at its
-/// limit is: the test runs in a process of its own, and this one is told.
-const std::source_location limited_at = std::source_location::current();
-
-/// A run in real time that has no end, which its host stops at the test's
-/// limit: it then ends as it does at its end, with what it recorded.
-void runs_past_its_limit() {
-    hglrt::testing::statement();
-    hglrt::testing::statement(limited_at);
-    const auto ran = hglrt::testing::evaluate<i64>(hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7}),
-                                                   {}, Mode::real_time);
-    hglrt::testing::statement();
-    hglrt::testing::check(ran.entries.size() == 1 && std::get<1>(ran.entries[0]) == 1);
-}
-
 /// A run started after the test's limit has passed, which is stopped as it
 /// starts. The run before it has no end of its own: that it ended says that the
 /// host has stopped the test's runs.
@@ -94,64 +78,14 @@ void never_ends() {
     }
 }
 
-/// A run in real time that ends of itself within the test's limit. Its ticks
-/// are a microsecond apart, each at its own time however late (CRUN-5).
-void runs_within_its_limit() {
-    hglrt::testing::statement();
-    const auto ran = hglrt::testing::evaluate<i64>(
-        hglrt_test::entry_of<hglrt_test::Counted>(Dense<i64>{7, 7}), {.length = 2us}, Mode::real_time);
-    hglrt::testing::check(ran.entries.size() == 2 && std::get<1>(ran.entries[1]) == 2);
-}
-
 const hglrt::testing::Registration registered_passes{"host.cases::passes", &passes};
 const hglrt::testing::Registration registered_fails{"host.cases::fails_an_assertion", &fails_an_assertion};
 const hglrt::testing::Registration registered_raises{"host.cases::raises_out_of_range", &raises_out_of_range};
 const hglrt::testing::Registration registered_controls{"host.cases::raises_with_controls",
                                                        &raises_with_controls};
-const hglrt::testing::Registration registered_past{"host.cases::runs_past_its_limit", &runs_past_its_limit};
 const hglrt::testing::Registration registered_after{"host.cases::starts_a_run_after_its_limit",
                                                     &starts_a_run_after_its_limit};
 const hglrt::testing::Registration registered_never{"host.cases::never_ends", &never_ends};
-const hglrt::testing::Registration registered_within{"host.cases::runs_within_its_limit",
-                                                     &runs_within_its_limit};
-
-/// The lines of the results file `results`, which is then removed.
-std::vector<std::string> lines_of(const std::filesystem::path& results) {
-    std::ifstream written(results);
-    std::vector<std::string> lines;
-    for (std::string line; std::getline(written, line);) {
-        lines.push_back(line);
-    }
-    written.close();
-    std::filesystem::remove(results);
-    return lines;
-}
-
-/// Runs the host on the tests `names` in a process of its own, which gives
-/// up on a test `grace_milliseconds` after its limit: what status it ended
-/// with, and the results it wrote. A test that hangs ends that process, and
-/// not this one.
-std::pair<int, std::vector<std::string>> hosted(std::vector<std::string> names, long grace_milliseconds) {
-    static int runs = 0;
-    const std::filesystem::path results =
-        "hglrt-host-" + std::to_string(::getpid()) + "-" + std::to_string(runs++) + ".txt";
-    std::fflush(nullptr);
-    const pid_t child = ::fork();
-    REQUIRE(child >= 0);
-    if (child == 0) {
-        std::string program = "tests";
-        std::string file = results.string();
-        std::vector<char*> argv{program.data(), file.data()};
-        for (std::string& name : names) {
-            argv.push_back(name.data());
-        }
-        std::_Exit(hglrt::testing::detail::main_with_grace(static_cast<int>(argv.size()), argv.data(),
-                                                           grace_milliseconds));
-    }
-    int status = 0;
-    REQUIRE(::waitpid(child, &status, 0) == child);
-    return {WIFEXITED(status) ? WEXITSTATUS(status) : -1, lines_of(results)};
-}
 
 } // namespace
 
@@ -231,25 +165,6 @@ TEST_CASE("a time limit too long for the host's clock is one that cannot pass (T
     for (std::size_t test = 0; test < 3; ++test) {
         CHECK(lines[2 * test + 1] == "passed " + std::to_string(test));
     }
-}
-
-TEST_CASE("a test past its time limit has its runs stopped, and has failed (TST-17)") {
-    // The run in real time is stopped at the limit of 100ms and ends as at
-    // its end; the test goes on to its end, and has failed; the next test
-    // is not stopped.
-    const auto [status, lines] =
-        hosted({"host.cases::runs_past_its_limit@100000", "host.cases::runs_within_its_limit",
-                "host.cases::runs_within_its_limit@5000000"},
-               2'000);
-    CHECK(status == 0);
-    REQUIRE(lines.size() == 6);
-    CHECK(lines[0] == "start 0");
-    CHECK(lines[1] == "failed 0 " + std::to_string(limited_at.line()) +
-                          " timed out: it was still running after its limit of 100ms");
-    CHECK(lines[2] == "start 1");
-    CHECK(lines[3] == "passed 1");
-    CHECK(lines[4] == "start 2");
-    CHECK(lines[5] == "passed 2");
 }
 
 TEST_CASE("completion at or after the deadline fails a test (TST-17)") {

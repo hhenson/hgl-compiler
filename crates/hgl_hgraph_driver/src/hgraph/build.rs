@@ -99,6 +99,9 @@ const WAITING: u8 = 1;
 const INTERRUPTED: u8 = 2;
 const FINISHED: u8 = 3;
 const INTERRUPTED_BUILD: &str = "the build was interrupted";
+/// Said on the first stop, once it is counted: until the native tool has
+/// ended, nothing else shows that hgl took it.
+const STOPPING: &str = "stopping when the native tool has ended; stop again to exit now";
 
 /// A stop requested during a build. The process waits for its native
 /// child on the first request, before releasing the workspace lock.
@@ -129,7 +132,11 @@ impl Interrupt {
                 matches!(state, PREPARING | WAITING).then_some(INTERRUPTED)
             });
             match previous {
-                Ok(WAITING) => {}
+                // Not `eprintln!`, which panics where standard error is closed:
+                // the second stop needs this thread.
+                Ok(WAITING) => {
+                    let _ = writeln!(io::stderr(), "hgl: {STOPPING}");
+                }
                 Err(FINISHED) => after_build(),
                 _ => {
                     eprintln!("hgl: {INTERRUPTED_BUILD}");
@@ -299,6 +306,24 @@ pub(super) fn cache() -> Result<PathBuf, String> {
 /// Takes the lock of `directory`, waiting for the driver and any native
 /// jobs that inherited a copy of its lock.
 pub(super) fn lock(directory: &Path) -> Result<fs::File, String> {
+    lock_or_wait(directory, || {})
+}
+
+/// As [`lock`], for a workspace: says so where another command holds it, as
+/// the wait lasts for as long as that command's build.
+fn lock_workspace(directory: &Path) -> Result<fs::File, String> {
+    lock_or_wait(directory, || {
+        let _ = writeln!(
+            io::stderr(),
+            "hgl: waiting for another command that uses {}",
+            directory.display()
+        );
+    })
+}
+
+/// Takes the lock of `directory`. Where another holds it, calls `waits` and
+/// then waits for it.
+fn lock_or_wait(directory: &Path, waits: impl FnOnce()) -> Result<fs::File, String> {
     let path = directory.join(LOCK);
     let file = fs::File::options()
         .read(true)
@@ -307,6 +332,12 @@ pub(super) fn lock(directory: &Path) -> Result<fs::File, String> {
         .truncate(false)
         .open(&path)
         .map_err(|error| format!("{} could not be opened: {error}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => return Ok(file),
+        Err(fs::TryLockError::WouldBlock) => waits(),
+        // The call below meets the same error, and reports it.
+        Err(fs::TryLockError::Error(_)) => {}
+    }
     file.lock()
         .map_err(|error| format!("{} could not be locked: {error}", path.display()))?;
     Ok(file)
@@ -416,7 +447,7 @@ impl Workspace {
         };
         fs::create_dir_all(&directory)
             .map_err(|error| format!("{} could not be made: {error}", directory.display()))?;
-        let lock = lock(&directory)?;
+        let lock = lock_workspace(&directory)?;
         // A selector may already have collapsed two names for one file.
         // Retain explicit files as they are when we acquire the lock (#3476).
         let mut inputs = SourceIndex::default();
@@ -471,7 +502,7 @@ impl Workspace {
             }
             Err(error) => return Err(failed(error)),
         }
-        let inner = lock(&directory)?;
+        let inner = lock_workspace(&directory)?;
         let stamped =
             || super::PreviousBuild::read_checked(&directory).map(|stamp| stamp.is_some());
         if !super::clean::owns_workspace(&directory, stamped).map_err(failed)? {
@@ -1371,10 +1402,28 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        Workspace, changed_object_outputs, ninja_path, object_prefixes, quoted,
+        Workspace, changed_object_outputs, lock, lock_or_wait, ninja_path, object_prefixes, quoted,
         snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
+
+    /// A lock that is free is taken with nothing said. One that is held is refused
+    /// first, which is said, and is had once its holder lets it go.
+    #[test]
+    fn a_held_lock_is_waited_for_and_said() {
+        let directory = tempdir().unwrap();
+        let held = lock_or_wait(directory.path(), || panic!("the lock is free")).unwrap();
+        let (says, said) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let waiting = scope
+                .spawn(|| lock_or_wait(directory.path(), move || says.send(()).unwrap()).map(drop));
+            said.recv().expect("the lock is refused while it is held");
+            assert!(!waiting.is_finished());
+            drop(held);
+            waiting.join().unwrap().unwrap();
+        });
+        drop(lock(directory.path()).unwrap());
+    }
 
     /// #3789: the other inventory must not enter an unrelated directory
     /// or wait on a second name for the lock it already holds.
