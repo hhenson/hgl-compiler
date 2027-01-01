@@ -342,11 +342,7 @@ pub(super) fn check_instance(
             );
         }
     });
-    for report in reports.as_slice() {
-        if !diagnostics.as_slice().contains(report) {
-            diagnostics.emit(report.clone());
-        }
-    }
+    diagnostics.extend(reports.as_slice().iter().cloned());
     Some(instance)
 }
 
@@ -728,9 +724,7 @@ impl<'a> Defaults<'a> {
                 }
                 continue;
             }
-            if !diagnostics.as_slice().contains(&report) {
-                diagnostics.emit(report);
-            }
+            diagnostics.emit(report);
         }
     }
 

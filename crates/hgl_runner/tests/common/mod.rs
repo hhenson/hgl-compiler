@@ -10,8 +10,7 @@
 
 use hgl_analyser::ParsedFile;
 use hgl_diagnostics::{Diagnostics, Severity};
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_runner::{
     Analysis, CaseKind, Checked, Executor, Outcome, Report, Selection, check_program, run,
 };
@@ -50,12 +49,9 @@ fn read(files: &[(&str, &str)]) -> (SourceMap, Vec<ParsedFile>, Diagnostics) {
     let mut parsed = Vec::new();
     for (name, text) in files {
         let file = sources.add(*name, *text).unwrap();
-        let tokens = lex(&sources, file, &mut front_end);
-        literal::validate_literals(&sources, file, &tokens, &mut front_end);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut front_end,

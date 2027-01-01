@@ -70,19 +70,57 @@ pub enum Owner {
 }
 
 /// Whether an owner may inject a capability.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// It may.
     Allowed,
-    /// It may not, and this is what the rejection is catalogued as.
-    Refused {
-        /// The diagnostic's category.
-        category: Category,
-        /// Its code, one of [`crate::codes`].
-        code: &'static str,
-        /// The rule that refuses it.
+    /// The `inject` makes the body a node's, so what holds it is no graph
+    /// (FN-2). It is no rejection: [`Owner::Node`] judges it.
+    MakesNode,
+    /// The specification does not say. `rule` is the one that leaves it open.
+    Unsettled {
+        /// The rule.
         rule: &'static str,
     },
+    /// It may not: each rejection that is told, in the order the passes
+    /// tell them. There is at least one.
+    Refused(Vec<Refusal>),
+}
+
+/// What one rejection of an `inject` is catalogued as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refusal {
+    /// The diagnostic's category.
+    pub category: Category,
+    /// Its code, one of [`crate::codes`].
+    pub code: &'static str,
+    /// The rule that refuses it.
+    pub rule: &'static str,
+}
+
+impl Refusal {
+    /// A refusal by phase, the category of all but two.
+    const fn phase(code: &'static str, rule: &'static str) -> Refusal {
+        Refusal {
+            category: Category::Phase,
+            code,
+            rule,
+        }
+    }
+
+    /// TIME-8: "`inject` names no other."
+    const UNKNOWN: Refusal = Refusal {
+        category: Category::Injectable,
+        code: codes::INJECT_UNKNOWN_CAPABILITY,
+        rule: "TIME-8",
+    };
+
+    /// RUN-6: `run_config` is an application's and an integration test's.
+    const POSITION: Refusal = Refusal {
+        category: Category::Injectable,
+        code: codes::INJECT_POSITION,
+        rule: "RUN-6",
+    };
 }
 
 impl Injectable {
@@ -149,50 +187,53 @@ impl Injectable {
     /// than the two is not judged: an `out` with no result (TIME-7), and
     /// `alarm` beside `scheduler` (TIME-8).
     pub fn verdict(self, owner: Owner) -> Verdict {
-        use Injectable::{Alarm, GlobalState, Out, RunConfig, Scheduler, Unknown};
-        let refused = |category, code, rule| Verdict::Refused {
-            category,
-            code,
-            rule,
-        };
-        // RUN-6: `run_config` is an application's and an integration
-        // test's, and has a code of its own elsewhere.
-        let misplaced = refused(Category::Injectable, codes::INJECT_POSITION, "RUN-6");
-        match (owner, self) {
-            (_, Unknown) => refused(
-                Category::Injectable,
-                codes::INJECT_UNKNOWN_CAPABILITY,
-                "TIME-8",
-            ),
+        use Injectable::{Alarm, BufferPool, GlobalState, Out, RunConfig, Scheduler, Unknown};
+        let refused = |refusal| Verdict::Refused(vec![refusal]);
+        let in_value = Refusal::phase(codes::NODE_IN_VALUE_FUNCTION, "FN-9");
+        let judged = match (owner, self) {
+            // NATIVE-3 refuses each `inject`, and RUN-6 the name besides.
             (Owner::NativeValue, _) => {
-                refused(Category::Phase, codes::NATIVE_CONST_INJECT, "NATIVE-3")
+                let mut refusals = vec![Refusal::phase(codes::NATIVE_CONST_INJECT, "NATIVE-3")];
+                if self == RunConfig {
+                    refusals.push(Refusal::POSITION);
+                }
+                Verdict::Refused(refusals)
             }
-            (Owner::Anonymous { composed: false }, _) => {
-                refused(Category::Phase, codes::NODE_IN_VALUE_FUNCTION, "FN-9")
-            }
+            (Owner::Anonymous { composed: false }, _) => refused(in_value),
             (Owner::Anonymous { composed: true }, GlobalState) => Verdict::Allowed,
             (Owner::Anonymous { composed: true }, _) => {
-                refused(Category::Phase, codes::NODE_IN_COMPOSITION, "FN-17")
+                refused(Refusal::phase(codes::NODE_IN_COMPOSITION, "FN-17"))
             }
             (Owner::Application, GlobalState | RunConfig)
             | (Owner::IntegrationTest { leading: true }, RunConfig) => Verdict::Allowed,
             (Owner::Application, _) => {
-                refused(Category::Phase, codes::APPLICATION_STATEMENT, "UNIT-14")
+                refused(Refusal::phase(codes::APPLICATION_STATEMENT, "UNIT-14"))
             }
-            (_, RunConfig) => misplaced,
+            (_, RunConfig) => refused(Refusal::POSITION),
             (Owner::Test | Owner::IntegrationTest { .. }, _) => {
-                refused(Category::Phase, codes::TEST_STATEMENT_PHASE, "TST-3")
+                refused(Refusal::phase(codes::TEST_STATEMENT_PHASE, "TST-3"))
             }
-            (Owner::ValueFunction, _) => {
-                refused(Category::Phase, codes::NODE_IN_VALUE_FUNCTION, "FN-9")
-            }
+            (Owner::ValueFunction, _) => refused(in_value),
             (Owner::Graph | Owner::Adaptor, GlobalState) => Verdict::Allowed,
-            (Owner::Graph, _) => refused(Category::Phase, codes::NODE_IN_COMPOSITION, "FN-9"),
-            (Owner::Adaptor, _) => refused(Category::Phase, codes::NODE_IN_COMPOSITION, "SVC-10"),
+            (Owner::Graph, _) => Verdict::MakesNode,
+            (Owner::Adaptor, _) => refused(Refusal::phase(codes::NODE_IN_COMPOSITION, "SVC-10")),
             (Owner::Source, Out | Scheduler | Alarm) => {
-                refused(Category::Phase, codes::SOURCE_STATEMENT, "SOURCE-1")
+                refused(Refusal::phase(codes::SOURCE_STATEMENT, "SOURCE-1"))
             }
+            // SOURCE-1 lists what a source injects and what it does not, and
+            // has this in neither list.
+            (Owner::Source, BufferPool) => Verdict::Unsettled { rule: "SOURCE-1" },
             (Owner::Node | Owner::Source, _) => Verdict::Allowed,
+        };
+        // A name that is no capability is refused as such wherever it is
+        // written, and then by an owner that refuses any `inject` of it.
+        match (self, judged) {
+            (Unknown, Verdict::Refused(mut refusals)) => {
+                refusals.insert(0, Refusal::UNKNOWN);
+                Verdict::Refused(refusals)
+            }
+            (Unknown, _) => refused(Refusal::UNKNOWN),
+            (_, judged) => judged,
         }
     }
 }
@@ -229,13 +270,14 @@ mod tests {
     }
 
     /// Every capability against every owner. A row is an owner, and its
-    /// columns are [`Injectable::ALL`] and then a name that is none.
+    /// columns are [`Injectable::ALL`].
     #[test]
     fn every_owner_judges_every_capability() {
         const OK: &str = "";
+        const NODE: &str = "makes a node";
+        const OPEN: &str = "unsettled SOURCE-1";
         const POSITION: &str = "injectable/inject.position RUN-6";
         const UNKNOWN: &str = "injectable/inject.unknown_capability TIME-8";
-        const GRAPH: &str = "phase/node.in_composition FN-9";
         const ADAPTOR: &str = "phase/node.in_composition SVC-10";
         const COMPOSED: &str = "phase/node.in_composition FN-17";
         const SOURCE: &str = "phase/source.statement SOURCE-1";
@@ -243,50 +285,68 @@ mod tests {
         const NATIVE: &str = "phase/native.const_inject NATIVE-3";
         const TEST: &str = "phase/test.statement_phase TST-3";
         const APPLIED: &str = "phase/application.statement UNIT-14";
-        let all = |said: &'static str| [said; 8];
-        // `out`, `logger`, `clock`, `scheduler`, `alarm`, `global_state`,
-        // `run_config`, `buffer_pool`.
-        let composition =
-            |said: &'static str, run: &'static str| [said, said, said, said, said, OK, run, said];
-        let test = |run: &'static str| [TEST, TEST, TEST, TEST, TEST, TEST, run, TEST];
+        // An owner that says one thing of each capability but `global_state`
+        // and `run_config`.
+        let row = |other: &str, store: &str, run: &str| {
+            [other, other, other, other, other, store, run, other].map(str::to_string)
+        };
+        let both = format!("{NATIVE}, {POSITION}");
+        // Each owner, its row, and what it says of a name that is none beside
+        // `inject.unknown_capability`.
         let table = [
-            (Owner::Node, [OK, OK, OK, OK, OK, OK, POSITION, OK]),
+            (Owner::Node, row(OK, OK, POSITION), OK),
             (
                 Owner::Source,
-                [SOURCE, OK, OK, SOURCE, SOURCE, OK, POSITION, OK],
+                [SOURCE, OK, OK, SOURCE, SOURCE, OK, POSITION, OPEN].map(str::to_string),
+                OK,
             ),
-            (Owner::Graph, composition(GRAPH, POSITION)),
-            (Owner::Adaptor, composition(ADAPTOR, POSITION)),
+            (Owner::Graph, row(NODE, OK, POSITION), OK),
+            (Owner::Adaptor, row(ADAPTOR, OK, POSITION), ADAPTOR),
+            (Owner::ValueFunction, row(VALUE, VALUE, POSITION), VALUE),
+            (Owner::NativeValue, row(NATIVE, NATIVE, &both), NATIVE),
             (
-                Owner::ValueFunction,
-                [VALUE, VALUE, VALUE, VALUE, VALUE, VALUE, POSITION, VALUE],
+                Owner::Anonymous { composed: false },
+                row(VALUE, VALUE, VALUE),
+                VALUE,
             ),
-            (Owner::NativeValue, all(NATIVE)),
-            (Owner::Anonymous { composed: false }, all(VALUE)),
             (
                 Owner::Anonymous { composed: true },
-                composition(COMPOSED, COMPOSED),
+                row(COMPOSED, OK, COMPOSED),
+                COMPOSED,
             ),
-            (Owner::Test, test(POSITION)),
-            (Owner::IntegrationTest { leading: false }, test(POSITION)),
-            (Owner::IntegrationTest { leading: true }, test(OK)),
+            (Owner::Test, row(TEST, TEST, POSITION), TEST),
             (
-                Owner::Application,
-                [APPLIED, APPLIED, APPLIED, APPLIED, APPLIED, OK, OK, APPLIED],
+                Owner::IntegrationTest { leading: false },
+                row(TEST, TEST, POSITION),
+                TEST,
             ),
+            (
+                Owner::IntegrationTest { leading: true },
+                row(TEST, TEST, OK),
+                TEST,
+            ),
+            (Owner::Application, row(APPLIED, OK, OK), APPLIED),
         ];
         let said = |capability: Injectable, owner| match capability.verdict(owner) {
             Verdict::Allowed => String::new(),
-            Verdict::Refused {
-                category,
-                code,
-                rule,
-            } => format!("{}/{code} {rule}", category.as_str()),
+            Verdict::MakesNode => NODE.to_string(),
+            Verdict::Unsettled { rule } => format!("unsettled {rule}"),
+            Verdict::Refused(refusals) => {
+                let told = refusals.iter().map(|refusal| {
+                    let category = refusal.category.as_str();
+                    format!("{category}/{} {}", refusal.code, refusal.rule)
+                });
+                told.collect::<Vec<_>>().join(", ")
+            }
         };
-        for (owner, row) in table {
+        for (owner, row, unknown) in table {
             let found = Injectable::ALL.map(|capability| said(capability, owner));
             assert_eq!(found, row, "{owner:?}");
-            assert_eq!(said(Injectable::Unknown, owner), UNKNOWN, "{owner:?}");
+            let unknown = match unknown {
+                OK => UNKNOWN.to_string(),
+                besides => format!("{UNKNOWN}, {besides}"),
+            };
+            assert_eq!(said(Injectable::Unknown, owner), unknown, "{owner:?}");
         }
     }
 }

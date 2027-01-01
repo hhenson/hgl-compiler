@@ -252,9 +252,7 @@ pub(in crate::values) fn check_constant_calls(
         }) {
             diagnostics.remove(index);
         }
-        if !diagnostics.as_slice().contains(report) {
-            diagnostics.emit(report.clone());
-        }
+        diagnostics.emit(report.clone());
     }
 }
 

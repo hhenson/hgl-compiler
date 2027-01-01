@@ -1028,8 +1028,8 @@ pub(crate) struct ReservedName {
     pub(crate) name: &'static str,
     /// True for the kinds of declaration that may not take it.
     pub(crate) refuses: fn(DeclarationKind) -> bool,
-    /// What the rejection says.
-    pub(crate) message: &'static str,
+    /// What the rejection says of the name it is given.
+    pub(crate) message: fn(&str) -> String,
     /// The rule that reserves it.
     pub(crate) rule: &'static str,
 }
@@ -1046,7 +1046,7 @@ pub(crate) const RESERVED_NAMES: [ReservedName; 3] = [
                 DeclarationKind::Struct | DeclarationKind::Enum | DeclarationKind::NativeType
             )
         },
-        message: "the type name `Type` is reserved for the descriptor type",
+        message: |name| format!("the type name `{name}` is reserved for the descriptor type"),
         rule: "TYPE-18",
     },
     // UNIT-10, TYPE-18: a call written `type(x)` always queries a type.
@@ -1060,13 +1060,15 @@ pub(crate) const RESERVED_NAMES: [ReservedName; 3] = [
                     | DeclarationKind::Operator
             )
         },
-        message: "the name `type` is reserved for the type query `type(x)`",
+        message: |name| format!("the name `{name}` is reserved for the type query `{name}(x)`"),
         rule: "UNIT-10",
     },
     ReservedName {
-        name: "scheduled",
+        name: hir::EndpointOperation::Scheduled.name(),
         refuses: |kind| kind.binding_role().is_some(),
-        message: "the function name `scheduled` is reserved for the activation form `scheduled()`",
+        message: |name| {
+            format!("the function name `{name}` is reserved for the activation form `{name}()`")
+        },
         rule: "UNIT-10",
     },
 ];

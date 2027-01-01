@@ -1170,7 +1170,8 @@ impl<'a> Typer<'a> {
     }
 
     /// The options that `config`, a compound assignment with configuration,
-    /// gives, as [`Typer::symbol`] takes them (EXPR-18).
+    /// gives, as [`Typer::symbol`] takes them (EXPR-18, core's ASG-2). They are
+    /// the symbol's until core declares the compound identities (#1051).
     fn compound_options(
         &mut self,
         operator: BinaryOperator,

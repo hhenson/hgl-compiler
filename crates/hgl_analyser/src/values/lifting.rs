@@ -756,9 +756,7 @@ pub(super) fn report_instance_checks(
             }
             let mut here = report.clone().with_related(report.primary, message);
             here.primary = root;
-            if !diagnostics.as_slice().contains(&here) {
-                diagnostics.emit(here);
-            }
+            diagnostics.emit(here);
         }
     }
 }
@@ -1160,18 +1158,32 @@ fn pending_fields(kind: &ExprKind) -> bool {
     matches!(kind, ExprKind::Construct { pending, .. } if pending.rereads())
 }
 
-/// GEN-8, EXPR-9: an unread dictionary entry kept for its column
-/// offers no type of its own. The settled column must read it once.
+/// GEN-8, EXPR-9: an unread entry of a list, a set or a dictionary, kept for
+/// the type that its siblings settle as, offers no type of its own. The settled
+/// type must read it once.
 pub(super) fn waiting_entry(entry: &Expr) -> bool {
     matches!(entry.kind, ExprKind::Unread) && entry.ty == Type::Unknown
 }
 
-/// EXPR-9: whether a key or value differs from its settled column type.
-fn pending_entries(dict: &Expr) -> bool {
-    let (ExprKind::Pairs(entries), Type::Dict { key, value }) = (&dict.kind, &dict.ty) else {
+/// GEN-7, EXPR-9: whether the source of `entry` is kept for the instance to read
+/// again (`Typer::retain_entry`).
+fn kept_entry(typer: &Typer<'_>, entry: &Expr) -> bool {
+    (typer.sources.entries.as_ref())
+        .is_some_and(|kept| kept.contains_key(&(typer.env.read_root().owner, entry.at)))
+}
+
+/// EXPR-9: whether a key or value of a dictionary differs from its settled
+/// column type, or an entry of a settled list or set still waits for it.
+fn pending_entries(typer: &Typer<'_>, collection: &Expr) -> bool {
+    if let ExprKind::Sequence(entries) = &collection.kind {
+        let waits = |entry: &Expr| waiting_entry(entry) && kept_entry(typer, entry);
+        return whole(&collection.ty) && entries.iter().any(waits);
+    }
+    let (ExprKind::Pairs(entries), Type::Dict { key, value }) = (&collection.kind, &collection.ty)
+    else {
         return false;
     };
-    if !whole(&dict.ty) {
+    if !whole(&collection.ty) {
         return false;
     }
     let key = key.without_key_parts();
@@ -1368,9 +1380,9 @@ pub(super) fn record_with(
                             // TYPE-5, CTRL-10: so for the fields, and the tails of
                             // fields, kept with a construction.
                             || pending_fields(&value.kind)
-                            // EXPR-9: and for the keys and values kept with a dictionary.
+                            // EXPR-9: and for the entries kept with a collection.
                             || typer.as_deref().is_some_and(|typer| {
-                                typer.sources.entries.is_some() && pending_entries(value)
+                                typer.sources.entries.is_some() && pending_entries(typer, value)
                             })) =>
                 {
                     if let Some(typer) = typer.as_deref_mut() {
@@ -1817,7 +1829,7 @@ fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
 
 /// EXPR-9: the type the `entries` of a collection give a part of it, which
 /// is `known` so far. A `null`, an unread `.member` and a retained
-/// dictionary entry waiting for its result type take it instead (GEN-8).
+/// entry waiting for its result type take it instead (GEN-8).
 fn contextual_part(
     entries: &mut dyn Iterator<Item = &Expr>,
     known: &Type,
@@ -1829,10 +1841,7 @@ fn contextual_part(
             !matches!(tail.kind, ExprKind::Literal(Value::Null))
                 && !typer.is_some_and(|typer| {
                     contextual_member(typer, tail).is_some()
-                        || waiting_entry(entry)
-                            && typer.sources.entries.as_ref().is_some_and(|entries| {
-                                entries.contains_key(&(typer.env.read_root().owner, entry.at))
-                            })
+                        || waiting_entry(entry) && kept_entry(typer, entry)
                 })
         })
         .map(|entry| &entry.ty)
