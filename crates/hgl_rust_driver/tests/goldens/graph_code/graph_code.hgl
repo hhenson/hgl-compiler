@@ -209,3 +209,4 @@ test printed_once {
     assert raises("numeric.division_by_zero") { eval prints([[1, 2]], 0) }
 }
 test uncaught { eval fails_in_order([1], 0, 1) }
+# eval-run: compiler, 8 tests: the ordinary code of a graph, run once as the graph is built, and the line of a failure in it
