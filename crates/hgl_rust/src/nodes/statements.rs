@@ -309,7 +309,9 @@ impl Writer<'_> {
                             }
                             format!("({}, {held_name})", self.locals[*key])
                         }
-                        (Some(Repr::Elements(_)), [(local, _)]) => self.locals[*local].clone(),
+                        (Some(Repr::Elements(_) | Repr::Members(_)), [(local, _)]) => {
+                            self.locals[*local].clone()
+                        }
                         (Some(Repr::Entries(..)), [(key, _), (value, _)]) => {
                             format!("({}, {})", self.locals[*key], self.locals[*value])
                         }

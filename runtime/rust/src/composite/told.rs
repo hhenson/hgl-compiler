@@ -14,7 +14,7 @@ use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time};
 
 use super::entries::{element, struct_text, tuple_text};
 use super::{Both, Described, Kind, Names, Row};
-use crate::collections::{dict_literal, set_literal, sorted};
+use crate::collections::{Entries, Members, dict_literal, set_literal, sorted};
 use crate::memory::Stored;
 use crate::stored::registered;
 use crate::types::{Member, Str, Value};
@@ -103,6 +103,22 @@ impl<K: Told, V: Told> Told for (K, V) {
             panic!("a dictionary names its key and its value");
         };
         self.0.same(&other.0, key) && self.1.same(&other.1, value)
+    }
+}
+
+/// TYPE-9, EXPR-9. A set in an atomic record has sorted member text.
+impl<K: Told + Eq + std::hash::Hash> Told for Members<K> {
+    fn told(&self, names: &Names) -> String {
+        let texts = self.iter().map(|member| member.told(element(names)));
+        set_literal(&sorted(texts.collect()))
+    }
+}
+
+/// TYPE-9, EXPR-9. A dictionary in an atomic record has sorted entry text.
+impl<K: Told + Eq + std::hash::Hash, V: Told> Told for Entries<K, V> {
+    fn told(&self, names: &Names) -> String {
+        let texts = self.iter().map(|entry| entry.told(names));
+        dict_literal(&sorted(texts.collect()))
     }
 }
 
@@ -323,5 +339,17 @@ mod tests {
         let turned = vec![(7, one.clone()), (8, vec![5])];
         assert!(books(&other, 8).same(&turned, &DICT));
         assert!(!books(&other, 9).same(&turned, &DICT));
+
+        // TYPE-9. An ordinary atomic payload carries the indexed forms.
+        let indexed = |entries: Vec<(i64, Vec<i64>)>| {
+            entries
+                .into_iter()
+                .map(|(key, values)| (key, crate::collections::set(values)))
+                .collect::<Entries<_, _>>()
+        };
+        let book = indexed(books(&other, 8));
+        assert_eq!(book.told(&DICT), "{7: {1, 2}, 8: {5,}}");
+        assert!(book.same(&indexed(turned), &DICT));
+        assert!(!book.same(&indexed(books(&other, 9)), &DICT));
     }
 }

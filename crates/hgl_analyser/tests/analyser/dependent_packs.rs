@@ -1073,3 +1073,51 @@ const fn use_leaf() -> i64 => relay(x: 1)
 "#,
     )]);
 }
+
+/// FN-17e (#5297): a function parameter is given on through a pack declared
+/// for a function, to a parameter that takes a function.
+#[test]
+fn a_dependent_pack_gives_on_a_function_parameter() {
+    let declared = r#"const fn both(f: const fn(i64) -> i64, g: const fn(i64) -> i64, x: i64) -> i64 => f(x) * 100 + g(x)
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn target<...Fields>(x: i64, fields: ...{Fields}) -> i64 => x
+const fn add_two(x: i64) -> i64 => x + 2
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => picked(g, ...args)
+operator pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+impl const fn pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+"#;
+    let accepted = module(&format!(
+        "{declared}{}",
+        r#"const fn first(f: const fn(i64) -> i64) -> i64 => picked(both, f, add_two, 1)
+const fn second(n: i64, f: const fn(i64) -> i64) -> i64 => picked(both, add_two, (f), n)
+const fn named(f: const fn(i64) -> i64) -> i64 => outer(both, x: 1, g: f, f: add_two)
+const fn passed(f: const fn(i64) -> i64) -> i64 => pass(both, f, f, 1)
+fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)
+fn mapped(member: list<i64, 2>, f: fn(i64) -> i64) -> list<i64, 2> => map(applied, member, f)
+fn use_mapped(member: list<i64, 2>) -> list<i64, 2> => mapped(member, fn(x) => x + 1)
+test entries {
+    assert first(add_two) == 303
+    assert second(1, fn(x) => x + 1) == 302
+    assert named(add_two) == 303
+    assert passed(add_two) == 303
+}"#
+    ));
+    assert!(accepted.findings.is_empty(), "{}", accepted.report);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    common::monomorphise_with_diagnostics(&accepted.program, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    for wrapper in ["picked", "pass"] {
+        for (parameter, entries, code) in [
+            ("i64", "apply, f, f", "type/function.value"),
+            ("i64", "target, 2, extra: f", "type/function.value"),
+            ("f64", "apply, f, 2", "type/type.mismatch"),
+        ] {
+            let checked = module(&format!(
+                "{declared}const fn called(f: const fn({parameter}) -> {parameter}) -> i64 => {wrapper}({entries})"
+            ));
+            let found: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(found, [code], "{wrapper}({entries}): {}", checked.report);
+        }
+    }
+}

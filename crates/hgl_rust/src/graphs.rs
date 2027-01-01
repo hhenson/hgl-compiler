@@ -70,6 +70,9 @@ pub(crate) struct Piece {
     pub(crate) reach: Reach,
     /// UNIT-11. The first call of each core dependency, for a refusal there.
     pub(crate) core_calls: Vec<(Used, Location)>,
+    /// UNIT-11. Whether it is a function of core, and not one that a test of core declares.
+    /// What is not written of it is reported only where a program or a test calls it.
+    pub(crate) of_core: bool,
     /// What its text names of the engine without a path.
     pub(crate) engine: BTreeSet<&'static str>,
     /// Whether its text names the crate `hgl_value_rules`.
@@ -283,6 +286,8 @@ pub(crate) struct Writer<'a> {
     inputs: Vec<String>,
     /// CRUN-3. The start of the `eval` at hand is known only as the test runs.
     unknown_start: bool,
+    /// What the trace at hand needs that the test works out (TST-5, TST-7).
+    computed: test_body::Computed,
     /// The types of the nodes of lifted calls so far, and how many there are.
     nodes: String,
     node_count: usize,
@@ -318,6 +323,7 @@ impl<'a> Writer<'a> {
             captured: BTreeSet::new(),
             inputs: Vec::new(),
             unknown_start: false,
+            computed: test_body::Computed::default(),
             nodes: String::new(),
             node_count: 0,
             member_count: 0,

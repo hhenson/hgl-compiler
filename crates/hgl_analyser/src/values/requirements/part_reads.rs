@@ -30,6 +30,9 @@ pub(in crate::values) struct PartUse<'r> {
     pub(in crate::values) operator: Option<OperatorRef>,
     /// The type of the index, or the `str` that a member's name is.
     pub(in crate::values) key: &'r Type,
+    /// The type that the place of a read expects, which its call is asked for
+    /// (GEN-5).
+    pub(in crate::values) expected: Option<&'r Type>,
     /// Whether it is a member, which a field of a struct answers.
     pub(in crate::values) member: bool,
     /// Whether the part is assigned: the call then gives the value too.

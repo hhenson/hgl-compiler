@@ -106,8 +106,10 @@ hgraph: partial
   in validity checks and whole reads. Restoring it in the same evaluation
   preserves both publication times (#2586).
 - A list delta names a composite position that lost its last value through
-  a nested delta (#2813). A shrink or regrowth omits positions that held no
-  value on entry, even after a temporary write (#2757, #2816, #2907).
+  a nested delta (#2813). `removed` leaves out a position in bounds that held no
+  value on entry and ends with none, even after a temporary write, in a list of
+  scalars too (#2757, #2816, #5346). One that ends with a value is in `updated`.
+  A shrink names each position that it drops (TYPE-16e.6).
 - The delta of a list, tuple, struct or dictionary leaves out a part that ticks only
   because a value left a window in it; the parent still ticks (#2442).
 - `invalidate(out)` drops the writes held. The handlers read `out` as not valid from there, and hgraph is told

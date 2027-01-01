@@ -4,7 +4,7 @@
 //! A flow is written as its sources: `keys(quotes)` for what an adaptor
 //! reads of `quotes`, and `quotes()` for what a call of it gives. `?` marks
 //! one that is only possible, and `~` a timing dependence without a
-//! cycle step (SVC-23, SVC-40).
+//! cycle step (SVC-23).
 
 use std::rc::Rc;
 
@@ -12,7 +12,7 @@ use hgl_analyser::Program;
 
 use super::{declaration, program, typed};
 use crate::services::BodyId;
-use crate::services::flow::{Certainty, Children, Flow, Flows, Source, Summary};
+use crate::services::flow::{Certainty, Flow, Flows, Source, Summary};
 
 /// The interfaces the adaptors below serve and call, and the functions
 /// they wire: `count_of`, `parse` and the rest are nodes, and `first_of`
@@ -76,12 +76,11 @@ fn lines(program: &Program, flows: &Flows<'_>, summary: &Summary) -> Vec<String>
     lines
 }
 
-/// What the adaptor `a` that `text` declares after [`SHARED`] does, with
-/// children judged as `children` says.
-fn judged(text: &str, children: Children) -> Vec<String> {
+/// What the adaptor `a` that `text` declares after [`SHARED`] does.
+fn judged(text: &str) -> Vec<String> {
     let program = program(&[("m.hgl", &format!("{SHARED}{text}"))]);
     let instances = typed(&program, Default::default());
-    let mut flows = Flows::new(&program, &instances, children);
+    let mut flows = Flows::new(&program, &instances);
     let module = program.modules.iter().position(|one| one.path == "m");
     let module = module.expect("the fixture's module");
     let a = declaration(&program.modules[module], "a");
@@ -92,32 +91,27 @@ fn judged(text: &str, children: Children) -> Vec<String> {
 }
 
 #[track_caller]
-fn followed(text: &str, expected: &[&str]) {
-    assert_eq!(judged(text, Children::Followed), expected, "{text}");
-}
-
-#[track_caller]
-fn whole(text: &str, expected: &[&str]) {
-    assert_eq!(judged(text, Children::Whole), expected, "{text}");
+fn flows(text: &str, expected: &[&str]) {
+    assert_eq!(judged(text), expected, "{text}");
 }
 
 /// SVC-23 item 1: a path to an assigned output, and none through a channel
 /// call (SVC-25). An argument that a graph leaves out reaches nothing.
 #[test]
 fn an_output_depends_on_what_reaches_it() {
-    followed(
+    flows(
         "adaptor a serves quotes { quotes = prices(count_of(quotes.keys)) }\n",
         &["quotes = keys(quotes)"],
     );
-    followed(
+    flows(
         "adaptor a serves quotes { quotes = prices(wire(count_of(quotes.keys))) }\n",
         &["-> wire = keys(quotes)", "quotes = "],
     );
-    followed(
+    flows(
         "adaptor a serves quotes { quotes = prices(first_of(one(), count_of(quotes.keys))) }\n",
         &["quotes = "],
     );
-    followed(
+    flows(
         "adaptor a serves quotes { quotes = prices(first_of(count_of(quotes.keys), one())) }\n",
         &["quotes = keys(quotes)"],
     );
@@ -128,7 +122,7 @@ fn an_output_depends_on_what_reaches_it() {
 /// In a run's graph it is none: the argument goes to what serves it.
 #[test]
 fn a_call_of_a_service_is_a_step_of_a_dependence() {
-    followed(
+    flows(
         "adaptor a serves scaled {
     let up = quotes(\"x\")
     scaled = map(fn(k: i64) => taken(place(k).outcome), some_keys(count(scaled.keys)))
@@ -137,14 +131,14 @@ fn count(keys: set<i64>) -> i64 { when valid(keys) { return 1 } }
 fn some_keys(n: i64) -> dict<i64, i64> { when valid(n) { return {:} } }
 ",
         &[
-            "-> place = keys(scaled)",
+            "-> place = keys(scaled) place()",
             "-> quotes = ",
             "scaled = keys(scaled) place()",
         ],
     );
     // One call takes the key and nothing reads it; the other's result is
     // assigned.
-    followed(
+    flows(
         "adaptor a serves ticks, scaled {
     let read = place(count(scaled.keys))
     ticks = taken(place(one()).outcome)
@@ -161,7 +155,7 @@ fn known(n: i64) -> dict<i64, i64> { when valid(n) { return {:} } }
         ],
     );
     // A graph called at two places composes its call twice.
-    followed(
+    flows(
         "adaptor a serves ticks, scaled {
     ticks = asked(one())
     scaled = known(asked(count(scaled.keys)))
@@ -221,7 +215,7 @@ fn entry(entries: list<i64, 3>) -> i64 => entries[-1]
         ("[n, one()][0]", reached),
         ("[n, one()][1]", "ticks = "),
     ] {
-        followed(&a(ticks), &["quotes = ", expected]);
+        flows(&a(ticks), &["quotes = ", expected]);
     }
 }
 
@@ -232,7 +226,7 @@ fn a_variable_is_what_it_was_last_assigned() {
     let a = |body: &str| {
         format!("adaptor a serves quotes, ticks {{\n    quotes = prices(one())\n{body}}}\n")
     };
-    followed(
+    flows(
         &a("    var x = count_of(quotes.keys)
     let before = x
     x = one()
@@ -245,7 +239,7 @@ fn a_variable_is_what_it_was_last_assigned() {
         (2, "ticks = keys(quotes)"),
         (3, "ticks = "),
     ] {
-        followed(
+        flows(
             &a(&format!(
                 "    var x = one()
     var y = count_of(quotes.keys)
@@ -268,7 +262,7 @@ fn a_variable_is_what_it_was_last_assigned() {
 /// `switch` leads to all that its children give and send.
 #[test]
 fn a_selector_leads_to_what_its_children_give_and_send() {
-    followed(
+    flows(
         "adaptor a serves quotes, ticks {
     let open = on(count_of(quotes.keys))
     quotes = prices(one())
@@ -276,13 +270,13 @@ fn a_selector_leads_to_what_its_children_give_and_send() {
 }
 ",
         &[
-            "-> wire = keys(quotes)",
+            "-> wire = keys(quotes) other()",
             "quotes = ",
             "ticks = keys(quotes) other()",
         ],
     );
     // What a branch does not assign goes past the selection.
-    followed(
+    flows(
         "adaptor a serves quotes, ticks {
     var x = one()
     var y = one()
@@ -313,19 +307,19 @@ fn early(open: bool) -> i64 {{
 "
         )
     };
-    followed(
+    flows(
         &early(
             "    if open { return one() }
     return taken(place(other()).outcome)
 ",
         ),
         &[
-            "-> place = keys(quotes) other()",
+            "-> place = keys(quotes) other() place()",
             "quotes = ",
-            "ticks = keys(quotes) other()~ place()",
+            "ticks = keys(quotes) other() place()",
         ],
     );
-    followed(
+    flows(
         &early(
             "    let first = place(other())
     if open { return one() }
@@ -337,10 +331,11 @@ fn early(open: bool) -> i64 {{
 }
 
 /// MAP-1: a `map`'s function calls a service, reads the entry it is given
-/// and captures of the graph around it. The keys decide its children.
+/// and captures of the graph around it. The keys decide its children. Each is
+/// one node, which takes a capture whether or not a graph in it reads it.
 #[test]
 fn a_map_is_followed_into_its_function() {
-    followed(
+    flows(
         "adaptor a serves quotes, ticks {
     let n = count_of(quotes.keys)
     let all = map(fn(v: i64) => first_of(ask(v), n), some())
@@ -351,13 +346,13 @@ fn ask(v: i64) -> i64 => taken(place(both(v, ticks())).outcome)
 fn size(d: dict<str, i64>) -> i64 { when valid(d) { return 1 } }
 ",
         &[
-            "-> place = ticks()",
+            "-> place = keys(quotes) place() ticks()",
             "quotes = ",
-            "ticks = place() ticks()~",
+            "ticks = keys(quotes) place() ticks()",
         ],
     );
     // A service given as the function (SVC-3a).
-    followed(
+    flows(
         "adaptor a serves quotes, scaled {
     quotes = map(quotes, names(count_of(quotes.keys)))
     scaled = folded(ticks())
@@ -366,17 +361,17 @@ fn names(n: i64) -> dict<str, str> { when valid(n) { return {:} } }
 fn folded(n: i64) -> dict<i64, i64> { when valid(n) { return {:} } }
 ",
         &[
-            "-> quotes = keys(quotes)",
+            "-> quotes = keys(quotes) quotes()",
             "quotes = keys(quotes) quotes()",
             "scaled = ticks()",
         ],
     );
 }
 
-/// ERR-7: a capture's `.value` is what the call gives, and `.error` comes
-/// of whatever a node inside it takes.
+/// ERR-7, TIME-2: a capture is one node, so its `.value` and its `.error`
+/// each come of all it takes.
 #[test]
-fn a_captures_error_comes_of_what_its_nodes_take() {
+fn a_captures_parts_come_of_all_it_takes() {
     let a = |read: &str| {
         format!(
             "adaptor a serves quotes, ticks {{
@@ -393,11 +388,9 @@ fn failed(e: error) -> i64 {{ when valid(e) {{ return 1 }} }}
 "
         )
     };
-    followed(&a("seen.value"), &["quotes = ", "ticks = other()"]);
-    followed(
-        &a("failed(seen.error)"),
-        &["quotes = ", "ticks = keys(quotes)"],
-    );
+    for read in ["seen.value", "failed(seen.error)"] {
+        flows(&a(read), &["quotes = ", "ticks = keys(quotes) other()"]);
+    }
 }
 
 /// A graph that calls itself is followed to the depth it is given, and
@@ -428,7 +421,7 @@ fn down(x: i64, y: i64, const left: i64) -> i64 {{
         ("y, x", "1000", "ticks = keys(quotes)? other()?"),
         ("both(x, y), y", "depth", "ticks = keys(quotes)? other()"),
     ] {
-        followed(&a(step, depth), &["quotes = ", expected]);
+        flows(&a(step, depth), &["quotes = ", expected]);
     }
 }
 
@@ -483,7 +476,7 @@ fn followed{{deep: bool}}(x: i64) -> i64 {{
             "quotes = keys(quotes)",
         ),
     ] {
-        followed(&a(option, n), &[expected, "ticks = "]);
+        flows(&a(option, n), &[expected, "ticks = "]);
     }
 }
 
@@ -491,7 +484,7 @@ fn followed{{deep: bool}}(x: i64) -> i64 {{
 /// of them only where there is one.
 #[test]
 fn the_passes_of_an_option_are_possible() {
-    followed(
+    flows(
         "adaptor a{depth: i64} serves quotes, ticks {
     var x = one()
     for i in 0..<depth { x = first_of(taken(place(count_of(quotes.keys)).outcome), x) }
@@ -519,7 +512,7 @@ const NO: bool = false
 ";
     let program = program(&[("m.hgl", &format!("{SHARED}{text}"))]);
     let instances = typed(&program, Default::default());
-    let mut flows = Flows::new(&program, &instances, Children::Followed);
+    let mut flows = Flows::new(&program, &instances);
     let module = program.modules.iter().position(|one| one.path == "m");
     let module = module.expect("the fixture's module");
     let named = |name: &str| declaration(&program.modules[module], name);
@@ -547,7 +540,7 @@ const NO: bool = false
 /// an input like another (SVC-32).
 #[test]
 fn a_status_is_no_step() {
-    followed(
+    flows(
         "adaptor a serves ticks, quotes {
     quotes = prices(wire(count_of(quotes.keys)))
     ticks = told(wire.status)
@@ -556,7 +549,7 @@ fn told(s: channel_status) -> i64 { when valid(s) { return 1 } }
 ",
         &["-> wire = keys(quotes)", "quotes = ", "ticks = "],
     );
-    followed(
+    flows(
         "adaptor a serves wire, ticks {
     wire = 0
     wire.status = link(wire.send)
@@ -579,7 +572,7 @@ fn a_runs_entry_is_followed_from_its_call() {
         ),
     )]);
     let instances = typed(&program, Default::default());
-    let mut flows = Flows::new(&program, &instances, Children::Followed);
+    let mut flows = Flows::new(&program, &instances);
     let module = program.modules.iter().find(|one| one.path == "m");
     let body = module.and_then(|one| one.test_bodies[0].as_ref());
     let mut entry = None;
@@ -597,10 +590,10 @@ fn a_runs_entry_is_followed_from_its_call() {
     assert_eq!(lines(&program, &flows, &summary), ["-> place = ticks()"]);
 }
 
-/// The second check of a run judges an outermost temporal child whole: all
-/// it reads leads to all it gives and sends.
+/// SVC-39 item 6, SVC-23 item 1: a temporal child is one node. All it reads
+/// leads to all it gives and sends.
 #[test]
-fn a_child_judged_whole_joins_what_it_reads() {
+fn a_child_joins_what_it_reads() {
     let text = "adaptor a serves quotes, ticks {
     let open = on(one())
     var x = one()
@@ -613,15 +606,7 @@ fn a_child_judged_whole_joins_what_it_reads() {
     ticks = other()
 }
 ";
-    followed(
-        text,
-        &[
-            "-> place = keys(quotes)",
-            "quotes = ticks()",
-            "ticks = other()",
-        ],
-    );
-    whole(
+    flows(
         text,
         &[
             "-> place = keys(quotes) place() ticks()",
@@ -633,8 +618,8 @@ fn a_child_judged_whole_joins_what_it_reads() {
 
 /// The rest of a body after a temporal return is in the child (CTRL-5).
 #[test]
-fn a_child_judged_whole_holds_what_follows_a_return() {
-    whole(
+fn a_child_holds_what_follows_a_return() {
+    flows(
         "adaptor a serves quotes, ticks {
     quotes = prices(one())
     ticks = early(on(one()), count_of(quotes.keys))
@@ -652,36 +637,27 @@ fn early(open: bool, n: i64) -> i64 {
     );
 }
 
-/// SVC-40 item 6: both arguments count for timing. Only the argument
-/// made inside the child is a rank dependency through it.
+/// SVC-40 item 6: what a call in a child sends, the child sends, wherever
+/// the argument is made.
 #[test]
-fn a_send_from_outside_stands_beside_a_child_judged_whole() {
-    let a = |sent: &str| {
-        format!(
-            "adaptor a serves quotes, ticks {{
+fn a_child_sends_what_is_made_outside_it() {
+    for sent in ["n", "both(n, 1)"] {
+        flows(
+            &format!(
+                "adaptor a serves quotes, ticks {{
     let n = count_of(quotes.keys)
     quotes = prices(one())
     ticks = if on(one()) {{ both(wire({sent}), ticks()) }} else {{ 1 }}
 }}
 "
-        )
-    };
-    whole(
-        &a("n"),
-        &[
-            "-> wire = keys(quotes)",
-            "quotes = ",
-            "ticks = keys(quotes)~ ticks()",
-        ],
-    );
-    whole(
-        &a("both(n, 1)"),
-        &[
-            "-> wire = keys(quotes) ticks()",
-            "quotes = ",
-            "ticks = keys(quotes) ticks()",
-        ],
-    );
+            ),
+            &[
+                "-> wire = keys(quotes) ticks()",
+                "quotes = ",
+                "ticks = keys(quotes) ticks()",
+            ],
+        );
+    }
 }
 
 /// The adaptors of SVC-39's deliberate rejections, each as its table has
@@ -731,7 +707,7 @@ fn the_adaptors_of_the_rejected_cycles_are_followed() {
             vec!["place = held() keys(place)"],
         ),
     ] {
-        followed(
+        flows(
             &format!(
                 "feed held() -> result<i64, error>
 adaptor a serves {adaptor}
@@ -765,7 +741,7 @@ fn the_three_rows_of_a_request_are_told_apart() {
             vec![sent, "place = keys(place)"],
         ),
     ] {
-        followed(
+        flows(
             &format!(
                 "adaptor a serves {serves} {{
     let replies = wire(pending_of(place.requests))
@@ -786,7 +762,7 @@ fn a_reduce_is_followed_into_its_combiner() {
         ("acc + member + bias", "ticks = keys(quotes) other()"),
         ("acc + member", "ticks = keys(quotes)"),
     ] {
-        followed(
+        flows(
             &format!(
                 "adaptor a serves quotes, ticks {{
     let bias = other()
@@ -805,7 +781,7 @@ fn row(n: i64) -> list<i64> {{ when valid(n) {{ return [n] }} }}
 /// the current result, with a dependence on the key for adaptor timing.
 #[test]
 fn an_outside_ask_keeps_its_key_and_result_separate() {
-    followed(
+    flows(
         "mesh price(id: i64) -> result<i64, error> => ok(1)
 adaptor a serves quotes { quotes = prices(taken(price(count_of(quotes.keys)))) }
 ",

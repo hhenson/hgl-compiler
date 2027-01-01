@@ -2114,6 +2114,12 @@ impl<'a> RefUseAnalysis<'a> {
                     }
                 }
             }
+            // TYPE-10: the growing list takes each position of the fixed one.
+            Wired::Unsized { of: Ok(op), .. } => {
+                if let Some(src) = self.operand_node(op, run, locals, demand) {
+                    demand.seed_proj(src);
+                }
+            }
             Wired::Capture { capture, .. } => {
                 // ERR-8, EXPR-2: the option is evaluated before the inputs.
                 if let Some(restart) = &capture.restart {
@@ -2140,7 +2146,7 @@ impl<'a> RefUseAnalysis<'a> {
                 }
             }
             // ERR-12, TIME-9: demand on the V of a nullable is demand on it.
-            Wired::Child { of, by, .. } if matches!(**by, wire::Selector::Payload) => {
+            Wired::Child { of, by, .. } if matches!(**by, wire::Selector::Payload { .. }) => {
                 if let Ok(op) = of
                     && let Some(node) = self.operand_node(op, run, locals, demand)
                 {
@@ -2174,7 +2180,7 @@ impl<'a> RefUseAnalysis<'a> {
                     wire::Selector::Followed { key, .. } | wire::Selector::Entry { key, .. } => {
                         self.read_result(key, run, locals, demand);
                     }
-                    wire::Selector::Member { .. } | wire::Selector::Payload => {}
+                    wire::Selector::Member { .. } | wire::Selector::Payload { .. } => {}
                 }
             }
             Wired::Read { of, other, reads } => {
@@ -2249,6 +2255,7 @@ impl<'a> RefUseAnalysis<'a> {
             },
             Wired::Alias { of: Err(_), .. }
             | Wired::View { of: Err(_), .. }
+            | Wired::Unsized { of: Err(_), .. }
             | Wired::Silent { .. } => {}
         }
         if let Some((local, node)) = write {
