@@ -2311,17 +2311,18 @@ pub(super) fn holds_sized_entries(program: &hgl_analyser::Program, ty: &Type) ->
 /// TIME-3, TIME-7: a dictionary, on its own or as a list row, needs the
 /// resize check only if an entry can contain a growing list. A tuple of
 /// scalars in an entry cannot cause a silent resize.
-fn needs_wake_check(program: &hgl_analyser::Program, ty: &Type) -> bool {
-    // TYPE-9: a `V?` with parts is told of them as its V is.
-    let ty = match ty {
-        Type::Nullable(payload) if nullable_children(program, payload) => payload,
+fn needs_wake_check<'t>(program: &hgl_analyser::Program, ty: &'t Type) -> bool {
+    // TYPE-9: a `V?` with parts is told of them as its V is, also as a list row.
+    let held = |ty: &'t Type| match ty {
+        Type::Nullable(payload) if nullable_children(program, payload) => &**payload,
         _ => ty,
     };
+    let ty = held(ty);
     if read_whole_all_valid(program, ty) {
         return true;
     }
     let collection = if let Type::List { element, .. } = ty {
-        let row = element.as_ref();
+        let row = held(element);
         if matches!(row, Type::List { .. }) || read_whole_all_valid(program, row) {
             return true;
         }

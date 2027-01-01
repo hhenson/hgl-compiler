@@ -434,6 +434,11 @@ hgraph: partial
 - Writes an atomic of a tuple, and of a nullable composite, `atomic<Quote?>` and
   `atomic<list<i64>?>`, as one endpoint of the whole value or a null, whose
   delta is that optional (TYPE-16) (#2562).
+- Writes a fixed or growing list of a nullable struct or tuple, `list<Quote?>`, each
+  position with its own null mark and the children of its struct or tuple
+  (TYPE-14, TIME-9, #1604). Fixture `demo.nullable_list_rows`. Left: a list of a
+  nullable list, set or dictionary, and a dictionary whose value is a nullable
+  with parts.
 - Writes a list or a dictionary whose member is such an atomic, a `result`, an
   `error` or a nullable of either (TYPE-13), and a list of sets and of
   dictionaries, each member published and read through its own form (#1396,
