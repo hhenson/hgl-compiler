@@ -144,7 +144,7 @@ fn ordinary_switch_supplies_the_tail_selection() {
     let source = write(
         &directory,
         "m.hgl",
-        include_str!("hgraph/fixtures/elements/m.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/hgraph/fixtures/elements/m.hgl"),
     );
     let out = directory.join("out");
     let output = hgl(&["emit", &source, "--out", &argument(&out)]);

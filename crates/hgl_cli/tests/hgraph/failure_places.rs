@@ -9,6 +9,6 @@ pub(super) fn source() -> String {
     let (example, _) = example.split_once("```").expect("end of module");
     let rank =
         &example[example.find("fn pass(").unwrap()..example.find("test first_failure").unwrap()];
-    include_str!("../fixtures/audit.failure_places.hgl")
+    hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/audit.failure_places.hgl")
         .replace("# Insert the rank example here.", rank)
 }
