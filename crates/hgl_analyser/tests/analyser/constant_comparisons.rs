@@ -349,6 +349,54 @@ test scoped {
     assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
+/// GEN-5, OPS-12, GEN-8c: `==` and `!=` of two scalars, or of two members of an
+/// enum as `<=>` gives one, are not folded where a declared `eq_` or `ne_` is
+/// the one selected. The compiler works out none of these, and says so.
+#[test]
+fn an_equality_of_two_scalars_waits_for_its_scoped_candidate() {
+    let unknown = &["type/generic.argument_constant"][..];
+    let none = &NONE[..];
+    let equal = "impl const fn eq_(lhs: CmpResult, rhs: CmpResult) -> bool => false";
+    let unequal = "impl const fn ne_(lhs: CmpResult, rhs: CmpResult) -> bool => false";
+    let equal_text = "impl const fn eq_(lhs: str, rhs: str) -> bool => false";
+    let ordered =
+        format!("{equal}\n    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .less");
+    let same = "(1 <=> 2) == CmpResult.less";
+    let other = "(1 <=> 2) != CmpResult.greater";
+    for (candidate, comparison, expected) in [
+        ("", same, none),
+        ("", other, none),
+        (equal, same, unknown),
+        (equal, other, unknown),
+        (equal, "CmpResult.less == CmpResult.less", unknown),
+        (ordered.as_str(), same, unknown),
+        (equal, "\"a\" == \"a\"", none),
+        (unequal, same, none),
+        (unequal, other, unknown),
+        (equal_text, "\"a\" == \"a\"", unknown),
+        (equal_text, "\"a\" != \"b\"", unknown),
+        (equal_text, same, none),
+    ] {
+        let asked = match expected.is_empty() {
+            true => format!("holds(flag<({comparison})>())"),
+            false => format!("told<({comparison})>()"),
+        };
+        let text = format!(
+            r#"{SHARED}
+const fn told<const same: bool>() -> bool => same
+const fn holds(x: Flag<true>) -> bool => true
+const fn outside() -> Flag<true> => flag<({same} && {other})>()
+test scoped {{
+    {candidate}
+    let direct = {comparison}
+    assert {asked}
+}}
+"#
+        );
+        assert_eq!(codes(&text), expected, "{text}");
+    }
+}
+
 /// OPS-14, TST-1: two values of an abstract struct, a list or a tuple are equal
 /// where each part is equivalent by its order, which a program can declare
 /// apart from the part's `==`. A part with no order, as a nullable one or a

@@ -1214,11 +1214,24 @@ fn evaluate_deferred_declared(
         present: &[],
         constants: &constants,
     };
-    let read = crate::constant::typed((node.owner, node.used), expected, &scope);
+    let used = (node.owner, node.used);
+    let read = match crate::constant::typed(used, expected, &scope) {
+        // GEN-8c: a value function may make the comparison that waited for
+        // its candidate (OPS-12).
+        Err(Fault::NotConstant) => crate::constant::computed(used, expected, &scope)
+            .ok()
+            .filter(|read| read.evaluation_failed() || crate::constant::worked_out(&read.value))
+            .ok_or(Fault::NotConstant),
+        read => read,
+    };
     let failed = read.as_ref().is_ok_and(Typed::evaluation_failed);
     let read = read.and_then(|read| crate::constant::fit(read, expected, program));
     match read {
-        Ok(value) if crate::constant::worked_out(&value) && !has_deferred_type_query(&value) => {
+        Ok(value)
+            if crate::constant::worked_out(&value)
+                && !crate::constant::unselected(&value)
+                && !has_deferred_type_query(&value) =>
+        {
             pass.instance_dependent |= depends_on_instance;
             pass.resolved = true;
             value
@@ -1541,7 +1554,12 @@ impl<'a> Typer<'a> {
             return ConstantValue::Unknown;
         };
         let refused = |why: Refused| place.map(|place| why.report(expr_at, place));
-        let read = self.read_value(node, expected);
+        let read = match self.read_value(node, expected) {
+            // GEN-8c: a value function may make the comparison that waited
+            // for its candidate (OPS-12).
+            Err(Fault::NotConstant) => self.checked_value(node, expected),
+            read => read,
+        };
         let report = match read {
             Ok(value)
                 if crate::constant::worked_out(&value)

@@ -108,6 +108,10 @@ hgraph: partial
   A null field can require a generic leaf before any constructor runs.
   Registration follows substituted fields. The analyser infers leaf arguments
   from the parent and checks pack bounds, repeated captures, sizes and requirements.
+  Where the parent is reached through the fields of imported structs, the header of the
+  module that uses them registers the leaf, for its tests and for an application (#5579).
+  Tests: `whole_forms::a_leaf_behind_modules_of_types_is_registered_where_it_is_linked`,
+  `demo.parent_nodes`.
 - Writes a plain (non-atomic) abstract struct as a connection of the fields it declares,
   and takes a concrete child for it (TIME-9a). A child with a nullable struct field, its
   own or a parent's, is one too: its separate bundle names its parents

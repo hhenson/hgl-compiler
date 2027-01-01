@@ -611,7 +611,7 @@ impl<'a> Typer<'a> {
         let mut said: Vec<_> = found
             .iter()
             .map(|given| match given {
-                Some(Argument::Constant(_) | Argument::Type(Type::Unknown)) => None,
+                Some(Argument::Constant(_) | Argument::Type(Type::Unknown | Type::Hole)) => None,
                 other => other.clone(),
             })
             .collect();

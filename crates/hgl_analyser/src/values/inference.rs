@@ -1266,7 +1266,7 @@ impl<'a> Typer<'a> {
             }
             let mismatch = match (&generic.kind, argument) {
                 // Reported where it is written.
-                (_, Argument::Type(Type::Unknown)) => {
+                (_, Argument::Type(Type::Unknown | Type::Hole)) => {
                     faulty = true;
                     None
                 }
@@ -1376,8 +1376,9 @@ impl<'a> Typer<'a> {
                                         .diagnostics
                                         .emit(crate::constant::Refused::Fails.report(*at, &place));
                                 }
-                                // GEN-8c: every `compare_` that can be evaluated
-                                // here is typed by now (`comparison_helpers`).
+                                // GEN-8c, OPS-12: core's answer would be a guess.
+                                // Every `compare_` that can be evaluated here is
+                                // typed by now (`comparison_helpers`).
                                 let unsettled = crate::constant::unsettled_comparison(
                                     &read.value,
                                     self.env.program,
@@ -4529,7 +4530,11 @@ fn count_written(pattern: &Type, value: &Expr, actual: &mut Type) {
             }
         }
         // Entries that give no one type of their own still give a count.
-        (Type::List { size: Some(_), .. }, ExprKind::Sequence(entries), actual @ Type::Unknown) => {
+        (
+            Type::List { size: Some(_), .. },
+            ExprKind::Sequence(entries),
+            actual @ (Type::Unknown | Type::Hole),
+        ) => {
             *actual = Type::list(Type::Unknown, entry_count(entries.len()));
         }
         (Type::Tuple(patterns), ExprKind::Tuple(entries), Type::Tuple(actuals))
