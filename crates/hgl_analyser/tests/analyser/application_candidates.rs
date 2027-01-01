@@ -419,10 +419,10 @@ test own {
     );
 }
 
-/// TIME-12, UNIT-13: a constant that sets the type of a key has one value where
-/// a test and an application are compared.
+/// TIME-12, UNIT-13, UNIT-14: a constant can set the type of a key. A test and
+/// an application are compared by the types that each has in its own reading.
 #[test]
-fn a_key_is_compared_with_one_value_of_a_constant() {
+fn a_key_is_compared_by_the_types_of_each_reading() {
     let inject = "    inject global_state\n";
     let put = "    put(global_state";
     let list = |size: usize| {
@@ -451,21 +451,31 @@ fn a_key_is_compared_with_one_value_of_a_constant() {
     assert_eq!(found([7, 9]), later);
     assert_eq!(found([9, 7]), later);
 
-    // A test's own key has the type that the application sees. Each candidate
-    // writes its result, so the application's alone is left for an `i64`
-    // before the typing pass, and `base` is 6 in a type.
+    // The test puts the three items that `base` says without an application,
+    // where `p` has 6. No candidate is generic, and that of `p` is the more
+    // exact one, so the size is known in both readings (TYPE-10).
     let lib = format!(
-        "module lib\nexport operator o<T>(x: T) -> i64\nimpl const fn o<T>(x: T) -> i64 => 3\nconst base: i64 = o(3)\nfn fill(const key: str, const xs: list<i64, base>) {{\n{inject}{put}, key, xs)\n}}\ntest own {{\n    assert base == 3\n    eval fill(key: \"k\", xs: [1, 2, 3])\n}}\n"
+        "module lib\nexport operator o<T>(x: T) -> i64\nimpl const fn o(x: i64?) -> i64 => 3\nconst base: i64 = o(3)\nfn fill(const key: str, const xs: list<i64, base>) {{\n{inject}{put}, key, xs)\n}}\ntest own {{\n    assert base == 3\n    eval fill(key: \"k\", xs: [1, 2, 3])\n}}\n"
     );
-    let p = application(
-        "p",
-        &format!(
-            "use lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * 2\nfn six() {{\n{inject}{}{put}, \"k\", xs)\n}}",
-            list(6)
-        ),
+    let holding = |size: usize| {
+        let p = application(
+            "p",
+            &format!(
+                "use lib::{{o}}\nimpl const fn o(x: i64) -> i64 => x * 2\nfn own() {{\n{inject}{}{put}, \"k\", xs)\n}}",
+                list(size)
+            ),
+        );
+        check(&[("lib.hgl", &lib), ("p.hgl", &p)])
+    };
+    let same = holding(3);
+    assert_eq!(same.summary(), NONE, "{}", same.report);
+    let other = holding(6);
+    assert_eq!(
+        other.summary(),
+        ["p.hgl:7:5 injectable/store.key_type TIME-12"],
+        "{}",
+        other.report
     );
-    let checked = check(&[("lib.hgl", &lib), ("p.hgl", &p)]);
-    assert_eq!(checked.summary(), NONE, "{}", checked.report);
 }
 
 /// TYPE-18, UNIT-13: a test that asks for the type of a constant does not

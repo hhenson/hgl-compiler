@@ -50,10 +50,6 @@ struct Asked<'a> {
     surviving: Option<&'a Surviving>,
     /// For the modules alone, where to put what their tests need.
     needed: Option<&'a RefCell<cycles::Needed>>,
-    /// Whether an application is read with the modules' tests only to compare
-    /// their store keys ([`Apart::keys_of_tests`]). Such a reading is never
-    /// read apart: it would ask for itself again.
-    for_keys: bool,
 }
 
 impl From<View> for Asked<'_> {
@@ -63,7 +59,6 @@ impl From<View> for Asked<'_> {
             reports: None,
             surviving: None,
             needed: None,
-            for_keys: false,
         }
     }
 }
@@ -581,9 +576,8 @@ fn analyse_store(
     // module's constant is read once, in the ordinary view. A production
     // build judges them too (TST-1).
     let module_tests = ModuleTests::of(&program);
-    let alone = !asked.for_keys
-        && (module_tests.as_ref())
-            .is_some_and(|tests| values::unlike_released(&program, &tests.reached));
+    let alone = (module_tests.as_ref())
+        .is_some_and(|tests| values::unlike_released(&program, &tests.reached));
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
@@ -595,7 +589,7 @@ fn analyse_store(
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
     }
-    if !asked.for_keys && (separate || alone) {
+    if separate || alone {
         // UNIT-14, GEN-5: retain common assembly and import reports, including
         // collisions between applications. A size, generic argument or label
         // may already have been judged against the first application's value.
@@ -684,47 +678,15 @@ impl Apart<'_> {
                 // First, as the modules' tests are taken from the first view.
                 program.application_views.insert(0, typed);
             }
-            self.keys_of_tests(tests, &applications, &mut keys, diagnostics);
-        }
-        keys
-    }
-
-    /// TIME-12: reports the store keys that a test of the modules gives another
-    /// type than one of `applications` does, for those whose reading in `keys`
-    /// is without the tests.
-    ///
-    /// A constant can decide the type of a key (UNIT-13). So the two are
-    /// compared with one value of each constant: each application is read once
-    /// more with the tests, for its keys alone. What else that reading reports
-    /// is of no program.
-    fn keys_of_tests(
-        &self,
-        tests: &ModuleTests,
-        applications: &[(usize, FileId)],
-        keys: &mut ProgramKeys,
-        diagnostics: &mut Diagnostics,
-    ) {
-        let is_test = |at| tests.are_at(at);
-        let Some(((_, with_tests), others)) = keys.split_first_mut() else {
-            return;
-        };
-        if !with_tests.any_in(&is_test) {
-            return;
-        }
-        let read_with_them = applications.len() - others.len();
-        for ((_, read), &(header, _)) in others.iter_mut().zip(&applications[read_with_them..]) {
-            let mut single = self.unbound.clone();
-            single.keep_application(Some(header));
-            let asked = Asked {
-                for_keys: true,
-                ..self.asked
-            };
-            let (_, its_keys) = (self.analyse)(single, asked, &mut Diagnostics::new());
-            for (_, together) in its_keys {
-                together.check_tests(&is_test, diagnostics);
-                *read = together;
+            // TIME-12: the tests are in the first reading alone.
+            if let Some(((_, first), others)) = keys.split_first_mut() {
+                let is_test = |at| tests.are_at(at);
+                for (_, read) in others {
+                    read.check_tests(first, &is_test, program, diagnostics);
+                }
             }
         }
+        keys
     }
 
     /// The program of the modules with no application, which `tests`, the

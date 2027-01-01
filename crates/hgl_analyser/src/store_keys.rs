@@ -135,8 +135,8 @@ struct SeenUse {
     ty: String,
     shown: String,
     at: Location,
-    /// The call outside every instance that leads to the use, or else `at`.
-    outermost: Location,
+    /// The calls that make its instance, from the outermost in.
+    made_by: Vec<Location>,
     /// The calls out to the one rejected ([`rejected_path`]).
     path: Vec<MakingCall>,
 }
@@ -149,9 +149,14 @@ impl SeenUse {
             ty: crate::canonical::canonical(program, &used.ty).unwrap_or_else(|| shown.clone()),
             shown,
             at: used.at,
-            outermost: used.made_by.last().map_or(used.at, MakingCall::at),
+            made_by: used.made_by.iter().rev().map(MakingCall::at).collect(),
             path: rejected_path(program, used).to_vec(),
         }
+    }
+
+    /// The call outside every instance that leads to the use, or else the use.
+    fn outermost(&self) -> Location {
+        self.made_by.first().copied().unwrap_or(self.at)
     }
 
     /// The place that a report of the use is at.
@@ -188,8 +193,11 @@ fn named(key: &str) -> String {
     format!("the key `\"{key}\"` of the global store")
 }
 
-/// The place of a location in the files of `program`, in its order.
-fn positions(program: &Program) -> impl Fn(Location) -> (Option<(usize, usize)>, u32) + use<> {
+/// A place in the files of a program, in its order.
+type Position = (Option<(usize, usize)>, u32);
+
+/// The place of a location in the files of `program`.
+fn positions(program: &Program) -> impl Fn(Location) -> Position + use<> {
     let mut order = HashMap::new();
     for (module_index, module) in program.modules.iter().enumerate() {
         for (file_index, file) in module.files.iter().enumerate() {
@@ -199,27 +207,48 @@ fn positions(program: &Program) -> impl Fn(Location) -> (Option<(usize, usize)>,
     move |at| (order.get(&at.file).copied(), at.span.start)
 }
 
-impl ReadKeys {
-    /// Whether a use is where `is_test` says, in itself or by the call outside
-    /// every instance that leads to it.
-    pub(crate) fn any_in(&self, is_test: &dyn Fn(Location) -> bool) -> bool {
-        self.seen.iter().any(|used| is_test(used.outermost))
-    }
+/// What sorts uses in the order written, and those of one place in the order
+/// of the calls that make their instances, from the outermost in.
+fn written_order(
+    position: &impl Fn(Location) -> Position,
+    at: Location,
+    made_by: impl Iterator<Item = Location>,
+) -> (Position, Vec<Position>) {
+    (position(at), made_by.map(position).collect())
+}
 
+impl ReadKeys {
     /// TIME-12, UNIT-14: reports each use of a key that has another type on
-    /// the other side before it, where the modules' tests are one side and the
-    /// rest of the program the other. `is_test` tells where a test is. What
-    /// `diagnostics` has of a use and its key is not told again.
+    /// the other side before it, where the modules' tests are one side and
+    /// this reading, which is without them, the other. The tests' uses are
+    /// those that `tests` has where `is_test` says, in themselves or by the
+    /// call outside every instance that leads to them. Each side has the types
+    /// of its own reading: a constant can have another value in each.
+    ///
+    /// `program` has the files of both. What `diagnostics` has of a use and its
+    /// key is not told again. The types of the tests' uses are added to those
+    /// of this reading.
     pub(crate) fn check_tests(
-        &self,
+        &mut self,
+        tests: &Self,
         is_test: &dyn Fn(Location) -> bool,
+        program: &Program,
         diagnostics: &mut Diagnostics,
     ) {
+        let of_tests: Vec<_> = (tests.seen.iter())
+            .filter(|used| is_test(used.outermost()))
+            .collect();
+        let mut uses: Vec<_> = (of_tests.iter().map(|&used| (used, true)))
+            .chain(self.seen.iter().map(|used| (used, false)))
+            .collect();
+        let position = positions(program);
+        uses.sort_by_cached_key(|(used, _)| {
+            written_order(&position, used.at, used.made_by.iter().copied())
+        });
         // The first use of each key on each side, and the first one of another
         // type: where an earlier use differs from one, so does one of the two.
         let mut first: HashMap<(&str, bool), Vec<&SeenUse>> = HashMap::new();
-        for found in &self.seen {
-            let in_test = is_test(found.outermost);
+        for (found, in_test) in uses {
             let key = found.key.as_str();
             let others = first.get(&(key, !in_test)).into_iter().flatten();
             let earlier = others.copied().find(|other| other.ty != found.ty);
@@ -238,6 +267,10 @@ impl ReadKeys {
             {
                 found.reject(earlier, diagnostics);
             }
+        }
+        for used in of_tests {
+            let known = self.types.entry(used.key.clone()).or_default();
+            known.insert(used.ty.clone());
         }
     }
 }
@@ -307,16 +340,9 @@ pub(crate) fn key_types(
     }
     let position = positions(program);
     uses.extend(instances);
-    // The uses in the order written; those of one place in the order of the
-    // calls that make their instances, from the outermost in.
     uses.sort_by_cached_key(|used| {
-        let made_by: Vec<_> = used
-            .made_by
-            .iter()
-            .rev()
-            .map(|call| position(call.at()))
-            .collect();
-        (position(used.at), made_by)
+        let made_by = used.made_by.iter().rev().map(MakingCall::at);
+        written_order(&position, used.at, made_by)
     });
     let seen: Vec<_> = (uses.iter())
         .map(|used| SeenUse::of(program, used))
