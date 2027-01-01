@@ -4115,12 +4115,11 @@ impl Typer<'_> {
         let own = self.own_parts_of(node, place, given);
         self.report_without_context(node, from, |report| {
             let parts = own.structs.iter().chain(&own.entries).chain(&own.conflicts);
-            // TYPE-14: a null beside a non-nullable sibling reports at the
-            // literal, before EXPR-5 fits the tuple. A dictionary gives it
-            // the sibling's place, and a list gives it none.
+            // TYPE-14: a null given a non-nullable sibling's place
+            // reports at the literal, before EXPR-5 fits the tuple.
             (is_two_types(report)
                 || report.rule == Some("TYPE-14")
-                    && [codes::TYPE_MISMATCH, codes::NULL_CONTEXT].contains(&report.code.as_str()))
+                    && report.code == Code::Catalogued(codes::TYPE_MISMATCH))
                 && parts.clone().any(within(report))
         });
     }

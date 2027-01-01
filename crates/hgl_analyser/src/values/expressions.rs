@@ -944,6 +944,7 @@ impl<'a> Typer<'a> {
             }
             return value;
         }
+        self.held_entry_read(local, node.view());
         if self.is_temporal_input(local)
             && (self.modes.hook().is_some() || self.modes.initializer().is_some())
         {
@@ -2111,7 +2112,9 @@ impl<'a> Typer<'a> {
                     Some(entry) if !ordered => entry,
                     // EXPR-9: an unknown inferred element adds no
                     // context to the original place during replay.
-                    _ if open(&of) => self.read_entry(item, of_entry),
+                    // GEN-7, TYPE-7: one that waits for the instance can
+                    // still give `.sell` its enum there.
+                    _ if open(&of) && !pending => self.read_entry(item, of_entry),
                     _ => {
                         let mut holes = Vec::new();
                         let missing_null =
@@ -2119,9 +2122,14 @@ impl<'a> Typer<'a> {
                         if holes.is_empty() {
                             self.read_entry(item, Some(&of))
                         } else {
+                            // GEN-7a: no instance can place a null marked in a
+                            // pending list, and its call counts on the sibling
+                            // for the type. So it is reported here, also where
+                            // what the place expects is not known.
+                            let probing = !pending && matches!(of_entry, Some(Type::Unknown));
                             let entry = self.with_position(
                                 Modes::INFERRED_LIST_HOLES,
-                                Some((holes.into(), matches!(of_entry, Some(Type::Unknown)))),
+                                Some((holes.into(), probing)),
                                 |typer| typer.read_entry(item, Some(&of)),
                             );
                             // CTRL-5: a returning entry supplies no null value.

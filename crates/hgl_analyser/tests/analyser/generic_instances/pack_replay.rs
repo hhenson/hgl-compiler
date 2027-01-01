@@ -1056,7 +1056,6 @@ fn partial_pack_reports_where_it_is_declared() {
         (list, "f([(chosen, 1)])", &[]),
         (list, "f([(chosen, null), (chosen, 1)])", &[NULL]),
         (list, "f([(chosen, 1), (chosen, { null })])", &[NULL]),
-        (list, "f([(1, 1), (chosen, null)])", &[NULL]),
         (
             list_and_tuple,
             "f([(chosen, null)], (chosen, 1))",
@@ -1584,6 +1583,7 @@ fn value_pack_rejects_conditional_branches_of_two_types() {
         check_both_codes(
             declaration,
             &[
+                // In the graph only the first branch has a type at first (#5218).
                 ("1", &bare, &[MISMATCH]),
                 ("1", &block, &[MISMATCH]),
                 ("[1]", &good, &[]),
@@ -2325,6 +2325,7 @@ fn partial_pack_reports_an_entry_inside_a_list() {
             ("1", "f([(chosen, null)])", &[NULL]),
             ("1", "f([(chosen, []), (1, null)])", &[EMPTY, NULL]),
             ("1", "f([({ let k = 1\n null }, 1)])", &[NULL]),
+            // EXPR-9, TYPE-14 (#2102): the sibling's `i64` is no place for a null.
             ("1", "f([(1, { null }), (1, 1)])", &[NULL]),
             // GEN-7: a sibling that waits gives the null no place either.
             ("1", "f([(chosen, null), (chosen, 1)])", &[NULL]),

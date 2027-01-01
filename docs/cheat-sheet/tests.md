@@ -39,7 +39,8 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `eval replay(market::Side.buy)` | `--arg value=.sell` uses the enum inferred by the entry, even when the application names it only through the module alias `market`. | [RUN-2][run], [TYPE-7][types] |
 | `eval third(value: [1.0]) =={abs: 0.01} [0.33]` | A trace within a tolerance; **not yet** ([core 718][c718]) | [TST-4][tst] |
 | `eval pulse(beat: [true, _, true])` | A `signal`: `true` is a tick, and nothing else but `_` is a cell | [TST-5][tst] |
-| `eval present_at_start<signal>(null)` | The optional signal is omitted, just as when left out. The initial validity check gives `[false]`. | [TST-5][tst], [UNIT-8][unit] |
+| `eval present_at_start<signal>(null)` | The optional signal is omitted, just as when left out. No input is connected, so nothing wakes the handler and the trace is `[_]` | [TST-5][tst], [UNIT-8][unit], [TIME-3][time] |
+| `eval present_with_price<signal>(price: [_, 1], beat: null)` | The tick of `price` wakes the handler, which sees no `beat`: `[_, false]` | [TST-5][tst], [TIME-3][time] |
 | `eval relay_ticks(pulse, [true, _, true])` | The pack takes the signal trace of `pulse`. It publishes `[1, _, 1]`, with no tick in the middle. | [FN-8][fn], [TST-5][tst] |
 | `eval basket_seen(basket: [Basket(legs: {"x": Share(id: "A")})])` | A trace cell takes ordinary values even with explicit type arguments, as in `Crate<atomic<Share>>(legs: {"x": Share(id: "A")})`. A field of type `dict<str, atomic<Share>>` takes a dictionary of `Share` values | [TYPE-9][types], [TST-5][tst] |
 
@@ -71,6 +72,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 [fn]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [run]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/program-execution.md
 [svc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/services-and-adaptors.md
+[time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [tst]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md
 [sdoc]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/source-documentation.md
 [unit]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/units-and-names.md

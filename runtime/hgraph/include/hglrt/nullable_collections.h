@@ -1,6 +1,7 @@
-// TYPE-9, TYPE-14: collection ports widen to the null_or form from endpoints.h.
-// The runtime reads and publishes it in structs.h. Trace cells need a writer
-// that remembers the collection between whole publications (TST-9).
+// TYPE-9, TYPE-14: the trace cells of a nullable collection, whose form is null_or
+// (endpoints.h). The runtime reads and publishes it in structs.h, and made.h widens
+// a connection to it. A cell needs a writer that remembers the collection between
+// whole publications (TST-9).
 #pragma once
 
 #include <hglrt/keyed.h>
@@ -13,24 +14,6 @@
 #include <utility>
 #include <variant>
 #include <vector>
-
-namespace hglrt {
-
-/// A connection of the collection `held` where a nullable of it is expected
-/// (TYPE-14): the same connection beside a mark that no source sets.
-template <class S>
-hgraph::Port<null_or<S>> as_nullable(const hgraph::Port<S>& held) {
-    std::vector<hgraph::WiringPortRef> children;
-    children.reserve(2);
-    children.push_back(
-        hgraph::WiringPortRef::null_source(hgraph::schema_descriptor<hgraph::TS<hgraph::Bool>>::ts_meta()));
-    children.push_back(held.erased());
-    return hgraph::Port<null_or<S>>{
-        held.wiring(), hgraph::WiringPortRef::structural_source(hgraph::schema_descriptor<null_or<S>>::ts_meta(),
-                                                                std::move(children))};
-}
-
-} // namespace hglrt
 
 namespace hglrt::testing::detail {
 
