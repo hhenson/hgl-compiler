@@ -14,7 +14,6 @@
 //! is known. What only the building of the graph shows fails its construction
 //! (hgl-compiler#1997).
 
-use crate::values::CaseLabels;
 use easy_ext::ext;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -28,7 +27,7 @@ use crate::hir::{
 use crate::program::{DeclarationKind, InterfaceKind, LocalKind, Program};
 use crate::services::kind_of;
 use crate::types::{ConstantValue, Type};
-use crate::values::{ImmediateValues, covers_every_value};
+use crate::values::{CaseLabels, ImmediateValues, Knows, judge_switch};
 use crate::{codes, local_error};
 
 /// A channel: its module and its declaration there.
@@ -401,12 +400,17 @@ impl<'a> Count<'a> {
         let known = self
             .evaluated(selector, sites)
             .and_then(ImmediateValues::as_selector);
+        let knows = if self.declared {
+            Knows::Declaration
+        } else {
+            Knows::Instance
+        };
         let mut possible = Vec::new();
         for case in cases {
             // CTRL-6: use the cached label. Only an instance can settle
             // generic labels. An opaque candidate remains a possible match.
             if let Some(value) = &known
-                && let Some(label) = case.resolved_label(self.program, self.declared)
+                && let Some(label) = case.resolved_label(self.program, knows)
             {
                 if *value == label {
                     self.statements(&case.body, sites);
@@ -418,7 +422,10 @@ impl<'a> Count<'a> {
         }
 
         // CTRL-6: only uncovered values can reach the default or go unmatched.
-        if !covers_every_value(self.program, selector, cases, self.declared) {
+        if !judge_switch(self.program, selector, cases, knows)
+            .coverage
+            .may_cover()
+        {
             possible.push(default.unwrap_or_default());
         }
         // UNIT-12, CTRL-11: each let has just one declaration. Its binding

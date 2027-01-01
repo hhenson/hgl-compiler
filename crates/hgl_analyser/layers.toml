@@ -107,7 +107,7 @@ reason = "R3: a generic declaration is read again for each instance (GEN-7)"
 flow_writers = 1
 functions_over_150 = 83
 functions_over_400 = 0
-largest_cycle = 102
+largest_cycle = 103
 largest_cycle_without_doors = 19
 modes_writers = 1
 program_writers = 20
@@ -213,6 +213,7 @@ results_writers = 1
 "values/readings" = 9
 "values/pack_entries" = 9
 "values/sliced_operands" = 9
+"values/switch_judge" = 9
 # 10 Typing: calls
 "values/calls" = 10
 "values/operators" = 10

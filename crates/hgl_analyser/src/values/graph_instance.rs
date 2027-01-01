@@ -17,8 +17,7 @@ use super::calls::unresolved_construction;
 use super::constants::enum_argument_error;
 use super::control::{
     RANGE_LOWER, RANGE_UPPER, changing_sequence, changing_sequence_error,
-    comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
-    selector_type_error,
+    comprehension_extent_error, duplicate_switch_label, range_connection, selector_type_error,
 };
 use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{
@@ -37,6 +36,7 @@ use super::shared_packs::{
 };
 use super::slots::Takes;
 use super::statements::{missing_return, place_assignment_category, required};
+use super::switch_judge::{Coverage, Knows, judge_switch};
 use super::unification::type_pack;
 use super::{BOOL, Selected, Tables, Typer};
 use crate::declared::mentions;
@@ -481,7 +481,9 @@ impl GraphDestinations {
                 ..
             }) => {
                 self.fit_switch(typer, selector, cases);
-                *covered = covers_every_value(typer.env.program, selector, cases, false);
+                *covered = judge_switch(typer.env.program, selector, cases, Knows::Instance)
+                    .coverage
+                    == Coverage::Covered;
                 return;
             }
             NodeMut::Expression(Expr {
@@ -1356,7 +1358,8 @@ impl GraphReturnCheck {
                 ..
             }) = node
                 && pending.contains(at)
-                && covers_every_value(typer.env.program, selector, cases, false)
+                && judge_switch(typer.env.program, selector, cases, Knows::Instance).coverage
+                    == Coverage::Covered
             {
                 pending.remove(at);
             }

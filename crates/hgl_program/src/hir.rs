@@ -855,7 +855,7 @@ pub struct Case {
 }
 
 /// The value of a `switch` label, for telling two alike (CTRL-6).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LabelValue {
     /// An integer.
     Int(i64),

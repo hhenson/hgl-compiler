@@ -58,9 +58,7 @@ use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 pub(crate) use candidates::Selecting;
 pub(crate) use selected_calls::select_in_instance;
 
-pub(crate) use control::{
-    check_instance_switch_labels, covers_every_value, resolve_placed_switch_labels,
-};
+pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_labels};
 pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
     MakingCall, default_arguments_settled, emit_labeled_instance_report, has_generic_value_label,
@@ -260,7 +258,6 @@ pub(crate) use read_results::Reports;
 // Methods that the units outside `values` call too.
 pub(crate) use call_terms::SelectingTerms;
 pub(crate) use constants::{ConstantExpressions, FieldDefaults};
-pub(crate) use control::CaseLabels;
 pub use defaults::FieldDefaultInstances;
 pub use endpoints::EndpointShapes;
 pub(crate) use forwarded_packs::CallPackInputs;
@@ -300,6 +297,9 @@ mod pack_slices;
 mod instance_types;
 // A function's body and its statements: `let`, `var`, assignment, `return` (FN-7, EXPR-3).
 mod statements;
+// What the labels of a `switch` cover, and which repeat (CTRL-6).
+mod switch_judge;
+pub(crate) use switch_judge::{CaseLabels, Knows, judge_switch};
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
 mod symbols;
 mod tables;
