@@ -2,9 +2,11 @@
 //! with the ordinary analyser on both accepted and rejected inputs.
 
 use hgl_analyser::FieldDefaultInstances;
-use hgl_analyser::{analyse, analyse_with_selections, codes, selections::*};
+use hgl_analyser::{analyse_with, analyse_with_selections, codes, selections::*};
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
+
+use crate::common::KEPT;
 
 fn check(text: &str, errors: &[&str]) -> Vec<Call> {
     checked_program(text, errors).1
@@ -20,8 +22,8 @@ fn checked_program(text: &str, errors: &[&str]) -> (hgl_analyser::Program, Vec<C
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let (program, calls) = crate::common::beside_ordinary(
         &mut diagnostics,
-        |diagnostics| analyse(&files, diagnostics),
-        |diagnostics| analyse_with_selections(&files, diagnostics),
+        |diagnostics| analyse_with(&files, &KEPT, diagnostics),
+        |diagnostics| analyse_with_selections(&files, &KEPT, diagnostics),
     );
     let codes: Vec<_> = diagnostics
         .as_slice()

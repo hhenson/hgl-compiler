@@ -70,7 +70,8 @@ fn of_a_set(x: set<str>) -> i64 => score(x)
     );
 }
 
-/// The driver's `generated::candidates` builds and runs the same files.
+/// The driver's `generated::candidates` builds and runs the same files. Their modules have
+/// names that no other golden has, as the goldens are also checked as one tree (UNIT-1).
 const LOWER: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/lower.hgl");
 const GRADES: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/grades.hgl");
 const CLIENT: &str = include_str!("../../../hgl_rust_driver/tests/goldens/candidates/client.hgl");
@@ -88,10 +89,10 @@ fn a_candidate_of_a_module_that_is_not_imported() {
     assert_eq!(said, [""; 0]);
     assert_eq!(output.tests.len(), 4);
     assert_eq!(blocked(&output), [("", None); 0]);
-    assert!(uses(&output, "lower", "grades") && !uses(&output, "grades", "lower"));
-    holds(krate(&output, "lower"), &["::grades::score(wiring, x"]);
+    assert!(uses(&output, "scores", "ratings") && !uses(&output, "ratings", "scores"));
+    holds(krate(&output, "scores"), &["::ratings::score(wiring, x"]);
 
-    // The crate of `grades` now uses that of `lower`.
+    // The crate of `ratings` now uses that of `scores`.
     let more = GRADES.replacen("{score}", "{score, scored}", 1)
         + "fn here(x: Grade) -> i64 => scored(x)
 test near { assert eval here([Grade(rank: 1, note: \"a\")]) == [1] }

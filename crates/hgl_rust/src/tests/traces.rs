@@ -174,8 +174,7 @@ fn kept(ids: set<i64>) -> set<i64> { when { return ids } }
 fn grown(xs: list<i64>) -> list<i64> => xs
 fn quoted(quote: Quote) -> Quote { when { return quote } }
 fn pair(xs: list<i64, 2>) -> list<i64, 2> { when { return xs } }
-fn booked(book: dict<str, f64>) -> dict<str, f64> { when { return book } }
-fn priced(quotes: dict<i64, Quote>) -> i64 { when { return len(quotes) } }
+fn booked(book: dict<i64, i64>) -> dict<i64, i64> { when { return book } }
 test wholes {
     let ids = {1, 2}
     assert eval kept(ids: [ids]) == [{twice(1), 1}]
@@ -184,10 +183,8 @@ test wholes {
     let quote = Quote(bid: 1.0, ask: 2.0)
     assert eval quoted(quote: [quote]) == [quote]
     eval pair(xs: [[twice(2), 7]])
-    let book: dict<str, f64> = {\"a\": 1.0}
+    let book = {1: 2}
     assert eval booked(book: [book]) == [book]
-    let quotes: dict<i64, Quote> = {1: quote}
-    eval priced(quotes: [quotes])
 }
 ",
     );
@@ -205,7 +202,6 @@ test wholes {
             "(0, 7)",
             "DictEdit::Whole(cell6.into_vec())",
             "DictEdit::Whole(cell7.into_vec())",
-            "EntriesEdit::Whole(cell8.into_vec())",
         ],
     );
 }
@@ -309,6 +305,31 @@ test forms {
             "let cell2: ::std::option::Option<i64> = match",
             "(0, cell2)",
             "::hgl_engine::composite::Row([cell3.first[0].clone(), cell3.first[1].clone()])",
+        ],
+    );
+}
+
+/// TYPE-9, COLL-2: a dictionary of structs that is worked out is published, and compared,
+/// without the index that value code holds.
+#[test]
+fn a_computed_dictionary_of_structs_is_given_whole() {
+    let text = written(
+        "struct Quote {
+    bid: f64
+    ask: f64
+}
+fn booked(book: dict<str, Quote>) -> dict<str, Quote> { when { return book } }
+test wholes {
+    let book = {\"a\": Quote(bid: 1.0, ask: 3.0)}
+    assert eval booked(book: [book]) == [book]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "EntriesEdit::Whole(cell0.into_vec())",
+            "EntriesEdit::Whole(cell1.into_vec())",
         ],
     );
 }

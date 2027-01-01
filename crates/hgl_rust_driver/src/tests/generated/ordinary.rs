@@ -186,8 +186,9 @@ test nested_sets {
     assert_eq!(made, "target hgl-rust\ntest m::nested_sets\npassed\n");
 }
 
-/// IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9: core's natives for slices, dictionary reads, the
-/// numbers of an enum and tenors, with their failures. A node keeps a tenor.
+/// IDX-4, IDX-10, OPS-7, TEN-1 to TEN-9, TST-4: core's natives for slices, dictionary reads,
+/// the numbers of an enum and tenors, with their failures. A node keeps a tenor, and the
+/// record has each date as its literal.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn natives_of_core_compile_and_run() {

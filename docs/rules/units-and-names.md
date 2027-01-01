@@ -181,6 +181,8 @@ parser: done
 
 analyser: partial
 
+- A struct constant named in a written type is its fields, as it is at a call and as a default: `W<C>` is the type `mk<C>()` gives for `-> W<s>`, and `W<S(a: 1, b: 2.0)>` (TYPE-3, GEN-13, #5275, `constant_comparisons`). So it is where another argument gives the parameter its struct type: the `C` of `W<S, C>` for `<T, const s: T>`, and of a field `W<T, C>` once `T` is known. One whose fields are not all known stays held by its name.
+- A constant with a child struct in the place of its abstract parent keeps its other parts known, and the value keeps the child's type (TYPE-3, #5275).
 - A field label in a folded struct argument reads no constant, including in nested braces. A constant holding a struct keeps its declaration reference, including through boxes and collections. A dynamic enum lookup by name can read the member numbers (TYPE-5, TYPE-7, `constant_values`, `constants`).
 - For an `expect` at a call, the constant reader runs value functions that loop over sets and dictionaries with whole keys (FN-20, CTRL-12, tested in `expected_calls.rs`).
 - A constant can give a different list size in each application (UNIT-14). The constant reader follows a single selectable value implementation under the same limits as a value function. It reads an inherited parameter default in the operator’s scope before using implicit null (GEN-5, GEN-6g, `application_candidates`).
@@ -229,8 +231,9 @@ parser: partial
 - `store_statement` reads `inject ...` or a name with a call suffix, including configuration. The parser keeps generic calls, assignments, `let` and `if` in an application for the analyser to reject, including after a malformed item.
 - Left to handle with `application.statement` are expressions such as `1 + 2` and `put(store, "a", 1) + 2`. They still report `syntax.expected_token`.
 
-analyser: done
+analyser: partial
 
+- Left: an application's file may declare no candidate. The compiler still accepts one and reads the modules with it, as the entries below say (#5575).
 - An application `bind` option can read an earlier explicit `inject run_config` (RUN-6).
 - An application is a unit of its own, holding what a module holds
 - It exports nothing (`application.export`), no `use` names one (`application.import`), and it has one run statement (`application.run_count`), which follows its declarations and stands in no module (`run.position`)
@@ -259,3 +262,23 @@ analyser: partial
 
 - An import alias named `scheduled` reports `name.duplicate`.
 - Left: the proposed reservation on other declaration kinds.
+
+## UNIT-16
+
+diagnostics: done
+
+- The catalogue lists the proposed `application.implementation`
+
+analyser: planned
+
+- Report it at the name of a candidate in an application's file, before every other fault of the candidate (#5575)
+
+## UNIT-17
+
+diagnostics: done
+
+- The catalogue lists the proposed `application.operator`
+
+analyser: planned
+
+- Report it at the name of an operator, a dispatch or a mesh that an application's file declares (#5575)

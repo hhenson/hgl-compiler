@@ -107,4 +107,12 @@ test other_entries {
     assert eval flagged([{1: (1.0, false), 2: (2.0, true)}], [1, 2]) == [_, 2.0]
 }
 
-# eval-run: compiler, 6 tests: dictionaries whose entries are structs, tuples or fixed lists, by one record for both targets
+# TST-5, COLL-2: a dictionary bound to a name, given whole and expected whole.
+test bound_to_a_name {
+    let book = {"VOD": Quote(bid: 1.0, ask: 3.0)}
+    assert eval mid_of([book], ["VOD"]) == [2.0]
+    let held = {"a": Quote(bid: 1.0, ask: 3.0)}
+    assert eval quoted(["a"], [1.0], [3.0]) == [held]
+}
+
+# eval-run: compiler, 7 tests: dictionaries whose entries are structs, tuples or fixed lists, by one record for both targets
