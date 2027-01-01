@@ -5,7 +5,7 @@
 
 use super::candidates::{
     Input, InputScope, ParameterTypes, StatedValue, Unpaired, compared_inputs, in_instance,
-    operator_types, parameter_types, payload_fits,
+    missing_type_parameter, operator_types, parameter_types, payload_fits,
 };
 use super::equal_types::{EqualTypes, Slots, combinations};
 use crate::values::operands::DeclarationOperands;
@@ -97,6 +97,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
             }
             if let Some(problem) = modifier_problem(public, signature)
                 .or_else(|| core_read(program, (index, candidate, signature), operator, declared))
+                .or_else(|| unnamed_type(program, (candidate, signature), (declared, public)))
             {
                 diagnostics.emit(problem);
                 continue;
@@ -580,14 +581,20 @@ fn public_value_types(
         .filter_map(|input| {
             let mut generics = public.generics.iter();
             let slot = generics.position(|generic| generic.at == input.parameter.at)?;
+            let place = |ty: &Type| substitute_within(ty, map);
             let types = if *input.parameter.ty != Type::Unknown {
-                vec![parameters.operator_input(public, signature, input, &[])]
+                vec![place(&parameters.operator_input(
+                    public,
+                    signature,
+                    input,
+                    &[],
+                ))]
             } else if stated.iter().any(|(at, _)| *at == input.given.at) {
-                vec![input.given.ty.clone()]
+                vec![place(input.given.ty)]
             } else {
-                written_value_types(input.given.ty)
+                // `const M: U` takes what its `U` takes in this trial.
+                written_value_types(&place(input.given.ty))
             };
-            let types: Vec<_> = types.iter().map(|ty| substitute_within(ty, map)).collect();
             (!types.is_empty() && types.iter().all(known)).then_some((slot, types))
         })
         .collect();
@@ -972,6 +979,28 @@ fn modifier_problem(public: &Signature, candidate: &Signature) -> Option<Diagnos
                 .with_related(parameter.at, "the operator's parameter"),
             )
         })
+}
+
+/// GEN-6, GEN-8d (hgl_spec#754): a type parameter that only the operator's
+/// own list names goes to a candidate by its name. A candidate without one of
+/// that name would lose what a call writes for it.
+fn unnamed_type(
+    program: &Program,
+    (candidate, signature): (&Declaration, &Signature),
+    (declared, public): (&Declaration, &Signature),
+) -> Option<Diagnostic> {
+    let missing = missing_type_parameter(program, declared, public, signature)?;
+    let message = format!(
+        "this candidate must declare the operator's type parameter `{}` by that name: no \
+         parameter and no result says what it is",
+        missing.name
+    );
+    Some(parameter_problem(
+        candidate.at,
+        message,
+        missing.at,
+        declared,
+    ))
 }
 
 /// GEN-6c.5: "A native candidate may take a parameter its operator declares

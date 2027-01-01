@@ -23,6 +23,7 @@ use crate::memory::{Link, Spot, Stamped, Stored};
 use crate::piece::Reader;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
+use crate::tolerance::Tolerance;
 use crate::views::{In, NEVER, Time};
 use crate::window::Rolling;
 use crate::wiring::{Edges, PartWires, Sources, Wire, Wiring};
@@ -232,6 +233,15 @@ impl<W: Rolling> EntryParts for Rolled<W> {
         *nth += 1;
     }
 
+    fn close_change(
+        seen: &Self::Change,
+        expected: &Self::Change,
+        names: &Names,
+        within: &mut Tolerance,
+    ) -> bool {
+        Arriving::<W>::close_change(seen, expected, element(names), within)
+    }
+
     // TYPE-16. It is told as the change of the value that arrived.
     fn describe_change(
         change: &Self::Change,
@@ -246,7 +256,7 @@ impl<W: Rolling> EntryParts for Rolled<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::composite::{Both, Leaf, all_valid};
+    use crate::composite::{Both, Kind, Leaf, all_valid};
     use crate::piece::{Cx, Fault, Place};
     use crate::table::endpoint::Exits;
     use crate::views::{Evaluation, Out};
@@ -360,6 +370,34 @@ mod tests {
         assert_eq!(cycle(4, None), ((Moved::Kept, vec![5], 5), true));
         assert_eq!(cycle(5, Some(6)), ((Moved::Given(6), vec![6], 8), true));
         assert_eq!(cycle(8, None), ((Moved::Kept, vec![], NEVER), true));
+    }
+
+    /// TST-4, TYPE-16: what arrived is compared within the tolerance, and whether anything
+    /// did exactly.
+    #[test]
+    fn an_arrival_is_close_by_its_number() {
+        const ITEM: Names = Names {
+            ty: "f64",
+            kind: Kind::Scalar,
+            parts: &[],
+        };
+        const WINDOW: Names = Names {
+            ty: "rolling_window<f64, 3, 1>",
+            kind: Kind::List,
+            parts: &[("", ITEM)],
+        };
+        type Prices = Rolled<CountWindow<f64, 3, 1>>;
+        let mut half = Tolerance::new(0.5, 0.0);
+        let mut close = |seen, expected| {
+            let near = Prices::close_change(&seen, &expected, &WINDOW, &mut half);
+            (near, half.take_apart())
+        };
+        let given = Moved::Given::<f64>;
+        assert_eq!(close(given(1.0), given(1.5)), (true, None));
+        let apart = Some(("1.0".into(), "2.0".into()));
+        assert_eq!(close(given(1.0), given(2.0)), (false, apart));
+        assert_eq!(close(given(1.0), Moved::Kept), (false, None));
+        assert_eq!(close(Moved::Lost, Moved::Lost), (true, None));
     }
 
     type Windows = Dict<i64, InPlace<Rolled<TimeWindow<i64, 2, 0>>>>;

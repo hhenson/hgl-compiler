@@ -45,11 +45,12 @@ pub struct Run {
 /// One entry of a run's configuration, `length: 3s`, written in braces
 /// after `eval` or `run` in a test or after `run_config` in an `inject`
 /// (RUN-6): "Each entry names a field of the configuration, and its value
-/// is value code of that field's type".
+/// is value code of that field's type". A comparison of traces has its
+/// options in the same form, `abs` and `rel` (TST-4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigEntry {
     /// The field it names, a property of core's `RunConfig` (core's
-    /// CAP-7): `start`, `end` or `length`.
+    /// CAP-7): `start`, `end` or `length`. Of a comparison, its option.
     pub field: String,
     /// What it gives the field, of the field's type.
     pub value: Expr,
@@ -1720,12 +1721,14 @@ pub enum ExprKind {
     /// `[0s: 7, 2s: 9]`, timed.
     Trace(Vec<Cell>),
     /// `left == right` or `left != right` of two traces (TST-4):
-    /// "Harness comparison is intrinsic: compare presence, exact
-    /// present data, and shape/length; overload candidates cannot
-    /// change it."
+    /// the harness's own comparison of presence, data and length, which
+    /// no candidate changes.
     TraceCompare {
         /// The left trace.
         left: Box<Expr>,
+        /// Its options, `abs` and `rel`, each an `f64`, in the order
+        /// written. They are evaluated between the two traces (EXPR-13).
+        within: Vec<ConfigEntry>,
         /// The right trace.
         right: Box<Expr>,
         /// True for `!=`.
@@ -3135,9 +3138,20 @@ impl Expr {
             | ExprKind::Index {
                 base: left,
                 index: right,
-            }
-            | ExprKind::TraceCompare { left, right, .. } => {
+            } => {
                 left.walk_nodes_at(child, visit)?;
+                right.walk_nodes_at(child, visit)?;
+            }
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                left.walk_nodes_at(child, visit)?;
+                for entry in within {
+                    entry.value.walk_nodes_at(child, visit)?;
+                }
                 right.walk_nodes_at(child, visit)?;
             }
             ExprKind::Call {
@@ -3339,9 +3353,20 @@ impl Expr {
             | ExprKind::Index {
                 base: left,
                 index: right,
-            }
-            | ExprKind::TraceCompare { left, right, .. } => {
+            } => {
                 left.walk_nodes_mut(visit);
+                right.walk_nodes_mut(visit);
+            }
+            ExprKind::TraceCompare {
+                left,
+                within,
+                right,
+                ..
+            } => {
+                left.walk_nodes_mut(visit);
+                for entry in within {
+                    entry.value.walk_nodes_mut(visit);
+                }
                 right.walk_nodes_mut(visit);
             }
             ExprKind::Call {

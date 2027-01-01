@@ -22,6 +22,7 @@ mod interfaces;
 mod meshes;
 mod name_comparisons;
 mod native_adaptors;
+mod near_names;
 mod pass_order;
 mod publishes;
 mod resolution;

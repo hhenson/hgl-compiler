@@ -13,4 +13,4 @@ hgraph: done
 
 hgl-rust: partial
 
-- Left: a candidate given a function (#5308), one with no body in HGL but for core's `keys`, and a call from core back into the program (#5308).
+- Left: a candidate with no body in HGL but for core's `keys`.

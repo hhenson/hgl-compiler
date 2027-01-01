@@ -1063,6 +1063,16 @@ fn each_admitted_choice_of_listed_types_gives_the_operators_result() {
             "p<const M: i64?>(x: i64) -> i64 => 1",
             None,
         ),
+        (
+            "p<M, T>(x: T) -> i64 requires type(M) == i64",
+            "p<const M: U, U>(x: U) -> i64 requires U in {f64, bool} => 1",
+            None,
+        ),
+        (
+            "p<M, T>(x: T) -> i64 requires type(M) == str",
+            "p<const M: U, U>(x: U) -> i64 requires U in {f64, bool} => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
         // GEN-10: the pack in the value's type is the one that `x` gives.
         (
             "p<const v: tuple<...Ts>, ...Ts>(x: tuple<...Ts>) -> i64 requires type(v) == tuple<i64, bool>",

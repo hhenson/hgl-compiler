@@ -132,6 +132,28 @@ operator capped_lots<const N: i64>(lots: i64) -> i64
 # expect-error(operator, "impl.parameter")
 impl const fn capped_lots<N>(lots: i64) -> i64 requires type(N) == str => lots
 
+# GEN-6, GEN-8d: no parameter and no result names Level, so only a call says
+# what it is, and a candidate takes it by its name.
+struct Client { level: i64 }
+struct Premium<const top: bool> { lots: i64 = 0 }
+const GOLD: Client = Client(level: 1)
+const ALSO_GOLD: Client = Client(level: 1)
+const SILVER: Client = Client(level: 2)
+operator fee_lots<Level>(lots: i64) -> i64
+impl const fn fee_lots<Level>(lots: i64) -> i64 requires !(Level == Premium<true>) => lots
+impl const fn fee_lots<Level>(lots: i64) -> i64 requires Level == Premium<true> => lots + 1
+instantiate fee_lots<Premium<(GOLD == SILVER)>>
+test written_type {
+    assert fee_lots<Premium<true>>(1) == 2
+    # OPS-2, UNIT-13: the comparison of two struct constants gives the argument.
+    assert fee_lots<Premium<(GOLD == SILVER)>>(1) == 1
+    assert fee_lots<Premium<(GOLD == ALSO_GOLD)>>(1) == 2
+}
+
+operator desk_lots<Desk>(lots: i64) -> i64
+# expect-error(operator, "impl.parameter")
+impl const fn desk_lots<Other>(lots: i64) -> i64 => lots
+
 # GEN-13a, GEN-8, EXPR-5: `Rated` gives plain `N` the type `f64`.
 struct Rated<const rate: f64> { lots: f64 }
 operator rated<N>(lots: f64) -> Rated<N>
@@ -645,6 +667,38 @@ fn pack_from_branch<T>(const input: T) -> bool {
 }
 # expect-error(type, "type.mismatch")
 fn incompatible_pack_branch() -> bool => pack_from_branch(1)
+
+# EXPR-9, GEN-2b. The later tuple decides the pack, and so the null's place.
+const fn maybe_lots() -> i64? => 1
+const fn same_rows<...Ps>(rows: list<tuple<...Ps>>, last: tuple<...Ps>) -> bool => true
+fn rows_from_branch<T>(const input: T) -> bool {
+    let chosen = if pack_condition(input) { 1 }
+    return same_rows([(1, 1), (chosen, null)], (1, maybe_lots()))
+}
+fn nullable_rows() -> bool => rows_from_branch(1)
+test a_later_tuple_gives_a_null_its_place {
+    assert eval nullable_rows() == [true]
+}
+
+# EXPR-7, GEN-7e. Each instance reads the call with the type of its element.
+operator parts_of<T, C>(value: T) -> C
+impl const fn parts_of(value: i64) -> list<i64, 2> => [value, value]
+impl const fn parts_of<T>(value: T) -> list<i64, 3> => [7, 8, 9]
+const fn first_of<T>(value: T) -> i64 => parts_of(value)[0]
+const fn from_index<T>(values: T) -> i64
+    requires T in {list<i64>, list<str>} => first_of(values[0])
+test a_call_on_an_element_of_a_generic_base {
+    assert from_index([5]) == 5
+    assert from_index(["east"]) == 7
+}
+
+# FN-8, GEN-17. The callback supplies the keys of an ordinary shared pack.
+const fn take_fill(price: i64, size: i64) -> bool => true
+const fn label_fill<...Ks>(f: const fn(...{Ks}) -> bool, labels: ...{Ks}) -> bool
+    requires "price" in arg_keys(Ks) => true
+test names_of_its_own_for_a_shared_pack {
+    assert label_fill(take_fill, lots: 1, desk: 2)
+}
 
 # GEN-4, GEN-5. A candidate for connections is a node or a graph.
 operator filled_lots<T>(fill: T) -> i64
