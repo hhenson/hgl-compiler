@@ -500,6 +500,11 @@ hgraph: partial
 - At zero passes a constant publishes the empty temporal list once (TIME-7).
 - Left: the forms the `lowering` entry reports.
 
+hgl-rust: partial
+
+- A comprehension over a range in a graph wires a pass for each position, and gives a fixed list of scalars, tuples or fixed lists (`graphs::comprehensions`, #5192). Tests: `tests::maps`, the golden `map_lists`.
+- Left: one over a collection or a connection, and one whose count only wiring knows.
+
 ## EXPR-18
 
 parser: planned

@@ -63,24 +63,21 @@ fn what_a_run_gives_matches_the_baseline() {
 }
 
 /// CAP-4, CAP-5, TIME-3, TIME-11: tags, a wake that is moved, taken back or has passed, and
-/// an alarm, in a graph and in the members of a `map`. Those that wait read an entry whose
-/// key is a connection, in a member.
+/// an alarm, in a graph and in the members of a `map`. The one that waits has a `ref` input.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn timers_match_the_baseline() {
     let source = include_str!("../../../../../runtime/rust/tests/baseline/waits.hgl");
-    let waiting = ["quiet_by_key", "polled_by_key", "alarm_by_key"];
-    baseline_record("bench.waits", source, &waiting);
+    baseline_record("bench.waits", source, &["polled_by_key"]);
 }
 
 /// END-5, TIME-3, TIME-5, TIME-9: an input that is switched, alone, beside a timer and in
-/// the members of a `map`. Those that wait have a `ref` input, or read an entry whose key
-/// is a connection, in a member.
+/// the members of a `map`. Those that wait have a `ref` input.
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn switched_inputs_match_the_baseline() {
     let source = include_str!("../../../../../runtime/rust/tests/baseline/activity.hgl");
-    let waiting = ["members_by_key", "references", "late_reference"];
+    let waiting = ["references", "late_reference"];
     baseline_record("bench.activity", source, &waiting);
 }
 

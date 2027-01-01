@@ -495,17 +495,31 @@ impl<'a, 'c> Reader<'a, 'c> {
         }
     }
 
+    /// The same for an input that hears also of keys without a value (MAP-10).
+    pub(crate) fn heard<T: Stored>(self, link: Link<T>, view: In<'_, T>) -> bool {
+        let news = match self.report {
+            Some(report) => self.lower.publication(link, report),
+            None => view.news(),
+        };
+        news != News::None
+    }
+
     pub(crate) fn view<T: Stored>(self, link: Link<T>) -> In<'c, T> {
         self.lower.input(link, self.now)
     }
 }
+
+/// A `T` as the type of one input that wakes the node also where only keys without a
+/// value came or went (MAP-10), for a node that gives a collection on. There is no value
+/// of this type.
+pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
 
 /// What keeps other crates from implementing [`Inputs`]: they cannot name the
 /// traits of this module.
 mod sealed {
     use super::{
         Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader, Sources,
-        Stored, Wire,
+        Stored, Wire, WithKeys,
     };
     use crate::composite::{Group, Placed};
     use crate::table::endpoint::{Dict, Key};
@@ -526,27 +540,35 @@ mod sealed {
         fn woke(links: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool;
     }
 
-    impl<T: Stored> Input for T {
-        type View<'c> = In<'c, T>;
-        type Wire = Wire<T>;
-        type Links = Link<T>;
+    /// Writes [`Input`] for a type that is seen as the `T` of one connection: how that is
+    /// wired, and which news there wakes the node.
+    macro_rules! single {
+        ($input:ty, $wire:ident, $woke:ident) => {
+            impl<T: Stored> Input for $input {
+                type View<'c> = In<'c, T>;
+                type Wire = Wire<T>;
+                type Links = Link<T>;
 
-        fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
-            to.add(wire);
-        }
+                fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
+                    to.$wire(wire);
+                }
 
-        fn link(from: &mut Sources<'_>) -> Link<T> {
-            from.next()
-        }
+                fn link(from: &mut Sources<'_>) -> Link<T> {
+                    from.next()
+                }
 
-        fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> In<'c, T> {
-            reader.view(*link)
-        }
+                fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> In<'c, T> {
+                    reader.view(*link)
+                }
 
-        fn woke(link: &Link<T>, view: &In<'_, T>, reader: Reader<'_, '_>) -> bool {
-            reader.woke(*link, *view)
-        }
+                fn woke(link: &Link<T>, view: &In<'_, T>, reader: Reader<'_, '_>) -> bool {
+                    reader.$woke(*link, *view)
+                }
+            }
+        };
     }
+    single!(T, add, woke);
+    single!(WithKeys<T>, add_with_keys, heard);
 
     impl<T: Stored, const N: usize> Input for Parts<T, N> {
         type View<'c> = [In<'c, T>; N];

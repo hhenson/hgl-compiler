@@ -32,6 +32,9 @@ pub(crate) enum Flow<'p> {
     /// It was evaluated, and its output was published or lost its value. These
     /// readers are now due.
     Ran(&'p [u32]),
+    /// It was evaluated, and only keys of its dictionary came or went that have no value
+    /// (MAP-10). Of these readers those are now due that the plan knows to hear of it.
+    Keyed(&'p [u32]),
     /// It failed, or a node in a graph that it holds did.
     Fail(Box<Failure>),
     /// It cannot go on yet: a node in it needs a member of a graph around that

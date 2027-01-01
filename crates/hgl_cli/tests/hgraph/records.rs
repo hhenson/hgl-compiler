@@ -442,6 +442,26 @@ fn maps_on_the_sdk() {
     }
 }
 
+/// MAP-2, MAP-5, MAP-8, MAP-10. Same record as the generated Rust runner's
+/// `map_forms_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn map_forms_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("map_forms", "", 0);
+    }
+}
+
+/// MAP-6, MAP-7, MAP-9, MAP-10. Same record as the generated Rust runner's
+/// `maps_over_lists_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn map_lists_on_the_sdk() {
+    if sdk_named() {
+        golden_on_the_sdk("map_lists", "", 0);
+    }
+}
+
 /// SOURCE-1 to SOURCE-4. Same record as the generated Rust runner's
 /// `sources_have_one_record_on_both_targets`.
 #[test]
