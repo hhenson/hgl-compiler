@@ -338,6 +338,11 @@ const fn price_gap(bid: f64, ask: f64) -> f64 => ask - bid
 operator apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64
 impl const fn apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64 => f(...args)
 
+# FN-8b, GEN-7a. A function does the same, also for an entry of the caller's pack.
+const fn give_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps}) -> f64 => f(...args)
+const fn gap_to_bid<...Us{1}>(gap: const fn(bid: f64, ...{Us}) -> f64, asks: tuple<...Us>) -> f64 =>
+    give_named(gap, ask: asks[0], bid: 10.0)
+
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
     requires N in {-1, -2} => values[N]
@@ -577,6 +582,8 @@ test operators_and_packs {
     assert give_on(one_more, 2) == 3
     assert labelled_rows(3) == [(3, "lot")]
     assert apply_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
+    assert give_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
+    assert gap_to_bid(price_gap, (10.5,)) == 0.5
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)

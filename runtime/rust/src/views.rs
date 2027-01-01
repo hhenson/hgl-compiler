@@ -2,9 +2,10 @@
 //! and writes its output. They are references to one value and a time: where
 //! the value lies is the business of [`memory`](crate::memory).
 
+use std::any::Any;
 use std::ops::{Deref, DerefMut};
 
-use crate::memory::Stored;
+use crate::memory::{Link, Stored};
 use crate::refs::To;
 use crate::stored::registered;
 
@@ -334,8 +335,11 @@ impl<T: Stored> In<'_, T> {
 // displaced value. Erase its type at setup so write stays generic.
 struct Retain<'a, T> {
     mesh: &'a dyn crate::mesh::Access,
-    save: fn(&dyn crate::mesh::Access, T),
-    edit: fn(&dyn crate::mesh::Access, &T, Time),
+    /// TYPE-5. Where the output lies, and the offset of the part of it that is the
+    /// result. `None` where the result is the whole output.
+    part: Option<(Link<T>, u32)>,
+    save: fn(&Self, T),
+    edit: fn(&Self, &T, Time),
 }
 
 /// A node's view of its output in one evaluation. Only the engine makes it.
@@ -419,22 +423,35 @@ impl<'c, T> Out<'c, T> {
         }
     }
 
-    pub(crate) fn mesh_result(
-        &mut self,
-        lower: &crate::memory::Lower<'c>,
-        link: crate::memory::Link<T>,
-    ) where
+    pub(crate) fn mesh_result(&mut self, lower: &crate::memory::Lower<'c>, link: Link<T>)
+    where
         T: Stored,
     {
         if self.entry.time() > NEVER
             && let Some(mesh) = lower.up.and_then(|up| up.mesh)
-            && mesh.retains(link.offset())
+            && let Some(result) = mesh.retained()
         {
-            self.retain = Some(Retain {
-                mesh,
-                save: |mesh, old| mesh.save(Box::new(old)),
-                edit: |mesh, old, stamp| mesh.before_edit(old, stamp),
-            });
+            if result == link.offset() {
+                self.retain = Some(Retain {
+                    mesh,
+                    part: None,
+                    save: |keep, old| keep.mesh.save(Box::new(old)),
+                    edit: |keep, old, stamp| keep.mesh.before_edit(old, stamp),
+                });
+            } else if link.inside().holds(result) {
+                self.retain = Some(Retain {
+                    mesh,
+                    part: Some((link, result)),
+                    save: |keep, old| {
+                        let part = keep.part.and_then(|(at, part)| old.into_part(at, part));
+                        if let Some(old) = part {
+                            keep.mesh.save(old);
+                        }
+                    },
+                    // An output with parts is edited through `save_part`.
+                    edit: |_, _, _| {},
+                });
+            }
         }
     }
 
@@ -460,7 +477,7 @@ impl<'c, T> Out<'c, T> {
         // one of this value.
         self.finish = None;
         if let Some(keep) = self.retain.take() {
-            (keep.save)(keep.mesh, std::mem::replace(&mut self.place.value, value));
+            (keep.save)(&keep, std::mem::replace(&mut self.place.value, value));
         } else {
             self.place.value = value;
         }
@@ -508,9 +525,24 @@ impl<'c, T> Out<'c, T> {
     /// here, even when the output type alone cannot supply a snapshot.
     pub(crate) fn inside_saving(&mut self, save: impl FnOnce(&mut T) -> T) -> &mut T {
         if let Some(keep) = self.retain.take() {
-            (keep.save)(keep.mesh, save(&mut self.place.value));
+            (keep.save)(&keep, save(&mut self.place.value));
         }
         &mut self.place.value
+    }
+
+    /// CTRL-13, TYPE-5. Where one part of the output is the retained result, `copy`
+    /// saves that part alone before an edit. It is given where the output lies and the
+    /// offset of the part.
+    pub(crate) fn save_part(
+        &mut self,
+        copy: impl FnOnce(&T, Link<T>, u32) -> Option<Box<dyn Any + Send + Sync>>,
+    ) {
+        if let Some(keep) = self.retain.take_if(|keep| keep.part.is_some())
+            && let Some((at, part)) = keep.part
+            && let Some(old) = copy(&self.place.value, at, part)
+        {
+            keep.mesh.save(old);
+        }
     }
 
     /// What lies there, valid or not. Only the engine sees it.
@@ -518,7 +550,7 @@ impl<'c, T> Out<'c, T> {
         // The first mutable access starts an in-place edit. A silent
         // evaluation never gets here, and a whole write moves instead.
         if let Some(keep) = self.retain.take() {
-            (keep.edit)(keep.mesh, &self.place.value, self.entry.time());
+            (keep.edit)(&keep, &self.place.value, self.entry.time());
         }
         &mut self.place.value
     }

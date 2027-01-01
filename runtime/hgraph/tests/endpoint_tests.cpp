@@ -279,20 +279,36 @@ struct OutputDouble {
     void set(i64) const { *held = true; }
 };
 
-TEST_CASE("a call that takes an invalidated result fails where it wrote it (TIME-7, END-4, FN-15)") {
-    bool held = true;
-    const OutputDouble out{&held};
+/// Lends `out`, a result or the evaluation that holds its writes, to a call before and
+/// after `invalidate(out)`. `write` gives it a value.
+template <class E, class W>
+void check_lend(E& out, W write) {
     hglrt::Invalidation invalidated;
     // Before an invalidate a call may write it.
-    CHECK_FALSE(code_raised([&] { invalidated.lend(out, [&] { out.set(7); }); }).has_value());
-    CHECK(held);
+    CHECK_FALSE(code_raised([&] { invalidated.lend(out, [&] { write(out, 7); }); }).has_value());
+    CHECK(hglrt::fn_valid(out));
     invalidated.mark();
     hglrt::fn_invalidate(out);
     // One that leaves it as it is gives what it gives.
     CHECK(invalidated.lend(out, [&] { return hglrt::fn_valid(out); }) == false);
     // One that wrote it fails, and the result stays not valid.
-    CHECK(code_raised([&] { invalidated.lend(out, [&] { out.set(8); }); }) == hglrt::codes::write_after_invalidate);
-    CHECK_FALSE(held);
+    CHECK(code_raised([&] { invalidated.lend(out, [&] { write(out, 8); }); }) == hglrt::codes::write_after_invalidate);
+    CHECK_FALSE(hglrt::fn_valid(out));
+}
+
+TEST_CASE("a call that takes an invalidated result fails where it wrote it (TIME-7, END-4, END-5, FN-15)") {
+    bool held = true;
+    const OutputDouble out{&held};
+    SUBCASE("written directly") {
+        check_lend(out, [](const auto& to, i64 value) { to.set(value); });
+        CHECK_FALSE(held);
+    }
+    SUBCASE("held by the evaluation") {
+        hglrt::WholeEvaluation<OutputDouble> staged{out};
+        check_lend(staged, [](auto& to, i64 value) { hglrt::publish(to, value); });
+        // The evaluation has not ended, so the result is as it was.
+        CHECK(held);
+    }
 }
 
 TEST_CASE("any designation counts as a value of an invalidated ref result (TIME-7, FN-16)") {
