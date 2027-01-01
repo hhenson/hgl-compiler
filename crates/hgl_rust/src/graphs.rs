@@ -829,16 +829,21 @@ impl<'a> Writer<'a> {
         } else {
             None
         };
-        self.invoked(&path, call, at, graph)
+        let suffix = instance.map(|instance| instance.suffix.as_str());
+        let written = self.lowered.nodes.declared((module, declaration), suffix);
+        let placed = written.first().is_some_and(crate::nodes::takes_its_call);
+        self.invoked(&path, call, at, graph, placed)
     }
 
-    /// The call of the Rust function `path` with the arguments of `call`.
+    /// The call of the Rust function `path` with the arguments of `call`, and its place
+    /// where the function is `placed` (FN-20, ERR-17.3).
     fn invoked(
         &mut self,
         path: &str,
         call: &Call,
         at: Location,
         graph: Option<&Signature>,
+        placed: bool,
     ) -> String {
         let reads = call.inputs.iter().any(|input| !input.reads.is_empty());
         if reads || !call.publishes.is_empty() {
@@ -892,6 +897,10 @@ impl<'a> Writer<'a> {
             }
         }
         arguments.insert(0, "wiring".to_string());
+        if placed {
+            self.piece.engine.insert("Place");
+            arguments.push(place(self.lowered, self.module, at));
+        }
         // FN-3, RUN-4. Enter after the defaults. The block drops the guard
         // as soon as the graph returns, even inside a loop or a branch.
         if graph.is_some() {
