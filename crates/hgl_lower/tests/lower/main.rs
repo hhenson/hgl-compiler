@@ -2,26 +2,31 @@
 //!
 //! They use only what other crates may see of `hgl_lower`. A test that needs a
 //! private item is in `src/tests/`, which shares [`support`] with this program.
+//!
+//! A module here has the path of the source that it tests, or is below it, as
+//! `services::plans` is. A change of that source then runs its tests first (#5601).
 
 use hgl_analyser::hir::Cell;
 use hgl_analyser::{Program, Type};
 use hgl_diagnostics::Diagnostics;
 use hgl_lower::runs::{Given, Trace};
 
-mod conditions;
 mod copies;
 mod equality;
-mod flow;
 mod meshes;
+mod nodes {
+    mod sources;
+}
 mod reasons;
-mod service_plans;
 mod services;
 mod simple;
 mod sinks;
-mod sources;
 mod store;
 mod support;
 mod types;
+mod wire {
+    mod condition;
+}
 mod writes;
 
 use support::{

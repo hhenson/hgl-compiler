@@ -756,6 +756,38 @@ mod tests {
         }
     }
 
+    /// The tests nearest to a change run first, by the path of its module. So a
+    /// module of the program has the path of one of the source, or is below it.
+    /// Another name for a nested one would put its tests last (#5601).
+    #[test]
+    fn a_program_of_unit_tests_names_its_modules_as_the_source_does() -> Result<()> {
+        let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
+            .join("../..")
+            .canonicalize()?;
+        for (krate, program) in UNIT_PROGRAMS {
+            let krate = root.join(krate);
+            let places: BTreeSet<_> = modules(&root, &krate.join("src/lib.rs"))?
+                .into_values()
+                .filter(|module| !module.test)
+                .map(|module| module.path)
+                .collect();
+            for (file, module) in modules(&root, &krate.join(program))? {
+                // The root and the shared helpers hold no test.
+                let Some(first) = module.path.first().filter(|name| *name != "support") else {
+                    continue;
+                };
+                let parent = &module.path[..module.path.len() - 1];
+                assert!(
+                    places.contains(&module.path)
+                        || (!parent.is_empty() && places.contains(parent)),
+                    "{}: no source for {first}",
+                    file.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_lexer_root_declares_modules_but_no_tests() -> Result<()> {
         let source = hgl_test_paths::path!("CARGO_MANIFEST_DIR")

@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use hgl_analyser::Program;
 
-use super::{declaration, program, typed};
+use crate::{declaration, program, typed};
 use hgl_lower::services::BodyId;
 use hgl_lower::services::flow::{Certainty, Flow, Flows, Source, Summary};
 

@@ -3,7 +3,7 @@
 
 use hgl_diagnostics::Diagnostics;
 
-use super::{LIMITS, PASSES, declaration, each_cell, program};
+use crate::{LIMITS, PASSES, declaration, each_cell, program};
 use hgl_lower::selection::Step;
 use hgl_lower::services::BodyId;
 use hgl_lower::simple::{self, Leaf, Simple};

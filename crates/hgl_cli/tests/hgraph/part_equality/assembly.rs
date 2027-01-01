@@ -11,18 +11,32 @@ pub(super) fn without_annotations(source: &str) -> String {
 /// CTRL-12, CTRL-16, TYPE-18, FN-10, FN-17: insert the same annotated loop steps into a
 /// fixed and a reflected callback. Only the receiver and its type vary.
 pub(super) fn comparisons() -> String {
-    let mut source = include_str!("comparisons.hgl").to_owned();
-    let single = include_str!("single.hgl");
-    let mark = [single, include_str!("requirements.hgl")].concat();
+    let mut source =
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/hgraph/part_equality/comparisons.hgl")
+            .to_owned();
+    let single = hgl_test_paths::fixture!("crates/hgl_cli/tests/hgraph/part_equality/single.hgl");
+    let mark = [
+        single,
+        hgl_test_paths::fixture!("crates/hgl_cli/tests/hgraph/part_equality/requirements.hgl"),
+    ]
+    .concat();
     let clean = without_annotations(single);
     for (name, ty, steps) in [
-        ("both", "Pair<Grade, Mark>", include_str!("both.hgl")),
+        (
+            "both",
+            "Pair<Grade, Mark>",
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/hgraph/part_equality/both.hgl"),
+        ),
         ("mark", "Pair<Clear, Mark>", &mark),
         ("grade", "Pair<Grade, Clear>", single),
         // OPS-2: a repeated part is reported once per site (#1789).
         ("repeated", "Pair<Grade, Grade>", single),
         ("clean", "Pair<Clear, Clear>", &clean),
-        ("pack", "Packed", include_str!("pack.hgl")),
+        (
+            "pack",
+            "Packed",
+            hgl_test_paths::fixture!("crates/hgl_cli/tests/hgraph/part_equality/pack.hgl"),
+        ),
     ] {
         let fixed = format!("fixed_{name}");
         source.push_str(&format!(

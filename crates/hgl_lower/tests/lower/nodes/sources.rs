@@ -3,7 +3,7 @@
 use hgl_analyser::hir::Publication;
 use hgl_diagnostics::Diagnostics;
 
-use super::{LIMITS, PASSES, program};
+use crate::{LIMITS, PASSES, program};
 use hgl_lower::code::Over;
 use hgl_lower::nodes::{Moment, Next, Node, Stages, Work};
 

@@ -8,6 +8,9 @@ use super::{declaration, program, typed};
 use hgl_lower::calls::{KeyedMapInput, keyed_map_call};
 use hgl_lower::instances::{CallableLimits, Instances};
 
+mod flow;
+mod plans;
+
 const LIMITS: CallableLimits = CallableLimits {
     size: 1000,
     total: usize::MAX,

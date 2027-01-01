@@ -10,17 +10,18 @@ use hgl_analyser::{Detail, Program};
 use hgl_diagnostics::Diagnostics;
 use hgl_source::SourceMap;
 
-use super::support::names::name_core_declarations;
-use super::support::services::{DESK, LIMITS, LIVE, MARKET, UNMADE, failures, reported, with};
-use super::{PASSES, analysed, body, declaration};
+use crate::support::names::name_core_declarations;
+use crate::support::services::{DESK, LIMITS, LIVE, MARKET, UNMADE, failures, reported, with};
+use crate::{PASSES, analysed, body, declaration};
 use hgl_lower::Lowered;
 use hgl_lower::instances::CallableLimits;
 use hgl_lower::services::{BodyId, ChildKind, Composed, ServicePlan};
 
-const SAME_NAME: &str = include_str!("../../../hgl_cli/tests/hgraph/fixtures/full/services/m.hgl");
+const SAME_NAME: &str =
+    include_str!("../../../../hgl_cli/tests/hgraph/fixtures/full/services/m.hgl");
 const WIRE: (&str, &str) = (
     "wire.hgl",
-    include_str!("../../../hgl_cli/tests/hgraph/fixtures/services/examples.services.wire.hgl"),
+    include_str!("../../../../hgl_cli/tests/hgraph/fixtures/services/examples.services.wire.hgl"),
 );
 
 /// The printed services of `lowered`, each place as its source text.
@@ -78,7 +79,7 @@ fn golden(name: &str, files: &[(&str, &str)]) {
 
 /// Lowers `files`, which pass admission, and gives `check` what it makes.
 fn planned(files: &[(&str, &str)], check: impl FnOnce(&Lowered)) {
-    let program = super::program(files);
+    let program = crate::program(files);
     let mut diagnostics = Diagnostics::new();
     let lowered = hgl_lower::lower(&program, LIMITS, PASSES, &mut diagnostics);
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

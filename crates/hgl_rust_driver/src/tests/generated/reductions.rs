@@ -12,8 +12,8 @@ const MODULE: &str = "crates/m/src/lib.rs";
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn fixed_reductions_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/reductions.hgl"),
-        include_str!("../../../tests/goldens/reductions.txt"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/reductions.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/reductions.txt"),
     );
 }
 
@@ -190,6 +190,6 @@ test wired {
     run_probe(
         directory.path(),
         &mut output,
-        include_str!("../../../tests/goldens/reductions_probe.rs"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/reductions_probe.rs"),
     );
 }

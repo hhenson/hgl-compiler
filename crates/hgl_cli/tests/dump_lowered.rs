@@ -79,7 +79,7 @@ fn a_rejected_program_is_not_lowered() {
 /// A program whose `+` of two `Money` gives another type, so an instance for
 /// `Money` that compares a sum with a `Money` rejects. The `==` of its `Held`
 /// is one. The analyser's test of structural comparisons reads it too.
-const HELD: &str = include_str!("fixtures/m.part_equality.hgl");
+const HELD: &str = hgl_test_paths::fixture!("crates/hgl_cli/tests/fixtures/m.part_equality.hgl");
 
 /// After [`HELD`], a struct that core compares by the `==` of its field.
 const PAIR: &str = "struct Pair { held: Held<Money> }\n";
