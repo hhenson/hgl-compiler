@@ -186,8 +186,42 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
     }
 }
 
-/// TIME-6: a scalar cell is a field of the piece, made at each start from the settings
-/// and the cells before it. One of another type is named where it stands.
+/// TIME-6, TYPE-7, TYPE-14: a cell holds any ordinary value in the form of a local, and a
+/// node takes, keeps and gives a member of an enum in the form that a connection has.
+#[test]
+fn cells_and_members_have_the_form_of_their_type() {
+    let (text, said) = module(
+        "module m
+enum Side { buy = 4, sell }
+fn turned(side: Side) -> Side {
+    state last: Side = Side.buy
+    cache seen: list<i64> = []
+    cache maybe: i64? = null
+    when {
+        let before = last
+        last = side
+        seen = [len(seen)]
+        if maybe == null { maybe = seen[0] }
+        return before
+    }
+}
+",
+    );
+    assert!(said.is_empty(), "{said:?}");
+    for part in [
+        "side: Wire<::hgl_engine::types::Member>",
+        "last: ::hgl_engine::types::Member, seen: ::std::vec::Vec<i64>, maybe: ::std::option::Option<i64>, } }",
+        "let last: ::hgl_engine::types::Member = ::hgl_engine::types::Member::new(0, \"Side.buy\");",
+        "self.seen = ",
+        "&self.seen",
+        "type Out = ::hgl_engine::types::Member;",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// TIME-6: a cell is a field of the piece, made at each start from the settings and the
+/// cells before it. One of a type with no form is named where it stands.
 #[test]
 fn a_cell_is_a_field_of_the_piece() {
     let (text, said) = module(
@@ -199,7 +233,7 @@ fn seeded(x: i64, const seed: i64) -> i64 {
         return total }
 }
 fn listed(x: i64) -> i64 {
-    state seen: list<i64> = []
+    state seen: any = 1
     when { return x }
 }
 ",

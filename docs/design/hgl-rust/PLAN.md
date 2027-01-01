@@ -160,17 +160,18 @@ Ordinary values hold structs, tuples, lists, sets, dictionaries and nullables in
 and assertions (#4683). They are the engine's `Both`, `Vec` and `Option`, so no type is generated and a
 crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan of a structural `==`
 (`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
-result, a lifted call over such a value, and a connection of a nullable or of a list that grows.
+result, a lifted call over such a value, and a connection of a nullable composite or of a list that grows.
 
-Of 2b's cells, generated code has a `state` and a `cache` of a scalar with a first value (#4627), as the branches
-of 4a need one to show that they start fresh. Cells of other types are left.
+Of 2b's cells, generated code has a `state` and a `cache` of every ordinary value that a local can have (#4627,
+#5200). Left is one with no first value, but for a nullable, and one that holds a change.
 
-Of 4a, generated code has `if` and `switch` over a connection with one result or none (#4627, #4737): with
+Of 4a, generated code has `if` and `switch` over a connection (#4627, #4737, #5200): with
 and without `else`, by a `bool`, an integer, a text or an enum, with an early `return`, a `var` that a branch
-assigns and ordinary values. The result is a scalar, an enum, a struct, a tuple, a fixed list, or a set or a
-dictionary of scalars. A branch takes any of these, a dictionary of structs and an `atomic` struct. Reported with
-their place: a result that is a nullable, a dictionary of structs or an `atomic`, a window or a reference as a result or
-taken, more than one result, an enum in a node, and a test's local of an enum in a trace.
+assigns and ordinary values. A result is a scalar, an enum, a nullable of one, a struct, a tuple, a fixed list, an
+`atomic` of one of these three, a set of scalars, or a dictionary of scalars or of composites, and a branch takes
+any of these. Several results are the parts of one composite. A node takes, keeps and gives an enum and a nullable
+of one. Reported with their place: a nullable composite or a growing list as a result, a set or a dictionary among
+several results, and a window or a reference as a result or taken.
 A failure as the graph is built keeps the order of the source (ERR-17), without a second wiring of a branch.
 
 Of 4b, generated code has `map` over one or two dictionaries of scalars, with a scalar result (#4736): a callback

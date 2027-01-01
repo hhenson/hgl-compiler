@@ -157,7 +157,7 @@ impl Writer<'_> {
             return self.missing(at, "a compound assignment that does not read its place");
         }
         let write = if matches!(path, [Step::Key(_)]) {
-            format!("{PATH}::put(&mut {}, temp2, temp3)", self.locals[local])
+            format!("{PATH}::put(&mut {}, temp2, temp3)", self.name(local))
         } else {
             format!("*{} = temp3", self.element_at(local, "get_mut", at))
         };
@@ -175,7 +175,7 @@ impl Writer<'_> {
         };
         if matches!(self.bindings[local].ty, Type::Dict { .. }) {
             // ERR-6. A compound assignment adds no key.
-            let name = &self.locals[local];
+            let name = self.name(local);
             let found = format!("{name}.iter().find(|temp5| temp5.0 == temp2)");
             let found = format!("{found}.map(|temp5| temp5.1.clone())");
             return self.take(found, "value.missing_key", at);
@@ -186,7 +186,7 @@ impl Writer<'_> {
     /// EXPR-7. The element of the list `local` whose index is in `temp2`, by `get` or
     /// `get_mut`. An index below zero counts from the end.
     fn element_at(&self, local: LocalId, get: &str, at: Location) -> String {
-        let name = &self.locals[local];
+        let name = self.name(local);
         let index = format!("if temp2 < 0 {{ temp2 + {name}.len() as i64 }} else {{ temp2 }}");
         let found = format!("usize::try_from({index}).ok().and_then(|temp5| {name}.{get}(temp5))");
         self.take(found, "value.index_out_of_range", at)
@@ -244,9 +244,10 @@ impl Writer<'_> {
     pub(super) fn list(&mut self, value: &Value, changes: bool, depth: usize) -> String {
         match value.kind {
             ValueKind::Read(local)
-                if !changes && matches!(self.bindings[local].role, Role::Plain | Role::Setting) =>
+                if !changes
+                    && (self.plain(local) || self.bindings[local].role == Role::Setting) =>
             {
-                self.locals[local].clone()
+                self.name(local)
             }
             _ => self.value(value, depth),
         }

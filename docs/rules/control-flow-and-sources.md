@@ -539,13 +539,15 @@ hgl-rust: partial
   ownership without requiring cloneable leaves
   (`moving_reader_keeps_the_quote_before_edits`,
   `moving_reader_accepts_opaque_fixed_outputs`, #4547).
+- A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
+  an entry only the parts that ticked tick, and a new branch gives each part that it has
+  (`results.hgl`, #5200).
 - A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
   change of branch each part and key of the new result ticks, and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
-- Left: a result that is a nullable, a dictionary of structs, a growing list, an `atomic`, a
-  window or a reference.
+- Left: a result that is a nullable composite, a growing list, a window or a reference.
 
 ## CTRL-14
 
@@ -579,11 +581,12 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A branch gives one `var`, or the graph's result. A `var` that each path replaces before a
+- A branch gives each `var` that it assigns, or the graph's result. Several are the parts of one
+  composite, and each ticks alone (#5200). A `var` that each path replaces before a
   read keeps no producer (FN-3).
 - A bare graph return leaves struct fields silent, including nested fields
   (TIME-9, TST-7, #4830).
-- Left: a selection that gives more than one connection.
+- Left: a set or a dictionary among several results.
 
 ## CTRL-15
 

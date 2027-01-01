@@ -37,10 +37,13 @@ use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wire
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
 use crate::collections::{Entries, Keyed};
-use crate::composites::{self, PATH, Shape, together};
+use crate::composites::{self, PATH, Shape, nullable_scalar, together};
 use crate::names::ProgramNames;
 use crate::natives;
 use crate::program::place;
+
+/// What is said of a connection made of an ordinary value that is not written out.
+const ORDINARY: &str = "an ordinary value as a connection";
 
 /// What is said of a cell whose value is not written out.
 const NO_LITERAL: &str = "a cell of a trace that is no literal";
@@ -241,6 +244,10 @@ impl Writer<'_> {
             },
             // TYPE-14: the same connection. ERR-12: a guard proved it present.
             Wired::View { of, ty, .. } if struct_of(ty).is_some() => of,
+            // TYPE-14: the publications of a T as those of a `T?`, which are never null.
+            Wired::View { of, ty, .. } if nullable_scalar(ty).is_some() => {
+                return Ok(format!("wiring.nullable({})", self.taken(of, at)));
+            }
             Wired::View { .. } => return Err(TAKEN),
             Wired::Read { .. } => return Err("a read of a connection"),
             // TIME-9: no guard need have proved it, and a child of a null is
@@ -304,6 +311,14 @@ impl Writer<'_> {
             }
             Wired::Made { .. } => return Err("a connection made of parts"),
             Wired::Silent { ty, .. } => return Ok(self.silent(ty, at)),
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+                ..
+            } if let Some(held) = nullable_scalar(ty) => {
+                return self.nullable_constant(value, (ty, &held), *silent_null, at);
+            }
             Wired::Constant { value, ty, .. } => return self.constant(value, ty, at),
             _ => return Err("this connection"),
         };
@@ -525,6 +540,36 @@ impl Writer<'_> {
         }
     }
 
+    /// FN-3, TYPE-15: the same of a nullable `ty`, whose Rust type is `held`. A null is
+    /// published as any other value is. `silent` says that a null is an optional argument
+    /// left out, which has no value at all (UNIT-8).
+    fn nullable_constant(
+        &mut self,
+        value: &Operand,
+        (ty, held): (&Type, &str),
+        silent: bool,
+        at: Location,
+    ) -> Result<String, &'static str> {
+        let value = match value {
+            Operand::Value { value, .. } => &value.value,
+            Operand::Default { value, .. } => &value.value,
+            _ => return Err(ORDINARY),
+        };
+        let plain = simple::nullable_payload(value);
+        if let Some(plain) = &plain {
+            let written = simple::fitted_literal(plain).is_some()
+                || simple::scalar_literal(plain).is_some()
+                || self.member_literal(plain).is_some();
+            if !written {
+                return Err(ORDINARY);
+            }
+        } else if silent {
+            return Ok(self.silent(ty, at));
+        }
+        let value = self.nullable_cell(value);
+        Ok(format!("wiring.replay::<{held}>(vec![(0, {value})])"))
+    }
+
     /// FN-3: an ordinary value as a connection publishes once, at the start.
     fn constant(
         &mut self,
@@ -532,7 +577,6 @@ impl Writer<'_> {
         ty: &Type,
         at: Location,
     ) -> Result<String, &'static str> {
-        const ORDINARY: &str = "an ordinary value as a connection";
         let literal = match value {
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
             Operand::Default { value, .. } => hgl_lower::simple::scalar_literal(&value.value),

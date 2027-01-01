@@ -138,6 +138,10 @@ pub trait EntryParts: super::SnapshotParts<Value: Clone + PartialEq + Stored> {
             Self::Change::default()
         }
     }
+    /// CTRL-13. What a copy of these parts is given of them at `now`: those that were
+    /// published or lost then, or with `whole` each one.
+    #[doc(hidden)]
+    fn passed(&self, now: Time, whole: bool) -> Self::Change;
     /// TYPE-16i. Append one validity bit per leaf, in the order of the change.
     #[doc(hidden)]
     fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>);
@@ -226,6 +230,17 @@ impl<T: Stored + Default + Value + PartialEq> EntryParts for Stamped<T> {
             Some(value) if view.modified() => Moved::Given(value.clone()),
             None if view.held_before() => Moved::Lost,
             _ => Moved::Kept,
+        }
+    }
+
+    fn passed(&self, now: Time, whole: bool) -> Moved<T> {
+        let stamp = self.stamp();
+        if !whole && stamp != now && stamp != -now {
+            Moved::Kept
+        } else if stamp > NEVER {
+            Moved::Given(self.inside().clone())
+        } else {
+            Moved::Lost
         }
     }
 
@@ -357,6 +372,8 @@ impl EntryParts for () {
 
     fn moved((): &()) -> Self::Change {}
 
+    fn passed(&self, _: Time, _: bool) -> Self::Change {}
+
     fn validity((): &(), _: &mut Vec<bool>) {}
 
     fn read((): &()) -> Option<()> {
@@ -421,6 +438,13 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         Both {
             first: A::moved(&views.first),
             rest: B::moved(&views.rest),
+        }
+    }
+
+    fn passed(&self, now: Time, whole: bool) -> Self::Change {
+        Both {
+            first: self.first.passed(now, whole),
+            rest: self.rest.passed(now, whole),
         }
     }
 
@@ -577,6 +601,10 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
 
     fn moved(views: &Self::Views<'_>) -> Self::Change {
         Row(std::array::from_fn(|nth| P::moved(&views[nth])))
+    }
+
+    fn passed(&self, now: Time, whole: bool) -> Self::Change {
+        Row(self.0.each_ref().map(|part| part.passed(now, whole)))
     }
 
     fn validity(views: &Self::Views<'_>, bits: &mut Vec<bool>) {

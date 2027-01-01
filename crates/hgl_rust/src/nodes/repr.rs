@@ -3,6 +3,7 @@
 //! value code. A connection has another set of types (`composites`, `collections`).
 //!
 //! ```text
+//! enum Side                 Member
 //! i64?                      Option<i64>
 //! list<T>, list<T, 3>       Vec<T>
 //! set<T>                    Vec<T>, each member once
@@ -20,12 +21,10 @@ use hgl_lower::wire::shape::abstract_type;
 
 use crate::collections::Keyed;
 use crate::composites::PATH;
-use crate::graphs::{STR, scalar_type};
+use crate::graphs::{STR, scalar_type, single_type};
 
 /// The Rust type of a `bytes`.
 pub(super) const BYTES: &str = "::std::vec::Vec<u8>";
-/// That of a member of an enum of the program, by its place.
-pub(super) const MEMBER: &str = "usize";
 
 /// The most types that one is made of. A struct can hold another twice at each of many
 /// depths, and one that holds itself has no end (TYPE-6).
@@ -166,11 +165,7 @@ fn set_key(ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
 /// The Rust type of a scalar, a `bytes` or a member of an enum.
 fn scalar(ty: &Type) -> Option<&'static str> {
     match ty {
-        Type::Named {
-            kind: NamedKind::Enum,
-            ..
-        } => Some(scalar_type(ty).unwrap_or(MEMBER)),
         Type::Scalar(Scalar::Bytes) => Some(BYTES),
-        _ => scalar_type(ty),
+        _ => single_type(ty),
     }
 }

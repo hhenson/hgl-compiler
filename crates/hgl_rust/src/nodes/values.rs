@@ -16,10 +16,11 @@ use hgl_lower::nodes::Role;
 
 use crate::collections::PATH;
 use crate::composites::Shape;
+use crate::graphs::MEMBER;
 use crate::natives::{self, Native};
 use crate::program::place;
 
-use super::repr::{MEMBER, Repr};
+use super::repr::Repr;
 use super::{Writer, indent};
 
 impl Writer<'_> {
@@ -55,7 +56,7 @@ impl Writer<'_> {
     /// that. The engine's form of a composite, or of a dictionary of some, stands in a node
     /// alone, where lowering plans what is read of it. A dictionary has no other form to
     /// expect.
-    fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
+    pub(super) fn local_form(&self, ty: &Type) -> Option<(Option<Repr>, String)> {
         if let Some(repr) = self.repr(ty) {
             let text = repr.text();
             return Some((Some(repr), text));
@@ -437,7 +438,10 @@ impl Writer<'_> {
             {
                 crate::graphs::comparison_member(*index)
             }
-            K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
+            K::Literal(Constant::Member(module, declaration, member)) => {
+                let of = (*module, *declaration);
+                crate::graphs::enum_member(self.lowered.program, of, *member)
+            }
             K::Literal(Constant::Named(module, declaration)) => {
                 match Constant::literal(self.lowered.program, *module, *declaration) {
                     None => self.constant((*module, *declaration), at, false),

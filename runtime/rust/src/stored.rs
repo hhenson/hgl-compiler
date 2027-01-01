@@ -86,8 +86,9 @@ given!(Part: u8, u16, u32, u64, usize, Frame, Slab, std::sync::Arc<str>, &'stati
 
 // SAFETY: the same requirements as `Stored`.
 unsafe impl<T: Stored> Part for T {}
-// SAFETY: the elements lie behind a pointer and are dropped by the collection.
-unsafe impl<T: 'static + Send + Sync> Part for Vec<T> {}
+// SAFETY: the elements lie behind a pointer and are dropped by the collection. A
+// `state` or a `cache` of a list, a set or a dictionary is one (TIME-6).
+unsafe impl<T: 'static + Send + Sync> Stored for Vec<T> {}
 // SAFETY: as for `Vec`. A downstream crate could implement `Stored` for
 // `Box` of its own type, so a separate `Part` impl would overlap.
 unsafe impl<T: 'static + Send + Sync + ?Sized> Stored for Box<T> {}

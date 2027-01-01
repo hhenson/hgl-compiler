@@ -1,4 +1,4 @@
-//! Writes a node of scalars, windows, collections and composites from lowering's interface
+//! Writes a node of scalars, enums, windows, collections and composites from lowering's interface
 //! and executable handlers.
 //! The Rust engine wakes the piece using its passive mask. The piece tests
 //! admission, then runs each handler in the order supplied by lowering.
@@ -10,7 +10,7 @@ use hgl_analyser::{Detail, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
-use hgl_lower::nodes::{Demand, Guard, Handler, Kept, Node, Reason, Role, Work};
+use hgl_lower::nodes::{Demand, Guard, Handler, Node, Reason, Role, Work};
 
 use crate::composites::{self, Shape, port_type};
 use crate::graphs::{Piece, indent, scalar_type, unsupported};
@@ -18,6 +18,7 @@ use crate::names::{self, ProgramNames};
 use crate::program::place;
 use crate::windows::Window;
 
+mod cells;
 mod entries;
 mod format;
 mod functions;
@@ -237,7 +238,7 @@ pub(crate) fn write(
     } else {
         ("temp1", given.as_str())
     };
-    let Cells { first, names, .. } = &cells;
+    let cells::Cells { first, names, .. } = &cells;
     let _ = write!(
         text,
         "    impl Piece for {piece_type} {{
@@ -324,17 +325,6 @@ struct Updated {
     at: Location,
 }
 
-/// The Rust of a node's `state` and `cache` cells, the fields of its piece.
-#[derive(Default)]
-struct Cells {
-    /// Each with its type.
-    fields: String,
-    /// The statements that bind the first value of each, in written order.
-    first: String,
-    /// The names that these bind.
-    names: String,
-}
-
 struct Writer<'a> {
     lowered: &'a Lowered<'a>,
     node: Option<&'a Node>,
@@ -378,19 +368,7 @@ impl Writer<'_> {
     /// Report unsupported interface features without consulting typed bodies.
     fn refuse_interface(&mut self) {
         let node = self.node.expect("node context");
-        for cell in &node.cells {
-            if cell.initial.is_some() && scalar_type(&cell.ty).is_some() {
-                continue;
-            }
-            let kind = match cell.kept {
-                Kept::State => "state",
-                Kept::Cache => "cache",
-            };
-            self.decline(
-                cell.at,
-                format_args!("the `{kind}` cell `{}`", self.bindings[cell.local].name),
-            );
-        }
+        self.refuse_cells();
         for supplied in &node.injected {
             let form = if node.timer.is_some_and(|(_, local)| local == supplied.local) {
                 "timer"
@@ -417,40 +395,6 @@ impl Writer<'_> {
                 Reason::Statement => "an unlowered node statement",
             };
             self.decline(refusal.at, what);
-        }
-    }
-
-    /// TIME-5, TIME-6: each cell is a field of the piece, which the engine makes at
-    /// every start of the node. A first value can read the cells before it.
-    fn cells(&mut self) -> Cells {
-        let mut cells = Cells::default();
-        self.starting = true;
-        for cell in &self.node.expect("node context").cells {
-            let (Some(ty), Some(first)) = (scalar_type(&cell.ty), &cell.initial) else {
-                continue;
-            };
-            let from = self.value(first, 3);
-            let name = &self.locals[cell.local];
-            let _ = write!(cells.fields, " {name}: {ty},");
-            let _ = write!(cells.names, " {name},");
-            let _ = writeln!(cells.first, "            let {name}: {ty} = {from};");
-        }
-        self.starting = false;
-        for text in [&mut cells.fields, &mut cells.names] {
-            if !text.is_empty() {
-                text.push(' ');
-            }
-        }
-        cells
-    }
-
-    /// What names the ordinary value `local`: a cell is a field of the piece.
-    fn name(&self, local: LocalId) -> String {
-        let name = &self.locals[local];
-        if self.bindings[local].role == Role::Cell && !self.starting {
-            format!("self.{name}")
-        } else {
-            name.clone()
         }
     }
 
