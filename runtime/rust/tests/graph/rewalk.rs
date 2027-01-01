@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use hgl_engine::composite::{self, InPlace, Moved};
 use hgl_engine::{
-    Activity, Cx, Dict, Fault, Join, Keyed, Named, NodeDesc, Out, Parts, Piece, Wiring, stored,
+    Activity, Cx, Dict, Fault, Join, Keyed, Named, NodeDesc, NodeId, Out, Parts, Piece, Wire,
+    Wiring, stored,
 };
 
 use crate::common::Alone;
+use crate::common::branches::IF;
 use crate::common::composites::{PartialQuote, Quote};
 use crate::common::members::Act::{Remove, Set};
 use crate::common::members::{Both, INNER, MAP, Shown, Silent, desc, dict, maybe, said, say};
@@ -455,9 +457,63 @@ node! {
     }
 }
 
-/// TIME-3, TIME-7, TIME-10. A member that follows one part of its entry hears of it on the
-/// walks that edit it, and not where another walk at the time edits its sibling. An equal
-/// write, a loss and the first value after it count.
+node! {
+    /// True from the first tick on. It ticks once.
+    Begun, 7, {}, (d: Dict<i64, i64>) -> bool,
+    |_own, out, _cx| {
+        if d.valid() && !out.valid() {
+            out.write(true);
+        }
+    }
+}
+
+/// Who gives the quotes.
+#[derive(Clone, Copy, Debug)]
+enum By {
+    /// A node, in a dictionary of its own.
+    Node,
+    /// The members of a `map`.
+    Map,
+    /// An `if` that copies what such a `map` in it gives.
+    Copy,
+}
+
+/// The quote of key 1, edited for each of `xs` as [`PartialQuote`] does, and the source to
+/// wake for the next of them.
+fn quotes(graph: &mut Wiring, by: By, xs: &[i64]) -> (NodeId, Wire<Dict<i64, InPlace<Quote>>>) {
+    let script = (1..).zip(xs.iter().copied());
+    if let By::Node = by {
+        let x = crate::common::members::value(graph, script.collect());
+        return (x.node(), graph.node::<Quotes>((), (x,)));
+    }
+    let script = script.map(|(at, x)| (at, vec![Set(1, x)]));
+    let d = dict(graph, script.collect());
+    let mapped = |graph: &mut Wiring, d: Wire<Dict<i64, i64>>| {
+        graph.map(MAP, Join::Inner, (d,), |inner, (x,)| {
+            inner.node::<PartialQuote>((), (x,))
+        })
+    };
+    let quotes = if let By::Copy = by {
+        let on = graph.node::<Begun>((), (d,));
+        graph.if_then(IF, on, |branch| {
+            let d = branch.outer(d);
+            mapped(branch, d)
+        })
+    } else {
+        mapped(graph, d)
+    };
+    (d.node(), quotes)
+}
+
+/// Each way to give the quotes, for a reader of the bid and for one of the ask.
+fn readers() -> impl Iterator<Item = (By, bool)> {
+    let ways = [By::Node, By::Map, By::Copy];
+    ways.into_iter().flat_map(|by| [(by, false), (by, true)])
+}
+
+/// TIME-3, TIME-7, TIME-10, CTRL-13. A member that follows one part of its entry hears of it
+/// on the walks that edit it, and not where another walk at the time edits its sibling. An
+/// equal write, a loss and the first value after it count.
 #[test]
 fn a_part_of_an_entry_is_told_once_for_each_edit() {
     // The time, what is given, and what the readers of the bid and the ask are told.
@@ -474,20 +530,9 @@ fn a_part_of_an_entry_is_told_once_for_each_edit() {
         (11, 6, "6", Some("7")),
         (11, 9, "9", None),
     ];
-    for (mapped, ask) in [(false, false), (false, true), (true, false), (true, true)] {
+    for (by, ask) in readers() {
         let mut graph = Wiring::new();
-        let script = (1..).zip(steps).map(|(at, (_, x, ..))| (at, x));
-        let (source, quotes) = if mapped {
-            let script = script.map(|(at, x)| (at, vec![Set(1, x)]));
-            let d = dict(&mut graph, script.collect());
-            let quotes = graph.map(MAP, Join::Inner, (d,), |inner, (x,)| {
-                inner.node::<PartialQuote>((), (x,))
-            });
-            (d.node(), quotes)
-        } else {
-            let x = crate::common::members::value(&mut graph, script.collect());
-            (x.node(), graph.node::<Quotes>((), (x,)))
-        };
+        let (source, quotes) = quotes(&mut graph, by, &steps.map(|(_, x, ..)| x));
         let result = graph.map(MAP, Join::Inner, (quotes,), |inner, (entry,)| {
             let parts = inner.entry_parts(entry);
             let part = if ask { parts.rest.first } else { parts.first };
@@ -501,7 +546,47 @@ fn a_part_of_an_entry_is_told_once_for_each_edit() {
             run.cycle(now).unwrap();
             let told = if ask { asked } else { Some(bid) };
             let told: Vec<_> = told.into_iter().collect();
-            assert_eq!(said(), told, "mapped {mapped}, ask {ask}, step {nth}");
+            assert_eq!(said(), told, "{by:?}, ask {ask}, step {nth}");
+        }
+        run.stop().unwrap();
+    }
+}
+
+/// CTRL-2, TIME-3. A member that starts on a later walk takes the part that an earlier cycle
+/// gave, once, though that walk edits only its sibling.
+#[test]
+fn a_member_entering_on_a_later_walk_samples_a_held_part_once() {
+    // The time, what is given, whether the reader starts, and what it is told of each part.
+    let steps = [
+        (10, 2, false, None, None),
+        (11, 5, false, None, None),
+        (11, 7, true, Some("7"), Some("3")),
+        (11, 9, false, Some("9"), None),
+        (11, 4, false, Some("4"), Some("5")),
+        (12, 7, false, Some("7"), None),
+    ];
+    for (by, ask) in readers() {
+        let mut graph = Wiring::new();
+        let (source, quotes) = quotes(&mut graph, by, &steps.map(|(_, x, ..)| x));
+        // Its own time is after all of the steps: only the wake below plays it.
+        let who = dict(&mut graph, vec![(100, vec![Set(1, 1)])]);
+        let result = graph.map(MAP, Join::Inner, (who, quotes), |inner, (_, entry)| {
+            let parts = inner.entry_parts(entry);
+            let part = if ask { parts.rest.first } else { parts.first };
+            inner.node::<Price>((), (part,))
+        });
+        graph.result(result);
+        let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+        said();
+        for (nth, (now, _, starts, bid, asked)) in steps.into_iter().enumerate() {
+            run.wake(source);
+            if starts {
+                run.wake(who.node());
+            }
+            run.cycle(now).unwrap();
+            let told = if ask { asked } else { bid };
+            let told: Vec<_> = told.into_iter().collect();
+            assert_eq!(said(), told, "{by:?}, ask {ask}, step {nth}");
         }
         run.stop().unwrap();
     }
