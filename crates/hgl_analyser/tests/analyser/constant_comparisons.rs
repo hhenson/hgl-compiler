@@ -353,23 +353,25 @@ test joined {{
 
 /// TYPE-8, OPS-2, GEN-5l: `==` of two `any` with no value here is held for the
 /// run beside an `eq_` of two `any?`, which core's outranks. That `eq_` counts
-/// where an operand is an `any?`, and so do one of two `any` and a `compare_`,
-/// which core's `==` may read (#5766).
+/// where an operand is an `any?`, and so does one of two `any`. A `compare_` of
+/// two `any?` decides too, as core's `==` reads it (OPS-12): the comparison has
+/// the value it gives, and is refused where that is not worked out (#5766).
 #[test]
 fn an_equality_of_optional_boxes_decides_no_comparison_of_required_ones() {
-    for (operator, ty, compared, counts) in [
-        ("eq_", "any?", "LEFT == RIGHT", false),
-        ("eq_", "any?", "LEFT != RIGHT", false),
-        ("ne_", "any?", "LEFT != RIGHT", false),
-        ("eq_", "any?", "LEFT == MAYBE", true),
-        ("eq_", "any?", "MAYBE == MAYBE", true),
-        ("eq_", "any", "LEFT == RIGHT", true),
-        ("compare_", "any?", "LEFT == RIGHT", true),
+    let truth = "bool => true";
+    let less = "CmpResult => .less";
+    // The reader does not add to a `datetime`, as for `UNREAD`.
+    let unread = "CmpResult => if CLOCK + 1s == CLOCK { .equivalent } else { .less }";
+    for (operator, ty, result, compared, refused) in [
+        ("eq_", "any?", truth, "LEFT == RIGHT", false),
+        ("eq_", "any?", truth, "LEFT != RIGHT", false),
+        ("ne_", "any?", truth, "LEFT != RIGHT", false),
+        ("eq_", "any?", truth, "LEFT == MAYBE", true),
+        ("eq_", "any?", truth, "MAYBE == MAYBE", true),
+        ("eq_", "any", truth, "LEFT == RIGHT", true),
+        ("compare_", "any?", less, "LEFT == RIGHT", false),
+        ("compare_", "any?", unread, "LEFT == RIGHT", true),
     ] {
-        let result = match operator {
-            "compare_" => "CmpResult => .less",
-            _ => "bool => true",
-        };
         let text = format!(
             r#"
 const fn given<T>(value: T) -> T => value
@@ -378,6 +380,7 @@ const TEXT: str = given<str>("a")
 const LEFT: any = NUMBER
 const RIGHT: any = TEXT
 const MAYBE: any? = NUMBER
+const CLOCK: datetime = @2026-01-01T00:00Z
 const fn flag<const enabled: bool>() -> bool => enabled
 test boxes {{
     impl const fn {operator}(lhs: {ty}, rhs: {ty}) -> {result}
@@ -386,9 +389,9 @@ test boxes {{
 "#
         );
         let found = codes(&text);
-        if counts {
-            let refused = "type/generic.argument_constant".to_string();
-            assert!(found.contains(&refused), "{found:?}\n{text}");
+        if refused {
+            let code = "type/generic.argument_constant".to_string();
+            assert!(found.contains(&code), "{found:?}\n{text}");
         } else {
             assert_eq!(found, NONE, "{text}");
         }

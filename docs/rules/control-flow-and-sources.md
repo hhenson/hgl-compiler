@@ -270,7 +270,7 @@ analyser: partial
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
 - After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
-- `return case` before a label on its line takes the value, and is warned of at `case` (`switch.return_value`) where the program would be accepted too with the `return` ended before that name. The parser keeps the label that `case` then begins, the builder makes the store of that reading, and the whole program is analysed in it (`return_labels`), so the names must exist and the labels be distinct. Each `return` is judged with the others as they stand. None is judged together with another, since a conflict of one can go away with any of the others. The bodies that its function cannot change are left unread, as in a rejection case (TST-13). An alternate label deeper than a syntax tree may be is not read. The code of a documentation example is read too (SDOC-9). `@suppress_warning` takes the code (ERR-10). Left: each such `return` has its whole file built again, and the names and signatures of the program read again (#5500).
+- `return case` before a label on its line takes the value. A `return` that takes any name, with a label behind it on the same line, is warned of at the name (`switch.return_value`, `warnings.rs`). The form of the line alone decides (`name_before_label` in `hgl_parser`): not what the name is, nor whether the `return` needs a value, nor an error elsewhere. A name in parentheses, and a label after a line break, give no warning. The code of a documentation example is read too (SDOC-9). `@suppress_warning` takes the code (ERR-10).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
@@ -767,7 +767,7 @@ hgraph: done
 
 analyser: done
 
-- A source's shape: no temporal parameter (`source.input`), no `when` (`source.when`), no `var`, and no `inject` of `out`, `scheduler` or `alarm` (`source.statement`)
+- A source's shape: no temporal parameter (`source.input`), no `when` (`source.when`), no `var`, and no `inject` of `out`, `scheduler`, `alarm` or `buffer_pool` (`source.statement`; the last as no source reads a pool, TIME-13)
 - One with a declaration or a hook has its declarations, `start`, one block that holds every `yield` (`{ }`, `while` or `for`), and `stop`, in that order and nothing else: a statement outside the block, a second block, a hook out of order and a `yield` in a hook or declaration initializer are `source.statement`
 - Its declarations and hooks stand in its body itself and each hook once, as a node's do (TIME-5)
 - Its body is read: its declarations and hooks as a node's, and its other statements as value code, with each `yield`'s value held to the result's type
