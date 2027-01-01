@@ -939,6 +939,7 @@ mod tests {
             limits: LimitArgs {
                 nesting_limit: Default::default(),
                 tree_depth_limit: Default::default(),
+                lowering: Default::default(),
             },
             denied: vec![],
             jobs: None,

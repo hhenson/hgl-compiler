@@ -7,11 +7,15 @@ returns plans that preserve its places and source spans. The first pass
 uses the checked Core string operator and the body's local declarations.
 Further passes belong beside it in `hgl_lower::optimise`.
 
-The one entry is `lower(program, limits, passes, diagnostics) -> Lowered`. The
-limits are the target's (FN-17); a target's driver supplies them. `Lowered`
+The one entry is `Lowered::of(program, &limits, diagnostics)`. Its caller gives
+the `Limits` (FN-17, CTRL-5), whose defaults are in `limits`, and a transpiler
+reads them from `Lowered::limits()`. `limits::check` is for a program that no
+target writes. `lower` and `check_program` are the same two with the limits
+apart: the drivers still call them with their target's own. `Lowered`
 (`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`,
 its `Runs`, `Services`, `Graphs` and `Nodes`.
 A transpiler reads these from `&Lowered`.
+`Lowered::facts` gives a writer the program's declarations without their bodies.
 
 | Module | What it decides | Rules |
 | --- | --- | --- |
@@ -31,6 +35,8 @@ A transpiler reads these from `&Lowered`.
 | `rounds` | By program, which dispatch calls lead back to the graph that they stand in (`Plan::rounds`) and which lead into such a round from outside (`Plan::enters`). The analyser finds both while it checks what a program calls, and this pass looks each lowered call up by its caller's instance and its place (`dispatch_round`). A target opens a table of layouts at each call that enters, `hgl_engine::Layouts` in the engine and `hglrt::Round` on hgraph, with the bound `wire::LAYOUTS`. A layout's key is the arm and `Call::layout_values` | GEN-39g |
 | `simple` | Recognizes ordinary literals, including negated literals, and locals (`Simple`) for `hgl_rust`. It decodes literal trace publications (`literal`, and `entries` of a set or a dictionary) and converts duration offsets or datetime literals to microseconds from the start (`micros`). Ordinary value and trace literal recognition excludes widened expressions. | EXPR-2, LEX-7, UNIT-7, TST-7 |
 | `types` | A struct's fields and descendants, whether a struct has none, and which values are read whole only where they are all valid | TYPE-3, TYPE-4, TYPE-9, TIME-1 |
+| `facts` | Nothing: the names, kinds, fields and signatures of declarations (`Facts`), with no body, for the writers to read in place of the analysed program | UNIT-4, FN-1, TYPE-4, TYPE-7, UNIT-13, NATIVE-6 |
+| `vocabulary` | Nothing: the types, constants, literals and endpoint operations that facts and lowered forms are said with, under one path. No expression, statement, body or callee of the analyser is among them | TYPE-2, LEX-11, TIME-9 |
 | `code` | Hook blocks, binding modes, choices, publication and exit, and what a call calls (`Target`) | EXPR-3, EXPR-19, FN-7, FN-13, GEN-5, CTRL-10, TIME-7 |
 | `operations` | The checked list of core's native functions, each by its name, form and declared types (a function's type parameters by position, GEN-8). Analysis and the selected target body determine failure and effects. `Operations` finds the row of a declaration, and `code::Target::Operation` names it. A row marked `ahead` is one that a runtime may have before the pinned core declares it | NATIVE-1, NATIVE-5, NATIVE-7, OPS-4, ERR-5 |
 | `store` | `Keys::of` expresses store keys in a node's or source's configuration for checks at attachment. It follows fixed arguments through value helpers, using the selected instances and defaults. It identifies core's recorder separately. Keys that change around a cycle are left to the operation | CAP-6, TIME-8, TIME-12, CRUN-8 |
@@ -38,7 +44,7 @@ A transpiler reads these from `&Lowered`.
 | `meshes` | The meshes that each application and test asks, each with its generic arguments (`Mesh`): its implementations as graphs, and the table from a key's struct to one of them. For each run, what is asked from outside and in line, and the groups of joined meshes, one host each (`MeshRun`). `Stands` says of an ask in a graph whether it is in line and at which path, as the graph is composed. It warns of a mesh that nothing asks in line | MESH-2, MESH-3, MESH-8, MESH-9, MESH-10, GEN-40 |
 | `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and takes the outermost temporal child as one node (`Child` names it for a report). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. `services` reads it to time each run (below) | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
 | `optimise` | Which `str` and `bytes` assignments append in place, which concatenations are written as ordered append pieces, and which constant expressions may make a `bytes` | TYPE-1, TYPE-24, EXPR-3 |
-| `reasons` | The named forms lowering does not write. Each `Reason` has a name and display text, with its rule where known, and the issue that tracks it or why it has none. A program in `tests/reasons.rs` reaches each of `WIRE`, but for `WIRE_FIELD_DEFAULT`, `MAP_DEFERRED` and `RULED_OUT`. The last stands where a check has already rejected the form: it is a fault of the compiler and no form to write. Both emitters report a refusal through `Reason::report`: a form not written yet as a local `target.unsupported`, with a link to its issue where the reason has one and no note where it has none, and `RULED_OUT` as `compiler.fault`. The hgraph emitter also uses `Reason` for its own refusals. The Rust emitter accepts display text for its own refusals. See `EACH`, `SELECTION`, `WIRE` and `RUNS` in the [lowering refusal catalogues](../../crates/hgl_lower/src/reasons.rs). | the rule a reason names, if any |
+| `reasons` | The named forms lowering does not write. Each `Reason` has a name and display text, with its rule where known, and the issue that tracks it or why it has none. A program in `tests/reasons.rs` reaches each of `WIRE`, but for `WIRE_FIELD_DEFAULT`, `MAP_DEFERRED` and `RULED_OUT`. The last stands where a check has already rejected the form: it is a fault of the compiler and no form to write. Both emitters report a refusal through `Reason::report`: a form not written yet as a local `target.unsupported`, with a link to its issue where the reason has one and no note where it has none, and `RULED_OUT` as `compiler.fault`. The hgraph emitter also uses `Reason` for its own refusals. So does the Rust emitter in `graphs.rs`, from `hgl_rust::reasons`; its other files still accept display text. A report carries the reason's name as `unsupported_reason`. See `EACH`, `SELECTION`, `WIRE` and `RUNS` in the [lowering refusal catalogues](../../crates/hgl_lower/src/reasons.rs). | the rule a reason names, if any |
 
 Two modules decide nothing, and a third almost nothing. They re-export
 what the analyser decides, so that a target names it through lowering:

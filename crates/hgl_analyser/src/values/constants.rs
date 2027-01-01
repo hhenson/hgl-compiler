@@ -562,7 +562,9 @@ impl<'a> Typer<'a> {
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         let parameter = |at| match given_value_type(generics, given, at)? {
             // GEN-13b: one written without a type is of its argument's.
-            Type::Unknown => bound_constant_type(self.env.program, at, given.iter().copied()),
+            Type::Unknown | Type::Hole => {
+                bound_constant_type(self.env.program, at, given.iter().copied())
+            }
             // The call has yet to say what a part of the type is.
             ty if !whole(&ty) || mentions(&ty, &own) => None,
             // ERR-12: the typing pass selects an operator that reads a `T?`.
@@ -679,7 +681,7 @@ impl<'a> Typer<'a> {
             .and_then(|generic| match &generic.kind {
                 // GEN-13b: one written without a type is of the type its
                 // argument, or the `requires`, gives it.
-                GenericKind::Value(Type::Unknown) if !generic.inferred_list_size => {
+                GenericKind::Value(Type::Unknown | Type::Hole) if !generic.inferred_list_size => {
                     match self.untyped_parameter_types(at).as_slice() {
                         [ty] => Some(ty.clone()),
                         _ => Some(Type::Unknown),
@@ -909,7 +911,7 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() && self.flow.bound().is_empty() {
             return read;
         }
-        read.substituted(&|at| {
+        let placed = read.substituted(&|at| {
             self.env
                 .instance()
                 .iter()
@@ -919,7 +921,13 @@ impl<'a> Typer<'a> {
                     Argument::Constant(given) => Some(given.value.clone()),
                     Argument::Type(_) | Argument::NoResult => None,
                 })
-        })
+        });
+        crate::constant::scalars_compared(
+            placed,
+            self.env.program,
+            &self.constants,
+            super::part_equalities::compare_constants,
+        )
     }
 
     /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
@@ -1089,7 +1097,9 @@ impl<'a> Typer<'a> {
             Err(Fault::NotConstant) => Some(Refused::NoConstant(
                 "the compiler does not know its value here",
             )),
-            Ok(value) if !crate::constant::worked_out(value) => {
+            Ok(value)
+                if !crate::constant::worked_out(value) || crate::constant::unselected(value) =>
+            {
                 let expected = expected.filter(|expected| whole(expected));
                 let failed = self
                     .typed_value(node, expected)
