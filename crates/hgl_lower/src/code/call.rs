@@ -299,7 +299,9 @@ impl Endpoint {
 }
 
 impl Pass {
-    /// The callee may change what it is given.
+    /// The callee may change the place it is given, which is looked up after
+    /// the last argument. An endpoint that the callee writes is no such place:
+    /// [`Lent::writes`] says so, and it is evaluated in its turn.
     pub fn assigns(self) -> bool {
         matches!(self, Pass::Place { .. } | Pass::CopyBack)
     }

@@ -164,6 +164,8 @@ impl Row {
 ///
 /// Each unknown is taken out in turn: what is at least one sum and at most
 /// another says that the first is at most the second (Fourier and Motzkin).
+/// The offset of a key counts once in each tie, so it goes before a length
+/// that counts more often: what is then left is still rounded.
 /// True says only that none of this rules the rows out: between whole numbers
 /// there may be none, and past the limit nothing is told. The concrete
 /// instance then checks its key (GEN-13).
@@ -183,9 +185,13 @@ pub(super) fn some_offsets_fit(rows: Vec<Row>) -> bool {
                 held.iter().filter(|row| row.times[at] > 0).count(),
                 held.iter().filter(|row| row.times[at] < 0).count(),
             );
-            (up + down > 0).then_some((up * down, at))
+            // Nothing is lost between whole numbers where the unknown counts
+            // once in each row of one side, so such a one is first.
+            let exact = held.iter().all(|row| row.times[at] <= 1)
+                || held.iter().all(|row| row.times[at] >= -1);
+            (up + down > 0).then_some((!exact, up * down, at))
         };
-        let Some((_, at)) = (0..unknowns).filter_map(pairs).min() else {
+        let Some((_, _, at)) = (0..unknowns).filter_map(pairs).min() else {
             return true;
         };
         let (with, mut left): (Vec<Row>, Vec<Row>) =
