@@ -178,6 +178,8 @@ pub(super) struct Told<'t> {
     pub(super) field: Option<(&'t TokenSite, &'t Type)>,
     /// GEN-7c: the parts of the condition the caller states too.
     pub(super) stated: &'t [crate::body::Site],
+    /// GEN-7c.2: the quantifiers known for the entries of a pack of the caller's.
+    pub(super) stated_entries: &'t [stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'t [PredicateAnswer],
     /// GEN-10a: trial entries visible only to types(), without placing keys.
@@ -513,6 +515,7 @@ pub(super) fn requires_holds(
         annotation: &keyed_type,
         symbolic: &symbolic,
         stated: place.stated,
+        stated_entries: place.stated_entries,
         deferred: place.deferred,
         callable: &callable,
         constant: place.constant,
@@ -698,6 +701,8 @@ pub(super) struct PackScope<'a> {
     pub(super) symbolic: &'a KeyedType<'a>,
     /// See [`Told::stated`].
     pub(super) stated: &'a [crate::body::Site],
+    /// See [`Told::stated_entries`].
+    pub(super) stated_entries: &'a [stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
     /// Whether a requirement inside a quantifier holds.

@@ -185,6 +185,15 @@ struct Reflection {
     both_ways: Vec<Vec<crate::body::Site>>,
 }
 
+/// GEN-7c: what the caller's `requires` makes known of a callee's condition.
+#[derive(Clone, Copy)]
+struct StatedOfCallee<'s> {
+    /// The parts that hold, or that each instance answers.
+    parts: &'s [crate::body::Site],
+    /// The quantifiers that hold for the entries of one pack of the caller's.
+    entries: &'s [stated::StatedEntry],
+}
+
 /// The operands of a `requires`.
 #[ext(RequirementSource)]
 impl SourceUse {
@@ -1263,6 +1272,7 @@ impl<'a> Typer<'a> {
                 reads: None,
                 field: None,
                 stated: &[],
+                stated_entries: &[],
                 deferred: &[],
                 reflected_views: &[],
                 value_types: &[],
@@ -1420,6 +1430,7 @@ impl<'a> Typer<'a> {
         let (memberships, past_limit) = (choices.memberships, choices.past_limit);
         let mut combinations = choices.trials;
         let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
+        let entries = self.stated_entries_of(callee, (generics, type_packs), condition);
         // GEN-7c, condition 6: what the callee asks of an operator is judged
         // in each instance.
         stated.extend(
@@ -1439,6 +1450,10 @@ impl<'a> Typer<'a> {
                 .map(SourceUse::site),
         );
         stated.extend(&self.left_to_instance);
+        let stated = StatedOfCallee {
+            parts: &stated,
+            entries: &entries,
+        };
         if !memberships.is_empty() && combinations.is_empty() {
             self.report_branch_admission(untold_with_reason(
                 program,
@@ -1568,7 +1583,7 @@ impl<'a> Typer<'a> {
                     callee,
                     (&placed_generics, &placed_packs),
                     laws,
-                    (&stated, if wait_for_types { &empty } else { pending }),
+                    (stated, if wait_for_types { &empty } else { pending }),
                     (&[], None),
                 );
                 if held == Some(Some(true)) {
@@ -1592,7 +1607,7 @@ impl<'a> Typer<'a> {
                         (&placed_generics, &placed_packs),
                         trials,
                         laws,
-                        (&stated, pending),
+                        (stated, pending),
                     ) && self.results.diagnostics.len() == reports
                     {
                         return None;
@@ -1697,7 +1712,7 @@ impl<'a> Typer<'a> {
         callee: (usize, usize),
         given: (&[Argument], &[hir::TypePackArgument]),
         laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &Reflection),
+        (stated, pending): (StatedOfCallee<'_>, &Reflection),
         (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
     ) -> Option<Option<bool>> {
         let judge = |typer: &mut Self,
@@ -1710,7 +1725,8 @@ impl<'a> Typer<'a> {
                     None,
                     TrialFacts {
                         laws,
-                        stated,
+                        stated: stated.parts,
+                        stated_entries: stated.entries,
                         deferred,
                         reflected_views,
                         value_types,
@@ -1767,7 +1783,7 @@ impl<'a> Typer<'a> {
         (generics, packs): (&[Argument], &[hir::TypePackArgument]),
         trials: &[Vec<(usize, Type)>],
         laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &Reflection),
+        (stated, pending): (StatedOfCallee<'_>, &Reflection),
     ) -> bool {
         let program = self.env.program;
         let own = self.env.generic_locations();

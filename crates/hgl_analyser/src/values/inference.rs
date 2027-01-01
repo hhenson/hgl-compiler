@@ -3750,9 +3750,9 @@ impl Typer<'_> {
         value
     }
 
-    /// EXPR-9, GEN-2, GEN-7: keeps a dictionary key or value whose column
-    /// has no type yet, for a generic graph's instance to read again in the
-    /// type the column settles as. One whose type does not turn on its place
+    /// EXPR-9, GEN-2, GEN-7: keeps an entry of a list or a set, or a dictionary
+    /// key or value, whose siblings have no type yet, for a generic graph's
+    /// instance to read again in the type they settle as. One whose type does not turn on its place
     /// is not kept.
     pub(super) fn retain_entry(&mut self, node: &SourceUse) {
         if !self.modes.graph()

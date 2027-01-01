@@ -174,6 +174,9 @@ pub(super) struct TrialFacts<'a> {
     pub(super) options: &'a [CandidateOption],
     /// GEN-7c: the parts of the condition the caller's `requires` states.
     pub(super) stated: &'a [crate::body::Site],
+    /// GEN-7c.2: the quantifiers of the condition that the caller's `requires`
+    /// makes known for the entries of a pack of its own.
+    pub(super) stated_entries: &'a [super::stated::StatedEntry],
     /// GEN-7c: answers for unresolved reflected predicates in a trial.
     pub(super) deferred: &'a [PredicateAnswer],
     /// GEN-10a: trial entries visible only to types(), without placing keys.
@@ -354,8 +357,10 @@ impl<'a> Typer<'a> {
     ) -> Option<bool> {
         // GEN-7c, GEN-5j: splitting a guard preserves the caller's facts.
         let stated = self.stated_parts(callee, generics, part);
+        let stated_entries = self.stated_entries_of(callee, generics, part);
         let trial = TrialFacts {
             stated: &stated,
+            stated_entries: &stated_entries,
             reads,
             laws,
             options,
@@ -633,6 +638,7 @@ impl<'a> Typer<'a> {
                 reads: trial.reads,
                 field: None,
                 stated: trial.stated,
+                stated_entries: trial.stated_entries,
                 deferred: trial.deferred,
                 reflected_views: trial.reflected_views,
                 value_types: trial.value_types,
