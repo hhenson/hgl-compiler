@@ -61,6 +61,7 @@ pub(crate) fn run(arguments: &DocArgs) -> ExitCode {
     } = checked::check(
         &parsed.sources,
         &parsed.files,
+        &parsed.kept,
         &parsed.diagnostics,
         &parsed.example_diagnostics,
         Analysis::Tests,
