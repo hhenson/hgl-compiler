@@ -570,6 +570,53 @@ fn a_tuple_read_behind_repeated_field_types_is_judged_once() {
     }
 }
 
+/// Checks a call with two and with three arguments of a function whose
+/// `requires` reads a pair behind two quantifiers, over the fields of `Wide`
+/// and over theirs. `Wide` has `fields`.
+fn check_wide(fields: &[String], outside: &str) {
+    let fields: String = (fields.iter().enumerate())
+        .map(|(at, ty)| format!("    f{at}: {ty}\n"))
+        .collect();
+    for (arguments, expected) in [("1, 2", vec![]), ("1, 2, 3", vec![outside])] {
+        let (codes, report) = reported(&format!(
+            "struct Row {{ v: i64 }}\n\
+             struct Tag<const n: i64> {{ v: i64 }}\n\
+             struct Deep {{ row: Row }}\n\
+             struct Wide {{\n{fields}}}\n\
+             const fn f<...Ts>(xs: ...Ts) -> i64 requires each p in arg_keys(Ts) {{ p == p || any T in field_types(Wide) {{ any F in field_types(T) {{ any G in field_types(F) {{ (7, 9)[p] == 7 }} }} }} }} => 1\n\
+             const fn e() -> i64 => f({arguments})\n"
+        ));
+        assert_eq!(codes, expected, "{arguments}: {report}");
+    }
+}
+
+/// EXPR-7, GEN-10f: the fields of a struct are all visited, however many they
+/// are, so a read that only the type of the last one leads to is judged as
+/// where that field is the first (#5777).
+#[test]
+fn a_tuple_read_behind_many_field_types_is_judged_in_any_order() {
+    let mut fields: Vec<_> = (1..=hgl_analyser::INSTANCES)
+        .map(|size| format!("list<i64, {size}>"))
+        .collect();
+    fields.push("Deep".to_string());
+    check_wide(&fields, "type/tuple.index");
+    fields.rotate_right(1);
+    check_wide(&fields, "type/tuple.index");
+}
+
+/// GEN-13, EXPR-7: past the limit on struct applications, whether a read is in
+/// a pass is reported as not told, and not taken for none. A call that puts no
+/// index outside its tuple does not ask (#5777).
+#[test]
+fn a_tuple_read_behind_too_many_struct_applications_reports_the_limit() {
+    let tags = |count: usize| (0..count).map(|n| format!("Tag<{n}>"));
+    let deep = || std::iter::once("Deep".to_string());
+    let at_limit: Vec<_> = tags(hgl_analyser::INSTANCES).chain(deep()).collect();
+    check_wide(&at_limit, "type/tuple.index");
+    let past_limit: Vec<_> = tags(hgl_analyser::INSTANCES + 1).chain(deep()).collect();
+    check_wide(&past_limit, "type/generic.instance_limit");
+}
+
 /// EXPR-7, GEN-10b, GEN-10d, GEN-17a: the same where the equality binds a
 /// generic parameter, for a struct's pack, and for the positions that a
 /// callback's own pack has in a named pack (#5777).
