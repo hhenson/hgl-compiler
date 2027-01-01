@@ -10,6 +10,7 @@ use crate::substitution::Specialization;
 use crate::types::{CallArguments, NamedKind};
 use crate::values::inference::generic_value_place;
 use crate::values::operands::{DeclarationOperands, SourceOperands, branch_has_tail};
+use crate::values::read_state::ExpressionFit;
 use crate::values::requirements::{PredicateReads, contains_location, tests_its_body};
 
 /// GEN-8: the generic arguments written at an application, as the reading of
@@ -850,7 +851,8 @@ impl Typer<'_> {
                     .default_operator_error(default, expected, None)
                     .is_none()
             } else {
-                reader.fits_place(default, expected, true)
+                let tried = reader.operand_fit(default, None, expected, ExpressionFit::Value);
+                tried.value.admitted(true)
             }
         })
     }

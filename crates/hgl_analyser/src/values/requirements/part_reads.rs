@@ -16,6 +16,7 @@ use crate::types::{Argument, Type};
 use crate::values::candidates::{Given, GivenOperands, is_integer_written, typed_by_place};
 use crate::values::fit::whole;
 use crate::values::operands::{DeclarationOperands, SourceOperands};
+use crate::values::read_state::ExpressionFit;
 use crate::values::typer::ReadOnlyType;
 use crate::values::{SourceUse, Typer};
 use hgl_diagnostics::Location;
@@ -300,7 +301,8 @@ impl<'a> Typer<'a> {
         }
         match &given.node {
             Some(node) if typed_by_place(node) || is_integer_written(node) => {
-                self.fits_place(node, ty, true)
+                let tried = self.operand_fit(node, None, ty, ExpressionFit::Value);
+                tried.value.admitted(true)
             }
             _ => !whole(given.ty()),
         }
