@@ -537,6 +537,11 @@ pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
 /// later walk edited (CTRL-13). There is no value of this type.
 pub(crate) struct ByLeaf<P>(PhantomData<fn(P) -> P>);
 
+/// A `T` as the type of one input, seen beside what a later walk at the same time told of
+/// it (TIME-3): `None` in place of the news where the stamps say as much. There is no value
+/// of this type.
+pub(crate) struct ByWalk<T>(PhantomData<fn(T) -> T>);
+
 /// The parts of a composite as the type of one input, seen as what this walk did to each:
 /// for a node that gives them on (TIME-3). There is no value of this type.
 pub(crate) struct Published<P>(PhantomData<fn(P) -> P>);
@@ -545,8 +550,8 @@ pub(crate) struct Published<P>(PhantomData<fn(P) -> P>);
 /// traits of this module.
 mod sealed {
     use super::{
-        ByLeaf, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Published,
-        Reader, Sources, Stored, Wire, WithKeys,
+        ByLeaf, ByWalk, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, News, Parts,
+        Published, Reader, Sources, Stored, Wire, WithKeys,
     };
     use crate::composite::{EntryParts, Group, InPlace, Placed};
     use crate::table::endpoint::{Dict, Key};
@@ -619,6 +624,30 @@ mod sealed {
         }
 
         fn woke(link: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
+            reader.woke(*link, view.0)
+        }
+    }
+
+    impl<T: Stored> Input for ByWalk<T> {
+        type View<'c> = (In<'c, T>, Option<News>);
+        type Wire = Wire<T>;
+        type Links = Link<T>;
+
+        fn wire(wire: Wire<T>, to: &mut Edges<'_>) {
+            to.add(wire);
+        }
+
+        fn link(from: &mut Sources<'_>) -> Link<T> {
+            from.next()
+        }
+
+        fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            let report = reader.report;
+            let told = report.map(|report| reader.lower.publication(*link, report));
+            (reader.view(*link), told)
+        }
+
+        fn woke(link: &Link<T>, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
             reader.woke(*link, view.0)
         }
     }

@@ -237,7 +237,7 @@ impl Wiring {
             self.take(edge.node());
         }
         let whole = self.host(kind, index, edges, uses);
-        W::of(whole, self)
+        W::followed(whole, self)
     }
 }
 

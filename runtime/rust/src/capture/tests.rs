@@ -122,8 +122,8 @@ fn a_part_wakes_its_own_readers() {
         |_, _: In<'_, i64>| nodes.push(trial::counts().nodes),
     )
     .unwrap();
-    // Both sources and the host, then for each part its node and its reader. Later the
-    // source that ticks, the host, and the two of its part.
-    assert_eq!(nodes, [7, 4, 4]);
+    // Both sources, the host and the reader of each part. Later the source that ticks, the
+    // host and the reader of its part: no node lies between them.
+    assert_eq!(nodes, [5, 3, 3]);
     assert_eq!(said(), ["0 1", "1 7", "1 8", "0 2"]);
 }
