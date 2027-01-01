@@ -545,6 +545,7 @@ version = "2026.12.18"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
+ "hgl_hgraph_plan",
  "hgl_lexer",
  "hgl_lower",
  "hgl_parser",
@@ -582,6 +583,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hgl_hgraph_plan"
+version = "2026.12.18"
+dependencies = [
+ "hgl_lower",
+]
+
+[[package]]
 name = "hgl_io"
 version = "2026.12.18"
 dependencies = [
@@ -609,7 +617,6 @@ version = "2026.12.18"
 dependencies = [
  "hgl_analyser",
  "hgl_diagnostics",
- "hgl_lexer",
  "hgl_parser",
  "hgl_source",
  "hgl_test_paths",
@@ -761,6 +768,7 @@ dependencies = [
  "clap",
  "hgl_driver",
  "hgl_hgraph_driver",
+ "hgl_lower",
  "hgl_rust_driver",
 ]
 

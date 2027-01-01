@@ -2,8 +2,7 @@
 //! `hgl_program` outside its `body` is checked, including integration tests and new files.
 //! Parser and rowan names are checked as tokens, including renamed imports
 //! and re-exports. The only exceptions are exact lines for comment text,
-//! the front end that `core_base.rs` runs for bundled core and for the driver's
-//! files, test parsing in `tests/analyser/common/mod.rs` and test stack sizing.
+//! the reading of bundled core in `core_base.rs`, test parsing in `tests/analyser/common/mod.rs` and test stack sizing.
 //! The check also covers `hgl_doc/src`, allowing only text-based SDOC
 //! layout helpers. The former accessors stay forbidden even through type
 //! inference (#1653). The lexical reader checks (#1553) apply to every
@@ -64,7 +63,9 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("constant/left_out.rs", 2),
     // TYPE-5, UNIT-13: detect keyed struct literals when recording folded
     // constants, including when an enclosing expression groups the braces.
-    ("constant/parts.rs", 19),
+    // EXPR-7, GEN-3: an index is judged by the sequence or the tuple written
+    // before it, also before the argument that it names is known.
+    ("constant/parts.rs", 25),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
     ("declared.rs", 2),
@@ -78,7 +79,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     ("phases.rs", 2),
     // GEN-17: the synthetic domain call shares the origin of a pack-key test.
     // UNIT-13: a size admits no written `if`, and other forms select too.
-    ("read.rs", 3),
+    ("read.rs", 4),
     // GEN-14: a rejected application is the first comparison of a
     // written run, stopping at a grouped operand.
     ("read/applications.rs", 4),
@@ -99,7 +100,7 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // CTRL-16, GEN-17c: an `if` a pack membership guards, as written, and
     // whether a condition asks for a pack key.
     ("values/tables.rs", 3),
-    ("values/written.rs", 2),
+    ("values/written.rs", 3),
 ];
 
 /// The type whose paths [`WRITTEN_FORMS`] counts.
@@ -129,8 +130,9 @@ const TOKEN_READS: &[(&str, usize)] = &[
     ("src/values/evals.rs", 2),
     ("src/values/expectations.rs", 1),
     ("src/values/operands.rs", 1),
+    ("src/values/requirements/options.rs", 2),
     ("src/values/results.rs", 1),
-    ("src/values/written.rs", 3),
+    ("src/values/written.rs", 5),
 ];
 
 /// Collect the predicate names from the implementation so adding a
@@ -242,9 +244,12 @@ const SOURCE_READS: &[(&str, [usize; 4])] = &[
     // TYPE-7 replays a case label. EXPR-18 locates the read of a compound place.
     ("values/graph_instance.rs", [2, 0, 0, 0]),
     ("values/lifting.rs", [1, 0, 0, 0]),
-    ("values/members.rs", [1, 0, 0, 0]),
+    ("values/members.rs", [2, 0, 0, 0]),
     // ERR-12: a test proves its fact of the name its typed operand was read by.
     ("values/operands.rs", [1, 0, 0, 0]),
+    // `x[i]` and a written call of `getitem_` select one callee, and only the
+    // first is a place.
+    ("values/places.rs", [1, 0, 0, 0]),
     ("values/provisional_types.rs", [2, 0, 0, 0]),
     ("values/requirements/branch_types.rs", [1, 0, 0, 0]),
     ("values/results.rs", [1, 0, 0, 0]),
@@ -311,15 +316,15 @@ const ENTRIES: &[&str] = &[
     "files: &'a [ParsedFile],",
 ];
 
-/// The front end of bundled core and of the driver's files, run before any pass.
+/// The reading of bundled core, run before any pass.
 const CORE_BASE: &str = "src/core_base.rs";
 
-/// UNIT-11: exact lines that parse a file, for core here and for the program's
-/// own files in the driver, and that find core's tests to leave out (TST-14).
+/// UNIT-11: exact lines that read core's files, and that find core's tests to
+/// leave out (TST-14).
 /// Core's trees go only to `CoreInput::new` and `ParsedFile::new`.
 const CORE_PARSING: &[&str] = &[
     "use hgl_parser::ast::{AstNode, TestDecl};",
-    "use hgl_parser::{Entry, HasSpan, Limits, Parse, SyntaxNode, parse};",
+    "use hgl_parser::{Entry, HasSpan, Limits, SyntaxNode, parse_file};",
     "use crate::{CORE_FILES, CoreInput, ParsedFile};",
     "let omit = supplied_omissions(&tree.syntax());",
     "pub fn attach(&self, sources: &mut SourceMap) -> Vec<ParsedFile> {",
@@ -334,14 +339,15 @@ const CORE_PARSING: &[&str] = &[
 const PARSING: &[&str] = &[
     "use hgl_analyser::{Detail, ParsedFile, Program, analyse};",
     "use hgl_parser::documentation::{documented_comment_spans, owner_line_spans, parse_examples};",
-    "use hgl_parser::{Entry, Limits, parse};",
+    "use hgl_parser::{Entry, Limits};",
     ") -> ParsedFile {",
     ") -> Vec<ParsedFile> {",
     "fn supplied_core(sources: &mut SourceMap, diagnostics: &mut Diagnostics) -> Vec<ParsedFile> {",
     "pub fn clean_file(name: &str, text: &str) -> Option<ParsedFile> {",
     "fn clean(name: &str, text: &str, entry: Entry) -> Option<ParsedFile> {",
     "pub fn clean_parse(name: &str, text: &str) -> Option<ParsedFile> {",
-    "let tree = parse(",
+    "let tree = hgl_parser::parse_file(",
+    "let tree = hgl_parser::parse_file(&sources, file, entry, Limits::default(), &mut diagnostics);",
     "let mut parsed = ParsedFile::new(file, &tree);",
     "let parsed_root = tree.syntax();",
     "let examples = parse_examples(&sources, file, &parsed_root, limits, &mut diagnostics);",
@@ -1179,6 +1185,14 @@ mod tests {
                         | "pack_branch_reports"
                         | "inferred_key_exprs",
                     )
+                    // It names each field of `Program` once and reads none of these.
+                    | (
+                        "hgl_program/apart.rs",
+                        "unplanned_module_patterns"
+                        | "inferred_key_exprs"
+                        | "runtime_store_keys"
+                        | "pack_branch_reports",
+                    )
                     | ("read.rs", "annotation_slots")
                     | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
                         continue;
@@ -1242,11 +1256,16 @@ mod tests {
                 .iter()
                 .any(|(file, _)| file == "hgl_program/src/body.rs")
         );
+        let mut report = Vec::new();
         for (file, path) in files {
             let expected = rows.remove(row(&file).as_ref()).unwrap_or_default();
             let text = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(source_reads(&text), expected, "{file}");
+            let count = source_reads(&text);
+            if count != expected {
+                report.push(format!("{file}: {count:?}, and its row says {expected:?}"));
+            }
         }
+        assert!(report.is_empty(), "{}", report.join("\n"));
         assert!(rows.is_empty(), "missing readers {rows:?}");
     }
 
@@ -1814,7 +1833,7 @@ mod tests {
         assert!(violations_in(PIPELINE, "let omitted = file.omit.as_slice();").is_empty());
     }
 
-    /// UNIT-11: only the front end's file may parse, on its exact lines,
+    /// UNIT-11: only core's own reader may parse, on its exact lines,
     /// and each of those lines is still there.
     #[test]
     fn core_is_parsed_on_exact_lines_of_its_own_file() {

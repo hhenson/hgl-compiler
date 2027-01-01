@@ -510,7 +510,8 @@ impl Walk<'_> {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => Goal::MET,
+            | Type::Unknown
+            | Type::Hole => Goal::MET,
         }
     }
 
@@ -569,7 +570,9 @@ impl Walk<'_> {
         if let Ask::Ordinary = ask {
             goals.extend(shown.found.iter().map(|run| self.avoids(&whole, run)));
             let mut selected = Vec::new();
-            let selects = shown.selected.iter().next().is_some();
+            let selects = !shown.selections.is_empty();
+            // Each argument that is not ordinary for every length.
+            let mut read_places = Vec::new();
             for place in &places {
                 let Argument::Type(ty) = place.argument else {
                     continue;
@@ -580,12 +583,14 @@ impl Walk<'_> {
                     && let Some((slot, _)) = shape.pack
                 {
                     // An ordinary argument is a possible member if its
-                    // segment reaches past the fixed parameters on both sides.
+                    // segment reaches past the fixed parameters on both
+                    // sides.
                     let behind = read.generics.len() - slot - 1;
+                    let (front, back) = (place.front.with(place.pack), place.back.with(place.pack));
                     let mut candidate = vec![
                         goal.clone(),
-                        self.past(&place.front.with(place.pack), slot as u64),
-                        self.past(&place.back.with(place.pack), behind as u64),
+                        self.past(&front, slot as u64),
+                        self.past(&back, behind as u64),
                     ];
                     if let Some(pack) = place.pack {
                         candidate.push(self.past(&Sum::default().with(Some(pack)), 0));
@@ -595,18 +600,40 @@ impl Walk<'_> {
                 if !goal.is_met() {
                     let areas = shown.places.iter();
                     let hidden = areas.map(|area| self.hidden(place, &whole, area));
-                    goals.push(Goal::any(vec![goal, Goal::all(hidden.collect())]));
+                    goals.push(Goal::any(vec![goal.clone(), Goal::all(hidden.collect())]));
+                    read_places.push((place, goal));
                 }
             }
             if selects {
-                // The key selects one member, so an ordinary witness suffices
-                // here. The concrete instance still checks its actual key.
-                let ordinary_member = Goal::any(selected);
-                goals.extend(
-                    shown.selected.iter().map(|run| {
+                // A key selects one member, so an ordinary witness suffices for
+                // it here, and each use of a key needs its own. The concrete
+                // instance still checks its actual key. A member that a field
+                // builds from several arguments is one where each of them is.
+                let of_the_pack = Goal::any(selected);
+                for selection in &shown.selections {
+                    let choices = selection.choices.iter().map(|choice| {
+                        let counts = choice.counts.iter();
+                        let mut asks = vec![Goal::any(
+                            counts.map(|run| self.fits(&whole, run)).collect(),
+                        )];
+                        for (place, goal) in &read_places {
+                            for area in choice.places.iter() {
+                                asks.push(Goal::any(vec![
+                                    goal.clone(),
+                                    self.hidden(place, &whole, area),
+                                ]));
+                            }
+                        }
+                        if choice.member {
+                            asks.push(of_the_pack.clone());
+                        }
+                        Goal::all(asks)
+                    });
+                    let ordinary_member = Goal::any(choices.collect());
+                    goals.extend(selection.counts.iter().map(|run| {
                         Goal::any(vec![self.avoids(&whole, run), ordinary_member.clone()])
-                    }),
-                );
+                    }));
+                }
             }
         }
         Goal::all(goals)

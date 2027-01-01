@@ -331,6 +331,28 @@ test a_primary_pair_samples_the_quiet_backup {
     ) == [[7, 11], delta<list<i64, 2>>(updated: {0: 9}, removed: {1,}), _]
 }
 
+/** One side's latest reading. A null withdraws that side of the pair. */
+fn side_reading(side: i64, reading: i64?) -> list<i64, 2> {
+    when {
+        let latest = reading
+        # TYPE-16d, TYPE-16f. The change names the side that the feed gives.
+        if latest == null { return delta<list<i64, 2>>(removed: {side,}) }
+        return delta<list<i64, 2>>(updated: {side: latest})
+    }
+}
+
+test a_side_of_the_pair_is_updated_and_withdrawn {
+    assert eval side_reading(
+        side:    [0,  1,    0, _],
+        reading: [7, 11, null, 9],
+    ) == [
+        delta<list<i64, 2>>(updated: {0: 7}),
+        [7, 11],
+        delta<list<i64, 2>>(removed: {0,}),
+        [9, 11],
+    ]
+}
+
 /** The reading that leads a batch. */
 operator lead_reading<T>(readings: list<T>) -> T
 
@@ -399,6 +421,7 @@ test a_batch_size_is_computed_from_the_venues {
 
 /** One slot's readings: by default, as many as the venues send (GEN-2d). */
 struct SlotReadings<const N: i64 = readings_for(VENUES)> { values: list<f64, N> }
+
 const fn slot_mean(slot: SlotReadings) -> f64 => mean(slot.values)
 
 test a_slot_holds_the_readings_of_every_venue {
@@ -507,4 +530,16 @@ fn opening_reading(pair: list<i64, 2>?) -> i64 => pair[0]
 
 test a_missing_pair_clears_the_opening_reading {
     assert eval opening_reading(pair: [[4, 7], null, [6, 8]]) == [4, _, 6]
+}
+
+/** The smoothing span for a batch of one, two or three readings (GEN-3c, EXPR-7). */
+const fn smoothing_span<const N: i64, const Span: i64, ...Ts>(batches: ...Ts) -> i64
+    requires any T in types(Ts) { T == list<f64, N> } && N in {1, 2, 3} && Span == [1, 5, 20][N - 1]
+    => Span
+
+test the_batch_width_selects_its_smoothing_span {
+    let pair: list<f64, 2> = [2.0, 5.0]
+    let trio: list<f64, 3> = [1.0, 2.0, 6.0]
+    assert smoothing_span("morning", pair) == 5
+    assert smoothing_span("evening", trio) == 20
 }

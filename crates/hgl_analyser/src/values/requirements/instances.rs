@@ -313,9 +313,7 @@ impl InstanceChain<'_> {
                 // TYPE-18 requires the declared name as primary, even
                 // when GEN-13 determines its kind at a making call.
                 let report = line_reports::with_making_calls(report, &paths);
-                if !diagnostics.as_slice().contains(&report) {
-                    diagnostics.emit(report);
-                }
+                diagnostics.emit(report);
             }
         }
         rejects
@@ -709,9 +707,7 @@ pub(crate) fn emit_labeled_instance_report(
                 here = here.with_related(call.at, message);
             }
         }
-        if !diagnostics.as_slice().contains(&here) {
-            diagnostics.emit(here);
-        }
+        diagnostics.emit(here);
     }
 }
 
@@ -878,17 +874,18 @@ fn selected_call_for_connection(
 /// True where the bound on a requirement's test has been reported at a
 /// span that starts where `at` does (GEN-13, ERR-9).
 pub(super) fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
-    diagnostics.as_slice().iter().any(|earlier| {
-        earlier.code == Code::Catalogued(codes::INSTANCE_LIMIT)
-            && earlier.primary.file == at.file
-            && earlier.primary.span.start == at.span.start
-    })
+    reported_at(diagnostics, codes::INSTANCE_LIMIT, at)
 }
 
 /// True where a `requires.unmet` has been reported at `at` already.
 pub(in crate::values) fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
+    reported_at(diagnostics, codes::REQUIRES_UNMET, at)
+}
+
+/// True where `code` has been reported at a span that starts where `at` does.
+fn reported_at(diagnostics: &Diagnostics, code: &'static str, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|earlier| {
-        earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
+        earlier.code == Code::Catalogued(code)
             && earlier.primary.file == at.file
             && earlier.primary.span.start == at.span.start
     })
@@ -918,7 +915,9 @@ pub(in crate::values) fn rejected_instance(
     (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
     diagnostics: &Diagnostics,
 ) -> bool {
-    if !unmet_reported(diagnostics, at) {
+    // EXPR-7: a `requires` with an index outside its tuple rejects as
+    // `tuple.index`.
+    if !unmet_reported(diagnostics, at) && !reported_at(diagnostics, codes::TUPLE_INDEX, at) {
         return false;
     }
     let slots = requirement_slots(program, callee, generics, type_packs);

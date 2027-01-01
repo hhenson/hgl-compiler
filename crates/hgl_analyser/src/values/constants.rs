@@ -99,6 +99,43 @@ pub(super) fn equal_operands(
     crate::constant::equal((left.owner, left.used), (right.owner, right.used), &scope)
 }
 
+/// EXPR-7: a known index in the `requires` `condition` that is outside the
+/// tuple written before it, with `given` in place of the declaration's generic
+/// parameters.
+pub(super) fn requirement_tuple_index(
+    condition: &SourceUse,
+    generics: &[GenericParameter],
+    given: &[(Location, &Argument)],
+    (program, constants): (&Program, &Constants),
+) -> Option<crate::constant::OutsideTuple> {
+    let scope = Scope {
+        program,
+        file: condition.at().file,
+        parameter: &|at| given_value_type(generics, given, at),
+        arguments: given,
+        type_packs: &[],
+        present: &[],
+        constants,
+    };
+    crate::constant::outside_literal_tuple((condition.owner, condition.used), &scope)
+}
+
+/// EXPR-7: the rejection of an index at `at` that selects no element of a
+/// tuple of `length` elements, `None` where a pack's length can vary.
+pub(super) fn outside_tuple(at: Location, length: Option<u64>) -> hgl_diagnostics::Diagnostic {
+    let why = match length {
+        None => "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string(),
+        // EXPR-8: no index selects an element of the empty
+        // tuple; the range `0 to 0` would misdescribe it.
+        Some(0) => "the empty tuple has no elements; no index selects one".to_string(),
+        Some(len) => format!(
+            "a tuple's index is a constant, here one of -{len} to {}: it selects the element's type",
+            len - 1
+        ),
+    };
+    error(Category::Type, codes::TUPLE_INDEX, at, why, "EXPR-7")
+}
+
 /// The report of a required constant at `at`, which `what` names, whose
 /// evaluation fails (ERR-9).
 fn failed_constant(at: Location, what: &str) -> hgl_diagnostics::Diagnostic {
@@ -521,7 +558,9 @@ impl<'a> Typer<'a> {
         let own: Vec<_> = generics.iter().map(|generic| generic.at).collect();
         let parameter = |at| match given_value_type(generics, given, at)? {
             // GEN-13b: one written without a type is of its argument's.
-            Type::Unknown => bound_constant_type(self.env.program, at, given.iter().copied()),
+            Type::Unknown | Type::Hole => {
+                bound_constant_type(self.env.program, at, given.iter().copied())
+            }
             // The call has yet to say what a part of the type is.
             ty if !whole(&ty) || mentions(&ty, &own) => None,
             // ERR-12: the typing pass selects an operator that reads a `T?`.
@@ -638,7 +677,7 @@ impl<'a> Typer<'a> {
             .and_then(|generic| match &generic.kind {
                 // GEN-13b: one written without a type is of the type its
                 // argument, or the `requires`, gives it.
-                GenericKind::Value(Type::Unknown) if !generic.inferred_list_size => {
+                GenericKind::Value(Type::Unknown | Type::Hole) if !generic.inferred_list_size => {
                     match self.untyped_parameter_types(at).as_slice() {
                         [ty] => Some(ty.clone()),
                         _ => Some(Type::Unknown),
@@ -868,7 +907,7 @@ impl<'a> Typer<'a> {
         if self.env.instance().is_empty() && self.flow.bound().is_empty() {
             return read;
         }
-        read.substituted(&|at| {
+        let placed = read.substituted(&|at| {
             self.env
                 .instance()
                 .iter()
@@ -878,7 +917,13 @@ impl<'a> Typer<'a> {
                     Argument::Constant(given) => Some(given.value.clone()),
                     Argument::Type(_) | Argument::NoResult => None,
                 })
-        })
+        });
+        crate::constant::scalars_compared(
+            placed,
+            self.env.program,
+            &self.constants,
+            super::part_equalities::compare_constants,
+        )
     }
 
     /// EXPR-16, EXPR-17, CTRL-16: sizing and unrolling use the same bounds.
@@ -1048,7 +1093,9 @@ impl<'a> Typer<'a> {
             Err(Fault::NotConstant) => Some(Refused::NoConstant(
                 "the compiler does not know its value here",
             )),
-            Ok(value) if !crate::constant::worked_out(value) => {
+            Ok(value)
+                if !crate::constant::worked_out(value) || crate::constant::unselected(value) =>
+            {
                 let expected = expected.filter(|expected| whole(expected));
                 let failed = self
                     .typed_value(node, expected)
@@ -1422,22 +1469,10 @@ impl<'a> Typer<'a> {
                 "FN-3",
             ));
         } else if report {
-            self.results.diagnostics.emit(error(
-                Category::Type,
-                codes::TUPLE_INDEX,
-                index.at,
-                match exact_tuple_length(self.env.program, elements) {
-                    None => "the index must select an element for every admitted tuple-pack length; its element is not determined here".to_string(),
-                    // EXPR-8: no index selects an element of the empty
-                    // tuple; the range `0 to 0` would misdescribe it.
-                    Some(0) => "the empty tuple has no elements; no index selects one".to_string(),
-                    Some(len) => format!(
-                        "a tuple's index is a constant, here one of -{len} to {}: it selects the element's type",
-                        len - 1
-                    ),
-                },
-                "EXPR-7",
-            ));
+            let length = exact_tuple_length(self.env.program, elements);
+            self.results
+                .diagnostics
+                .emit(outside_tuple(index.at, length));
         }
         Type::Unknown
     }

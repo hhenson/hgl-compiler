@@ -102,7 +102,7 @@ that provide them, such as `lookup.rs`.
 
 For UNIT-11 the driver, the analyser's tests and those of the stages after
 it share a process-local `Arc<CoreBase>` (#3221), which `core_base` of
-`hgl_analyser` makes (#4675). It holds bundled source, tokens and green parses
+`hgl_analyser` makes (#4675). It holds bundled source and green parses
 under the default limits. Any front-end report disables it. Explicit core
 bypasses it. Each attachment creates fresh syntax roots.
 
@@ -249,7 +249,9 @@ worked out, `generic.argument_constant`.
 
 A type the pass cannot know, because nothing binds its name or
 it has been reported, is `Unknown`. Nothing more is reported of it
-(ERR-9), and what holds it is still checked.
+(ERR-9), and what holds it is still checked. A type still to be
+inferred is `Hole`, of which nothing has been reported. Nothing makes one
+yet.
 
 Each of these rejections has a row of the catalogue, and is reported
 under its code.

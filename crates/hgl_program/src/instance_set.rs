@@ -100,7 +100,8 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => {}
+            | Type::Unknown
+            | Type::Hole => {}
         }
     }
     deepest
@@ -514,6 +515,28 @@ impl ConstantValue {
             {
                 Some(inner)
             }
+            _ => None,
+        }
+    }
+
+    /// GEN-5, OPS-12: this operand of a comparison, marked to wait for the
+    /// candidate that is selected in scope ([`Self::Compared`]). One with no
+    /// value gives none to the comparison either, and is not marked.
+    pub fn compared_operand(self) -> Self {
+        match self {
+            Self::Unevaluated | Self::Unknown | Self::Compared(_) => self,
+            value => Self::Compared(Box::new(value)),
+        }
+    }
+
+    /// The operator and the operands, without their marks, of a comparison
+    /// that [`Self::compared_operand`] marked.
+    pub fn scoped_comparison(&self) -> Option<(hir::BinaryOperator, &Self, &Self)> {
+        match self {
+            Self::Binary(operator, left, right) => match (&**left, &**right) {
+                (Self::Compared(left), Self::Compared(right)) => Some((*operator, left, right)),
+                _ => None,
+            },
             _ => None,
         }
     }

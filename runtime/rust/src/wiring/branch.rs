@@ -28,40 +28,38 @@ mod sealed {
     pub trait Selector {}
 }
 
-impl sealed::Selector for bool {}
-impl Selector for bool {
-    fn name(&self) -> Box<str> {
-        i64::from(*self).name()
-    }
+/// The [`Selector::name`] of a value of the type.
+macro_rules! name {
+    (bool, $value:expr) => {
+        i64::from(*$value).name()
+    };
+    (i64, $value:expr) => {
+        $value.to_string().into()
+    };
+    (Str, $value:expr) => {
+        $value.as_str().into()
+    };
+    (Member, $value:expr) => {
+        Member::name(*$value).into()
+    };
+    (CmpResult, $value:expr) => {
+        format!("{:?}", $value).to_lowercase().into()
+    };
 }
 
-impl sealed::Selector for i64 {}
-impl Selector for i64 {
-    fn name(&self) -> Box<str> {
-        self.to_string().into()
-    }
+/// Writes [`Selector`] for each `select` of `roles!`.
+macro_rules! role {
+    ($ty:tt select) => {
+        impl sealed::Selector for $ty {}
+        impl Selector for $ty {
+            fn name(&self) -> Box<str> {
+                name!($ty, self)
+            }
+        }
+    };
+    ($ty:tt $other:ident) => {};
 }
-
-impl sealed::Selector for Str {}
-impl Selector for Str {
-    fn name(&self) -> Box<str> {
-        self.as_str().into()
-    }
-}
-
-impl sealed::Selector for Member {}
-impl Selector for Member {
-    fn name(&self) -> Box<str> {
-        Member::name(*self).into()
-    }
-}
-
-impl sealed::Selector for CmpResult {}
-impl Selector for CmpResult {
-    fn name(&self) -> Box<str> {
-        format!("{self:?}").to_lowercase().into()
-    }
-}
+crate::roles!(role);
 
 /// The alternatives of [`Wiring::switch`]. Each closure wires a graph once.
 /// Use [`Wiring::outer`] inside it to read a wire of the surrounding graph.
