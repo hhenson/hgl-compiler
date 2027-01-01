@@ -824,13 +824,14 @@ fn symbolic_pack_keys_agree_in_longer_fixed_packs() {
     let last = pack(17, &[16]);
     // Neither end rules these out before the whole length is tried (GEN-13).
     let (even, odd) = (pack(40, &[0, 38]), pack(40, &[1, 39]));
-    let middle = pack(40, &[1, 20, 39]);
+    // Key 20, or -20, is the only one that suits both.
+    let (even_middle, odd_middle) = (pack(40, &[0, 20, 38]), pack(40, &[1, 20, 39]));
     channels(&format!(
         r#"struct Pick<const k: i64, ...Us> {{ value: Us[k] }}
 channel conflict<const k: i64>(send: tuple<Pick<k, {first}>, Pick<k, {second}>>?) #! local:type/channel.type SVC-41
 channel shared_last<const k: i64>(send: tuple<Pick<k, {last}>, Pick<k, {last}>>?)
 channel far_apart<const k: i64>(send: tuple<Pick<k, {even}>, Pick<k, {odd}>>?) #! local:type/channel.type SVC-41
-channel shared_middle<const k: i64>(send: tuple<Pick<k, {middle}>, Pick<k, {odd}>>?)
+channel shared_middle<const k: i64>(send: tuple<Pick<k, {even_middle}>, Pick<k, {odd_middle}>>?)
 "#
     ));
 }
