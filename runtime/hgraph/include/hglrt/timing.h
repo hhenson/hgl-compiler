@@ -72,6 +72,10 @@ void watch_parts(const hgraph::TSInputView& input, bool watch);
 /// Whether a part of such an `input` has no source now.
 [[nodiscard]] bool has_unbound_part(const hgraph::TSInputView& input);
 
+/// Whether such a part may have lost its source in the present cycle: the
+/// output that holds the reference was written in it.
+[[nodiscard]] bool unbound_in_cycle(const hgraph::TSInputView& input);
+
 } // namespace detail
 
 /// What a node's state keeps of an input from one evaluation to the next,
@@ -157,15 +161,16 @@ class [[nodiscard]] LossWatch {
         if (started == view.evaluation_time()) {
             return false;
         }
+        const bool failed = record.failures != failures_interrupting_evaluation();
         // TIME-10: hgraph leaves no record of a reference that came to
         // designate nothing in the parts it unbinds. The reader held a value
-        // and has none, so it lost it.
+        // and has none, so it lost it: now, unless a failure kept the node
+        // from the cycle of the loss, which is then over (ERR-8).
         if (record.valid && detail::has_unbound_part(view)) {
-            return true;
+            return !failed || detail::unbound_in_cycle(view) || lost_in_cycle(view, false) == true;
         }
         // Use the reader's previous observation when producer evidence is
         // unavailable. After a failure that observation may be stale.
-        const bool failed = record.failures != failures_interrupting_evaluation();
         const bool empty = failed ? view.modified() : record.valid;
         return lost_in_cycle(view, empty).value_or(record.valid || failed);
     }

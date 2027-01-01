@@ -1266,14 +1266,19 @@ class Invalidation {
     /// Fails where it would give an invalidated place a value.
     template <std::size_t... At, class E, class V>
     V&& admit(const E& out, V&& value, std::source_location where = std::source_location::current()) const {
-        if constexpr (detail::is_child<E>::value) {
-            if (out.present()) {
-                return admit_as<schema_of<E>, At...>(out.view(), std::forward<V>(value), where);
-            }
-            return admit_as<schema_of<E>, At...>(not_held{}, std::forward<V>(value), where);
-        } else {
-            return admit_as<schema_of<E>, At...>(out, std::forward<V>(value), where);
-        }
+        constexpr std::array<i64, sizeof...(At)> to{static_cast<i64>(At)...};
+        admit_at(out, std::span<const i64>{to}, value, where);
+        return std::forward<V>(value);
+    }
+
+    /// The same of the part that `path` leads to, where only the run gives a
+    /// position on it: each step a field or a position counted from the start
+    /// (`list_place`).
+    template <class E, class V>
+    V&& admit(const E& out, std::initializer_list<i64> path, V&& value,
+              std::source_location where = std::source_location::current()) const {
+        admit_at(out, std::span<const i64>{path.begin(), path.size()}, value, where);
+        return std::forward<V>(value);
     }
 
     /// A designation is about to be given to a `ref` result. Any one counts as
@@ -1301,26 +1306,36 @@ class Invalidation {
     }
 
   private:
-    template <class S, std::size_t... At, class E, class V>
-    V&& admit_as(const E& out, V&& value, std::source_location where) const {
-        const auto& given = static_cast<const std::remove_cvref_t<V>&>(value);
+    /// Fails where `given`, about to be published to the part `out` at `to`,
+    /// would give an invalidated place a value.
+    template <class E, class V>
+    void admit_at(const E& out, std::span<const i64> to, const V& given, std::source_location where) const {
+        if constexpr (detail::is_child<E>::value) {
+            if (out.present()) {
+                admit_as<schema_of<E>>(out.view(), to, given, where);
+            } else {
+                admit_as<schema_of<E>>(not_held{}, to, given, where);
+            }
+        } else {
+            admit_as<schema_of<E>>(out, to, given, where);
+        }
+    }
+
+    template <class S, class E, class V>
+    void admit_as(const E& out, std::span<const i64> to, const V& given, std::source_location where) const {
         if (marked_ && gives_value<S>::of(out, given)) {
             refuse(where);
         }
-        if (!places_.empty()) {
-            constexpr std::array<i64, sizeof...(At)> to{static_cast<i64>(At)...};
-            for (const std::vector<i64>& place : places_) {
-                const auto shared = std::min(to.size(), place.size());
-                if (!std::equal(to.begin(), to.begin() + shared, place.begin())) {
-                    continue;
-                }
-                // Written is the place or a part of it, or what holds it.
-                if (detail::supplies<S>(out, given, std::span{place}.subspan(shared))) {
-                    refuse_part(where);
-                }
+        for (const std::vector<i64>& place : places_) {
+            const auto shared = std::min(to.size(), place.size());
+            if (!std::equal(to.begin(), to.begin() + shared, place.begin())) {
+                continue;
+            }
+            // Written is the place or a part of it, or what holds it.
+            if (detail::supplies<S>(out, given, std::span{place}.subspan(shared))) {
+                refuse_part(where);
             }
         }
-        return std::forward<V>(value);
     }
 
     [[noreturn]] static void refuse(std::source_location where) {

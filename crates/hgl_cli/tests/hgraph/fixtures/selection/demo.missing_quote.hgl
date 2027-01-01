@@ -7,11 +7,7 @@ struct Quote {
     ask: i64
 }
 
-fn wf(k: i64, x: i64) -> dict<i64, Quote> {
-    when { return {k: Quote(bid: x, ask: 1)} }
-}
-
-fn rest(q: Quote) -> str {
+fn rest<T>(q: T) -> str {
     inject out
     when valid([]) {
         if !valid(q) {
@@ -26,71 +22,27 @@ fn held(s: str, n: i64) -> str {
     when valid([]) { return if valid(s) { s } else { "none" } }
 }
 
-fn e(k: i64, x: i64, y: i64) -> str => held(rest(wf(k, x)[y]), y)
+fn entry_state<T>(book: dict<i64, T>, y: i64) -> str => held(rest(book[y]), y)
 
-test r {
-    assert eval e([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"]
+fn quotes(k: i64, x: i64) -> dict<i64, Quote> {
+    when { return {k: Quote(bid: x, ask: 1)} }
 }
-
 fn pairs(k: i64, x: i64) -> dict<i64, tuple<i64, i64>> {
     when { return {k: (x, 1)} }
 }
-
-fn rest_pair(q: tuple<i64, i64>) -> str {
-    inject out
-    when valid([]) {
-        if !valid(q) {
-            invalidate(out)
-            return
-        }
-        return "has"
-    }
-}
-
-fn e_pair(k: i64, x: i64, y: i64) -> str => held(rest_pair(pairs(k, x)[y]), y)
-
-test whole_tuple {
-    assert eval e_pair([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"]
-}
-
 fn deals(k: i64, x: i64) -> dict<i64, tuple<Quote, i64>> {
     when { return {k: (Quote(bid: x, ask: 1), 2)} }
 }
-
-fn rest_deal(q: tuple<Quote, i64>) -> str {
-    inject out
-    when valid([]) {
-        if !valid(q) {
-            invalidate(out)
-            return
-        }
-        return "has"
-    }
-}
-
-fn e_deal(k: i64, x: i64, y: i64) -> str => held(rest_deal(deals(k, x)[y]), y)
-
-test nested_struct {
-    assert eval e_deal([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"]
-}
-
 fn rows(k: i64, x: i64) -> dict<i64, list<i64, 2>> {
     when { return {k: [x, 1]} }
 }
 
-fn rest_row(q: list<i64, 2>) -> str {
-    inject out
-    when valid([]) {
-        if !valid(q) {
-            invalidate(out)
-            return
-        }
-        return "has"
-    }
-}
+fn e_quote(k: i64, x: i64, y: i64) -> str => entry_state(quotes(k, x), y)
+fn e_pair(k: i64, x: i64, y: i64) -> str => entry_state(pairs(k, x), y)
+fn e_deal(k: i64, x: i64, y: i64) -> str => entry_state(deals(k, x), y)
+fn e_row(k: i64, x: i64, y: i64) -> str => entry_state(rows(k, x), y)
 
-fn e_row(k: i64, x: i64, y: i64) -> str => held(rest_row(rows(k, x)[y]), y)
-
-test fixed_list {
-    assert eval e_row([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"]
-}
+test whole_struct { assert eval e_quote([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
+test whole_tuple { assert eval e_pair([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
+test nested_struct { assert eval e_deal([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
+test fixed_list { assert eval e_row([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
