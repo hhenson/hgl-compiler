@@ -1173,9 +1173,10 @@ remaining files run afterwards in their original order. Declaration
 rejections also run in separate harnesses with individual results. A file
 with cases in a folder that no suite runs fails the step. The log marks
 proposed batch members as selected and reports elapsed time for the files
-that completed. It names a file with no case of its own, or one that does
-not fit in ten minutes, as "not run here". It also reports the number of
-runtime libraries built. The report,
+that completed. It names a file with no case of its own as "not run here".
+It fails if a file does not fit in ten minutes, and names it. Both steps
+fail if the pack has no comparison base (#5599). The log also reports the
+number of runtime libraries built. The report,
 which the gate steps print too, also says how many libraries were built and
 how many were taken from `HGL_NATIVE_LIBRARIES`, with the seconds each kind
 took, from the key to the last copy.
@@ -1185,13 +1186,15 @@ the same sources can run with them, and no command of the document does
 ([Where it is checked](../examples.md#where-it-is-checked)). The packer
 finds them by the lines that the runner gives each case, and the document's
 own test in `hgraph/documents.rs` runs them. A release note is not among them.
-On the landing train, `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
+The landing step `gate-changed-fixtures` (`macos-gate-changed-fixtures`)
 runs the changed fixtures of the suites that `gate.txt` and `integration.txt`
 leave out, and the changed cases of the documents that they leave out. Of a
 document that they have it runs the changed integration tests, which its
-commands do not run (TST-17). It fails if one does not fit or if the pack
-has no comparison base. Both steps unpack the SDK only if the change leaves
-them a file, which can be a companion module with no case.
+commands do not run (TST-17). It has a longer limit and the same two
+failures. It is paused on the landing train, whose groups only compile for
+now, and runs only when it is dispatched. It and `run-changed-fixtures`
+unpack the SDK only if the change leaves them a file, which can be a
+companion module with no case.
 
 The landing train runs `gate-core` and `gate-sdk` side by side on Linux,
 and `macos-gate-core` and `macos-gate-sdk` side by side on macOS. The Core

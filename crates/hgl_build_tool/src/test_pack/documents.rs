@@ -296,11 +296,11 @@ test beside { assert true }
             let patch = edit(source, line);
             assert_eq!(lines_on(source, &patch)?, [owner], "{patch}");
         }
-        assert!(lines_on(source, &edit(source, 4))?.is_empty());
+        assert!(lines_on(source, edit(source, 4))?.is_empty());
 
         let annotation = "# expect-error(type, \"type.mismatch\")";
-        assert_eq!(lines_on(source, &removal(7, annotation))?, [7]);
-        assert!(lines_on(source, &removal(7, "# Another comment."))?.is_empty());
+        assert_eq!(lines_on(source, removal(7, annotation))?, [7]);
+        assert!(lines_on(source, removal(7, "# Another comment."))?.is_empty());
         // One of two annotations went, the first or the second. The case is
         // still there, and expects another set of errors.
         for (line, owner) in [(2, 3), (3, 3), (5, 6), (6, 6)] {
@@ -320,7 +320,7 @@ test beside { assert true }
                 "{header}\ntest inside {{ assert true }}\n\
                  # expect-error(type, \"type.mismatch\")\ntest refused {{ assert 1 }}\n"
             );
-            let mut lines = lines_on(&source, &removal(1, annotation))?;
+            let mut lines = lines_on(&source, removal(1, annotation))?;
             lines.sort_unstable();
             assert_eq!(lines, [2, 4], "{header}");
             let commented = format!("# A comment.\n{source}");
@@ -328,7 +328,7 @@ test beside { assert true }
             let mut lines = lines_on(&commented, &patch)?;
             lines.sort_unstable();
             assert_eq!(lines, [3, 5], "{header}");
-            assert!(lines_on(&source, &removal(1, "# A comment."))?.is_empty());
+            assert!(lines_on(&source, removal(1, "# A comment."))?.is_empty());
         }
         Ok(())
     }
