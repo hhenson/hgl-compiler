@@ -261,12 +261,10 @@ fn compared_shape(ty: Option<&Type>) -> Option<Option<Shape>> {
     })
 }
 
-/// Whether the candidate `id`, where it is not core's, may take two operands
-/// of the shape `compared`.
+/// Whether the candidate `id` may take two operands of the shape `compared`.
 fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
     let declared = &program.modules[id.0].declarations[id.1];
-    let outside = Some(id.0) != program.core();
-    let Some(owner) = declared.owner.filter(|_| outside) else {
+    let Some(owner) = declared.owner else {
         return false;
     };
     let body = program.body_tree.owner(owner);
@@ -284,11 +282,15 @@ fn takes_two(program: &Program, id: Id, compared: Option<Shape>) -> bool {
     body.declaration.parameters.iter().filter(takes).count() >= 2
 }
 
-/// Whether a `compare_` declared outside core, in any view, may take two
-/// values of the scalar or enum `ty` (OPS-12).
-pub(super) fn compared_in_some_view(program: &Program, ty: &Type) -> bool {
+/// GEN-5, OPS-12: whether a `compare_` declared outside core may be the one
+/// selected for two values of `ty`, a scalar or an enum, or of a type not known
+/// yet. What the source does not say of a parameter's type, a generic one's,
+/// leaves it possible. Any other type is compared by parts. A candidate of any
+/// view counts: a body is read once for the callers of every view, and its
+/// instance selects in its own (TST-1, UNIT-14).
+pub(super) fn may_compare(program: &Program, ty: Option<&Type>) -> bool {
     let (Some(compared), Some((module, declaration))) =
-        (compared_shape(Some(ty)), compare_operator(program))
+        (compared_shape(ty), compare_operator(program))
     else {
         return false;
     };
@@ -296,22 +298,13 @@ pub(super) fn compared_in_some_view(program: &Program, ty: &Type) -> bool {
         module,
         declaration,
     };
-    operator_candidates(program, operator, false)
-        .any(|(module, declaration, _)| takes_two(program, (module, declaration), compared))
-}
-
-/// Whether a test or an application declares a candidate of `compare_`, so
-/// that two views may select two (TST-1, UNIT-14).
-pub(super) fn compares_by_view(program: &Program) -> bool {
-    compare_operator(program).is_some_and(|(module, declaration)| {
-        let operator = OperatorRef {
-            module,
-            declaration,
-        };
-        operator_candidates(program, operator, false).any(|(module, _, candidate)| {
-            candidate.test_only || program.modules[module].application
-        })
-    })
+    let declared = program.comparisons.outside_core(|| {
+        operator_candidates(program, operator, false)
+            .map(|(module, declaration, _)| (module, declaration))
+            .filter(|id| id.0 != module)
+            .collect()
+    });
+    (declared.iter()).any(|&id| takes_two(program, id, compared))
 }
 
 /// The type that the candidate `id` gives, where it takes two operands of
@@ -383,18 +376,6 @@ impl Candidates {
                     .any(|id| id.0 != operator.0)
             })
         })
-    }
-
-    /// GEN-5, OPS-12: whether a `compare_` declared outside core may be the
-    /// one selected for two values of `ty`, a scalar or an enum, or of a type
-    /// not known yet. What the source does not say of a parameter's type, a
-    /// generic one's, leaves it possible. Any other type is compared by parts.
-    pub(super) fn may_compare(&self, program: &Program, ty: Option<&Type>) -> bool {
-        let (Some(compared), Some(operator)) = (compared_shape(ty), compare_operator(program))
-        else {
-            return false;
-        };
-        (self.of(program, operator).iter()).any(|&id| takes_two(program, id, compared))
     }
 
     /// GEN-5: a value call selects among the value candidates that it sees.

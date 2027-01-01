@@ -691,6 +691,8 @@ pub struct ConstantComparisons {
     selected: RefCell<HashMap<(Comparing, TypeKey), KeptComparisons>>,
     /// Whether a view has a candidate outside core for an operator.
     declared: RefCell<HashMap<Comparing, bool>>,
+    /// The candidates of `compare_` outside core, in every view.
+    outside: RefCell<Option<Arc<[(usize, usize)]>>>,
     /// The types of the scalars being compared, one inside another.
     comparing: RefCell<Vec<Type>>,
 }
@@ -699,6 +701,22 @@ impl ConstantComparisons {
     /// Keep what is selected from now on.
     pub fn settle(&mut self) {
         self.settled = true;
+    }
+
+    /// The candidates of `compare_` that the program declares outside core, by
+    /// module and declaration, which `find` looks for the first time.
+    pub fn outside_core(
+        &self,
+        find: impl FnOnce() -> Vec<(usize, usize)>,
+    ) -> Arc<[(usize, usize)]> {
+        let kept = self.outside.borrow().clone();
+        kept.unwrap_or_else(|| {
+            let found: Arc<[_]> = find().into();
+            if self.settled {
+                *self.outside.borrow_mut() = Some(found.clone());
+            }
+            found
+        })
     }
 
     /// What `compare` gives for two scalars of `ty`. `None` while two of that

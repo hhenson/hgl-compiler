@@ -218,3 +218,53 @@ const fn calls() -> bool {
         checked.report
     );
 }
+
+/// TST-1, GEN-7: a generic body is read once, and its instance in a test
+/// compares by the test's candidate. Ordinary code keeps its answer and its
+/// types.
+#[test]
+fn an_instance_made_in_a_test_compares_by_the_tests_candidate() {
+    let text = "const fn told<const B: bool>() -> bool => B
+const fn below<const N: i64>() -> bool => told<(N < 3)>()
+";
+    let test = "test scoped {
+    impl const fn compare_(lhs: i64, rhs: i64) -> CmpResult => .greater
+    assert !below<2>()
+}
+";
+    let told = |checked: &Checked| {
+        let program = &checked.program;
+        common::monomorphise(program);
+        let module = program.modules.iter().position(|unit| unit.path == "m");
+        let module = module.expect("the module is there");
+        let told = (program.modules[module].declarations.iter())
+            .position(|declaration| declaration.name == "told")
+            .expect("`told` is declared");
+        let made = program.instances().of_declaration((module, told)).to_vec();
+        let mut keys: Vec<_> = (made.into_iter())
+            .map(|id| format!("{:?}", program.instance(id).key().generics))
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    };
+    let checked = case(&format!("{text}{test}"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let keys = told(&checked);
+    assert!(
+        keys.len() == 1 && keys[0].contains("false"),
+        "only the test makes an instance: {keys:?}"
+    );
+
+    let ordinary = "const fn open<const N: i64>() -> Truth<(N < 3)> => flag<(N < 3)>()
+const fn given() -> Truth<true> => open<2>()
+const fn calls() -> bool => below<2>()
+";
+    let checked = case(&format!("{text}{ordinary}{test}"));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    let keys = told(&checked);
+    assert!(
+        keys.iter().any(|key| key.contains("true")) && keys.iter().any(|key| key.contains("false")),
+        "one for each view: {keys:?}"
+    );
+}

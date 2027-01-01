@@ -30,6 +30,7 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 use hgl_source::FileId;
 
+use super::computed::{Chosen, chosen};
 use super::{
     At, Comparison, ConstantValue, Constants, DeclarationKind, Fault, Keyed, Scope, Typed, bound,
     fit, fits, module_constant, name, names_constant_of, operand, value, written_inputs,
@@ -1800,16 +1801,26 @@ pub(super) fn inline_struct<'s>(
 /// known here.
 pub(super) type Inside<'s> = Vec<(At<'s>, Option<Type>)>;
 
+/// What a constructor of a struct writes.
+pub(super) struct Constructed<'s> {
+    /// Each field, with the type it is declared with.
+    pub(super) fields: Inside<'s>,
+    /// Whether the type of its place decides them all: it is of that struct,
+    /// and writes no generic argument.
+    placed: bool,
+}
+
 /// Each field the constructor `at` of a struct writes, with the type it is
 /// declared with where that is known here: `{width: 3}` constructs what
 /// `expected`, the type of its place, is. A generic parameter of the struct
-/// is what that type gives it, or what the constructor writes for it (GEN-2).
+/// is what that type gives it, or what the constructor writes for it
+/// (GEN-2), and stays in the type where neither does.
 /// `None` where `at` constructs none.
 pub(super) fn constructed_fields<'s>(
     at: At<'s>,
     expected: Option<&Type>,
     scope: &Scope<'s>,
-) -> Option<Inside<'s>> {
+) -> Option<Constructed<'s>> {
     let program = scope.program;
     let Term::Apply { head, inputs } = at.term() else {
         return None;
@@ -1842,28 +1853,136 @@ pub(super) fn constructed_fields<'s>(
     let given = place.filter(|(named, _)| *named == of);
     let constructor = Place::new(at, scope.file);
     let supplied = constructor.supplied(of, program);
+    let (body, file) = body_of_declaration(program, of)?;
+    let own: Vec<Location> = (generic_forms(body.body).iter())
+        .map(|(_, name, _)| Location::new(file, name.span))
+        .collect();
     let declared = |name: &str| {
         let ty = match given {
             Some((_, arguments)) => member_type(program, of, arguments, name)?,
             None => {
                 let written = field_annotation(of, supplied.clone(), name, program)?;
-                let ty = place_type(&written, scope)?;
-                let own: Vec<(Location, Argument)> = supplied
-                    .iter()
-                    .filter_map(|one| Some((one.at, one.argument(scope)?)))
-                    .collect();
-                let own: Vec<_> = own.iter().map(|(at, given)| (*at, given)).collect();
-                substitute_within(&ty, &own)
+                applied_type(&written, scope)?
             }
         };
-        Some(substitute_within(&ty, scope.arguments)).filter(|ty| !names_parameter(ty))
+        let ty = substitute_within(&ty, scope.arguments);
+        // What a parameter of another declaration gives is not told.
+        let of_another = |part: &Type| match part {
+            Type::Parameter { at, .. } => !own.contains(at),
+            _ => false,
+        };
+        (given.is_some() || !ty.any_part(&of_another, &|_| false)).then_some(ty)
     };
-    Some(
-        written
-            .into_iter()
-            .map(|(name, used)| (at.to(used), declared(name)))
-            .collect(),
+    let fields: Inside = written
+        .into_iter()
+        .map(|(name, used)| (at.to(used), declared(name)))
+        .collect();
+    Some(Constructed {
+        placed: given.is_some()
+            && inputs.iter().all(|input| input.role != Role::Generic)
+            && fields.iter().all(|(_, ty)| ty.is_some()),
+        fields,
+    })
+}
+
+/// The type written at `place`, with what is given for the generic parameters
+/// in it. A parent's are what the struct below writes for them (TYPE-4). Only
+/// those that the type names are read: each may name all of the next struct's,
+/// so that reading every one would double the work at each parent.
+fn applied_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
+    let place = place.clone().resolved(scope);
+    let ty = place_type(&place, scope)?;
+    let sized = ty.any_part(&|_| false, &|constant| symbolic(&constant.value));
+    let named = |one: &Supplied| match one.annotation {
+        Some(_) => sized,
+        None => ty.any_part(
+            &|part| matches!(part, Type::Parameter { at, .. } if *at == one.at),
+            &|_| false,
+        ),
+    };
+    let given: Vec<(Location, Argument)> = (place.given.iter())
+        .filter(|one| named(one))
+        .filter_map(|one| {
+            let given = match one.annotation {
+                Some(_) => one.argument(scope)?,
+                None => Argument::Type(applied_type(&one.source, scope)?),
+            };
+            Some((one.at, given))
+        })
+        .collect();
+    let given: Vec<_> = given.iter().map(|(at, given)| (*at, given)).collect();
+    Some(substitute_within(&ty, &given))
+}
+
+/// Adds to `places` the expression `at`, given to a place of the type `ty`.
+/// Where a generic parameter leaves a part of that type open, and `at` writes
+/// the parts, itself or in the arm of an `if` that is taken, each is added with
+/// its own type instead. Returns whether a guard of such an `if` fails: to
+/// evaluate it again could pass the limits, and lose that (CTRL-10, ERR-9).
+pub(super) fn typed_parts<'s>(
+    at: At<'s>,
+    ty: Type,
+    scope: &Scope<'s>,
+    places: &mut Vec<(At<'s>, Type)>,
+) -> bool {
+    let at = constructor(at.to(walk::ungrouped(at.body, at.used)));
+    let whole = super::unknown(super::non_null(&ty)) || !names_a_type(&ty);
+    if !whole {
+        // A guard that waits for an instance is met again where `at` is judged.
+        match chosen(at, scope, &mut Vec::new()) {
+            Some(Chosen::Fails) => return true,
+            Some(Chosen::Arm(taken)) => return typed_parts(taken, ty, scope, places),
+            Some(Chosen::Open) | None => {}
+        }
+    }
+    let inside = (!whole)
+        .then(|| {
+            elements(at, Some(&ty)).or_else(|| {
+                constructed_fields(at, Some(&ty), scope)
+                    .filter(|written| written.placed)
+                    .map(|written| written.fields)
+            })
+        })
+        .flatten();
+    let Some(inside) = inside else {
+        places.push((at, ty));
+        return false;
+    };
+    let mut fails = false;
+    for (part, ty) in inside {
+        if let Some(ty) = ty {
+            fails |= typed_parts(part, ty, scope, places);
+        }
+    }
+    fails
+}
+
+/// Whether a generic parameter decides a type in `ty`, and not a size alone.
+pub(super) fn names_a_type(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+        &|_| false,
     )
+}
+
+/// Whether one generic parameter decides a type in both. A member of a pack
+/// may be any.
+pub(super) fn share_a_type(one: &Type, other: &Type) -> bool {
+    let member = |part: &Type| matches!(part, Type::PackMember { .. });
+    one.any_part(&member, &|_| false)
+        || other.any_part(&member, &|_| false)
+        || one.any_part(
+            &|part| {
+                let Type::Parameter { at, .. } = part else {
+                    return false;
+                };
+                other.any_part(
+                    &|part| matches!(part, Type::Parameter { at: given, .. } if given == at),
+                    &|_| false,
+                )
+            },
+            &|_| false,
+        )
 }
 
 /// The type of the field `name` of the struct `of`, a parent's among them,
@@ -1919,6 +2038,30 @@ pub(super) fn elements<'s>(at: At<'s>, expected: Option<&Type>) -> Option<Inside
         ),
         _ => None,
     }
+}
+
+/// Each entry that the collection or the tuple written at `at` holds, a key
+/// and a value apart, where its place gives them no type. `None` for anything
+/// else.
+pub(super) fn entries(at: At<'_>) -> Option<Inside<'_>> {
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Aggregate(_)),
+        ..
+    } = at.term()
+    else {
+        return None;
+    };
+    let mut inside = Vec::new();
+    for input in written_inputs(at) {
+        let entry = at.to(input.value);
+        match (operand(entry, Operand::Key), operand(entry, Operand::Value)) {
+            (Some(key), Some(given)) => {
+                inside.extend([key, given].map(|side| (entry.to(side.value), None)));
+            }
+            _ => inside.push((entry, None)),
+        }
+    }
+    Some(inside)
 }
 
 /// The date or clock property `name` of `value`, an `i64` (TYPE-2). `None`
