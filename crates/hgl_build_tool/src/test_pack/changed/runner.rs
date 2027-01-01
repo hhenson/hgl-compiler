@@ -3,6 +3,7 @@
 //! each batch transcript to a file, and the calling thread prints records
 //! in plan order.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::File;
 use std::io::{self, Write};
@@ -13,7 +14,7 @@ use std::thread;
 
 use tempfile::{NamedTempFile, TempPath};
 
-use super::{Pack, PlannedCase, Program, Result};
+use super::{Group, Pack, PlannedCase, Program, Result};
 use crate::test_pack::HarnessResult;
 
 /// The deadline checks of the analyser count seconds, so no other case may
@@ -101,6 +102,8 @@ struct Printer<'a, W> {
     out: W,
     failed: bool,
     deferred_edits: Vec<String>,
+    /// How many cases of the third group did not run, by crate.
+    not_run: BTreeMap<&'a Path, usize>,
 }
 
 impl<W: Write> Printer<'_, W> {
@@ -115,26 +118,41 @@ impl<W: Write> Printer<'_, W> {
                 }
                 break;
             };
-            let PlannedCase { name, edited, .. } = &self.plan[self.printed];
-            let label = &self.programs[self.printed].label;
+            let PlannedCase { name, group, .. } = &self.plan[self.printed];
+            let Program {
+                label, crate_dir, ..
+            } = self.programs[self.printed];
             self.printed += 1;
             if let Some(record) = record {
                 io::copy(&mut File::open(&record)?, &mut self.out)?;
             }
             match result {
                 Ok(Some(code)) => self.failed |= code != 0,
-                Ok(None) if *edited => self
-                    .deferred_edits
-                    .push(format!("Deferred (edited test): {label} {name}")),
-                Ok(None) => writeln!(self.out, "Deferred: {label} {name}")?,
+                Ok(None) => match group {
+                    Group::Edited => self
+                        .deferred_edits
+                        .push(format!("Deferred (edited test): {label} {name}")),
+                    Group::File => writeln!(self.out, "Deferred: {label} {name}")?,
+                    Group::Crate => *self.not_run.entry(crate_dir).or_default() += 1,
+                },
                 Err(()) => {}
             }
         }
         self.out.flush()
     }
+
+    /// Whether a case failed, and the lines on what the limit left over.
+    fn finish(self) -> (bool, Vec<String>) {
+        let mut lines = self.deferred_edits;
+        lines.extend(self.not_run.into_iter().map(|(krate, count)| {
+            let krate = krate.file_name().unwrap_or_default().display();
+            format!("Not run for time: {count} tests of {krate} (they run on main)")
+        }));
+        (self.failed, lines)
+    }
 }
 
-/// Keep launch order and the edited boundary. Bound each process's share
+/// Keep launch order and the boundaries of the groups. Bound each process's share
 /// of the deadline and leave multiple batches available to the workers.
 fn batches(
     indices: Vec<usize>,
@@ -143,12 +161,16 @@ fn batches(
     jobs: usize,
 ) -> Vec<Vec<usize>> {
     const MAX_CASES: usize = 8;
+    // The unit tests of a crate are short and many (#5287).
+    const MAX_CRATE_CASES: usize = 64;
     let groups = indices.chunk_by(|&left, &right| {
-        plan[left].program == plan[right].program && plan[left].edited == plan[right].edited
+        plan[left].program == plan[right].program && plan[left].group == plan[right].group
     });
     let mut batches = Vec::new();
     for group in groups {
-        let size = if programs[group[0]].crate_dir == Path::new("crates/hgl_analyser") {
+        let size = if plan[group[0]].group == Group::Crate {
+            group.len().div_ceil(jobs).clamp(2, MAX_CRATE_CASES)
+        } else if programs[group[0]].crate_dir == Path::new("crates/hgl_analyser") {
             group.len().div_ceil(jobs).clamp(2, MAX_CASES)
         } else {
             1
@@ -199,7 +221,13 @@ where
     // Edited cases start before the others, also where a case runs alone.
     let (alone, shared): (Vec<_>, Vec<_>) =
         (0..plan.len()).partition(|&index| runs_alone(programs[index], &plan[index].name));
-    let (first, last): (Vec<_>, Vec<_>) = alone.into_iter().partition(|&index| plan[index].edited);
+    let (first, last): (Vec<_>, Vec<_>) = alone
+        .into_iter()
+        .partition(|&index| plan[index].group == Group::Edited);
+    // The third group waits until every case of the others has ended.
+    let (shared, of_crates): (Vec<_>, Vec<_>) = shared
+        .into_iter()
+        .partition(|&index| plan[index].group != Group::Crate);
     let mut printer = Printer {
         plan,
         programs: &programs,
@@ -208,6 +236,7 @@ where
         out,
         failed: false,
         deferred_edits: Vec::new(),
+        not_run: BTreeMap::new(),
     };
     let schedule = Mutex::new(Schedule {
         plan,
@@ -293,9 +322,9 @@ where
         // Finish that phase before allowing an unedited case to start.
         let edited = if shared
             .iter()
-            .any(|batch| batch.len() > 1 && plan[batch[0]].edited)
+            .any(|batch| batch.len() > 1 && plan[batch[0]].group == Group::Edited)
         {
-            let boundary = shared.partition_point(|batch| plan[batch[0]].edited);
+            let boundary = shared.partition_point(|batch| plan[batch[0]].group == Group::Edited);
             shared.drain(..boundary).collect()
         } else {
             Vec::new()
@@ -305,6 +334,7 @@ where
             (edited, jobs),
             (shared, jobs),
             (singles(last), 1),
+            (batches(of_crates, plan, &programs, jobs), jobs),
         ] {
             let workers = workers.min(cases.len());
             if workers == 0 {
@@ -340,7 +370,7 @@ where
         }
         return Err(error);
     }
-    Ok((printer.failed, printer.deferred_edits))
+    Ok(printer.finish())
 }
 
 /// Adapt the single-case scheduler fixtures to the batch interface.
@@ -403,7 +433,7 @@ mod tests {
         PlannedCase {
             program,
             name: name.into(),
-            edited,
+            group: if edited { Group::Edited } else { Group::File },
         }
     }
 
@@ -455,6 +485,102 @@ mod tests {
                 vec!["total::kept"],
             ]
         );
+        Ok(())
+    }
+
+    fn of_crate(name: &str) -> PlannedCase {
+        PlannedCase {
+            program: 0,
+            name: name.into(),
+            group: Group::Crate,
+        }
+    }
+
+    /// #5287: the cases of the third group start once the others have ended,
+    /// many to a process. Those that the limit leaves over are only counted.
+    #[test]
+    fn crate_cases_come_last_and_are_counted_at_the_limit() -> Result<()> {
+        let pack = two_programs();
+        let scratch = tempfile::tempdir()?;
+        let mut plan = vec![
+            planned(0, "edited", true),
+            planned(0, "kept", false),
+            planned(1, "total::kept", false),
+        ];
+        plan.extend((0..150).map(|index| of_crate(&format!("near_{index}"))));
+        let ended = AtomicUsize::new(0);
+        let ended = &ended;
+        for failing in [false, true] {
+            ended.store(0, Ordering::SeqCst);
+            let mut sizes = Vec::new();
+            let mut log = Vec::new();
+            let (failed, left_over) =
+                run_batches(&plan, &pack, 2, scratch.path(), &mut log, |_, names, _| {
+                    let near = names[0].starts_with("near_");
+                    if near {
+                        assert_eq!(ended.load(Ordering::SeqCst), 3);
+                        sizes.push(names.len());
+                        // The limit ends before the second batch.
+                        if sizes.len() > 1 {
+                            return Ok(None);
+                        }
+                    }
+                    let count = names.len();
+                    Ok(Some(move || {
+                        if !near {
+                            sleep(Duration::from_millis(5));
+                            ended.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let code = if near && failing { 101 } else { 0 };
+                        (Ok(()), move |_: &mut File| {
+                            Ok(vec![Some(code); count].into())
+                        })
+                    }))
+                })?;
+            assert_eq!(failed, failing);
+            assert_eq!(sizes, [64, 64, 22]);
+            assert_eq!(
+                left_over,
+                ["Not run for time: 86 tests of example (they run on main)"]
+            );
+            assert!(log.is_empty());
+        }
+        Ok(())
+    }
+
+    /// A batch of the third group that did not finish is retried one by one.
+    #[test]
+    fn an_incomplete_crate_batch_is_retried_case_by_case() -> Result<()> {
+        let pack = two_programs();
+        let scratch = tempfile::tempdir()?;
+        let plan = ["a", "b"].map(of_crate);
+        let mut launched = Vec::new();
+        let (failed, left_over) = run_batches(
+            &plan,
+            &pack,
+            1,
+            scratch.path(),
+            io::sink(),
+            |_, names, _| {
+                let batch = names.len() > 1;
+                launched.push(names);
+                Ok(Some(move || {
+                    (Ok(()), move |_: &mut File| {
+                        Ok(if batch {
+                            BatchResult {
+                                codes: vec![None, None],
+                                retry: true,
+                            }
+                        } else {
+                            vec![Some(0)].into()
+                        })
+                    })
+                }))
+            },
+        )?;
+        assert!(!failed);
+        assert!(left_over.is_empty());
+        assert_eq!(launched, [vec!["a", "b"], vec!["a"], vec!["b"]]);
         Ok(())
     }
 
