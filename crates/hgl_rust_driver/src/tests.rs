@@ -478,6 +478,60 @@ fn the_manifests_name_every_package_and_its_place() {
     assert_eq!(packages.len(), 6);
 }
 
+/// #5623. A program that turns the feature `work-counts` on reads the work of its run.
+/// The engine's own tests count without the feature, so they do not show this.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_program_with_the_feature_reads_the_work_of_its_run() {
+    let main = r#"
+use std::sync::Arc;
+
+use hgl_engine::collections::{DictDelta, DictEdit};
+use hgl_engine::{Dict, Driver, FOREVER, Join, Next, NodeDesc, Place, Run, Wiring, Work};
+
+const MAP: &NodeDesc = &NodeDesc { name: "map", at: Place { file: "main.rs", line: 1 } };
+
+fn main() {
+    let mut wiring = Wiring::new();
+    let two = DictEdit::Whole(vec![(1, 1), (2, 2)]);
+    let one_left = DictEdit::Delta(DictDelta { updated: vec![], removed: vec![2] });
+    let keys = wiring.replay_edits::<Dict<i64, i64>>(vec![(0, two), (1, one_left)]);
+    let made = wiring.map(MAP, Join::Inner, (keys,), |member, _| {
+        member.replay(vec![(0, 7_i64)])
+    });
+    wiring.result(made);
+    let mut run = Run::start(&Arc::new(wiring.plan()), 1, FOREVER).unwrap();
+    let mut seen = Vec::new();
+    while let Next::Cycle(now) = run.next(Driver::Simulation) {
+        run.cycle(now).unwrap();
+        seen.push(run.work());
+    }
+    run.finish().unwrap();
+    // The source and the map in each cycle, and at first the node of each member.
+    let first = Work { evaluated: 4, members_visited: 2, filtered: 0, started: 2, stopped: 0 };
+    assert_eq!(seen, [first, Work { evaluated: 6, stopped: 1, ..first }]);
+}
+"#;
+    let output = Output {
+        files: vec![File {
+            path: MAIN.to_string(),
+            text: main.to_string(),
+        }],
+        crates: vec![Crate {
+            name: hgl_rust::PROGRAM.to_string(),
+            uses: ["hgl_engine".to_string()].into(),
+        }],
+        tests: Vec::new(),
+    };
+    let directory = scratch();
+    let workspace = Workspace::open(Some(directory.path()), &[]).unwrap();
+    workspace.write(&output).unwrap();
+    let mut cargo = by_hand(directory.path(), "run");
+    cargo.args(["--package", hgl_rust::PROGRAM]);
+    cargo.args(["--features", "hgl_engine/work-counts"]);
+    assert_eq!(said_by(cargo), "");
+}
+
 /// The unsafe code is all in the engine: generated code forbids it.
 #[test]
 fn every_generated_crate_forbids_unsafe_code() {

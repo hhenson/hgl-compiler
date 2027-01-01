@@ -20,7 +20,9 @@ pub struct Work {
     pub evaluated: u64,
     /// Walks of a member. One that waits is walked again, and counts again.
     pub members_visited: u64,
-    /// Nodes whose body did not run, as only a passive input had news (TIME-3).
+    /// Nodes that switch their inputs and had their turn without running their body: no
+    /// active input had news and no timer was due (TIME-3). A passive input may have had
+    /// news, or [`Instance::wake`](crate::Instance::wake) alone made the node due.
     pub filtered: u64,
     /// Members that started. One whose start failed is not among them.
     pub started: u64,
