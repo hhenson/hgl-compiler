@@ -2,26 +2,40 @@
 //! the book of chains that the bench times.
 //!
 //! Each limit is what it took when this was written, with the figure of `map`
-//! beside it. That is the aim: a limit here may only fall.
+//! beside it. That is the aim: a limit here may only fall. The allocations are
+//! compared for equality, so that one who saves some has to lower the limit.
 
 use super::common::mesh::{Book, book};
 use super::{MEMBER, counted, holding, one_key};
 
+/// 1 where a `Mutex` of the standard library puts the system's lock in a block
+/// of its own when it is first locked, as on macOS. Elsewhere the lock lies in
+/// the `Mutex`. A member has one, and a walk in which a member asks another.
+const BOXED: u64 = cfg!(target_vendor = "apple") as u64;
+/// What that takes for the one of a member: a block of 64 bytes, and 8 more in
+/// the `Mutex`.
+const LOCK: i64 = 72 * BOXED as i64;
+/// An ask has a `HashMap` of the standard library, whose table ends in a copy
+/// of its first control bytes: 16 with SSE2, and otherwise 8.
+const CONTROL: i64 = if cfg!(target_feature = "sse2") { 8 } else { 0 };
+
 /// Allocations of a cycle in which a leaf ticks, and the two above it. `map`: 0.
-const TICK: u64 = 1;
+const TICK: u64 = 4 + 2 * BOXED;
 /// Of a cycle in which a chain of three members stops. `map`: 0.
-const STOP: u64 = 1;
-/// Of a cycle in which such a chain starts, into slabs with room. `map`: 0.
-const START: u64 = 1;
+const STOP: u64 = 10;
+/// Of a cycle in which such a chain starts, into slabs with room. The upper two
+/// walk twice, as each waits for the one that it asks. `map`: 0.
+const START: u64 = 25 + 7 * BOXED;
 
 /// The chains, and the most bytes that the host holds for a member beside its
-/// key and frame, and for an ask. `map`: 96 a member. It has no asks.
+/// key and frame, and for an ask: without [`LOCK`] and [`CONTROL`]. `map`: 96 a
+/// member. It has no asks.
 const HELD: [(i64, i64, i64); 4] = [
-    (20_000, 0, 0),
+    (20_000, 487, 758),
     // The lists are full, or have just doubled.
-    (21_846, 0, 0),
-    (38_230, 0, 0),
-    (43_690, 0, 0),
+    (21_846, 851, 756),
+    (38_230, 507, 758),
+    (43_690, 450, 757),
 ];
 
 const ROUNDS: i64 = if cfg!(miri) { 5 } else { 500 };
@@ -57,9 +71,10 @@ fn most(mut book: Book, computed: usize) -> (u64, i64) {
 #[test]
 fn a_steady_tick_of_a_mesh_allocates_no_more_than_it_did() {
     let (made, bytes) = most(started(2 * ROUNDS), 3);
-    assert!(
-        made <= TICK && bytes == 0,
-        "{made} allocations for a tick of three, {bytes} bytes kept"
+    assert_eq!(
+        (made, bytes),
+        (TICK, 0),
+        "allocations for a tick of three, and bytes kept"
     );
 }
 
@@ -99,9 +114,10 @@ fn a_stop_and_a_start_in_a_mesh_allocate_no_more_than_they_did() {
     let start = made.iter().map(|(_, start)| start.allocations).max();
     let start = start.unwrap();
     host.end().unwrap();
-    assert!(
-        stop <= STOP && start <= START && bytes == 0,
-        "a chain of three: {stop} allocations to stop, {start} to start, {bytes} bytes kept"
+    assert_eq!(
+        (stop, start, bytes),
+        (STOP, START, 0),
+        "a chain of three: allocations to stop, to start, and bytes kept"
     );
 }
 
@@ -159,7 +175,7 @@ fn a_member_and_an_ask_of_a_mesh_take_no_more_than_they_did() {
             asking as f64 / asks as f64,
         );
         println!("{took}");
-        if alone > member * members || asking > ask * asks {
+        if alone > (member + LOCK) * members || asking > (ask + CONTROL) * asks {
             over.push(took);
         }
     }

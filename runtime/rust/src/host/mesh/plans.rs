@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use super::super::{Wanted, number, slot_of};
 use super::order::{self, Links};
+use crate::config::Settings;
 use crate::failure::caught;
 use crate::flow::Job;
 use crate::graph::{self, Walked};
@@ -638,7 +639,7 @@ pub struct Graphs<K> {
 impl<K: Key> Graphs<K> {
     /// Begin a host and supply its hand-written implementation table.
     pub fn new(select: impl Fn(InstanceKey, &K) -> usize + Send + Sync + 'static) -> Self {
-        let layout = Arc::new(Layout::new());
+        let layout = Arc::new(Layout::new(Settings::default()));
         let mut root = Frame::empty(layout.size());
         root.make(&layout, 1, |_| Ok::<_, ()>(())).unwrap();
         Self {
