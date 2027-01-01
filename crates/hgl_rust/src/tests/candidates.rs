@@ -157,3 +157,45 @@ fn timed(x: f64) -> i64 => count(convert<rolling_window<f64, 3us, 0s>>(x))
         ],
     );
 }
+
+/// FILT-2: a null that `not_null` of a scalar drops writes nothing. The one write of the node
+/// is in the block that runs where the value is present.
+#[test]
+fn a_null_that_is_dropped_writes_nothing() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m\nfn present(x: i64?) -> i64 => not_null(x)\n",
+    )]);
+    assert_eq!(said, [""; 0]);
+    let core = krate(&output, "core_");
+    let node = &core[core.find("pub fn not_null").expect("the candidate")..];
+    let node = &node[..node.find("\n}\n").expect("its end")];
+    let (before, guarded) = node
+        .split_once(".is_some() {\n")
+        .expect("the test for null");
+    // The block ends at the first brace with the indent of its `if`.
+    let line = before.lines().last().unwrap();
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let (present, _) = guarded.split_once(&format!("\n{indent}}}")).unwrap();
+    assert!(present.contains("temp0.write("), "{node}");
+    assert_eq!(node.matches("temp0.write(").count(), 1, "{node}");
+}
+
+/// COLL-6, EXPR-21: in value code `in` calls core's candidate for an entry of a list, a member
+/// of a set, a key of a dictionary and an entry of one.
+#[test]
+fn membership_calls_the_candidate_of_each_collection() {
+    let (output, said) = written(&[(
+        "m.hgl",
+        "module m
+const fn listed(x: i64, values: list<i64>) -> bool => x in values
+const fn member(x: str, values: set<str>) -> bool => x in values
+const fn keyed(x: str, values: dict<str, i64>) -> bool => x in values
+const fn paired(x: tuple<str, i64>, values: dict<str, i64>) -> bool => x in values
+",
+    )]);
+    assert_eq!(said, [""; 0]);
+    let (core, m) = (krate(&output, "core_"), krate(&output, "m"));
+    assert_eq!(core.matches("pub fn in_").count(), 4, "{core}");
+    assert_eq!(m.matches("::core_::in_").count(), 4, "{m}");
+}
