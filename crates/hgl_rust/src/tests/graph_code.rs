@@ -378,6 +378,8 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
         "compound_assignment.hgl",
         "comprehension_phases.hgl",
         "control_flow.hgl",
+        "expression_forms.hgl",
+        "generic_struct_traces.hgl",
         "keyed_map_literals.hgl",
         "logical_connections.hgl",
         "nested_scalar_guards.hgl",
@@ -408,7 +410,7 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
         ("an_inline_dictionary_is_given_whole", None),
         (
             "cold_graph_type_query",
-            Some("the hgl-rust target does not write the local type `Type` yet"),
+            Some("the hgl-rust target does not write the operation `convert` yet"),
         ),
         ("compound_add_in_a_graph_builds_an_ordinary_value", None),
         ("constant_map_reads_a_missing_entry", None),
@@ -438,7 +440,7 @@ fn core_cases_with_ordinary_code_are_written_or_name_what_is_left() {
         ),
         (
             "source_finishes_after_field_traversal",
-            Some("the hgl-rust target does not write the type `Flags` of the setting yet"),
+            Some("the hgl-rust target does not write the type `Empty` of the setting yet"),
         ),
         ("value_loops_compose", None),
         ("yield_payload_failure_precedes_target_validation", None),
