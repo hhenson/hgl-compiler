@@ -1,0 +1,29 @@
+target hgraph
+test demo.places_and_changes::a_place_inside_a_local
+eval 41
+cell 0 21
+cell 1 22
+ended
+passed
+test demo.places_and_changes::the_change_of_a_struct
+eval 69
+cell 0 3
+cell 1 0
+cell 2 5
+ended
+eval 74
+cell 0 9
+cell 2 8
+ended
+passed
+test demo.places_and_changes::the_change_of_a_tuple_and_of_a_list
+eval 102
+cell 0 1
+cell 2 3
+ended
+eval 107
+cell 0 103
+cell 1 105
+cell 2 0
+ended
+passed
