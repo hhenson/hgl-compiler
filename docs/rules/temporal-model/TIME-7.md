@@ -83,7 +83,7 @@ hgraph: partial
   An assignment to an entry or a part of one, `out[key] = quote` of an input passed on or
   `out[key] = delta<list<i64, 2>>()`, writes nothing where its delta gives an absent entry no value: no key is
   added and an unset dictionary stays unset, whether the evaluation holds its writes or not (TIME-7g, #5881).
-  Tests: `structs_nullable_tests.cpp`, `demo.entry_parts`.
+  Tests: `structs_nullable_tests.cpp`, `demo.composite_deltas`, `demo.passed_on`.
   Whole-output invalidation notifies readers of supported collections. A source
   yields whole values or deltas. A window result exposes its latest
   staged arrival to reads in the handler body, and publishes the last arrival once.

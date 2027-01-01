@@ -55,27 +55,3 @@ eval 115
 cell 0 delta<dict<str, demo.entry_parts::Quote>>(updated: {"a": delta<demo.entry_parts::Quote>(bid: 1.0, ask: 3.0)}), holding {"a": demo.entry_parts::Quote(bid: 1.0, ask: 3.0)}
 ended
 passed
-test demo.entry_parts::nothing_for_an_absent_entry
-eval 156
-cell 0 delta<dict<str, demo.entry_parts::Quote>>(updated: {"a": delta<demo.entry_parts::Quote>(bid: 1.0, ask: 3.0)}), holding {"a": demo.entry_parts::Quote(bid: 1.0, ask: 3.0)}
-ended
-eval 157
-cell 0 delta<dict<str, demo.entry_parts::Quote>>(updated: {"a": delta<demo.entry_parts::Quote>(bid: 1.0, ask: 3.0)}), holding {"a": demo.entry_parts::Quote(bid: 1.0, ask: 3.0)}
-ended
-eval 158
-cell 1 false
-ended
-eval 159
-cell 1 false
-ended
-eval 160
-cell 0 false
-cell 1 true
-cell 2 true
-ended
-eval 161
-cell 0 false
-cell 1 true
-cell 2 true
-ended
-passed
