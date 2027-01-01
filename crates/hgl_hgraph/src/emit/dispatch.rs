@@ -111,20 +111,13 @@ impl Emitter<'_> {
         } else {
             self.dispatch_holds(bodies)
         };
-        let window_result = round && matches!(dispatch.result, Some(Type::RollingWindow { .. }));
-        if round
-            && !window_result
-            && let Some(window) = dispatch
+        // TYPE-11: a copy of what changes loses what a window already holds, so
+        // a result with a window at any depth forwards to its endpoints.
+        let window_result = round
+            && dispatch
                 .result
                 .as_ref()
-                .filter(|ty| holds_window(self.program, ty))
-        {
-            // TYPE-11: a composite terminal still copies changes and loses the
-            // history of a window inside it (#4586).
-            return Some(
-                self.missing_reason(at, reasons::with(&reasons::DISPATCH_ROUND_TYPE, &[window])),
-            );
-        }
+                .is_some_and(|ty| holds_window(self.program, ty));
         let selector = dispatch.selector;
         let Inputs {
             mut parameters,
@@ -283,7 +276,7 @@ impl Emitter<'_> {
                 self.program.modules[self.module].path, name
             ));
             let output = if window_result {
-                // TYPE-11, CTRL-13: keep the window's endpoint and sample times.
+                // TYPE-11, CTRL-13: keep each window's endpoint and sample times.
                 format!("::hglrt::round_window(wiring_, {invoke})")
             } else if round && result.is_some() {
                 // GEN-39g.6: a layout is chosen where it was not wired, so its

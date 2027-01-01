@@ -227,8 +227,9 @@ struct SelectedResult {
     }
 };
 
-/// A round can return an input or a nested selection. Bind before the
-/// first cycle so the binding itself does not sample an arrival (CTRL-13).
+/// A round can return an input, a nested selection or a struct made of
+/// separate connections. Bind before the first cycle so the binding itself does
+/// not sample an arrival (CTRL-13).
 struct RoundWindow {
     static void bind(const hgraph::NodeView& node, hgraph::DateTime now) {
         static_cast<void>(hgraph::bind_forwarding_output_tree_to_input(
@@ -279,6 +280,7 @@ void note_held(const hgraph::TSOutputView& output) {
 
 hgraph::WiringPortRef round_window(hgraph::Wiring& wiring, hgraph::WiringPortRef source) {
     auto& types = hgraph::TypeRegistry::instance();
+    // The window, or what has it inside.
     const auto* window = types.dereference(source.schema);
     const std::array inputs{hgraph::graph_wiring_detail::adapt_source_for_input(wiring, window, source)};
     hgraph::NodeTypeMetaData schema;

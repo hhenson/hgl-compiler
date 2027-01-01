@@ -1,0 +1,130 @@
+# eval-run: compiler, 8 tests: GEN-39g, TYPE-11, CTRL-13 keep a window inside the result of a round.
+module demo.dispatch_window_parts
+
+abstract struct Instrument { id: str }
+struct Share : Instrument {}
+struct Fund : Instrument {}
+struct Loan : Instrument { on: atomic<Instrument?> = null }
+
+struct Book {
+    last: i64
+    held: rolling_window<i64, 2>
+}
+fn kept(x: i64) -> Book { when { return delta<Book>(last: x, held: x) } }
+# TIME-1: `all_valid` is one level deep, so the window has a guard of its own.
+fn summary(b: Book) -> i64 { when all_valid(b) { if all_valid(b.held) { return b.held[0] * 10 + b.last } } }
+
+# The window is of a node in the graph that the round chooses.
+dispatch made(what: atomic<Instrument>, x: i64) -> Book { when { return delta<Book>(last: x, held: x) } }
+impl fn made(what: atomic<Loan>, x: i64) -> Book => made(not_null(what.on), x)
+fn by_made(what: atomic<Instrument>, x: i64) -> i64 => summary(made(what, x))
+test made_in_a_round {
+    assert eval by_made(what: [Loan(id: "b", on: Share(id: "a"))], x: [3, 4, 5]) == [_, 34, 45]
+}
+
+# In each test below the outer Loan stays selected. Its part changes from a Share
+# to another Loan, or to a Fund, while the window already holds samples.
+dispatch booked(what: atomic<Instrument>, b: Book) -> Book => b
+impl fn booked(what: atomic<Loan>, b: Book) -> Book => booked(not_null(what.on), b)
+fn by_book(what: atomic<Instrument>, x: i64) -> i64 => summary(booked(what, kept(x)))
+test struct_by_count {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let b = Loan(id: "c", on: a)
+    assert eval by_book(what: [a, _, b, _], x: [3, 4, _, 5]) == [_, 34, 34, 45]
+}
+
+# The result is made of separate connections.
+dispatch stamped(what: atomic<Instrument>, b: Book, last: i64) -> Book {
+    var changed = b
+    changed.last = last
+    return changed
+}
+impl fn stamped(what: atomic<Loan>, b: Book, last: i64) -> Book => stamped(not_null(what.on), b, last)
+fn by_stamp(what: atomic<Instrument>, x: i64, last: i64) -> i64 => summary(stamped(what, kept(x), last))
+test struct_from_parts {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let b = Loan(id: "c", on: a)
+    assert eval by_stamp(what: [a, _, b, _], x: [3, 4, _, 5], last: [7]) == [_, 37, 37, 47]
+}
+
+fn two(x: i64) -> list<rolling_window<i64, 2>, 2> {
+    inject out
+    when {
+        out[0] = x
+        out[1] = x * 10
+    }
+}
+dispatch paired(what: atomic<Instrument>, p: list<rolling_window<i64, 2>, 2>) -> list<rolling_window<i64, 2>, 2> => p
+impl fn paired(what: atomic<Loan>, p: list<rolling_window<i64, 2>, 2>) -> list<rolling_window<i64, 2>, 2> =>
+    paired(not_null(what.on), p)
+fn both(p: list<rolling_window<i64, 2>, 2>) -> i64 {
+    when all_valid(p) { if all_valid(p[0]) && all_valid(p[1]) { return p[0][0] + p[1][0] } }
+}
+fn by_pair(what: atomic<Instrument>, x: i64) -> i64 => both(paired(what, two(x)))
+test fixed_list {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let b = Loan(id: "c", on: a)
+    assert eval by_pair(what: [a, _, b, _], x: [3, 4, _, 5]) == [_, 33, 33, 44]
+}
+
+fn row(x: i64) -> list<rolling_window<i64, 2>> {
+    when { return delta<list<rolling_window<i64, 2>>>(updated: {0: x}) }
+}
+dispatch listed(what: atomic<Instrument>, rows: list<rolling_window<i64, 2>>) -> list<rolling_window<i64, 2>> => rows
+impl fn listed(what: atomic<Loan>, rows: list<rolling_window<i64, 2>>) -> list<rolling_window<i64, 2>> =>
+    listed(not_null(what.on), rows)
+fn first_row(rows: list<rolling_window<i64, 2>>) -> i64 { when { if all_valid(rows[0]) { return rows[0][0] } } }
+fn by_row(what: atomic<Instrument>, x: i64) -> i64 => first_row(listed(what, row(x)))
+test growing_list {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let b = Loan(id: "c", on: a)
+    assert eval by_row(what: [a, _, b, _], x: [3, 4, _, 5]) == [_, 3, 3, 4]
+}
+
+fn entry(x: i64) -> dict<str, rolling_window<i64, 2, 1>> {
+    when { return delta<dict<str, rolling_window<i64, 2, 1>>>(updated: {"a": x}) }
+}
+dispatch picked(what: atomic<Instrument>, x: dict<str, rolling_window<i64, 2, 1>>, y: dict<str, rolling_window<i64, 2, 1>>)
+    -> dict<str, rolling_window<i64, 2, 1>> => x
+impl fn picked(what: atomic<Fund>, x: dict<str, rolling_window<i64, 2, 1>>, y: dict<str, rolling_window<i64, 2, 1>>)
+    -> dict<str, rolling_window<i64, 2, 1>> => y
+impl fn picked(what: atomic<Loan>, x: dict<str, rolling_window<i64, 2, 1>>, y: dict<str, rolling_window<i64, 2, 1>>)
+    -> dict<str, rolling_window<i64, 2, 1>> => picked(not_null(what.on), x, y)
+fn held_sum(rows: dict<str, rolling_window<i64, 2, 1>>) -> i64 {
+    when {
+        var sum = 0
+        for key, held in rows { for x in held { sum += x } }
+        return sum
+    }
+}
+fn by_entry(what: atomic<Instrument>, x: i64) -> i64 => held_sum(picked(what, entry(x), entry(x)))
+test dictionary {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let b = Loan(id: "c", on: a)
+    assert eval by_entry(what: [a, _, b, _], x: [3, 4, _, 5]) == [3, 7, 7, 9]
+}
+
+# SET-1, CTRL-2: no entry of the dictionary chosen before is left, with a value
+# or without one.
+fn positive(x: i64) -> rolling_window<i64, 2, 1> { when { if x > 0 { return x } } }
+fn by_entries(what: atomic<Instrument>, x: dict<str, i64>, y: dict<str, i64>) -> i64 =>
+    held_sum(picked(what, map(positive, x), map(positive, y)))
+test dictionary_entries {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let f = Loan(id: "f", on: Fund(id: "g"))
+    assert eval by_entries(what: [a, _, f], x: [{"a": 3}], y: [{"b": 5, "c": 6}]) == [3, _, 11]
+}
+fn key_count(names: set<str>, tick: i64) -> i64 {
+    when modified(tick) {
+        var count = 0
+        for name in names { count += 1 }
+        return count
+    }
+}
+fn by_keys(what: atomic<Instrument>, x: dict<str, i64>, y: dict<str, i64>, tick: i64) -> i64 =>
+    key_count(keys(picked(what, map(positive, x), map(positive, y))), tick)
+test dictionary_keys {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let f = Loan(id: "f", on: Fund(id: "g"))
+    assert eval by_keys(what: [a, _, f], x: [{"a": 0, "d": 3}], y: [{"b": 5}], tick: [1, 2, 3]) == [2, 2, 1]
+}

@@ -189,7 +189,13 @@ fn a_round_forwards_a_window_in_its_result() {
         &hgl_hgraph::runtime::provides,
     );
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
-    for test in ["simple", "parts", "held_count", "held_age"] {
+    for test in [
+        "simple",
+        "parts",
+        "held_count",
+        "held_age",
+        "held_age_in_a_tuple",
+    ] {
         assert_eq!(emitted.blocked(test), None, "{test}");
     }
     let code = emitted.module_cpp("demo-dispatch_windows");
@@ -198,31 +204,32 @@ fn a_round_forwards_a_window_in_its_result() {
     assert!(!code.contains("::hglrt::selected_child_result("), "{code}");
 }
 
-/// GEN-39g, TYPE-11: forwarding a direct window does not make a composite
-/// that copies its window's changes safe (#4586).
+/// GEN-39g, TYPE-11, CTRL-13: a window at any depth of the result keeps its
+/// endpoint too. A copy of what changes would lose the samples held.
 #[test]
-fn a_round_still_reports_a_window_inside_a_struct() {
-    let source = r#"module m
-abstract struct Instrument { id: str }
-struct Share : Instrument {}
-struct Lent : Instrument { on: atomic<Instrument?> = null }
-struct Book { history: rolling_window<i64, 2> }
-dispatch recent(what: atomic<Instrument>, reading: i64) -> Book {
-    when { return delta<Book>(history: reading) }
-}
-impl fn recent(what: atomic<Lent>, reading: i64) -> Book =>
-    recent(not_null(what.on), reading)
-fn oldest(book: Book) -> i64 {
-    when all_valid(book.history) { return book.history[0] }
-}
-fn check_book(what: atomic<Instrument>, reading: i64) -> i64 => oldest(recent(what, reading))
-test parts {
-    assert eval check_book(what: [Lent(id: "b", on: Share(id: "a"))], reading: [3, 4]) == [_, 3]
-}
-"#;
-    let emitted = emit_with(&[("m.hgl", source)], &hgl_hgraph::runtime::provides);
-    let reason = emitted.blocked("parts").expect("a refusal");
-    assert!(reason.contains("across a dispatch on a round"), "{reason}");
+fn a_round_forwards_a_window_inside_its_result() {
+    let source = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/full/atomic/demo.dispatch_window_parts.hgl"
+    );
+    let emitted = emit_with(
+        &[("demo.dispatch_window_parts.hgl", source)],
+        &hgl_hgraph::runtime::provides,
+    );
+    assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
+    for test in [
+        "made_in_a_round",
+        "struct_by_count",
+        "struct_from_parts",
+        "fixed_list",
+        "growing_list",
+        "dictionary",
+        "dictionary_entries",
+        "dictionary_keys",
+    ] {
+        assert_eq!(emitted.blocked(test), None, "{test}");
+    }
+    let code = emitted.module_cpp("demo-dispatch_window_parts");
+    assert!(code.contains("::hglrt::round_window("), "{code}");
 }
 
 /// GEN-39e, TYPE-3: a child with no value in hgraph can be in no connection, so no
