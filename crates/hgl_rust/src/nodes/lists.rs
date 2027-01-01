@@ -1,7 +1,7 @@
 //! Rust for the reads of a list in value code: the whole of a window (TYPE-11),
 //! one element (EXPR-7) and the length (COLL-1).
 //!
-//! A window that an input of the node holds is read in place, through the
+//! A window that is an input of the node, or a part of one, is read in place, through the
 //! engine's view of it. That fails before the window is all valid (ERR-14).
 
 use hgl_analyser::Type;
@@ -13,7 +13,7 @@ use hgl_lower::nodes::Role;
 use super::Writer;
 use super::repr::Repr;
 use crate::collections::Keyed;
-use crate::composites;
+use crate::composites::{self, Shape};
 use crate::program::place;
 
 impl Writer<'_> {
@@ -24,11 +24,40 @@ impl Writer<'_> {
             && matches!(local.ty, Type::RollingWindow { .. })
     }
 
-    /// The held values of the window `local`, as an iterator over references,
-    /// oldest first. A failure is at `at`.
-    fn held(&self, local: LocalId, at: Location) -> String {
+    /// ERR-14. The window that the name `local` of a `let` holds, a part of an input
+    /// (`let w = d[0]`). `None` for any other local.
+    pub(super) fn held_window(&self, local: LocalId) -> Option<Shape> {
+        match &self.bindings[local].ty {
+            Type::Endpoint(of) => Shape::rolling(self.lowered.program, of),
+            _ => None,
+        }
+    }
+
+    /// The values that the window of the view `view` holds, oldest first, as a list of its
+    /// own. A failure is at `at`.
+    pub(super) fn window_values(&self, view: &str, at: Location) -> String {
         let at = place(self.lowered, self.module, at);
-        format!("{}.read({at})?", self.view(local))
+        format!("{view}.read({at})?.cloned().collect::<::std::vec::Vec<_>>()")
+    }
+
+    /// The view of the window that `value` names: an endpoint by itself, a part of one or
+    /// the name of a `let` for such a part (TYPE-9, TYPE-11). `None` for any other value.
+    pub(super) fn window_view(&mut self, value: &Value, depth: usize) -> Option<String> {
+        if let Some(local) = self.window(value) {
+            return Some(self.view(local).to_owned());
+        }
+        let of = value.part.as_deref().filter(|of| of.asks.is_none())?;
+        if !matches!(self.part_shape(of), Some(Shape::Rolling(..))) {
+            return None;
+        }
+        self.part_place(of, value.at, depth)
+    }
+
+    /// Whether `value` names the result or a part of it.
+    fn names_out(&self, value: &Value) -> bool {
+        let part = value.part.as_deref().map(|of| of.root);
+        let root = part.or_else(|| self.window(value));
+        root.is_some_and(|root| self.bindings[root].role == Role::Out)
     }
 
     /// The endpoint that `value` reads, where that is a window.
@@ -45,8 +74,7 @@ impl Writer<'_> {
         if !self.is_window(local) {
             return None;
         }
-        let held = self.held(local, at);
-        Some(format!("{held}.cloned().collect::<::std::vec::Vec<_>>()"))
+        Some(self.window_values(self.view(local), at))
     }
 
     /// TIME-9, END-7, END-9. A window is all valid from its minimum on, an input with
@@ -99,14 +127,13 @@ impl Writer<'_> {
     pub(super) fn element(&mut self, of: &Element, value: &Value, depth: usize) -> String {
         let index = self.value(&of.index, depth);
         let index = format!("let temp4: i64 = {index}; ");
-        let list = if let Some(local) = self.window(&of.list) {
+        let list = if let Some(view) = self.window_view(&of.list, depth) {
             // EXPR-2, TIME-7. A later index can rewrite out. Keep both the
             // element and the length from the read before that write.
-            if !of.index_first && of.index.changes && self.bindings[local].role == Role::Out {
-                let snapshot = self.window_list(local, of.list.at).unwrap();
+            if !of.index_first && of.index.changes && self.names_out(&of.list) {
+                let snapshot = self.window_values(&view, of.list.at);
                 format!("let temp3 = {snapshot}; ")
             } else {
-                let view = self.view(local);
                 let at = place(self.lowered, self.module, of.list.at);
                 format!("let temp3 = {view}.checked_window({at})?; ")
             }
@@ -142,9 +169,9 @@ impl Writer<'_> {
             return self.missing(call.site, "this call of `len`");
         };
         let value = &argument.value;
-        let count = if let Some(local) = self.window(value) {
+        let count = if let Some(view) = self.window_view(value, depth) {
             let at = place(self.lowered, self.module, value.at);
-            format!("{}.checked_window({at})?.len()", self.view(local))
+            format!("{view}.checked_window({at})?.len()")
         } else if let Some(size) = self.listed_size(value) {
             size
         } else if let Some(held) = self.keyed_view(value) {

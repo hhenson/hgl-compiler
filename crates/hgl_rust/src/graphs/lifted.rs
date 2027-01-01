@@ -1,11 +1,12 @@
 //! FN-6. Adapt scalar wires and settings to a lowered ordinary function.
 use super::{STR, Writer, natives, place};
 use crate::collections::Keyed;
-use crate::composites::failure_type;
+use crate::composites::{OUTCOME, failure_type};
 use crate::nodes::{self, Cycle};
 use crate::windows::Window;
-use hgl_analyser::Type;
+use hgl_analyser::{Argument, Scalar, Type};
 use hgl_lower::code::FormatPart;
+use hgl_lower::operations::OperationId;
 use hgl_lower::wire::Lifted;
 use std::fmt::Write as _;
 
@@ -233,10 +234,45 @@ impl Writer<'_> {
         self.adapt(ports, "eq_", &key, lifted.at, Some("bool"), &body)
     }
 
-    /// The Rust type of a value that a lifted function takes or gives: a scalar, an
-    /// `error` or a `result` (TYPE-13).
+    /// The Rust type of a value that a lifted function takes or gives: a scalar, an enum,
+    /// an `error` or a `result` (TYPE-7, TYPE-13).
     fn lifted_type(&mut self, ty: &Type, at: hgl_diagnostics::Location) -> String {
-        failure_type(ty).unwrap_or_else(|| self.scalar(ty, at).to_owned())
+        failure_type(ty).unwrap_or_else(|| self.single(ty, at).to_owned())
+    }
+
+    /// TYPE-7, OPS-6, OPS-7, FN-6. A lifted conversion between a member of an enum and its
+    /// name or its number. `None` for any other call.
+    pub(super) fn enum_conversion(&mut self, lifted: &Lifted, id: OperationId) -> Option<String> {
+        let row = id.get();
+        let [Argument::Type(ty), ..] = lifted.call.callee.generics() else {
+            return None;
+        };
+        if row.name != "convert" {
+            return None;
+        }
+        let number = Type::Scalar(Scalar::I64);
+        let program = self.lowered.program;
+        let (taken, given, made) = match (row.parameters, row.result?) {
+            (["E"], "str") => (ty, STR.to_owned(), nodes::name_of(program, ty, "p0")?),
+            (["E"], "i64") => (ty, "i64".to_owned(), nodes::number_of(program, ty, "p0")?),
+            (["i64"], "E") => {
+                let made = nodes::member_of(program, ty, "p0")?;
+                let made = format!("({made}).taken(Self::DESC.at)?");
+                (&number, self.single(ty, lifted.at).to_owned(), made)
+            }
+            (["i64"], "result<E, error>") => {
+                let given = format!("{OUTCOME}<{}>", self.single(ty, lifted.at));
+                (&number, given, nodes::member_of(program, ty, "p0")?)
+            }
+            _ => return None,
+        };
+        let Some(ports) = self.ports(lifted, row.name, &[taken]) else {
+            return Some(String::new());
+        };
+        // FN-3. The name of the enum says what the places and the numbers mean.
+        let (of, to) = (super::texts::named(ty), row.result?);
+        let key = format!("convert:{of}:{to}:{}", ports.shape);
+        Some(self.adapt(ports, row.name, &key, lifted.at, Some(&given), &made))
     }
 
     pub(super) fn ports(

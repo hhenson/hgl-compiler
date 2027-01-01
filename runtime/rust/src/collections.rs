@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
+use crate::Outcome;
 use crate::memory::Stored;
 use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
@@ -31,7 +32,7 @@ mod listed;
 mod nullable;
 pub use entries::{EntriesCell, EntriesEdit, EntriesRecord};
 pub use indexed::{
-    Entries, Indexed, Members, dict, entry, entry_mut, get, insert_set_member, put, set,
+    Entries, Indexed, Members, dict, entry, entry_mut, get, get_result, insert_set_member, put, set,
 };
 pub use listed::{ListDelta, ListEdit, ListRecord};
 pub(crate) use nullable::nullable_text;
@@ -121,6 +122,11 @@ fn position(length: usize, index: i64) -> Option<usize> {
 pub fn delta_entry<'a, K: PartialEq, V>(entries: &'a [(K, V)], key: &K) -> Option<&'a V> {
     let found = entries.iter().find(|(held, _)| held == key);
     found.map(|(_, value)| value)
+}
+
+/// IDX-4, ERR-6. [`get_result`] of what a change of a dictionary updated.
+pub fn delta_get_result<K: PartialEq, V: Clone>(entries: &[(K, V)], key: &K) -> Outcome<V> {
+    indexed::found(delta_entry(entries, key))
 }
 
 /// What one cell of the trace of a set publishes, or expects of a result (TST-5).

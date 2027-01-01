@@ -50,7 +50,8 @@ impl Passed {
         if let Some(keyed) = entry(ty) {
             return Some(Self::Whole(keyed.endpoint()));
         }
-        let shape = Shape::of(program, ty).filter(Shape::is_kept)?;
+        // A member starts with what its entry holds, and a window has no arrival then.
+        let shape = Shape::whole(program, ty).filter(Shape::is_kept)?;
         Some(Self::Parts(shape))
     }
 

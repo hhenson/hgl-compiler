@@ -57,7 +57,7 @@ impl Writer<'_> {
             }
             // TYPE-16e. A fixed list never changes its size.
             (Shape::List(..), Changes::Size) => format!("{{ let _ = &{held}; None::<i64> }}"),
-            (Shape::Leaf(_) | Shape::Nullable(_), _) | (_, Changes::Size) => {
+            (Shape::Leaf(_) | Shape::Nullable(_) | Shape::Rolling(..), _) | (_, Changes::Size) => {
                 self.missing(at, "a property of the change of a scalar")
             }
         }

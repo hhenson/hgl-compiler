@@ -104,7 +104,7 @@ impl Writer<'_> {
 
     /// CTRL-12, CTRL-17. What a loop over `value` goes through, where that is an
     /// input: no statement changes one, so it is read in place.
-    pub(super) fn looped(&self, value: &Value) -> Option<String> {
+    pub(super) fn looped(&mut self, value: &Value) -> Option<String> {
         match value.kind {
             ValueKind::Read(local) if self.bindings[local].role == Role::Input => {
                 let wholes = self.whole_entries(local, value.at);
@@ -149,8 +149,36 @@ impl Writer<'_> {
         format!("{{ let temp3 = {from}; let temp4: {ty} = {key}; {test} }}")
     }
 
+    /// IDX-4. The value that the dictionary in `call` has for a key, a held null too, or
+    /// for a key that is not there a failure as data.
+    pub(super) fn dictionary_get(&mut self, call: &Call, depth: usize) -> String {
+        let (held, key, key_first) = match call.arguments.as_slice() {
+            [held, key] if (held.parameter, key.parameter) == (0, 1) => (held, key, false),
+            [key, held] if (held.parameter, key.parameter) == (0, 1) => (held, key, true),
+            _ => return self.missing(call.site, "this call of `get`"),
+        };
+        let Some(Repr::Entries(ty, _)) = self.repr(&held.value.ty) else {
+            let what = format!("the argument type `{}` of `get`", held.value.ty);
+            return self.missing(call.site, what);
+        };
+        // EXPR-2. Each is evaluated once, in the order written. The dictionary is copied
+        // where a key after it can change it, and the key is a value of its own.
+        let changes = !key_first && key.value.changes;
+        let read = if self.property_place(&held.value).is_some() && !changes {
+            "delta_get_result"
+        } else {
+            "get_result"
+        };
+        let from = self.list(&held.value, changes, depth);
+        let from = format!("let temp3 = &{from}; ");
+        let key = self.argument(key, &ty, depth);
+        let key = format!("let temp4: {} = {key}; ", ty.text());
+        let (first, second) = if key_first { (key, from) } else { (from, key) };
+        format!("{{ {first}{second}{PATH}::{read}(temp3, &temp4) }}")
+    }
+
     /// IDX-4. Whether `id` is core's `get` of a dictionary with a fallback. Its body
-    /// goes through a `result`, which has no form here.
+    /// goes through a `result`, which is not needed here.
     pub(super) fn gets(&self, (module, declaration): (usize, usize)) -> bool {
         let program = self.lowered.program;
         let declared = &program.modules[module].declarations[declaration];
@@ -320,7 +348,12 @@ impl Writer<'_> {
                     || self.publishes_entries().is_some()
                     || self.gives_null_keyed().is_some() =>
             {
-                "temp0.invalidate()".to_owned()
+                // END-9. What was to leave a window in an entry wakes the node no more.
+                if self.exits {
+                    "temp0.invalidate_timed(&mut self.temp6)".to_owned()
+                } else {
+                    "temp0.invalidate()".to_owned()
+                }
             }
             Collection::Invalidate(None) if let Some(shape) = self.gives_null_shape() => {
                 let places = or_null(&shape.places());
@@ -348,7 +381,11 @@ impl Writer<'_> {
                     return self.missing(value.at, "an `invalidate` of this part of the result");
                 };
                 let key = self.fitted(key, Some(&Repr::Scalar(ty)), depth);
-                format!("temp0.invalidate_entry({key})")
+                if self.exits {
+                    format!("temp0.invalidate_timed_entry({key}, &mut self.temp6)")
+                } else {
+                    format!("temp0.invalidate_entry({key})")
+                }
             }
         }
     }
@@ -360,13 +397,14 @@ impl Writer<'_> {
 
     /// TIME-7. An input passed on is published as the change it received, and where it
     /// received none nothing is written. `same` says whether an input has the type of
-    /// the result. The two methods give its change and publish that. `None` where
+    /// the result. The two methods give its change and publish
+    /// that, the second with the arguments `with` after its own. `None` where
     /// `value` is another one, which is to be written to the whole.
     pub(super) fn passed_on(
         &mut self,
         (to, value): (&To, &Value),
         same: impl Fn(&Self, LocalId) -> bool,
-        [received, publish]: [&str; 2],
+        [received, publish, with]: [&str; 3],
         at: Location,
         depth: usize,
     ) -> Option<String> {
@@ -383,7 +421,7 @@ impl Writer<'_> {
         let place = place(self.lowered, self.module, at);
         Some(format!(
             "{tab}if let Some(temp2) = {view}.{received}() {{\n{tab}    \
-             temp0.{publish}(temp2, {place})?;\n{tab}}}\n"
+             temp0.{publish}(temp2, {place}{with})?;\n{tab}}}\n"
         ))
     }
 
@@ -419,7 +457,7 @@ impl Writer<'_> {
         }
         let same = |writer: &Self, local| writer.keyed(local) == Some(keyed);
         let [replace, apply] = keyed.publishes();
-        let methods = [keyed.received(), apply];
+        let methods = [keyed.received(), apply, ""];
         if let Some(passed) = self.passed_on((to, value), same, methods, at, depth) {
             return passed;
         }

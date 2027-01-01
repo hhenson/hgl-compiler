@@ -17,7 +17,7 @@ use hgl_lower::nodes::{Input, Role};
 use hgl_lower::types::fields_of;
 
 use super::repr::Repr;
-use super::{Writer, ordinary_type};
+use super::{EXITS, Writer, ordinary_type};
 use crate::collections::Keyed;
 use crate::composites::{
     Held as Lies, PATH, Shape, atomic_type, converts, member, nullable_shape, or_null, together,
@@ -65,6 +65,42 @@ impl Writer<'_> {
         Shape::of(self.lowered.program, ty)
     }
 
+    /// That of a value of `ty` that is read and written whole.
+    fn whole_shape(&self, ty: &Type) -> Option<Shape> {
+        Shape::whole(self.lowered.program, ty)
+    }
+
+    /// TYPE-9, TYPE-11. The shape of the part `of` of an input or of the result. `None` for a
+    /// part of an ordinary value, and where there is none.
+    pub(super) fn part_shape(&self, of: &Part) -> Option<Shape> {
+        if let Some(window) = self.held_window(of.root) {
+            return of.path.is_empty().then_some(window);
+        }
+        let root = &self.bindings[of.root];
+        if !matches!(root.role, Role::Input | Role::Out) {
+            return None;
+        }
+        let (mut shape, path) = match (of.path.as_slice(), self.entries(&root.ty)) {
+            ([Step::Key(_), path @ ..], Some(entries)) => (entries.shape, path),
+            (path, _) => (self.shape(&root.ty)?, path),
+        };
+        for step in path {
+            shape = match (shape, step) {
+                (Shape::Members(mut members), Step::Member(nth)) if *nth < members.len() => {
+                    members.swap_remove(*nth)
+                }
+                (Shape::List(element, _), Step::Position(_)) => *element,
+                _ => return None,
+            };
+        }
+        Some(shape)
+    }
+
+    /// The Rust that leads to the view of the part `of`. `None` where it is declined.
+    pub(super) fn part_place(&mut self, of: &Part, at: Location, depth: usize) -> Option<String> {
+        self.found(of, at, depth).map(|found| found.place)
+    }
+
     /// A fixed result whose leaves support changes (TIME-7).
     pub(super) fn edited(&self) -> Option<Shape> {
         self.shape(&self.node?.output.as_ref()?.ty)
@@ -88,12 +124,12 @@ impl Writer<'_> {
             } else {
                 format!("clear({change})")
             };
-            let _ = write!(
-                text,
-                "{}temp0.{call};\n{}",
-                super::indent(depth + 1),
-                super::indent(depth)
-            );
+            let tab = super::indent(depth + 1);
+            let _ = writeln!(text, "{tab}temp0.{call};");
+            if shape.timed() {
+                let _ = writeln!(text, "{tab}{EXITS}");
+            }
+            text.push_str(&super::indent(depth));
         }
         text.push('}');
         text
@@ -228,6 +264,16 @@ impl Writer<'_> {
                 };
                 return self.take(read, "value.unset_read", at);
             }
+            // TYPE-11, ERR-14. A window is read as the list that it holds.
+            None if matches!(shape, Shape::Rolling(..)) => {
+                return match held {
+                    Held::Plain => format!("{place}.clone()"),
+                    Held::Views => self.window_values(&place, at),
+                };
+            }
+            None if shape.holds_window() && self.converts(&value.ty) => {
+                return self.missing(at, "a read of a part with a window and a fixed list in it");
+            }
             None => {
                 // TIME-1. The read of a composite takes each of its parts.
                 let read = match held {
@@ -261,6 +307,14 @@ impl Writer<'_> {
 
     /// The Rust that leads to the part `of`. `None` where it is declined.
     fn found(&mut self, of: &Part, at: Location, depth: usize) -> Option<Found> {
+        if let Some(shape) = self.held_window(of.root).filter(|_| of.path.is_empty()) {
+            return Some(Found {
+                held: Held::Views,
+                place: self.locals[of.root].clone(),
+                optional: None,
+                shape,
+            });
+        }
         let bindings = self.bindings;
         let binding = &bindings[of.root];
         let ty = &self.part_root(of);
@@ -444,7 +498,7 @@ impl Writer<'_> {
             let held = self.take(format!("{view}.value()"), "value.unset_read", at);
             format!("{{ let temp3 = {held}; {indices}{place}.clone() }}")
         };
-        let shape = self.shape(&ty);
+        let shape = self.whole_shape(&ty);
         match (lies, shape) {
             (Lies::Engine, Some(_)) if composite => read,
             (Lies::Engine, Some(shape)) if shape.is_leaf_list() => {
@@ -559,9 +613,9 @@ impl Writer<'_> {
     pub(super) fn publishes_parts(&self) -> bool {
         let output = self.node.and_then(|node| node.output.as_ref());
         output.is_some_and(|output| match &output.ty {
-            Type::Atomic(whole) => self.shape(whole).is_some(),
+            Type::Atomic(whole) => self.whole_shape(whole).is_some(),
             Type::RollingWindow { value, .. } => {
-                matches!(self.shape(value), Some(Shape::Members(_)))
+                matches!(self.whole_shape(value), Some(Shape::Members(_)))
             }
             ty => self.shape(ty).is_some(),
         })
@@ -655,7 +709,7 @@ impl Writer<'_> {
     pub(super) fn read_composite(&mut self, local: LocalId, at: Location) -> Option<String> {
         let binding = &self.bindings[local];
         let shape = match &binding.ty {
-            Type::Atomic(whole) => match self.shape(whole) {
+            Type::Atomic(whole) => match self.whole_shape(whole) {
                 Some(shape) => shape,
                 None => return self.ordinary_whole(local, whole, at),
             },
@@ -672,7 +726,8 @@ impl Writer<'_> {
             let read = self.take(read, "value.unset_read", at);
             return Some(self.to_ordinary(whole, read));
         }
-        if !matches!(binding.ty, Type::Atomic(_)) && shape.is_kept() {
+        let other = shape.holds_window() && self.converts(&binding.ty);
+        if !matches!(binding.ty, Type::Atomic(_)) && shape.is_kept() && !other {
             let read = self.read_parts(local, &shape, at);
             if shape.is_leaf_list() {
                 return Some(format!("({read}).0.to_vec()"));

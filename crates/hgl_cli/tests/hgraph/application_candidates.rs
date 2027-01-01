@@ -81,3 +81,46 @@ fn each_application_uses_its_module_values_on_the_sdk() {
     let (p, q) = (application("p", 1), application("q", 7));
     check_runs(&lib, &p, &q, [40705, 224935]);
 }
+
+/// UNIT-14, TST-1: a module's tests read its constant with the module's own
+/// candidate, with no application, with one and with two in either order.
+/// The applications' tests read it with their own (#5296).
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn a_modules_tests_read_its_constant_without_an_application_on_the_sdk() {
+    if !sdk_named() {
+        return;
+    }
+    let root = scratch("application-module-tests");
+    let z = write(
+        &root,
+        "z.hgl",
+        "module z\n\nexport operator o<T>(x: T) -> T\n\nimpl const fn o<T>(x: T) -> T => x\n\nexport const base: i64 = o(3)\n\ntest alone {\n    assert base == 3\n}\n\ntest both {\n    assert base == o(3)\n}\n",
+    );
+    let m = write(
+        &root,
+        "m.hgl",
+        "module m\n\nuse z::{base}\n\nexport fn f(x: i64) -> i64 => x * base\n\ntest uses {\n    assert eval f([1]) == [3]\n}\n",
+    );
+    let application = |name: &str, by: i64| {
+        write(
+            &root,
+            &format!("{name}.hgl"),
+            &format!(
+                "application {name}\n\nuse z::{{base, o}}\n\nimpl const fn o(x: i64) -> i64 => x * {by}\n\ntest own {{\n    assert base == {}\n}}\n\nfn e() -> i64 => 1\n\neval e()\n",
+                3 * by
+            ),
+        )
+    };
+    let (p, q) = (application("p", 2), application("q", 7));
+    for applications in [vec![], vec![&p], vec![&p, &q], vec![&q, &p]] {
+        let mut arguments = vec!["test", &z, &m, "--target", "hgraph"];
+        arguments.extend(applications.iter().map(|path| path.as_str()));
+        let output = hgl_in(&arguments, &[], &[]);
+        let stdout = text(&output.stdout);
+        assert!(output.status.success(), "{stdout}{}", text(&output.stderr));
+        let passed = 3 + applications.len();
+        let counts = format!("executable cases: {passed} passed, 0 failed, 0 not run");
+        assert!(stdout.contains(&counts), "{stdout}");
+    }
+}

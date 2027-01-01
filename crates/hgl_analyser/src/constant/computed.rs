@@ -1642,7 +1642,7 @@ pub(super) fn arm_type(at: At, scope: &Scope) -> super::OperandType {
     super::arm_expression(at.to(tail_expression(at, *tail)), &inner)
 }
 
-/// CTRL-10, GEN-5h: the type of a name or call without reading its value.
+/// CTRL-10, GEN-5h: the type of a name, a part or a call without its value.
 /// The scope keeps the declared types of parameters and preceding lets.
 pub(super) fn declared_operand_type(at: At, scope: &Scope) -> Option<Type> {
     if let Term::Ref(_) = at.term() {
@@ -1655,6 +1655,10 @@ pub(super) fn declared_operand_type(at: At, scope: &Scope) -> Option<Type> {
             crate::constant_terms::constant_type(declaration.body),
             scope,
         );
+    }
+    // NUM-1: an arm can be a field or an entry, `PC.y` or `XS[0]`.
+    if let Some(ty) = super::parts::type_of_part(at, scope) {
+        return Some(ty);
     }
     let (function, _) = Function::called(at, scope)?;
     function

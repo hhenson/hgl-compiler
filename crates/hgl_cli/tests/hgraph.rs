@@ -460,15 +460,17 @@ fn release_prefixes_follow_the_real_executable() {
         }
         hgl.output().expect("the linked hgl runs")
     };
-    let found_both = text(&from_bundle(None).stdout);
-    assert!(
-        found_both.contains("neither GCC nor Apple clang"),
-        "{found_both}"
-    );
-    let explicit = text(&from_bundle(Some(&root)).stdout);
-    assert!(explicit.contains("HGL_HGRAPH_SDK names"), "{explicit}");
-    let empty = text(&from_bundle(Some(Path::new(""))).stdout);
-    assert!(empty.contains("HGL_HGRAPH_SDK is empty"), "{empty}");
+    // The test is not run each time, and standard output says why.
+    for (sdk_override, reason) in [
+        (None, "neither GCC nor Apple clang"),
+        (Some(root.as_path()), "HGL_HGRAPH_SDK names"),
+        (Some(Path::new("")), "HGL_HGRAPH_SDK is empty"),
+    ] {
+        let output = from_bundle(sdk_override);
+        let stdout = text(&output.stdout);
+        assert_eq!(output.status.code(), Some(2), "{stdout}");
+        assert!(stdout.contains(reason), "{stdout}");
+    }
 }
 
 /// This program needs its module header, unit and test entry only.
@@ -645,6 +647,7 @@ fn the_whole_route_runs_on_the_sdk() {
         .join(format!("test-demo-calc{}", std::env::consts::EXE_SUFFIX));
     let built = fs::metadata(&executable).unwrap().modified().unwrap();
     let again = hgl_in(&arguments, &[], &[]);
+    assert_eq!(again.status.code(), Some(1), "{}", text(&again.stderr));
     assert_eq!(text(&again.stdout), stdout);
     assert_eq!(
         fs::metadata(&executable).unwrap().modified().unwrap(),
@@ -2368,6 +2371,12 @@ fn an_unmatched_switch_fails() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     assert!(
         stdout.contains("passed   executable  demo.unmatched::matched_one")
             && stdout.contains("FAILED   executable  demo.unmatched::unmatched_two")
@@ -2545,6 +2554,7 @@ fn store_values_and_failure_places_on_the_sdk() {
         )
     };
     let output = run("demo.store.quotes");
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert_eq!(
         text(&output.stdout),
         concat!(
