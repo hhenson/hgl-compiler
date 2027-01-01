@@ -6,7 +6,7 @@
 //! ```text
 //! hgl tokens <file>     source text --[lex]--> tokens, printed one per line
 //! hgl tree <file>       tokens --[parse]--> syntax tree, printed as an outline
-//! hgl format <path>     syntax tree --[lay out]--> source text, in its one layout
+//! hgl format [paths]    syntax tree --[lay out]--> source text, in its one layout
 //! hgl check [roots]     syntax trees --[analyse]--> program; its errors reported, each
 //!                       rejection case left out and checked
 //! hgl doc [roots]       program --[document]--> JSON API model
@@ -23,7 +23,7 @@
 //! ```
 //!
 //! `tokens` and `tree` read one file, and `format` reads each file on its
-//! own. Program commands read every `.hgl`
+//! own, with the width its `hgl.toml` sets. Program commands read every `.hgl`
 //! file under the roots given or found through `hgl.toml` (LIB-12).
 //! `test --target` also runs the program's tests on that target.
 //!

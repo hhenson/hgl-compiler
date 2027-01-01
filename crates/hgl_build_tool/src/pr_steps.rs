@@ -11,6 +11,7 @@ const PRODUCER: &str = "test-programs";
 // `check-lists-pins` and `check-analyser-layers` back once main passes them.
 const CHECKS: &[&str] = &[
     "test-changed",
+    "check-examples-layout",
     "check-changed-fixtures",
     "run-changed-fixtures",
     "macos-run-changed-fixtures",
