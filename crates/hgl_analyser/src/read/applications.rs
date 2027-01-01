@@ -1335,6 +1335,22 @@ impl Reader<'_> {
         ty
     }
 
+    /// The kind that one argument of `<...>` has of its own, as it was read
+    /// (GEN-14). Each argument that an expansion passes on is a type.
+    fn kind_read(&self, argument: Use, read: Option<&Argument>, expands: bool) -> Kind {
+        match read {
+            _ if expands => Kind::Type,
+            Some(Argument::Constant(_)) => Kind::Value,
+            Some(Argument::Type(ty)) if *ty != Type::Unknown && !self.named_type(argument) => {
+                Kind::Type
+            }
+            Some(Argument::Type(Type::Named { .. })) => Kind::Type,
+            // GEN-14: so is a parameter that is settled as one.
+            Some(Argument::Type(ty)) if self.is_type_parameter(ty) => Kind::Type,
+            _ => Kind::Unknown,
+        }
+    }
+
     /// The arguments of `<...>`: each a type or a constant.
     ///
     /// `target` is the generic type they are given to, when the name
@@ -1684,17 +1700,8 @@ impl Reader<'_> {
                 }
                 arguments.push(Argument::Type(ty));
             }
-            let own_kind = match arguments.get(argument_index) {
-                _ if source.is_some() => Kind::Type,
-                Some(Argument::Constant(_)) => Kind::Value,
-                Some(Argument::Type(ty)) if *ty != Type::Unknown && !self.named_type(argument) => {
-                    Kind::Type
-                }
-                Some(Argument::Type(Type::Named { .. })) => Kind::Type,
-                // GEN-14: so is a parameter that is settled as one.
-                Some(Argument::Type(ty)) if self.is_type_parameter(ty) => Kind::Type,
-                _ => Kind::Unknown,
-            };
+            let own_kind =
+                self.kind_read(argument, arguments.get(argument_index), source.is_some());
             if own_kind == Kind::Unknown
                 && self.in_signature
                 && let Some(Argument::Type(Type::Parameter { at, .. })) =

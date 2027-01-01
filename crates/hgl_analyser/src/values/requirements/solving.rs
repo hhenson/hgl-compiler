@@ -201,6 +201,24 @@ pub(super) struct TrialFacts<'a> {
     pub(super) member_reads: Option<MemberReads<'a>>,
 }
 
+impl TrialFacts<'_> {
+    /// The declaration's generic parameters and the condition to judge: its
+    /// order condition (GEN-45) or its `requires`, or the given part of it.
+    fn condition<'p>(
+        &self,
+        program: &'p Program,
+        owner: (usize, usize),
+    ) -> Option<(&'p [GenericParameter], SourceUse)> {
+        let slot = if self.order_condition {
+            crate::body::Slot::OrderCondition
+        } else {
+            crate::body::Slot::Requires
+        };
+        let (parameters, condition) = super::holds::required_at(program, owner, slot)?;
+        Some((parameters, self.part.cloned().unwrap_or(condition)))
+    }
+}
+
 /// What one run of [`Typer::flip_run`] found.
 struct FlipRun {
     /// The verdict of each requirement tested, by its chain.
@@ -547,13 +565,7 @@ impl<'a> Typer<'a> {
         let (generics, applied) = arguments_by_slot(program, owner, (generics, type_packs));
         let supplied_packs = trial.supplied_packs || packed_struct(program, owner).is_some();
         let (generics, type_packs) = (&*generics, &*applied);
-        let slot = if trial.order_condition {
-            crate::body::Slot::OrderCondition
-        } else {
-            crate::body::Slot::Requires
-        };
-        let (parameters, condition) = super::holds::required_at(program, owner, slot)?;
-        let condition = trial.part.cloned().unwrap_or(condition);
+        let (parameters, condition) = trial.condition(program, owner)?;
         let own: Vec<Location> = parameters.iter().map(|generic| generic.at).collect();
         let opened = with_open_values(generics, trial.value_types);
         let asked = AskedArguments::new(program, &own, (generics, &opened));
