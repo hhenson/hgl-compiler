@@ -175,6 +175,26 @@ use stated_types::{MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMe
 /// GEN-3: a predicate site and its trial answer, if known.
 type PredicateAnswer = (crate::body::Site, Option<bool>);
 
+/// GEN-7c: a part of a callee's condition that the caller's `requires`
+/// settles, and whether it holds or fails for everything the caller admits.
+pub(super) type StatedPart = (crate::body::Site, bool);
+
+/// What `stated` says of the part at `site`. A part left to the instance
+/// counts as holding here, also where the caller states the opposite: the
+/// instance judges it.
+fn stated_answer(stated: &[StatedPart], site: crate::body::Site) -> Option<bool> {
+    let answers = stated.iter().filter(|(at, _)| *at == site);
+    // `true` is the greater of the two.
+    answers.map(|(_, held)| *held).max()
+}
+
+/// The parts at `sites` as ones that hold.
+fn stated_to_hold(
+    sites: impl IntoIterator<Item = crate::body::Site>,
+) -> impl Iterator<Item = StatedPart> {
+    sites.into_iter().map(|site| (site, true))
+}
+
 /// GEN-3, GEN-7c: occurrences under opposite negations need a single
 /// consistent answer for each binding of the caller.
 #[derive(Default)]
@@ -852,13 +872,8 @@ impl<'a> Typer<'a> {
                 LAW_UNKNOWN,
             ));
         }
-        if let Some(parameters) = holds::condition_parameters(program, callee)
-            && parameters.len() == generics.len()
-        {
-            let given: Vec<_> = generics.iter().cloned().map(Some).collect();
-            if let Some(report) = self.outside_written_tuple(at, callee, parameters, &given) {
-                return report;
-            }
+        if let Some(report) = self.outside_applied_tuple(at, callee, generics) {
+            return report;
         }
         if let Some(why) = unvalued
             && !passes_on(generics, &self.env.generic_locations())
@@ -869,6 +884,20 @@ impl<'a> Typer<'a> {
             && self.solver.misdeclared() == misdeclared
             && !rejected_where_written(self.results.diagnostics, condition))
         .then(|| unjudged(program, callee, at, condition))
+    }
+
+    /// [`Typer::outside_written_tuple`] with every argument known: `generics`
+    /// has one for each generic parameter of `callee`, a pack's among them.
+    fn outside_applied_tuple(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[Argument],
+    ) -> Option<Option<Diagnostic>> {
+        let parameters = holds::condition_parameters(self.env.program, callee)
+            .filter(|parameters| parameters.len() == generics.len())?;
+        let given: Vec<_> = generics.iter().cloned().map(Some).collect();
+        self.outside_written_tuple(at, callee, parameters, &given)
     }
 
     /// EXPR-7: whether an index in the `requires` of `callee` is outside the
@@ -1117,7 +1146,10 @@ impl<'a> Typer<'a> {
         // GEN-7c: one entry stands for a pack passed on, which cannot refute
         // what the body states of two, `!(each T { each X { X == T } })`.
         let given = (generics, type_packs);
-        let states = || !(self.stated_parts(callee, given, &condition)).is_empty();
+        let states = || {
+            let stated = self.stated_parts(callee, given, &condition);
+            stated.iter().any(|(_, held)| *held)
+        };
         let held = held.filter(|held| *held || !packs_pass_on(type_packs, &own) || !states());
         let report = match held {
             Some(true) => {
@@ -1145,6 +1177,14 @@ impl<'a> Typer<'a> {
             }
             None if law_unknown(laws) => {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
+            }
+            // EXPR-7: one that names no parameter is reported where it is
+            // written.
+            None if let Some(report) = self.outside_applied_tuple(at, callee, generics) => {
+                match report {
+                    Some(report) => report,
+                    None => return true,
+                }
             }
             None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
             // GEN-7a.1, GEN-17a: a tuple equality may leave only the
@@ -1508,7 +1548,7 @@ impl<'a> Typer<'a> {
         }
         let given = (generics, placed.as_slice());
         let mut stated = self.stated_parts(callee, given, &condition);
-        stated.extend(&self.left_to_instance);
+        stated.extend(stated_to_hold(self.left_to_instance.iter().copied()));
         let mut parts = Vec::new();
         conjoined_terms(
             &condition,

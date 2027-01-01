@@ -887,11 +887,15 @@ pub(super) fn limit_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     })
 }
 
-/// True where a `requires.unmet` has been reported at `at` already.
+/// True where a `requires.unmet` has been reported at `at` already, or the
+/// `tuple.index` that a call or an application has in its place where its
+/// arguments put an index of its `requires` outside a tuple (EXPR-7).
 pub(in crate::values) fn unmet_reported(diagnostics: &Diagnostics, at: Location) -> bool {
     diagnostics.as_slice().iter().any(|earlier| {
-        earlier.code == Code::Catalogued(codes::REQUIRES_UNMET)
-            && earlier.primary.file == at.file
+        matches!(
+            earlier.code,
+            Code::Catalogued(codes::REQUIRES_UNMET | codes::TUPLE_INDEX)
+        ) && earlier.primary.file == at.file
             && earlier.primary.span.start == at.span.start
     })
 }

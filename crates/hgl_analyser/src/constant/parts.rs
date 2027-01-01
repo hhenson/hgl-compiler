@@ -356,8 +356,8 @@ pub(super) fn work_out(root: At, scope: &Scope) {
 pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // Its type is that of the values it is given, and not a declared one, so
     // it is not kept.
-    if reads_a_required_literal(at) {
-        return entry_of_literal(at, scope);
+    if let Some(path) = required_literal(at) {
+        return entry_of_literal(path, scope, &mut None);
     }
     let constants = scope.constants;
     let key = (at.owner, at.used);
@@ -388,62 +388,85 @@ pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     read
 }
 
-/// True where `at` reads an entry of a list or a tuple written in place, in a
-/// `requires`: `k == [low, high][m]`. GEN-3 compares constants there, and
-/// EXPR-7 reads the entry. FN-1 admits no such base in the argument of a
-/// `const` parameter, so it stays no constant anywhere else.
-fn reads_a_required_literal(at: At) -> bool {
+/// A list or a tuple written in place, and the reads taken of it, the
+/// outermost first: the last is the first to take.
+type LiteralPath<'b> = (At<'b>, Vec<At<'b>>);
+
+/// The literal that `at` reads an entry of, in a `requires`:
+/// `k == [low, high][m]`. GEN-3 compares constants there, and EXPR-7 reads
+/// the entry. FN-1 admits no such base in the argument of a `const`
+/// parameter, so it stays no constant anywhere else.
+fn required_literal(at: At<'_>) -> Option<LiteralPath<'_>> {
+    let mut reads = Vec::new();
     let mut base = at;
     while reads_a_part(base) {
-        let Some(input) = operand(base, Operand::Base) else {
-            return false;
-        };
-        base = base.to(walk::ungrouped(base.body, input.value));
+        reads.push(base);
+        base = base_of(base)?;
     }
-    matches!(
+    (matches!(
         base.form(),
         WrittenForm::Sequence | WrittenForm::Tuple | WrittenForm::SequencePair
-    ) && at.body.parents.root(at.used.term) == Some(Slot::Requires)
+    ) && at.body.parents.root(at.used.term) == Some(Slot::Requires))
+    .then_some((base, reads))
 }
 
-/// What the read `at` of [`reads_a_required_literal`] comes to, or the
-/// literal itself where `at` is that. An index or an element that names a
-/// generic parameter with no argument yet keeps the read (GEN-3c). An index
-/// of a tuple that is not known yet selects no type, and is
-/// [`Fault::NotConstant`]; one outside the tuple fails
-/// ([`outside_literal_tuple`]).
-fn entry_of_literal(at: At, scope: &Scope) -> Result<Typed, Fault> {
-    let Some((base, step)) = step(at, scope)? else {
-        return value(at, None, scope);
-    };
-    let of = entry_of_literal(base, scope)?;
-    let Step::Entry(key) = &step else {
-        return Err(Fault::NotConstant);
-    };
-    if !index(key) {
-        return Err(Fault::NotConstant);
-    }
-    let ty = match (of.ty(), &key.value) {
-        (Some(Type::List { element, .. }), _) => &**element,
-        // EXPR-7: a tuple's index selects the element's type.
-        (Some(Type::Tuple(types)), ConstantValue::Int(index)) => {
-            match position(*index, types.len()) {
-                Some(index) => &types[index],
-                None => return Ok(failure(None)),
-            }
+/// What the read `at` of a part is taken of, without its parentheses.
+fn base_of(at: At<'_>) -> Option<At<'_>> {
+    let input = operand(at, Operand::Base)?;
+    Some(at.to(walk::ungrouped(at.body, input.value)))
+}
+
+/// What the reads of a [`required_literal`] come to. Each is taken once, the
+/// innermost first. An index or an element that names a generic parameter
+/// with no argument yet keeps the read (GEN-3c). An index of a tuple that is
+/// not known yet selects no type, and is [`Fault::NotConstant`]; one outside
+/// the tuple fails, and `outside` is given its place and the tuple's length.
+fn entry_of_literal(
+    (literal, reads): LiteralPath,
+    scope: &Scope,
+    outside: &mut Option<(Location, u64)>,
+) -> Result<Typed, Fault> {
+    let mut of = value(literal, None, scope)?;
+    for at in reads.into_iter().rev() {
+        let Some((_, Step::Entry(key))) = step(at, scope)? else {
+            return Err(Fault::NotConstant);
+        };
+        if !index(&key) {
+            return Err(Fault::NotConstant);
         }
-        _ => return Err(Fault::NotConstant),
-    };
-    if super::partly_unknown(ty) {
-        return Err(Fault::NotConstant);
+        let selected = match (of.ty(), &key.value) {
+            (Some(Type::List { element, .. }), _) => Some((**element).clone()),
+            // EXPR-7: a tuple's index selects the element's type.
+            (Some(Type::Tuple(types)), ConstantValue::Int(index)) => {
+                let selected = position(*index, types.len());
+                if selected.is_none() {
+                    *outside = operand(at, Operand::Key).map(|key| {
+                        let written = at.to(key.value);
+                        (written.location(scope.file), types.len() as u64)
+                    });
+                }
+                selected.map(|index| types[index].clone())
+            }
+            _ => return Err(Fault::NotConstant),
+        };
+        let Some(ty) = selected else {
+            of = failure(None);
+            continue;
+        };
+        if super::partly_unknown(&ty) {
+            return Err(Fault::NotConstant);
+        }
+        // ERR-9: the list and the index are evaluated before the read, which
+        // fails outside the list.
+        if of.failed || key.failed || matches!(of.value.entry(&key.value), Selected::Outside) {
+            of = failure(Some(&ty));
+            continue;
+        }
+        let offsets = (key.needs_offset, of.needs_offset);
+        let held = Step::Entry(key).project(&of.value, projection_of(&ty));
+        of = held_read(held, ty, offsets)?;
     }
-    // ERR-9: the list and the index are evaluated before the read, which
-    // fails outside the list.
-    if of.failed || step.fails() || matches!(of.value.entry(&key.value), Selected::Outside) {
-        return Ok(failure(Some(ty)));
-    }
-    let held = step.project(&of.value, projection_of(ty));
-    held_read(held, ty.clone(), (key.needs_offset, of.needs_offset))
+    Ok(of)
 }
 
 /// EXPR-7: the first index in the `requires` written at `used` that is known
@@ -453,29 +476,31 @@ pub(crate) fn outside_literal_tuple(
     scope: &Scope,
 ) -> Option<(Location, u64)> {
     let root = super::at(scope.program, used).ok()?;
-    walk::written(root.body, [root.used])
+    let reads: Vec<_> = walk::written(root.body, [root.used])
         .into_iter()
-        .find_map(|written| {
-            let at = root.to(Use {
+        .map(|written| {
+            root.to(Use {
                 term: written.term,
                 at: written.site,
-            });
-            if !reads_a_part(at) || !reads_a_required_literal(at) {
-                return None;
-            }
-            let (base, Step::Entry(key)) = step(at, scope).ok()?? else {
-                return None;
-            };
-            let of = entry_of_literal(base, scope).ok()?;
-            let (Some(Type::Tuple(types)), ConstantValue::Int(position_of)) = (of.ty(), &key.value)
-            else {
-                return None;
-            };
-            if !index(&key) || position(*position_of, types.len()).is_some() {
-                return None;
-            }
-            let written = at.to(operand(at, Operand::Key)?.value);
-            Some((written.location(scope.file), types.len() as u64))
+            })
+        })
+        .filter(|at| reads_a_part(*at))
+        .collect();
+    // A path is evaluated from its outermost read alone, which takes each
+    // read inside it.
+    let inner: HashSet<_> = reads
+        .iter()
+        .filter_map(|at| Some(root.body.term_site(base_of(*at)?.used.term)))
+        .collect();
+    reads
+        .into_iter()
+        .filter(|at| !inner.contains(&at.used.at))
+        .filter_map(required_literal)
+        .find_map(|path| {
+            let mut outside = None;
+            // A read that is no constant may hold one that is outside.
+            let _ = entry_of_literal(path, scope, &mut outside);
+            outside
         })
 }
 

@@ -13,7 +13,8 @@ const fn pair<const N: i64 = 2, const M: i64 = N>(a: list<i64, N>, b: list<i64, 
 const fn listed<const M: i64, const K: i64>() -> i64 requires K == [7, 9][M] => K
 const fn placed<const M: i64, const K: i64>() -> i64 requires K == (true, 5)[M] => K
 const fn by_width<const N: i64, const K: i64, ...Ts>(items: ...Ts) -> i64
-    requires any T in types(Ts) { T == list<i64, N> } && K == [10, 20, 30][N - 1] => K
+    requires any T in types(Ts) { T == list<i64, N> } && N in {1, 2, 3}
+        && K == [10, 20, 30][N - 1] => K
 test inferred { assert pinned() == 3 }
 test linked { assert linked() == 3 }
 test sized { assert sized([1, 2, 3]) == 3 }

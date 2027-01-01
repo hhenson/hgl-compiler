@@ -236,6 +236,7 @@ fn a_known_index_of_a_written_tuple_selects_its_entry() {
     let flag =
         "const fn flag<const m: i64, const k: bool>() -> bool requires k == (true, 5)[m] => k\n";
     let fixed = "const fn fixed<const k: i64>() -> i64 requires k == (true, 5)[2] => k\n";
+    let inner = "const fn inner<const m: i64, const k: i64>() -> i64 requires k == ((4, 5), true)[0][m] => k\n";
     for (source, codes) in [
         (
             format!("{pick}const fn a() -> i64 => pick<1>() + pick<-1>() + pick<1, 5>()\n"),
@@ -254,6 +255,14 @@ fn a_known_index_of_a_written_tuple_selects_its_entry() {
             format!("{pick}const fn a() -> i64 => pick<-3, 5>()\n"),
             vec!["type/tuple.index"],
         ),
+        (
+            format!("{inner}const fn a() -> i64 => inner<1>() + inner<-2, 4>()\n"),
+            vec![],
+        ),
+        (
+            format!("{inner}const fn a() -> i64 => inner<2>()\n"),
+            vec!["type/tuple.index"],
+        ),
         (fixed.to_string(), vec!["type/tuple.index"]),
         (
             format!("{fixed}const fn a() -> i64 => fixed() + fixed<5>()\n"),
@@ -265,6 +274,85 @@ fn a_known_index_of_a_written_tuple_selects_its_entry() {
             .map(|finding| finding.code.as_str())
             .collect();
         assert_eq!(found, codes, "{source}: {}", checked.report);
+    }
+}
+
+/// EXPR-7, GEN-3, GEN-10d: an application of a struct reports an index that
+/// its arguments put outside a tuple as a call does, once, with no pack, with
+/// one, and with two that are bound separately (#3891).
+#[test]
+fn a_struct_application_reports_an_index_outside_a_written_tuple() {
+    let declared = "struct Box<const m: i64> { x: i64 }\n\
+        struct Plain<const m: i64> requires (true, 5)[m] == 5 { v: i64 }\n\
+        struct One<const m: i64, ...Ps> requires (true, 5)[m] == 5 { mark: Box<m>\n p: tuple<...Ps> }\n\
+        struct Two<const m: i64, ...As, ...Bs> requires (true, 5)[m] == 5 { mark: Box<m>\n a: tuple<...As>\n b: tuple<...Bs> }\n";
+    for (index, expected) in [("1", vec![]), ("2", vec!["type/tuple.index"])] {
+        for made in [
+            format!("Plain<{index}>(v: 1)"),
+            "One(mark: mark, p: (1, true))".to_string(),
+            "Two(mark: mark, a: (1,), b: (\"s\", true))".to_string(),
+            "Two(mark: mark, a: (1, true), b: ())".to_string(),
+        ] {
+            let source = format!(
+                "{declared}const fn e(mark: Box<{index}>) -> bool {{ let s = {made}\n return true\n}}\n"
+            );
+            let checked = module(&source);
+            let found: Vec<_> = (checked.findings.iter())
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(found, expected, "{source}: {}", checked.report);
+        }
+    }
+}
+
+/// GEN-3c, GEN-10b, EXPR-7: the cheat sheet's rows and the sized-batches
+/// example, read from their sources, give the entries they show. The example
+/// refuses a batch that its table has no entry for (#3891).
+#[test]
+fn the_documented_table_reads_select_their_entries() {
+    let sheet = include_str!("../../../../../docs/cheat-sheet/language.hgl");
+    let example = include_str!("../../../../../examples/sized-batches/sized_batches.hgl");
+    // The declaration named, up to the blank line or the next declaration.
+    let declaration = |source: &'static str, name: &str| {
+        let start = source
+            .find(&format!("const fn {name}<"))
+            .expect("the documented declaration");
+        let rest = &source[start..];
+        let end = rest[1..].find("\nconst fn ").map(|end| end + 1);
+        let blank = rest.find("\n\n");
+        &rest[..end.into_iter().chain(blank).min().unwrap_or(rest.len())]
+    };
+    let declared = [
+        declaration(sheet, "chosen_entry"),
+        declaration(sheet, "tuple_entry"),
+        declaration(example, "smoothing_span"),
+    ]
+    .join("\n");
+    let checked = module(&format!(
+        "{declared}\n\
+         const fn entries() -> i64 => chosen_entry<1>() + tuple_entry()\n\
+         const fn pair(batch: list<f64, 2>) -> i64 => smoothing_span(\"morning\", batch)\n\
+         const fn trio(batch: list<f64, 3>) -> i64 => smoothing_span(\"evening\", batch)\n"
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    for (caller, name, expected) in [
+        ("entries", "chosen_entry", vec![1, 9]),
+        ("entries", "tuple_entry", vec![5]),
+        ("pair", "smoothing_span", vec![2, 5]),
+        ("trio", "smoothing_span", vec![3, 20]),
+    ] {
+        let expected: Vec<_> = expected.into_iter().map(ConstantValue::Int).collect();
+        assert_eq!(
+            constant_arguments(&checked, body(&checked, caller), name),
+            expected,
+            "{name} in {caller}"
+        );
+    }
+    for width in [0, 4] {
+        let checked = module(&format!(
+            "{declared}\nconst fn refused(batch: list<f64, {width}>) -> i64 => smoothing_span(\"late\", batch)\n"
+        ));
+        assert_eq!(checked.findings.len(), 1, "{width}: {}", checked.report);
     }
 }
 
