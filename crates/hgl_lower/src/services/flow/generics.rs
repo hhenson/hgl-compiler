@@ -56,7 +56,10 @@ impl Generics {
                     let resolved = outer.resolve_type(ty).into_owned();
                     if !matches!(
                         resolved,
-                        Type::Parameter { .. } | Type::Unknown | Type::PackMember { .. }
+                        Type::Parameter { .. }
+                            | Type::Unknown
+                            | Type::Hole
+                            | Type::PackMember { .. }
                     ) {
                         found
                             .arguments
@@ -115,7 +118,7 @@ impl Generics {
 
     /// Substitutes known generic types and fixed extents throughout `ty` (GEN-2).
     pub(super) fn resolve_type<'t>(&self, ty: &'t Type) -> Cow<'t, Type> {
-        if self.is_empty() || matches!(ty, Type::Scalar(_) | Type::Unknown) {
+        if self.is_empty() || matches!(ty, Type::Scalar(_) | Type::Unknown | Type::Hole) {
             return Cow::Borrowed(ty);
         }
         let bindings: Vec<_> = self
@@ -175,7 +178,7 @@ fn constant_expr(
 ) -> Option<Expr> {
     if matches!(
         ty,
-        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. }
+        Type::Unknown | Type::Hole | Type::Parameter { .. } | Type::PackMember { .. }
     ) {
         ty = value.inferred_type(program).unwrap_or_else(|| match value {
             ConstantValue::List(_) => Type::List {
@@ -407,7 +410,7 @@ mod tests {
         ] {
             let made = constant_expr(&program, &value, ty, at).expect("an expression");
             assert!(
-                !matches!(made.ty, Type::Unknown | Type::Nullable(_)),
+                !matches!(made.ty, Type::Unknown | Type::Hole | Type::Nullable(_)),
                 "{made:?}"
             );
             let held: Vec<Type> = match made.kind {

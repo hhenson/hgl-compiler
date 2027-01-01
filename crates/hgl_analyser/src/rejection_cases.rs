@@ -605,9 +605,20 @@ mod tests {
         const fn bad() -> i64 => used() == 1\n\
         test kept { assert unused() == 1 }\n";
 
-    /// Parses `files`, with the item `bad` of the first left out, and says
-    /// where that item is.
-    fn without_bad(files: Vec<(String, Vec<u8>)>) -> (Vec<crate::ParsedFile>, Location) {
+    /// What is reported of `files`, whose first has the item `bad`.
+    struct Reported {
+        /// Of the surviving source, with `bad` left out.
+        surviving: Diagnostics,
+        /// Of `bad`'s case, by `RejectionChecks::check`.
+        whole: Diagnostics,
+        /// Of the same case, by `RejectionChecks::check_errors`.
+        errors: Diagnostics,
+        /// The bodies that the last of these checks read, in order.
+        read: Vec<String>,
+    }
+
+    /// Analyses `files` without the item `bad`, and then its case both ways.
+    fn check_bad(files: Vec<(String, Vec<u8>)>) -> Reported {
         let inputs = ProgramSources {
             files,
             trees: Default::default(),
@@ -623,7 +634,21 @@ mod tests {
             .expect("the item");
         let owner = Location::new(files[0].file, bad.span());
         files[0].omit.push(owner.span);
-        (files, owner)
+
+        let mut surviving = Diagnostics::new();
+        let kept = crate::Kept::new();
+        let (_, checks) = crate::analyse_for_rejections(&files, &kept, &mut surviving);
+        let mut whole = Diagnostics::new();
+        checks.check(owner, &mut whole);
+        BODY_READS.take();
+        let mut errors = Diagnostics::new();
+        checks.check_errors(owner, &mut errors);
+        Reported {
+            surviving,
+            whole,
+            errors,
+            read: BODY_READS.take(),
+        }
     }
 
     /// The user's bodies that the check of `bad`'s case reads, in order, with
@@ -640,18 +665,13 @@ mod tests {
             );
             (format!("other{index}.hgl"), text.into_bytes())
         }));
-        let (files, owner) = without_bad(files);
-
-        let mut surviving = Diagnostics::new();
-        let kept = crate::Kept::new();
-        let (_, checks) = crate::analyse_for_rejections(&files, &kept, &mut surviving);
+        let Reported {
+            surviving,
+            whole,
+            errors: found,
+            read,
+        } = check_bad(files);
         assert!(!surviving.has_errors(), "{surviving:?}");
-        let mut whole = Diagnostics::new();
-        checks.check(owner, &mut whole);
-        BODY_READS.take();
-        let mut found = Diagnostics::new();
-        checks.check_errors(owner, &mut found);
-        let read = BODY_READS.take();
 
         let errors = |reported: &Diagnostics| -> Vec<Diagnostic> {
             let all = reported.as_slice().iter();
@@ -683,22 +703,16 @@ mod tests {
             const fn named(x: i64) -> i64 {\n    \
             switch x { case 1: return x default: return 0 }\n}\n\
             const fn bad() -> i64 => named(1) == 1\n";
-        let (files, owner) = without_bad(vec![("items.hgl".into(), text.into())]);
+        let reported = check_bad(vec![("items.hgl".into(), text.into())]);
         let count = |reported: &Diagnostics| {
             let all = reported.as_slice().iter();
             all.filter(|report| report.code.as_str() == crate::codes::SWITCH_RETURN_VALUE)
                 .count()
         };
-        let mut surviving = Diagnostics::new();
-        let kept = crate::Kept::new();
-        let (_, checks) = crate::analyse_for_rejections(&files, &kept, &mut surviving);
-        assert_eq!(count(&surviving), 1);
-        let mut whole = Diagnostics::new();
-        checks.check(owner, &mut whole);
-        assert_eq!(count(&whole), 1);
-        let mut found = Diagnostics::new();
-        checks.check_errors(owner, &mut found);
+        assert_eq!(count(&reported.surviving), 1);
+        assert_eq!(count(&reported.whole), 1);
+        let found = &reported.errors;
         assert!(found.has_errors());
-        assert_eq!(count(&found), 0, "{found:?}");
+        assert_eq!(count(found), 0, "{found:?}");
     }
 }
