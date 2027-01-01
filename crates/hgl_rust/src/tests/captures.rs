@@ -1,7 +1,7 @@
 //! `capture`, and what is made of an `error` and a `result`, as text (`graphs::captures`,
 //! `nodes::outcomes`). The driver's `generated::captures` compiles and runs programs of it.
 
-use crate::tests::{module, written_with_reasons};
+use crate::tests::{module, refusals};
 
 /// Nodes, and `source` after them.
 fn written(source: &str) -> (String, Vec<String>) {
@@ -205,7 +205,7 @@ const fn tagged(x: i64, y: i64 = checked(low())) -> result<i64, error> => ok(x +
         ("fn called(x: i64) -> result<i64, error> => tagged(x)\n", 13),
     ] {
         let source = with_nodes(&format!("{functions}{caller}"));
-        let (_, said) = written_with_reasons(&[("m.hgl", &source)]);
+        let said = refusals(&source);
         let refused = (Some("RAISING_DEFAULT"), format!("{line}: {WHAT}"));
         assert_eq!(said, [refused], "{caller}");
     }

@@ -23,10 +23,6 @@ mod drain;
 )]
 mod kernel;
 mod readiness;
-// The engine's tests share this file.
-#[cfg(test)]
-#[path = "../../tests/common/source_audit.rs"]
-mod source_audit;
 mod turns;
 
 pub use admitted::Admitted;
@@ -228,37 +224,6 @@ fn refused_ordinary_enter_after_timed_success_selects_readiness() {
 fn the_kernel_boundary_is_at_most_650_lines() {
     let lines = include_str!("kernel.rs").lines().count();
     assert!(lines <= 650, "{lines} lines");
-}
-
-/// Audit source as well as the crate lint, which a local attribute can override.
-#[test]
-fn unsafe_stays_in_kernel() {
-    source_audit::unsafe_stays_in(&["src/kernel.rs"]);
-}
-
-/// The audit finds the word in code, and not in a comment or a literal (hgl-compiler#5687).
-#[test]
-fn the_audit_reads_code_alone() {
-    for safe in [
-        "mod readiness; // no unsafe here",
-        "/* one /* unsafe */ unsafe */ mod turns;",
-        r#"let said = "an \" unsafe // word";"#,
-        r##"let said = br#"an " unsafe word"#;"##,
-        "#![deny(unsafe_code)]",
-    ] {
-        assert_eq!(source_audit::line_of_unsafe(safe), None, "{safe}");
-    }
-    for written in [
-        "// safe\nunsafe { read() }",
-        "let link = \"http://a\";\nunsafe { read() }",
-        "/* safe\n*/ unsafe { read() }",
-        "let quote = '\"';\nunsafe { read() } // \"",
-        "let quote = '\\'';\nunsafe { read() } // '",
-        "fn of<'a>(r: &'a str) {\nunsafe { read(r) } }",
-        "let said = r\"\\\";\nunsafe { read() } // \"",
-    ] {
-        assert_eq!(source_audit::line_of_unsafe(written), Some(2), "{written}");
-    }
 }
 
 /// Immediate results and results of the wait share one FIFO. Even with a

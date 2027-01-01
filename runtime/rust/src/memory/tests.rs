@@ -1419,16 +1419,3 @@ fn registrations_are_at_most_150_lines() {
     let lines = include_str!("../stored.rs").lines().count();
     assert!(lines <= 150, "{lines} lines");
 }
-
-/// Audit source as well as the crate lint, which a local attribute can override.
-#[test]
-fn unsafe_stays_in_memory_and_stored() {
-    crate::common::source_audit::unsafe_stays_in(&[
-        "src/memory.rs",
-        "src/memory/link.rs",
-        "src/memory/records.rs",
-        "src/memory/slab.rs",
-        "src/memory/tests.rs",
-        "src/stored.rs",
-    ]);
-}

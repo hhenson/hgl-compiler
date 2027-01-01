@@ -492,9 +492,15 @@ impl Writer<'_> {
         self.keep_report(unsupported(at, what));
     }
 
-    /// The same for a refusal of the catalogue ([`crate::reasons`]), whose report has its name.
-    fn decline_for(&mut self, at: Location, reason: &hgl_lower::reasons::Reason) {
-        self.keep_report(refused(at, reason, None));
+    /// The same for a refusal of the catalogue ([`crate::reasons`]), with `detail` where
+    /// its text has a place for it.
+    fn decline_for(
+        &mut self,
+        at: Location,
+        reason: &'static hgl_lower::reasons::Reason,
+        detail: Option<&str>,
+    ) {
+        self.keep_report(refused(at, reason, detail));
     }
 
     /// The same for the report of a form.

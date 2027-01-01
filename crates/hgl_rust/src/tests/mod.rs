@@ -105,20 +105,25 @@ fn analysis_rejects_an_invalid_date_literal() {
 
 /// What is written for `files`, and each report: its line and what it is of.
 pub(crate) fn written(files: &[(&str, &str)]) -> (Output, Vec<String>) {
-    let (output, said) = written_with_reasons(files);
-    (output, said.into_iter().map(|(_, said)| said).collect())
-}
-
-/// As [`written`], with the name that each report has in the catalogue, if any.
-pub(crate) fn written_with_reasons(
-    files: &[(&str, &str)],
-) -> (Output, Vec<(Option<&'static str>, String)>) {
     lowered(files, |lowered| {
         let mut diagnostics = Diagnostics::new();
         let output = transpile(lowered, &mut diagnostics);
         let said = diagnostics.as_slice().iter();
-        let said = said.map(|report| (report.unsupported_reason, said_at(lowered, report)));
-        (output, said.collect())
+        let said = said.map(|report| said_at(lowered, report)).collect();
+        (output, said)
+    })
+}
+
+/// The name in the catalogue, if any, and the `LINE: WHAT` of each report on the module
+/// `source`.
+pub(crate) fn refusals(source: &str) -> Vec<(Option<&'static str>, String)> {
+    lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect()
     })
 }
 
@@ -702,7 +707,7 @@ fn wait(x: i64, const again: bool) -> i64 {
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
 ";
-    let (_, said) = written_with_reasons(&[("m.hgl", source)]);
+    let said = refusals(source);
     let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
@@ -712,6 +717,40 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
             (
                 Some("COMPREHENSION_COLLECTION"),
                 "7: a list comprehension over a collection in a graph"
+            ),
+        ]
+    );
+}
+
+/// TIME-5, TIME-8, TYPE-10: a refusal of an expression of a node carries its name in the
+/// catalogue, with and without a detail in its text.
+#[test]
+fn value_refusals_have_a_name() {
+    let source = "module m
+fn woken(x: i64) -> bool {
+    inject scheduler
+    state woken: bool = scheduled()
+    when { return woken }
+}
+const fn both(a: Scheduler, b: Scheduler) { reset(a)
+    reset(b) }
+fn twice(x: i64) -> i64 {
+    inject scheduler
+    when { both(scheduler, scheduler)
+        return x }
+}
+fn count(xs: atomic<list<f64, 3>>) -> i64 { when { return len(xs) } }
+";
+    let said = refusals(source);
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(
+        said,
+        [
+            (Some("UNRESOLVED_CALL"), "4: an unresolved call (Unread)"),
+            (Some("TIMER_TWICE"), "11: a timer given twice in one call"),
+            (
+                Some("PASS_ENTRIES"),
+                "14: `Pass::Entries` in a call of `len`"
             ),
         ]
     );

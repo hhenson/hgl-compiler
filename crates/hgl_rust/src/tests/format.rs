@@ -1,7 +1,7 @@
 //! Calls of `format` as text (`nodes::format`). The driver's
 //! `generated::format` compiles and runs a program of them.
 
-use crate::tests::{module, written_with_reasons};
+use crate::tests::{module, refusals};
 
 /// FMT-3, FMT-4: a specifier is a constant of the generated code, with the
 /// fields it gives, and the text beside its place is written as it is.
@@ -405,7 +405,7 @@ const fn value(x: Lot) { debug_print("{}", x) }
 fn graph(book: dict<str, Lot>) { debug_print("{}", book) }
 fn written(book: dict<str, Lot>) { write(format("{}", book)) }
 "#;
-    let (_, said) = written_with_reasons(&[("m.hgl", source)]);
+    let said = refusals(source);
     let name = Some("CORE_CALLS_BACK");
     let refused = "a core specialization that calls back into the program";
     assert_eq!(

@@ -19,6 +19,10 @@ io-uring.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2.workspace = true
 
+# `tests/source_audit.rs` reads the sources with it.
+[dev-dependencies]
+proc-macro2.workspace = true
+
 # As in the engine, allow unsafe only at the one boundary that needs it.
 [lints.rust]
 unsafe_code = "deny"
