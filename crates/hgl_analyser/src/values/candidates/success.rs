@@ -109,6 +109,9 @@ pub(in crate::values) struct Typed<'a> {
     pub(in crate::values) name: &'a str,
     pub(in crate::values) at: Location,
     pub(in crate::values) ty: &'a Type,
+    /// GEN-13b: the other types that the `requires` states for a generic value,
+    /// as `type(N) == str && type(N) == U` does. Each is its type as `ty` is.
+    pub(in crate::values) also: &'a [Type],
 }
 
 impl<'a> Typed<'a> {
@@ -117,6 +120,7 @@ impl<'a> Typed<'a> {
             name: &parameter.name,
             at: parameter.at,
             ty: &parameter.ty,
+            also: &[],
         }
     }
 
@@ -129,9 +133,15 @@ impl<'a> Typed<'a> {
             name: &generic.name,
             at: generic.at,
             ty,
+            also: &[],
         })
     }
 }
+
+/// GEN-13b: a candidate's generic value that is written without a type, and the
+/// types that one reading of its `requires` gives it, one for each term that
+/// speaks of them. The first is the type that the reading's signature writes.
+pub(in crate::values) type StatedValue = (Location, Vec<Type>);
 
 /// An operator's parameter, or its generic value, beside the one a candidate
 /// has in its place.
@@ -228,13 +238,18 @@ fn paired_inputs<'a>(
 fn paired_values<'a>(
     public: &'a Signature,
     candidate: &'a Signature,
+    stated: &'a [StatedValue],
 ) -> impl Iterator<Item = Input<'a>> {
     let declared = public.generics.iter().filter_map(Typed::generic_value);
     declared.filter_map(|parameter| {
         let mut own = candidate.generics.iter().filter_map(Typed::generic_value);
+        let mut given = own.find(|given| given.name == parameter.name)?;
+        if let Some((_, types)) = stated.iter().find(|(at, _)| *at == given.at) {
+            given.also = types.get(1..).unwrap_or_default();
+        }
         Some(Input {
             parameter,
-            given: own.find(|given| given.name == parameter.name)?,
+            given,
             type_pack: false,
         })
     })
@@ -245,10 +260,12 @@ fn paired_values<'a>(
 /// its parameters, and are compared as they are. The declaration check compares
 /// each input with these bindings (`compared_inputs`), and the result and the
 /// requirements are read with the same ones. A dispatch or a mesh has another
-/// comparison: see [`parameter_types`].
+/// comparison: see [`parameter_types`]. `stated` are the values whose types the
+/// `requires` of this reading of the candidate states.
 pub(in crate::values) fn operator_types<'a>(
     public: &'a Signature,
     candidate: &'a Signature,
+    stated: &'a [StatedValue],
     role: Role,
 ) -> Result<(ParameterTypes<'a>, Vec<Input<'a>>), Unpaired<'a>> {
     let PairedInputs {
@@ -256,7 +273,7 @@ pub(in crate::values) fn operator_types<'a>(
         packs,
         tuple_pack,
     } = paired_inputs(public, candidate, role)?;
-    inputs.extend(paired_values(public, candidate));
+    inputs.extend(paired_values(public, candidate, stated));
     let mut arguments = operator_bindings(public, &inputs);
     normalized_binding(public, candidate, &mut arguments);
     let mut captured = crate::values::unification::tuple_pack_bindings(

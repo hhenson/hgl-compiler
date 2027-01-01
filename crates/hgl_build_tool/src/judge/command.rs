@@ -1,16 +1,19 @@
 //! `hgl_build_tool judge`: runs `hgl test` on each folder of the pack, and
 //! gives what it wrote to the judge.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 
-use super::publish::{Lock, distinct, publish, rename};
-use super::{Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge, known_cases};
+use super::publish::{Lock, distinct, inside, publish, rename, writable};
+use super::{
+    Folder, Layout, Pack, REFERENCE, Ran, expected_of, judge, known_cases, pending_of, recorded,
+};
 use crate::Result;
-use crate::core_gate::{check_links, exit_code, inventory_problems, run_tests};
+use crate::core_gate::{Sources, checked_sources, exit_code, problems_in, run_tests, sources};
 use crate::records::Unreadable;
 
 /// The pack's own file, from the workspace's root.
@@ -54,15 +57,10 @@ impl Options {
         let folders = layout
             .selected(self.folder.as_deref())
             .map_err(Unreadable)?;
-        let files = layout.files().map(PathBuf::as_path);
-        let files: Vec<_> = files
-            .chain([PACK, LOCK].map(Path::new))
-            .map(|file| self.root.join(file))
-            .collect();
-        distinct(&files).map_err(|error| Unreadable(format!("{PACK}: {error}")))?;
+        self.check_places(&layout)?;
+        // Asked before anything runs, and of each folder again after its run.
         for folder in &folders {
-            self.links_stay_inside(folder)
-                .map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
+            self.sources_inside(folder)?;
         }
         if self.write_expected {
             // Another target would be held to what it gave itself.
@@ -105,25 +103,53 @@ impl Options {
         Ok(clean)
     }
 
-    /// Refuses a link below the folder's root that leads outside the workspace:
-    /// a source there is not part of the commit, so a result that rests on it
-    /// says nothing about the commit. `hgl` itself follows such a link.
-    fn links_stay_inside(&self, folder: &Folder) -> Result<()> {
-        let workspace = self.root.canonicalize()?;
-        check_links(&self.root.join(&folder.root), |link| {
-            let target = link
-                .canonicalize()
-                .map_err(|error| format!("{}: {error}", link.display()))?;
-            if target.starts_with(&workspace) {
+    /// Refuses a pack with two names of one file, or with sources that are not
+    /// in a directory of the workspace.
+    fn check_places(&self, layout: &Layout) -> Result<()> {
+        let wrong = |error: String| Unreadable(format!("{PACK}: {error}"));
+        let files = layout.files().map(PathBuf::as_path);
+        let files: Vec<_> = files
+            .chain([PACK, LOCK].map(Path::new))
+            .map(|file| self.root.join(file))
+            .collect();
+        distinct(&files).map_err(wrong)?;
+        for folder in &layout.folder {
+            let root = inside(&self.root, &self.root.join(&folder.root)).map_err(wrong)?;
+            if !root.is_dir() {
+                return Err(wrong(format!("{} is no directory", root.display())).into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The sources of `folder`. Refuses a link below its root that leads outside
+    /// the workspace: a source there is not part of the commit, so a result that
+    /// rests on it says nothing about the commit. `hgl` follows such a link.
+    fn sources_inside(&self, folder: &Folder) -> Result<Sources> {
+        let wrong = |error: String| Unreadable(format!("{}: {error}", folder.name));
+        let canonical = |path: &Path| {
+            path.canonicalize()
+                .map_err(|error| wrong(format!("{}: {error}", path.display())))
+        };
+        let workspace = canonical(&self.root)?;
+        let found = checked_sources(&self.root.join(&folder.root), |link| {
+            if canonical(link)?.starts_with(&workspace) {
                 return Ok(());
             }
-            Err(format!("the link {} leads outside the workspace", link.display()).into())
+            let link = link.display();
+            Err(wrong(format!("the link {link} leads outside the workspace")).into())
+        });
+        found.map_err(|error| match error.is::<Unreadable>() {
+            true => error,
+            false => wrong(error.to_string()).into(),
         })
     }
 
     /// Writes the expected records, and none unless every folder gives one and
     /// every file can be written. [`publish`] says what a failure leaves.
     fn write(&self, layout: &Layout, folders: &[&Folder]) -> Result<bool> {
+        // Asked before the long run too, so that a wrong pack is known at once.
+        self.places(layout, folders)?;
         let mut made = Vec::new();
         let mut clean = true;
         for folder in folders {
@@ -139,21 +165,60 @@ impl Options {
         }
         if clean {
             let held = Lock::of(&self.root.join(LOCK))?;
+            // A link may have changed while the compiler ran. What is checked
+            // here is what is written.
+            self.check_places(layout)?;
+            let places = self.places(layout, folders)?;
             // The other records are read under the lock too: a writer of
             // another folder may have just written one.
             let others = self.others(layout, folders)?;
             let whole = [made.as_slice(), &others].concat();
-            known_cases(&whole).map_err(Unreadable)?;
-            let files: Vec<_> = made
-                .into_iter()
-                .map(|(folder, text)| (self.root.join(&folder.expected), text))
-                .collect();
+            let known = known_cases(&whole).map_err(Unreadable)?;
+            // A pack that is written folder by folder can list a case of one
+            // that is still to come.
+            if whole.len() == layout.folder.len() {
+                self.check_pending(layout, &known)?;
+            }
+            // Each folder gave a record, in the order of `folders`.
+            let texts = made.into_iter().map(|(_, text)| text);
+            let files: Vec<_> = places.into_iter().zip(texts).collect();
             publish(&held, &files, rename)?;
             for (path, _) in &files {
                 println!("wrote {}", path.display());
             }
         }
         Ok(clean)
+    }
+
+    /// Where the records of `folders` go. Refuses one that may not be written.
+    /// The sources are those of every folder: each is as lost as another.
+    fn places(&self, layout: &Layout, folders: &[&Folder]) -> Result<Vec<PathBuf>> {
+        let mut all = Sources::default();
+        for folder in &layout.folder {
+            let found = sources(&self.root.join(&folder.root))
+                .map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
+            all.files.extend(found.files);
+            all.trees.extend(found.trees);
+            all.dangling.extend(found.dangling);
+        }
+        let records = folders
+            .iter()
+            .map(|folder| self.root.join(&folder.expected));
+        let records: Vec<_> = records.collect();
+        writable(&self.root, &records, &all)
+            .map_err(|error| Unreadable(format!("{PACK}: {error}")).into())
+    }
+
+    /// Refuses records of the cases `known` where a pending list names
+    /// another or is not there: no target could be judged by that pack.
+    fn check_pending(&self, layout: &Layout, known: &BTreeSet<String>) -> Result<()> {
+        for list in layout.pending.values() {
+            let path = self.root.join(list);
+            let wrong = |error: String| Unreadable(format!("{}: {error}", path.display()));
+            let text = fs::read_to_string(&path).map_err(|error| wrong(error.to_string()))?;
+            pending_of(&text, known).map_err(wrong)?;
+        }
+        Ok(())
     }
 
     /// The expected records of the folders that are not in `folders`, where
@@ -200,8 +265,13 @@ impl Options {
             results: results.map_err(|error| unread("results", error))?,
             record: fs::read_to_string(&record).map_err(|error| unread("record", error))?,
         };
+        // A record that is none is no fault of a case, whatever is done with it.
+        recorded(&ran.record).map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
         // TST-14: a case that the run does not report is no pass.
-        let mut problems = inventory_problems(&directory, &ran.results)?;
+        // A link may have changed while the compiler ran, so each is checked as
+        // it is now, and the cases are those of the files found by that walk.
+        let found = self.sources_inside(folder)?;
+        let mut problems = problems_in(&found.files, &ran.results)?;
         if ran.results.is_empty() {
             problems.push(format!("{}: has no case", folder.name));
         }

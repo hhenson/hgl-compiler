@@ -5,7 +5,7 @@ use hgl_runner::{CaseSite, Place};
 use super::*;
 
 #[cfg(unix)]
-mod linked;
+mod written;
 
 const PACK: &str = "[[folder]]\nname = \"demo\"\nroot = \"demo\"\nexpected = \"demo.txt\"\n\
     [pending]\nhgraph = \"none.toml\"\nhgl-rust = \"rust.toml\"\n";
@@ -148,6 +148,41 @@ fn a_case_that_did_not_run_is_pending_only_for_its_listed_reason() {
     assert_eq!(faults("hgl-rust", &unbuilt), not_listed("no compiler"));
 }
 
+/// A list names no folder, so it excuses only the case of the folder that has
+/// the expected record. Another folder's case of that name has none.
+#[test]
+fn a_pending_case_excuses_no_other_folder() {
+    let folder = &PACK[..PACK.find("[pending]").unwrap()];
+    let other = folder.replace("demo", "other");
+    let layout = Layout::read(&format!("{other}{PACK}")).unwrap();
+    let pack = Pack::read(&layout, |path| {
+        Ok(match path.to_str() {
+            Some("demo.txt") => RECORD,
+            Some("rust.toml") => PENDING,
+            Some("other.txt") => "expected\n",
+            _ => "",
+        }
+        .to_owned())
+    })
+    .unwrap();
+    let of = |case, record: &str| {
+        let run = Ran {
+            folder: "other".into(),
+            ..ran(vec![case], record)
+        };
+        judge(&pack, "hgl-rust", &run).unwrap()
+    };
+    let verdict = Verdict {
+        faults: vec![Fault::NoRecord("demo::b".into())],
+        ..Verdict::default()
+    };
+    let listed = unsupported("demo::b", "a window");
+    assert_eq!(of(listed, "expected\ntest demo::b\nnot run\n"), verdict);
+    // Nor is it to be taken off the list, which is right for the first folder.
+    let record = "expected\ntest demo::b\npassed\n";
+    assert_eq!(of(passed("demo::b"), record), verdict);
+}
+
 #[test]
 fn a_listed_case_that_runs_is_a_fault() {
     let of = |outcome| {
@@ -249,9 +284,17 @@ fn a_pack_that_contradicts_itself_is_refused() {
         PACK.replace("demo.txt", "out/../demo.txt"),
         PACK.replace("rust.toml", "/rust.toml"),
         PACK.replace("root =", "roots ="),
+        // The sources are in the workspace that `--root` names.
+        PACK.replace("root = \"demo\"", "root = \"/other/demo\""),
+        PACK.replace("root = \"demo\"", "root = \"../demo\""),
+        PACK.replace("root = \"demo\"", "root = \"\""),
+        PACK.replace("demo.txt", ""),
+        PACK.replace("demo.txt", "."),
     ] {
         assert!(Layout::read(&text).is_err(), "{text}");
     }
+    // The whole workspace can be the sources.
+    assert!(Layout::read(&PACK.replace("root = \"demo\"", "root = \".\"")).is_ok());
     // Two records of one case.
     let second = second.replace("demo.txt", "more.txt");
     let layout = Layout::read(&format!("{folder}{second}{rest}")).unwrap();
@@ -432,102 +475,6 @@ fn todays_baseline_record_and_rust_list_are_a_pack() {
     }
 }
 
-/// The command, with a program in the place of `hgl` that gives prepared
-/// files: it writes the expected record, judges a run by it, and finds a wrong
-/// cell, a case that is not reported and a wrong exit status.
-#[cfg(unix)]
-#[test]
-fn the_command_writes_the_record_and_judges_by_it() -> crate::Result<()> {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-
-    use clap::Parser;
-
-    let directory = tempfile::tempdir()?;
-    let root = directory.path();
-    let hgl = root.join("hgl");
-    // Its arguments: test ROOT --target NAME --results-json FILE --record FILE.
-    crate::executable::publish_executable(
-        &hgl,
-        "#!/bin/sh\nhere=$(dirname \"$0\")\ncp \"$here/results.json\" \"$6\"\n\
-         cp \"$here/record.txt\" \"$8\"\nexit $(cat \"$here/status\")\n"
-            .as_bytes(),
-        fs::Permissions::from_mode(0o700),
-    );
-    fs::create_dir_all(root.join("conformance"))?;
-    fs::create_dir_all(root.join("demo"))?;
-    fs::write(root.join("conformance/pack.toml"), PACK)?;
-    fs::write(root.join("none.toml"), "")?;
-    fs::write(root.join("rust.toml"), "")?;
-    let source = root.join("demo/a.hgl");
-    fs::write(&source, "module demo\ntest a { assert true }\n")?;
-    let mut case = passed("demo::a");
-    case.site.place = Place {
-        file: source.display().to_string(),
-        line: 2,
-        column: 6,
-    };
-    let record = "target hgraph\ntest demo::a\neval 2\ncell 0 1\nended\npassed\n";
-    fs::write(root.join("results.json"), serde_json::to_vec(&[case])?)?;
-    fs::write(root.join("record.txt"), record)?;
-    fs::write(root.join("status"), "0")?;
-
-    let run = |more: &[&str]| {
-        let mut arguments = vec!["tool", "judge", "--hgl", hgl.to_str().unwrap()];
-        arguments.extend(["--root", root.to_str().unwrap()]);
-        arguments.extend(more);
-        crate::run(crate::Arguments::try_parse_from(arguments).unwrap().mode)
-    };
-    let unreadable = |more: &[&str]| run(more).unwrap_err().is::<records::Unreadable>();
-    // Nothing is expected yet.
-    assert!(unreadable(&["--target", "hgraph"]));
-    assert_eq!(run(&["--target", "hgraph", "--write-expected"])?, 0);
-    // The lock is a file of its own, and stays.
-    assert!(root.join("conformance/.judge.lock").exists());
-    assert_eq!(
-        fs::read_to_string(root.join("demo.txt"))?,
-        record.replace("target hgraph", "expected")
-    );
-    assert_eq!(run(&["--target", "hgl-rust", "--folder", "demo"])?, 0);
-    assert!(unreadable(&["--target", "hgraph", "--folder", "gone"]));
-    assert!(unreadable(&["--target", "elsewhere"]));
-    // No other target writes what it is then held to.
-    assert!(unreadable(&["--target", "hgl-rust", "--write-expected"]));
-
-    // Two folders with one case are no pack, so neither record is written:
-    // not both at once, and not one beside that of the other.
-    let more = "[[folder]]\nname = \"more\"\nroot = \"demo\"\nexpected = \"more.txt\"\n";
-    fs::write(root.join("conformance/pack.toml"), format!("{more}{PACK}"))?;
-    let write = ["--target", "hgraph", "--write-expected"];
-    assert!(unreadable(&[&write[..], &["--folder", "more"]].concat()));
-    fs::remove_file(root.join("demo.txt"))?;
-    assert!(unreadable(&write));
-    assert!(!root.join("more.txt").exists() && !root.join("demo.txt").exists());
-    // With no record of the other, one can be written.
-    assert_eq!(run(&[&write[..], &["--folder", "demo"]].concat())?, 0);
-    fs::write(root.join("conformance/pack.toml"), PACK)?;
-
-    fs::write(root.join("status"), "1")?;
-    assert_eq!(run(&["--target", "hgraph"])?, 1);
-    fs::write(root.join("status"), "0")?;
-    fs::write(
-        root.join("record.txt"),
-        record.replace("cell 0 1", "cell 0 2"),
-    )?;
-    assert_eq!(run(&["--target", "hgraph"])?, 1);
-    fs::write(root.join("record.txt"), record)?;
-    fs::write(
-        &source,
-        "module demo\ntest a { assert true }\ntest b { assert true }\n",
-    )?;
-    assert_eq!(run(&["--target", "hgraph"])?, 1);
-    // Nor is a record then written.
-    fs::remove_file(root.join("demo.txt"))?;
-    assert_eq!(run(&["--target", "hgraph", "--write-expected"])?, 1);
-    assert!(!root.join("demo.txt").exists());
-    Ok(())
-}
-
 /// Two names of one file are found before either is written.
 #[test]
 fn the_files_of_a_pack_are_distinct() {
@@ -554,6 +501,43 @@ fn the_files_of_a_pack_are_distinct() {
             assert!(publish::distinct(&[at(one), at(other)]).is_err());
         }
     }
+    // Two hard links have names of their own, and what is written to one is in
+    // the other.
+    std::fs::hard_link(at("a.txt"), at("hard.txt")).unwrap();
+    let error = publish::distinct(&[at("a.txt"), at("hard.txt")]).unwrap_err();
+    assert!(error.contains("are one file"), "{error}");
+}
+
+/// The system opens no path through a directory that is not there, so a link
+/// by one names no file, and not the one that is left without it.
+#[cfg(unix)]
+#[test]
+fn a_link_through_a_missing_directory_names_no_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let at = |name: &str| directory.path().join(name);
+    std::fs::write(at("notes.txt"), "notes").unwrap();
+    std::os::unix::fs::symlink("missing/../notes.txt", at("demo.txt")).unwrap();
+    assert!(publish::resolved(&at("demo.txt")).is_err());
+    // With the directory it is a link as any other.
+    std::fs::create_dir(at("missing")).unwrap();
+    let found = publish::resolved(&at("demo.txt")).unwrap();
+    assert_eq!(found, publish::resolved(&at("notes.txt")).unwrap());
+}
+
+/// Takes the lock on the file `path`, which its writer has given back. A test
+/// beside this one that starts a process has a copy of every open file in the
+/// child until that runs its program, and the lock is held for so long.
+fn take_released(path: &Path) {
+    let file = std::fs::File::open(path).unwrap();
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match file.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            taken => return taken.unwrap(),
+        }
+    }
 }
 
 /// Publishes `text` to `names` in `directory`, with its file `lock`. Replacing
@@ -562,7 +546,10 @@ fn published(directory: &Path, names: &[&str], text: &str, failing: &[&str]) -> 
     let lock = directory.join("lock");
     let files: Vec<_> = names
         .iter()
-        .map(|name| (directory.join(name), text.to_owned()))
+        .map(|name| {
+            let place = publish::resolved(&directory.join(name)).unwrap();
+            (place, text.to_owned())
+        })
         .collect();
     // The second time that a file is put, it is put back.
     let mut put = BTreeSet::new();
@@ -590,7 +577,7 @@ fn published(directory: &Path, names: &[&str], text: &str, failing: &[&str]) -> 
     });
     // The next writer does.
     drop(held);
-    std::fs::File::open(&lock).unwrap().try_lock().unwrap();
+    take_released(&lock);
     done.err().map(|error| error.to_string())
 }
 
