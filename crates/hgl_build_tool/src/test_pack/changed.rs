@@ -673,67 +673,89 @@ fn start_cases<'a>(
     })
 }
 
-/// The libtest event of a line. A process that the case started can write to
-/// the same log, and leave its last line open before the event. The limit can
-/// stop a process while it writes the output of a failed case: what comes
-/// before that output still counts.
-fn event(line: &[u8]) -> Option<Value> {
-    // No output inside an event matches, as its quotes are escaped there.
+/// The libtest events of a line. A process that the case started can write to
+/// the same log, and leave its last line open before an event, also within
+/// JSON of its own. The limit can stop a process while it writes the output of
+/// a failed case: what comes before that output still counts.
+fn events(mut line: &[u8]) -> Vec<Value> {
+    // No output inside an event matches either, as its quotes are escaped there.
     const START: &[u8] = br#"{ "type": ""#;
-    let start = line.windows(START.len()).position(|part| part == START)?;
-    let line = &line[start..];
-    serde_json::from_slice(line).ok().or_else(|| {
+    const OUTPUT: &[u8] = br#", "stdout": "#;
+    let find = |line: &[u8], part: &[u8]| line.windows(part.len()).position(|at| at == part);
+    let mut events = Vec::new();
+    while let Some(start) = find(line, START) {
+        line = &line[start..];
+        // The stream reads one value and leaves what follows it.
+        let mut values = serde_json::Deserializer::from_slice(line).into_iter::<Value>();
+        if let Some(Ok(event)) = values.next() {
+            events.push(event);
+            line = &line[values.byte_offset()..];
+            continue;
+        }
         // Look at bytes, as the cut can be inside a character.
-        const OUTPUT: &[u8] = br#", "stdout": "#;
-        let end = line.windows(OUTPUT.len()).position(|part| part == OUTPUT)?;
-        serde_json::from_slice(&[&line[..end], b"}"].concat()).ok()
-    })
+        let cut = find(line, OUTPUT)
+            .and_then(|end| serde_json::from_slice::<Value>(&[&line[..end], b"}"].concat()).ok());
+        events.extend(cut);
+        line = &line[START.len()..];
+    }
+    events
 }
 
 /// Read terminal events even when the process did not finish. Hold a
 /// separate completeness flag for deciding whether to retry the batch. A case
-/// can run a harness of its own, whose events come into the same log: those of
-/// names that were not asked for say nothing of the batch (#5874).
+/// can run a harness of its own, whose events come into the same log, also
+/// under the name of the case. Its suite starts and ends within that of the
+/// launched harness, so only what stands in no inner suite is a result (#5874).
 fn batch_results(
     log: impl BufRead,
     names: &[&str],
     status: Option<ExitStatus>,
 ) -> io::Result<(Vec<Option<u8>>, bool)> {
     let mut results = vec![None; names.len()];
+    let mut failed_inside = vec![false; names.len()];
     let mut completed = false;
     let mut valid = true;
+    // How many suites have started and not ended.
+    let mut open = 0_usize;
     for line in log.split(b'\n') {
-        let line = line?;
-        let Some(event) = event(&line) else {
-            continue;
-        };
-        let kind = event["type"].as_str();
-        let outcome = event["event"].as_str();
-        if kind == Some("suite") && matches!(outcome, Some("ok" | "failed")) {
-            completed = true;
+        for event in events(&line?) {
+            let outcome = event["event"].as_str();
+            match (event["type"].as_str(), outcome) {
+                (Some("suite"), Some("started")) => open += 1,
+                (Some("suite"), Some("ok" | "failed")) => {
+                    completed |= open == 1;
+                    open = open.saturating_sub(1);
+                }
+                (Some("test"), Some("ok" | "failed")) => {
+                    let name = event["name"].as_str();
+                    let Some(index) = names.iter().position(|asked| name == Some(*asked)) else {
+                        continue;
+                    };
+                    let failed = outcome == Some("failed");
+                    if open > 1 {
+                        failed_inside[index] |= failed;
+                        continue;
+                    }
+                    valid &= results[index].is_none();
+                    let code = if failed { 101 } else { 0 };
+                    results[index] = Some(results[index].unwrap_or(0).max(code));
+                }
+                _ => {}
+            }
         }
-        if kind != Some("test") || matches!(outcome, Some("started" | "timeout")) {
-            continue;
-        }
-        let Some(index) = names
-            .iter()
-            .position(|name| event["name"].as_str() == Some(*name))
-        else {
-            continue;
-        };
-        if let Some("ok" | "failed") = outcome {
-            let code = if outcome == Some("ok") { 0 } else { 101 };
-            valid &= results[index].is_none();
-            results[index] = Some(results[index].unwrap_or(0).max(code));
-        } else {
-            valid = false;
+    }
+    let code = status.and_then(|status| status.code());
+    // A case of a batch can fail while another one runs a harness. The exit
+    // code then tells of a failure that no retry may hide.
+    if code == Some(101) && !results.contains(&Some(101)) {
+        for (result, failed) in results.iter_mut().zip(failed_inside) {
+            if failed {
+                *result = Some(101);
+            }
         }
     }
     let exit = if results.contains(&Some(101)) { 101 } else { 0 };
-    let complete = completed
-        && valid
-        && results.iter().all(Option::is_some)
-        && status.and_then(|status| status.code()) == Some(exit);
+    let complete = completed && valid && results.iter().all(Option::is_some) && code == Some(exit);
     Ok((results, complete))
 }
 
@@ -741,7 +763,7 @@ fn batch_results(
 /// first test, as where the loader does not find a library (#5874).
 fn began(log: impl BufRead, name: &str) -> io::Result<bool> {
     for line in log.split(b'\n') {
-        let began = event(&line?).is_some_and(|event| {
+        let began = events(&line?).iter().any(|event| {
             event["type"] == "test"
                 && event["name"] == name
                 && matches!(event["event"].as_str(), Some("started" | "ok" | "failed"))
@@ -854,8 +876,9 @@ fn record_stopped(
         writeln!(out, "{}", ended.header)?;
         for line in BufReader::new(&ended.log).split(b'\n') {
             let line = line?;
-            if event(&line)
-                .is_some_and(|event| event["type"] == "test" && event["event"] == "failed")
+            if events(&line)
+                .iter()
+                .any(|event| event["type"] == "test" && event["event"] == "failed")
             {
                 out.write_all(&line)?;
                 writeln!(out)?;
@@ -1119,33 +1142,59 @@ mod tests {
     /// What a child of the case wrote last can stand before the event.
     #[test]
     fn an_event_is_read_after_an_open_line_of_output() {
-        let line = br#"building... { "type": "test", "name": "a", "event": "ok" }"#;
-        assert_eq!(event(line).unwrap()["event"], "ok");
-        assert_eq!(event(b"test a ... ok"), None);
+        let event = r#"{ "type": "test", "name": "a", "event": "ok" }"#;
+        for open in [
+            "building... ",
+            r#"{ "type": ""#,
+            r#"{ "type": "artifact", "size": "#,
+            r#"{ "type": "artifact", "stdout": "cut"#,
+        ] {
+            let read = events(format!("{open}{event}").as_bytes());
+            let last = read.last().expect("the event");
+            assert!(last["name"] == "a" && last["event"] == "ok", "{open}");
+        }
+        // An event without an end of line does not hide the next one.
+        assert_eq!(events(format!("{event}{event}").as_bytes()).len(), 2);
+        assert!(events(b"test a ... ok").is_empty());
     }
 
-    /// #5874: a case that runs a harness of its own passes by its own result.
+    /// #5874: a case that runs a harness of its own passes by its own result,
+    /// also where the inner harness runs a case of the same name.
     #[test]
     fn the_events_of_a_harness_inside_a_case_are_not_its_result() -> io::Result<()> {
         use std::os::unix::process::ExitStatusExt as _;
 
-        let inner = br#"{ "type": "test", "event": "started", "name": "inner" }
-{ "type": "test", "name": "inner", "event": "failed", "stdout": "why" }
-{ "type": "suite", "event": "failed", "passed": 0, "failed": 1 }
-"#;
-        let outer = br#"{ "type": "test", "name": "outer", "event": "ok" }
-{ "type": "suite", "event": "ok", "passed": 1, "failed": 0 }
-"#;
-        let status = Some(ExitStatus::from_raw(0));
-        let both = [&inner[..], outer].concat();
-        assert_eq!(
-            batch_results(&both[..], &["outer"], status)?,
-            (vec![Some(0)], true)
-        );
-        assert_eq!(
-            batch_results(&inner[..], &["outer"], status)?,
-            (vec![None], false)
-        );
+        let start = r#"{ "type": "suite", "event": "started", "test_count": 1 }"#;
+        let end = |event: &str| format!(r#"{{ "type": "suite", "event": "{event}" }}"#);
+        let test = |name: &str, event: &str| {
+            format!(r#"{{ "type": "test", "name": "{name}", "event": "{event}" }}"#)
+        };
+        let read = |lines: &[String], names: &[&str], code: i32| {
+            // The exit code is in the high byte of a wait status.
+            let status = Some(ExitStatus::from_raw(code << 8));
+            batch_results(lines.join("\n").as_bytes(), names, status)
+        };
+        for name in ["inner", "outer"] {
+            for event in ["ok", "failed"] {
+                let mut lines = vec![start.into(), test("outer", "started")];
+                lines.extend([start.into(), test(name, event), end(event)]);
+                // The case ends its process with 0 before it reports.
+                assert_eq!(read(&lines, &["outer"], 0)?, (vec![None], false));
+                lines.extend([test("outer", "ok"), end("ok")]);
+                assert_eq!(read(&lines, &["outer"], 0)?, (vec![Some(0)], true));
+            }
+        }
+        // `late` fails while the harness of `early` runs: a retry cannot hide it.
+        let lines = [
+            start.into(),
+            start.into(),
+            test("late", "failed"),
+            end("ok"),
+            test("early", "ok"),
+            end("failed"),
+        ];
+        let (codes, _) = read(&lines, &["early", "late"], 101)?;
+        assert_eq!(codes, [Some(0), Some(101)]);
         Ok(())
     }
 
