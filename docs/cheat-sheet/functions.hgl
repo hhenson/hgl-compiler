@@ -126,22 +126,22 @@ test written_value {
 }
 
 # GEN-13a, GEN-8, EXPR-5: `Rated` gives plain `N` the type `f64`.
-struct Rated<T, const rate: T> { lots: T }
-operator rated<N>(lots: f64) -> Rated<f64, N>
-impl const fn rated<N>(lots: f64) -> Rated<f64, N> => Rated<f64, N>(lots: lots)
+struct Rated<const rate: f64> { lots: f64 }
+operator rated<N>(lots: f64) -> Rated<N>
+impl const fn rated<N>(lots: f64) -> Rated<N> => Rated<N>(lots: lots)
 test a_placed_value {
-    assert rated<1>(2.5) == Rated<f64, 1.0>(lots: 2.5)
+    assert rated<1>(2.5) == Rated<1.0>(lots: 2.5)
 }
-const fn unrated<N>() -> Rated<f64, N>? => null
+const fn unrated<N>() -> Rated<N>? => null
 instantiate unrated<9223372036854775807 + 1>
 # expect-error(type, "type.mismatch")
 instantiate unrated<"high">
 # GEN-3c: `requires` gives the type that the request leaves out.
-const fn unrated_lots<N, T>() -> Rated<T, N>? requires T == i64 => null
+const fn unrated_lots<const N: T, T>() -> i64 requires T == i64 => 1
 # expect-error(type, "type.mismatch")
 instantiate unrated_lots<"high">
-operator rated_lots<N, T>() -> Rated<T, N>? requires T == i64
-impl const fn rated_lots<N, T>() -> Rated<T, N>? requires T == i64 => null
+operator rated_lots<const N: T, T>() -> i64 requires T == i64
+impl const fn rated_lots<const N: T, T>() -> i64 requires T == i64 => 1
 # expect-error(type, "type.mismatch")
 instantiate rated_lots<"high">
 
