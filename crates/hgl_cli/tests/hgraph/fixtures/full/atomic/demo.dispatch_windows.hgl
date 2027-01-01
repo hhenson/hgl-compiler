@@ -1,4 +1,4 @@
-# eval-run: compiler, 4 tests: GEN-39g, TYPE-11, CTRL-13 keep a window across a round.
+# eval-run: compiler, 5 tests: GEN-39g, TYPE-11, CTRL-13 keep a window across a round.
 module demo.dispatch_windows
 
 abstract struct Instrument { id: str }
@@ -53,4 +53,24 @@ test held_age {
     let a = Loan(id: "b", on: Share(id: "a"))
     let b = Loan(id: "c", on: a)
     assert eval by_age(what: [a, _, b], w: [3, 4]) == [3, 3, 3, _, 4, -1]
+}
+
+# The same window in a tuple, whose positions forward one by one.
+fn aged(reading: i64) -> tuple<i64, rolling_window<i64, 3us, 0s>> {
+    inject out
+    when {
+        out[0] = reading
+        out[1] = reading
+    }
+}
+dispatch timed_pair(what: atomic<Instrument>, p: tuple<i64, rolling_window<i64, 3us, 0s>>)
+    -> tuple<i64, rolling_window<i64, 3us, 0s>> => p
+impl fn timed_pair(what: atomic<Loan>, p: tuple<i64, rolling_window<i64, 3us, 0s>>)
+    -> tuple<i64, rolling_window<i64, 3us, 0s>> => timed_pair(not_null(what.on), p)
+fn pair_by_age(what: atomic<Instrument>, reading: i64) -> i64 => first_held(timed_pair(what, aged(reading))[1])
+
+test held_age_in_a_tuple {
+    let a = Loan(id: "b", on: Share(id: "a"))
+    let b = Loan(id: "c", on: a)
+    assert eval pair_by_age(what: [a, _, b], reading: [3, 4]) == [3, 3, 3, _, 4, -1]
 }

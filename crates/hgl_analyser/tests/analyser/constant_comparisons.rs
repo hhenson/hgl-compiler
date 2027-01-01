@@ -208,6 +208,9 @@ fn a_comparison_written_with_the_full_comparison_has_a_value() {
         "compare_(rhs: rhs.amount, lhs: lhs.amount)",
         "compare_(rhs: one(rhs.amount), lhs: one(lhs.amount))",
         "compare_(rhs: (rhs.amount, 0), lhs: (lhs.amount, 0))",
+        // GEN-10: positions of one type share the answer for it.
+        "compare_((0, 1.0, 0, lhs.amount), (0, 1.0, 0, rhs.amount))",
+        "compare_(((0, 0, lhs.amount), 0), ((0, 0, rhs.amount), 0))",
     ] {
         compare(
             &format!(

@@ -550,8 +550,8 @@ impl<'a> Reader<'a> {
             let first = self.read(&left.value, depth, generics)?;
             let second = self.read(&right.value, depth, generics)?;
             let (left, right) = in_slots(swapped, first, second);
-            // GEN-16: one that answers a requirement has an answer for each
-            // position with it; a call of it, as `compare_(a, b)`, has none.
+            // GEN-16: one that answers a requirement has the answers for its
+            // positions with it; a call of it, as `compare_(a, b)`, has none.
             let members;
             let requirements = if requirements.is_empty() && matches!(lhs.ty, Type::Tuple(_)) {
                 let answers = self
@@ -562,7 +562,7 @@ impl<'a> Reader<'a> {
             } else {
                 requirements.as_slice()
             };
-            let (left, right, repeated) = match (left.kind, right.kind) {
+            let (left, right, answers) = match (left.kind, right.kind) {
                 (ExprKind::Sequence(left), ExprKind::Sequence(right)) => {
                     match left.len().cmp(&right.len()) {
                         std::cmp::Ordering::Less => return Ok(Some("less")),
@@ -572,18 +572,23 @@ impl<'a> Reader<'a> {
                     let [part] = requirements else {
                         return Err(Unread);
                     };
-                    (left, right, Some(part))
+                    let answers = vec![part; left.len()];
+                    (left, right, answers)
                 }
-                (ExprKind::Tuple(left), ExprKind::Tuple(right))
-                    if left.len() == right.len() && left.len() == requirements.len() =>
-                {
-                    (left, right, None)
+                (ExprKind::Tuple(left), ExprKind::Tuple(right)) if left.len() == right.len() => {
+                    let [pack] = callee.type_packs() else {
+                        return Err(Unread);
+                    };
+                    let answers = position_answers(&pack.types, requirements).ok_or(Unread)?;
+                    if answers.len() != left.len() {
+                        return Err(Unread);
+                    }
+                    (left, right, answers)
                 }
                 _ => return Err(Unread),
             };
-            for (index, (left, right)) in left.into_iter().zip(right).enumerate() {
+            for ((left, right), answer) in left.into_iter().zip(right).zip(answers) {
                 self.step()?;
-                let answer = repeated.unwrap_or_else(|| &requirements[index]);
                 let part = comparison_call(
                     program,
                     answer,
@@ -1011,6 +1016,28 @@ fn in_slots<T>(swapped: bool, first: T, second: T) -> (T, T) {
     } else {
         (first, second)
     }
+}
+
+/// GEN-10: the answer for each position of a tuple of `types`, from `answers`,
+/// which has one for each different type among them, in the order first met.
+/// `None` where a type has no answer.
+fn position_answers<'e>(types: &[Type], answers: &'e [Answer]) -> Option<Vec<&'e Answer>> {
+    let mut different: Vec<&Type> = Vec::new();
+    for ty in types {
+        if !different.contains(&ty) {
+            different.push(ty);
+        }
+    }
+    if different.len() != answers.len() {
+        return None;
+    }
+    types
+        .iter()
+        .map(|ty| {
+            let index = different.iter().position(|other| *other == ty)?;
+            answers.get(index)
+        })
+        .collect()
 }
 
 /// The member `name` of core's `CmpResult`, as the value of `comparison`, a
