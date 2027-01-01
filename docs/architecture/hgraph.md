@@ -833,7 +833,8 @@ calls in the runtime and provider link inputs (#4149).
   The library pricing test checks a helper used only in a handler.
 - A silent parent can need a leaf without calling its constructor (TYPE-3).
   The consuming module includes the leaf's types header even when the
-  parent is reached through fields in other modules or parts. Test-only
+  parent is reached through fields in other modules or parts. Its module
+  header registers the generic leaves of parents reached that way. Test-only
   descendants contribute dependencies after the production inventory
   is fixed (TST-2). The nullable parent test and `whole_forms` cover
   concrete and generic registrations.
