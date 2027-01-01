@@ -39,6 +39,30 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert lots_between<((150 <=> 151) == .equivalent)>(10) == 10
 }
 
+/** The session in which a closing price is taken. */
+enum Session { day, night }
+
+/** The desk accepts the close of either session for the other's. */
+impl const fn compare_(lhs: Session, rhs: Session) -> CmpResult => .equivalent
+
+/** A closing price, and whether it counts as the day's. */
+struct ClosingPrice<const Official: bool = Taken == Session.day, const Taken: Session = Session.night> {
+    price: Money
+}
+
+/** The price to report, in minor units: none for a close that does not count. */
+const fn reported_minor<const Official: bool, const Taken: Session>(close: ClosingPrice<Official, Taken>) -> i64? =>
+    if Official { close.price.minor } else { null }
+
+/** The bare type is `ClosingPrice<true, Session.night>`. */
+const fn nightly_minor(close: ClosingPrice) -> i64? => reported_minor<true, Session.night>(close)
+
+test a_night_close_counts_as_the_days {
+    let price = Money(currency: "GBP", minor: 150)
+    assert nightly_minor(ClosingPrice<true, Session.night>(price: price)) == 150
+    assert reported_minor(ClosingPrice<false, Session.night>(price: price)) == null
+}
+
 /** Apply a calculation to prices given by the names of its inputs. */
 operator from_prices<...Ps>(
     calculate: const fn(...{Ps}) -> i64,
