@@ -47,18 +47,38 @@ test mean_of_fixed_size_lists {
 fn fill_total<const N: i64>(fills: list<i64, N>) -> i64
     requires N != 0 => reduce(add_, fills)
 
+/** Total the distinct batch sizes currently offered. */
+fn offered_total(sizes: set<i64>) -> i64 => reduce(add_, sizes)
+
+# GEN-8c.3, EXPR-17 count both fees even with an unsized return type.
+const fn fees{base: i64}() -> list<i64> => [base, base + 1]
+fn net_fills(quantity: i64) -> list<i64, 2> => [for fee in fees{base: 1}(): quantity - fee]
+
 # GEN-7b, RED-3: the nonempty size requirement admits the reduction without a seed.
 test totals_of_nonempty_batches {
+    assert eval net_fills([10]) == [[9, 8]]
+    # RED-4, RED-7: each offered size contributes once, in any order.
+    assert eval offered_total(sizes: [{10, 25}, {25, 50}]) == [35, 75]
     assert eval fill_total<3>(fills: [[2, 3, 4]]) == [9]
 }
 
 # GEN-5d, TYPE-10: the nullable candidate takes a missing pair whole.
 const fn pair_total(pair: list<f64, 2>?) -> f64 => batch_total(pair)
 
+# UNIT-8, TYPE-10: an omitted batch can supply a pair or null.
+const OPENING_PAIR: list<f64, 2>? = [2.0, 5.0]
+const NO_PAIR: list<f64, 2>? = null
+const fn opening_total(values: list<f64>? = OPENING_PAIR) -> f64 => batch_total(values)
+const fn no_readings(values: list<f64>? = NO_PAIR) -> bool => values == null
+
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+    assert pair_total([2.0, 5.0]) == 7.0
+    assert pair_total(null) == 0.0
+    assert opening_total() == 7.0
+    assert no_readings()
     assert observations(true) + observations(false) == 2
 }
 
@@ -268,6 +288,24 @@ test an_update_to_the_backup_does_not_publish_the_primary {
     assert eval updates([2, _, 3], [_, 5, _]) == [2, _, 3]
 }
 
+# FN-19, TIME-7, TIME-10: passing on a packed pair follows its designation.
+fn primary_pair<...As>(readings: ...As) -> list<i64, 2> {
+    when { return readings[0] }
+}
+
+fn route_primary_pair(use_backup: bool, primary: list<i64, 2>, backup: list<i64, 2>) -> list<i64, 2> {
+    let selected = if use_backup { backup } else { primary }
+    return primary_pair(selected)
+}
+
+test a_primary_pair_samples_the_quiet_backup {
+    assert eval route_primary_pair(
+        use_backup: [false, true, _],
+        primary: [[7, 11], _, _],
+        backup: [delta<list<i64, 2>>(updated: {0: 9}), _, _],
+    ) == [[7, 11], delta<list<i64, 2>>(updated: {0: 9}, removed: {1,}), _]
+}
+
 /** The reading that leads a batch. */
 operator lead_reading<T>(readings: list<T>) -> T
 impl const fn lead_reading<T>(readings: list<T>) -> T requires T in {i64, f64} => readings[0]
@@ -304,6 +342,10 @@ const VENUES: i64 = 2
 /** A batch of one size that repeats a quiet market's reading. */
 const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
 
+/** Fill a backup batch with one reading per original position (GEN-3c). */
+const fn backup_batch<const N: i64, const M: i64>(original: list<f64, N>, reading: f64) -> list<f64, M>
+    requires M == N => flat_batch<M>(reading)
+
 /** A fixed batch size can also arrive as a successful result (FN-1, ERR-2). */
 const fn usable_size(const size: result<i64, error>) -> bool => is_ok(size)
 const fn has_batch_size(const venues: i64) -> bool => usable_size(ok(readings_for(venues)))
@@ -312,6 +354,8 @@ test a_batch_size_is_computed_from_the_venues {
     assert has_batch_size(VENUES)
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+    let backup = backup_batch(quiet, 1.0)
+    assert backup[3] == 1.0
 }
 
 # GEN-14c: the first `>` closes the list, so the `<` in `VENUES<3` compares.
@@ -373,4 +417,11 @@ fn reading_changes(previous: list<i64>, current: list<i64>) -> list<i64> =>
 
 test compares_matching_readings {
     assert eval reading_changes(previous: [[4, 2, 9]], current: [[5, 7]]) == [[1, 5]]
+}
+
+/** TYPE-9, TIME-9. Follow the first reading while a pair is available. */
+fn opening_reading(pair: list<i64, 2>?) -> i64 => pair[0]
+
+test a_missing_pair_clears_the_opening_reading {
+    assert eval opening_reading(pair: [[4, 7], null, [6, 8]]) == [4, _, 6]
 }

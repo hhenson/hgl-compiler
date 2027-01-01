@@ -312,6 +312,36 @@ fn program_callable(program: &crate::Program, operator: OperatorRef) -> Option<&
     }
 }
 
+/// GEN-6d: wrap a selected success payload only after selection is final.
+fn selected_result(
+    kind: ExprKind,
+    ty: Type,
+    success: Option<Type>,
+    deferred: bool,
+    at: Location,
+) -> (ExprKind, Type) {
+    if let Some(result) = success {
+        if deferred {
+            return (kind, result);
+        }
+        let payload = Expr {
+            kind,
+            ty,
+            at,
+            category: hir::ValueCategory::Unsettled,
+            widened: false,
+        };
+        return (
+            ExprKind::Tagged {
+                success: true,
+                payload: Box::new(payload),
+            },
+            result,
+        );
+    }
+    (kind, ty)
+}
+
 impl<'a> Typer<'a> {
     /// The call of the candidate `chosen` of `operator` with the
     /// arguments `given`, written as `form` says. Each argument is of
@@ -434,6 +464,20 @@ impl<'a> Typer<'a> {
             lifted: false,
         };
         self.finished_call(&mut kind, false, fitted.checked);
+        // FN-7, TIME-12: a direct body with no closed callee discards
+        // its selections. Keep the native store call's parameter slots
+        // and payload type for the enclosing instance's key check.
+        if selecting.is_some()
+            && self
+                .anonymous_flow
+                .as_ref()
+                .is_some_and(|scope| scope.direct_only)
+            && super::Selected::of(program, &kind)
+                .and_then(|selected| selected.store_signature(program))
+                .is_some()
+        {
+            selecting = None;
+        }
         if selecting.is_none() {
             self.check_called_keys((module, declaration), &kind, at);
         }
@@ -443,26 +487,7 @@ impl<'a> Typer<'a> {
             None => kind,
         };
         let ty = signature.result.clone().unwrap_or(Type::Unknown);
-        if let Some(result) = success {
-            if deferred {
-                return (kind, result);
-            }
-            let payload = Expr {
-                kind,
-                ty,
-                at,
-                category: hir::ValueCategory::Unsettled,
-                widened: false,
-            };
-            return (
-                ExprKind::Tagged {
-                    success: true,
-                    payload: Box::new(payload),
-                },
-                result,
-            );
-        }
-        (kind, ty)
+        selected_result(kind, ty, success, deferred, at)
     }
 
     /// EXPR-9: warns where the call selected takes a default that writes a set

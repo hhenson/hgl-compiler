@@ -467,8 +467,8 @@ fn instantiate_materializes_concrete_functions_and_operator_candidates() {
 
 /// GEN-8, GEN-6, TYPE-8, TYPE-10 and TYPE-14: `instantiate` materialization
 /// never binds a candidate generic to `any`, applies parameter vs result
-/// admission in their respective directions (fixed-size list for unsized
-/// parameter, nullable parameter widening, and covariant result checks), and
+/// admission in their respective directions (the extent of a
+/// list, nullable inputs, and covariant result checks), and
 /// leaves an omitted zero-minimum trailing pack open.
 #[test]
 fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
@@ -476,18 +476,19 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
         "m.hgl",
         concat!(
             "module m\n",
-            // Public `any` contract must not bind candidate `T` to `any`.
-            "operator choose_member<R>(value: any) -> R\n",
+            // The type that the request gives the public `T` is the candidate's
+            // own `T` too (GEN-6b.3).
+            "operator choose_member<R, T>(value: T) -> R\n",
             "impl const fn choose_member<T>(value: T) -> T => value\n",
             "operator inspect_any<R>(value: any) -> i64\n",
-            "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+            "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
             "const fn direct_any<T>(value: T) -> i64 => 7\n",
-            // Fixed-size list requested at an unsized list candidate parameter (TYPE-10).
+            // The extent of a requested fixed-size list binds the candidate's (TYPE-10).
             "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
-            "impl const fn energy<U>(values: list<U>) -> i64 => 0\n",
-            // Parameter widening (T at U?) and result direction (U fits T?; U? does not fit T).
-            "operator widen_param<T>(fallback: T, value: T) -> T?\n",
-            "impl const fn widen_param<U>(fallback: U, value: U?) -> U => fallback\n",
+            "impl const fn energy<U, const M: i64>(values: list<U, M>) -> i64 => 0\n",
+            // GEN-6b, GEN-6d: matching nullable inputs and a plain result for T?.
+            "operator nullable_param<T>(fallback: T, value: T?) -> T?\n",
+            "impl const fn nullable_param<U>(fallback: U, value: U?) -> U => fallback\n",
             "operator pick_result<T, R>(value: T) -> R\n",
             "impl const fn pick_result<U>(value: U) -> U? => null\n",
             "operator list_result<T, R>(value: T) -> R\n",
@@ -499,21 +500,21 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             // and an `any` candidate result.
             "abstract struct Base { x: i64 }\n",
             "struct Child : Base { y: i64 }\n",
-            "operator pick_base<T>(value: T, other: T) -> i64\n",
+            "operator pick_base<T, V>(value: T, other: V) -> i64\n",
             "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
             "operator pick_any_result<R>(value: R) -> any
 ",
             "impl const fn pick_any_result<T>(value: T) -> any => 1\n",
-            "instantiate choose_member<i64>\n",
+            "instantiate choose_member<i64, i64>\n",
             "instantiate inspect_any<i64>\n",
             "instantiate direct_any<any>\n",
             "instantiate energy<i64, 2>\n",
-            "instantiate widen_param<i64>\n",
+            "instantiate nullable_param<i64>\n",
             "instantiate pick_result<str, str?>\n",
             "instantiate list_result<str, list<str>>\n",
             "instantiate omitted_pack<i64>\n",
             "instantiate written_pack<i64, str, bool>\n",
-            "instantiate pick_base<Child>\n",
+            "instantiate pick_base<Child, Child>\n",
             "instantiate pick_any_result<i64>\n",
         ),
     )]);
@@ -533,18 +534,18 @@ fn instantiate_materialization_honors_any_variance_and_omitted_packs() {
             .collect()
     };
 
-    // `choose_member<i64>` binds `T = i64` from the result (never `any`);
+    // `choose_member<i64, i64>` binds `T = i64`;
     // `inspect_any<i64>` leaves `T` unbound; `direct_any<any>` is not concrete.
     assert_eq!(suffixes("choose_member", true), ["i64"]);
     assert!(suffixes("inspect_any", true).is_empty());
     assert!(suffixes("direct_any", false).is_empty());
 
-    // A top-level fixed-list parameter matches an unsized candidate.
-    assert_eq!(suffixes("energy", true), ["i64"]);
+    // The requested extent is the instance's.
+    assert_eq!(suffixes("energy", true).len(), 1);
 
-    // Nullable parameter widening succeeds, and the requested nullable
+    // The nullable input binds U, and the requested nullable
     // and unsized list results admit their matching candidates.
-    assert_eq!(suffixes("widen_param", true), ["i64"]);
+    assert_eq!(suffixes("nullable_param", true), ["i64"]);
     assert_eq!(suffixes("pick_result", true), ["str"]);
     assert_eq!(suffixes("list_result", true), ["str"]);
 

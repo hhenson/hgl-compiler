@@ -98,14 +98,15 @@ fn admitted_delta_forms_need_no_static_tick_proof() {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
-/// END-3, TIME-1: a delta of a partly valid collection is not a whole
-/// payload read. The refactored whole-read check still needs all_valid.
+/// END-3, TIME-1, TIME-7: valid admits an explicit delta and a direct
+/// relay. Copying the input into a variable needs all_valid.
 #[test]
 fn a_collection_delta_does_not_require_all_children_to_be_valid() {
     let checked = module(concat!(
         "struct Pair {\n left: i64\n right: i64\n}\n",
         "fn relay(input: Pair) -> Pair { when valid(input) { return delta_value(input) } }\n",
-        "fn whole(input: Pair) -> Pair { when valid(input) { return input } }\n",
+        "fn whole(input: Pair) -> Pair { when valid(input) { var held = input\n return held } }\n",
+        "fn direct(input: Pair) -> Pair { when valid(input) { return input } }\n",
     ));
     assert_eq!(checked.findings.len(), 1, "{}", checked.report);
     assert_eq!(

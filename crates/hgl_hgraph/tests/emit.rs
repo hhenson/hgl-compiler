@@ -79,6 +79,8 @@ mod fixed_lists;
 mod formatting;
 #[path = "emit/given_functions.rs"]
 mod given_functions;
+#[path = "emit/graph_wiring.rs"]
+mod graph_wiring;
 #[path = "emit/indexed_writes.rs"]
 mod indexed_writes;
 #[path = "emit/input.rs"]
@@ -103,6 +105,8 @@ mod meshes;
 mod negative_indices;
 #[path = "emit/no_result_maps.rs"]
 mod no_result_maps;
+#[path = "emit/nullable_collections.rs"]
+mod nullable_collections;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
 #[path = "emit/nullable_guards.rs"]
@@ -119,6 +123,8 @@ mod out_places;
 mod parent_order;
 #[path = "emit/part_equality.rs"]
 mod part_equality;
+#[path = "emit/part_evaluations.rs"]
+mod part_evaluations;
 #[path = "emit/private_natives.rs"]
 mod private_natives;
 #[path = "emit/providers.rs"]
@@ -236,13 +242,19 @@ fn emit_with(files: &[(&str, &str)], provides: &dyn Fn(&str) -> bool) -> Emitted
 /// The C++ unit for module `m` when the runtime supports the whole program.
 #[track_caller]
 fn module(text: &str) -> String {
-    let emitted = emit_with(&[("m.hgl", text)], &hgl_hgraph::runtime::provides);
+    module_at("m.hgl", text, "modules/mod-m.cpp")
+}
+
+/// The C++ unit at the given output path for a single source file.
+#[track_caller]
+fn module_at(source_name: &str, text: &str, output_path: &str) -> String {
+    let emitted = emit_with(&[(source_name, text)], &hgl_hgraph::runtime::provides);
     assert!(emitted.reported.is_empty(), "{:?}", emitted.reported);
     emitted
         .output
         .files
         .into_iter()
-        .find(|file| file.path == "modules/mod-m.cpp")
+        .find(|file| file.path == output_path)
         .expect("the module is written")
         .text
 }
@@ -2985,22 +2997,22 @@ fn instantiate_emits_materialized_candidates_without_calls_or_exports() {
                 "impl const fn choose<T>(value: T) -> i64 => 7\n",
                 "operator pair<T, U>(first: T, second: U) -> i64\n",
                 "impl const fn pair<T, U>(first: T, second: U) -> i64 => 1\n",
-                "operator choose_member<R>(value: any) -> R\n",
+                "operator choose_member<R, T>(value: T) -> R\n",
                 "impl const fn choose_member<T>(value: T) -> T => value\n",
                 "operator inspect_any<R>(value: any) -> i64\n",
-                "impl const fn inspect_any<T>(value: T) -> i64 => 7\n",
+                "impl const fn inspect_any<T>(value: any) -> i64 => 7\n",
                 "operator energy<T, const N: i64>(values: list<T, N>) -> i64\n",
-                "impl const fn energy<U>(values: list<U>) -> i64 => 0\n",
+                "impl const fn energy<U, const M: i64>(values: list<U, M>) -> i64 => 0\n",
                 "abstract struct Base { x: i64 }\n",
                 "struct Child : Base { y: i64 }\n",
-                "operator pick_base<T>(value: T, other: T) -> i64\n",
+                "operator pick_base<T, V>(value: T, other: V) -> i64\n",
                 "impl const fn pick_base<U>(value: Base, other: U) -> i64 => 0\n",
                 "const fn direct<T>(value: T) -> T => value\n",
                 "fn direct<T>(value: T) -> T => value\n",
                 "instantiate choose<i64>, pair<i64, _>\n",
-                "instantiate choose_member<i64>, inspect_any<i64>\n",
+                "instantiate choose_member<i64, i64>, inspect_any<i64>\n",
                 "instantiate energy<i64, 2>\n",
-                "instantiate pick_base<Child>\n",
+                "instantiate pick_base<Child, Child>\n",
                 "instantiate direct<i64>\n",
             ),
         )],

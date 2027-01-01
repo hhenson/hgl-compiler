@@ -60,7 +60,7 @@
 
 use crate::substitution::Specialization;
 use easy_ext::ext;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
@@ -78,13 +78,13 @@ use crate::body::walk::{self, Edge, own};
 use crate::body::{OwnerBody, OwnerId, Term, TokenSite, Use, WrittenForm};
 use crate::codes;
 use crate::constant_terms::{operators_checked, temporal};
-use crate::hir::{BinaryOperator, TypePackArgument, UnaryOperator, Value};
+use crate::hir::{Answer, BinaryOperator, TypePackArgument, UnaryOperator, Value};
 use crate::program::{Binding, DeclarationKind, LocalKind, OperatorRef, Program};
 use crate::type_facts::contains_query;
 pub(crate) use crate::type_facts::{instant, temporal_type, type_has_instance_query};
 use crate::types::{
-    Argument, ConstantValue, Detail, EnumOf, GenericKind, MemberOf, NamedKind, Scalar, Signature,
-    Type,
+    Argument, ConstantValue, Detail, EntryOrigin, EnumOf, GenericKind, MemberOf, NamedKind, Scalar,
+    Signature, Type,
 };
 use crate::written_use::OperandUses;
 
@@ -93,11 +93,19 @@ mod configuration;
 mod left_out;
 mod operator_calls;
 mod parts;
-pub(crate) use computed::{computed, computed_default, computed_dictionary, fails_in_part};
+mod scalars;
+pub(crate) use computed::{
+    computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
+    skipped_in_argument,
+};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
 pub(crate) use parts::{ConstantParts, position};
+use scalars::{
+    displaced_date, divided_duration, float, one_type, rounded_quotient, scaled_duration,
+};
+pub(crate) use scalars::{negated_or_not, ordered};
 
 // ---- What a reading is given ----
 
@@ -137,9 +145,47 @@ pub(crate) enum QueryType {
     Unresolved,
 }
 
-/// OPS-2: the typing pass supplies its scoped selection for a whole comparison.
-pub(crate) type CoreEquality =
-    fn(&Program, &Type, Option<crate::TestCandidateScope>, BinaryOperator) -> bool;
+/// OPS-2, OPS-12: the typing pass supplies scoped selection and evaluation.
+pub(crate) type CompareConstants = fn(
+    &Program,
+    &Type,
+    Option<crate::TestCandidateScope>,
+    BinaryOperator,
+    [&ConstantValue; 2],
+    &ComparisonSelections,
+) -> Comparison;
+
+/// A scoped selection reused by all positions of one structural comparison.
+pub(crate) enum ComparisonSelection {
+    /// Core structural equality compares each part.
+    Structural,
+    /// A selected compare_ candidate and the site of the comparison probe.
+    Selected(Answer, Location),
+}
+
+/// A cached answer, including an unsuccessful selection.
+pub(crate) type ComparisonEntry = (Type, BinaryOperator, Option<Rc<ComparisonSelection>>);
+
+/// Only selection is shared. Each pair evaluates with its own operands.
+#[derive(Default)]
+pub(crate) struct ComparisonSelections {
+    /// An isolated program for synthetic answers, created only on demand.
+    pub(crate) program: Rc<OnceCell<Program>>,
+    /// The answer for each operand type and operator in the caller's view.
+    pub(crate) answers: RefCell<Vec<ComparisonEntry>>,
+}
+
+/// The result of checking a constant comparison in its candidate scope.
+pub(crate) enum Comparison {
+    /// Core equality may compare the fields directly.
+    Structural,
+    /// The selected candidate returned a value.
+    Value(ConstantValue),
+    /// The selected candidate failed during evaluation (ERR-9).
+    Failed,
+    /// The selection or its value is still unknown.
+    Deferred,
+}
 
 /// What following the constants of modules keeps (UNIT-13: "The
 /// constant has that one value wherever it is read").
@@ -302,7 +348,7 @@ pub(crate) struct Typed {
     pub(crate) parts: Vec<Typed>,
     /// Of a member or an entry of braces: where it, or its key, is
     /// written, for the report of one that repeats it (EXPR-9).
-    place: Option<Location>,
+    place: Option<EntryOrigin>,
     /// True where its evaluation fails ([`fails`]): it has no value, and
     /// a constant a module declares with it is a required-constant
     /// failure (UNIT-13).
@@ -610,9 +656,14 @@ impl Keyed {
     }
 
     /// The first of `parts` that repeats one before it, after that one.
-    fn repeated(self, parts: &[ConstantValue]) -> Option<(usize, usize)> {
+    fn repeated(self, parts: &[ConstantValue], origins: &[EntryOrigin]) -> Option<(usize, usize)> {
         let mut written = Written::default();
-        let mut parts = parts.iter().enumerate();
+        // EXPR-9: only written constants can conflict. A local entry
+        // between two constants does not hide their duplicate.
+        let mut parts = parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| origins.get(*i).is_none_or(|origin| !origin.local));
         parts.find_map(|(at, part)| Some((written.repeats(None, self.of(part), at)?, at)))
     }
 
@@ -620,30 +671,48 @@ impl Keyed {
     fn told_apart(
         self,
         parts: Vec<ConstantValue>,
-        written: Vec<Location>,
+        written: Vec<EntryOrigin>,
         of: Option<&Type>,
     ) -> ConstantValue {
-        if self.repeated(&parts).is_some() {
+        if self.repeated(&parts, &written).is_some() {
             return ConstantValue::Unevaluated;
         }
         self.collection(parts, written, of)
     }
 
-    /// The collection of `parts`, no two the same in what [`Self::of`]
-    /// gives, each written at the place in `written` beside it. A set whose
-    /// members are of type `of`, `str`, is one of strings if it is empty too.
+    /// The collection of `parts`, each paired with its origin in
+    /// `written`. The element type identifies even an empty string set.
     fn collection(
         self,
         parts: Vec<ConstantValue>,
-        written: Vec<Location>,
+        written: Vec<EntryOrigin>,
         of: Option<&Type>,
     ) -> ConstantValue {
+        // EXPR-2, ERR-9, GEN-7l: retain every pending evaluation,
+        // even when a later key already shadows it. Substitution and
+        // late field reads come back here with the resolved entries.
+        let (parts, written) = if written.iter().any(|origin| origin.local)
+            && parts.len() == written.len()
+            && !parts.iter().any(ConstantValue::evaluation_pending)
+        {
+            // EXPR-9: the stored order is canonical. Visit the last
+            // written entry first to keep its value for each key.
+            let mut entries: Vec<_> = parts.into_iter().zip(written).collect();
+            entries.sort_by_key(|(_, origin)| std::cmp::Reverse(origin.at.span.start));
+            let mut seen = Written::default();
+            entries
+                .into_iter()
+                .filter(|(part, _)| seen.repeats(None, self.of(part), ()).is_none())
+                .unzip()
+        } else {
+            (parts, written)
+        };
         match self {
-            Self::Key => ConstantValue::dictionary(parts, written),
+            Self::Key => ConstantValue::dictionary_with_origins(parts, written),
             Self::Member if parts.is_empty() && of == Some(&Type::Scalar(Scalar::Str)) => {
                 ConstantValue::StringSet(BTreeSet::new())
             }
-            Self::Member => ConstantValue::set(parts, written),
+            Self::Member => ConstantValue::set_with_origins(parts, written),
         }
     }
 }
@@ -864,6 +933,19 @@ pub(crate) fn typed(
     placed_value(at(scope.program, used)?, expected, scope)
 }
 
+/// EXPR-9: find literals by their aggregate term, including inside call arguments.
+fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
+    walk::reached(body, [root]).into_iter().any(|part| {
+        matches!(
+            body.term(part.term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Aggregate(kind)),
+                ..
+            } if *kind == wanted
+        )
+    })
+}
+
 /// EXPR-9: the warning for each set and dictionary that the constant `used`
 /// writes in brackets, read as a value of `expected`, the type its place
 /// expects. What a constant that it names writes is that one's own. They are
@@ -876,16 +958,7 @@ pub(crate) fn bracket_warnings(
     let mut found = Vec::new();
     let store = &scope.program.body_tree;
     let body = store.owner(used.0);
-    let written = walk::reached(body, [used.1]).into_iter().any(|part| {
-        matches!(
-            body.term(part.term),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Aggregate(Aggregate::Sequence)),
-                ..
-            }
-        )
-    });
-    if !written {
+    if !contains_aggregate(body, used.1, Aggregate::Sequence) {
         return found;
     }
     let constants = Constants {
@@ -1100,8 +1173,14 @@ pub(crate) fn refitted(
         let place = part.place;
         let value = fit(part, Some(of), program)?;
         if let Some(again) = place {
-            if let Some(first) = written.repeats(None, kind.of(&value), again) {
-                repeated.get_or_insert(Fault::Duplicate { kind, first, again });
+            if !again.local
+                && let Some(first) = written.repeats(None, kind.of(&value), again.at)
+            {
+                repeated.get_or_insert(Fault::Duplicate {
+                    kind,
+                    first,
+                    again: again.at,
+                });
             }
             places.push(again);
         }
@@ -1535,31 +1614,7 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::Name | WrittenForm::NamedType => {
             name(at, scope).map(|read| present_payload(read, expected, scope))
         }
-        // TYPE-7: "Where a position expects the enum's type, `.member`
-        // names one too."
-        WrittenForm::ImpliedMember => {
-            // The member's name is the node's last token, as written.
-            let Some(member) = walk::tokens(at.body, at.used).last() else {
-                return Err(Fault::Reported);
-            };
-            match expected.and_then(enum_place) {
-                Some(of) => Ok(Typed::of(
-                    member_named(scope.program, of, &member.text)?,
-                    Some(enum_type(scope.program, of)),
-                )),
-                None if expected.is_some_and(|expected| !unknown(expected)) => Err(Fault::NoEnum),
-                None => Ok(Typed {
-                    open: Open::Member,
-                    ..Typed::of(
-                        ConstantValue::Member(MemberOf {
-                            of: None,
-                            name: member.text.to_string(),
-                        }),
-                        None,
-                    )
-                }),
-            }
-        }
+        WrittenForm::ImpliedMember => implied_member(at, expected, scope),
         WrittenForm::Member => qualified_member(at, scope),
         // FN-1: "an entry at a constant index of, a constant".
         WrittenForm::Index => parts::part(at, scope),
@@ -1594,6 +1649,31 @@ fn value(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault>
         WrittenForm::UnboundedSize => Ok(Typed::of(ConstantValue::Unbounded, None)),
         WrittenForm::Tuple | WrittenForm::SequencePair => tuple(at, expected, scope),
         _ => Err(Fault::NotConstant),
+    }
+}
+
+/// TYPE-7: read `.member` using the expected enum, if known.
+fn implied_member(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+    // The member's name is the node's last token, as written.
+    let Some(member) = walk::tokens(at.body, at.used).last() else {
+        return Err(Fault::Reported);
+    };
+    match expected.and_then(enum_place) {
+        Some(of) => Ok(Typed::of(
+            member_named(scope.program, of, &member.text)?,
+            Some(enum_type(scope.program, of)),
+        )),
+        None if expected.is_some_and(|expected| !unknown(expected)) => Err(Fault::NoEnum),
+        None => Ok(Typed {
+            open: Open::Member,
+            ..Typed::of(
+                ConstantValue::Member(MemberOf {
+                    of: None,
+                    name: member.text.to_string(),
+                }),
+                None,
+            )
+        }),
     }
 }
 
@@ -2473,15 +2553,21 @@ fn constant_expression(
         // UNIT-13: "a failure in evaluating it is a required-constant
         // failure (ERR-9)", reported where it is declared.
         Ok(read) if read.failed => Err(Fault::Failed),
+        // TYPE-3, TYPE-5, UNIT-13: an inherited constructor can be waiting
+        // for its field layout. Keep the declaration as the root of field
+        // reads and let the full signatures check its declared type.
+        Ok(read)
+            if matches!(read.value, ConstantValue::DeferredTypeQuery(_))
+                && read.ty.as_ref().is_some_and(struct_place) =>
+        {
+            Ok(named(ty, None))
+        }
         Ok(read) => match fit_or_inherit(read, ty.as_ref(), program) {
             // UNIT-13: keep a reference at each declaration boundary.
             // Two fields sharing a prior constant must not double its tree.
             // This also preserves its declared parent or nullable type.
             // A box or collection can hide the same shared struct.
-            Ok(value)
-                if computed::copied_parts(&value)
-                    .any(|part| matches!(part, ConstantValue::Struct(..))) =>
-            {
+            Ok(value) if contains_record(&value) => {
                 // LEX-12, EXPR-6: a folded field knows which operands ran.
                 // Scan the source only if evaluation was incomplete.
                 let mut read = named(ty, worked_out(&value).then_some(needs_offset));
@@ -2543,6 +2629,11 @@ fn constant_expression(
         }
         Err(_) => Err(Fault::Reported),
     }
+}
+
+/// TYPE-25: a record in a folded default still needs field projection.
+pub(crate) fn contains_record(value: &ConstantValue) -> bool {
+    computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Struct(..)))
 }
 
 /// The type a constant's declaration, or a generic value parameter's,
@@ -2818,6 +2909,15 @@ fn qualified_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .filter(|base| !base.missing())
         .ok_or(Fault::Reported)?;
     let Some(of) = names_enum(base, scope) else {
+        // TYPE-2, LEX-12: a valid property of a zoned literal still
+        // has a type when its offset is known only at runtime. EXPR-6
+        // can then skip this read in a Boolean field initializer.
+        if let Some(scalar) = computed::temporal_argument(at) {
+            return Ok(Typed {
+                needs_offset: true,
+                ..Typed::unevaluated(Some(Type::Scalar(scalar)))
+            });
+        }
         // FN-1: "a field of ... a constant".
         return parts::part(at, scope);
     };
@@ -3056,6 +3156,21 @@ fn sequence(at: At, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fau
     })
 }
 
+/// EXPR-9, UNIT-13: following a call gives an ordinary parameter or
+/// local a value, but does not make a read of it a written constant.
+fn reads_local(at: At, scope: &Scope) -> bool {
+    scope.constants.followed.is_some()
+        && walk::references(at.body, at.used).any(|used| {
+            matches!(
+                scope.program.binding_of(at.owner, used),
+                Some(Binding::Local {
+                    kind: LocalKind::Parameter | LocalKind::Let | LocalKind::Var,
+                    ..
+                })
+            )
+        })
+}
+
 /// EXPR-9: the set `{1, 2}` or the dictionary `{"a": 1}`, as `kind` says,
 /// with each entry read as a value of what `expected` says of it. Every
 /// entry is read: what is wrong with the first that is not right is the
@@ -3110,13 +3225,15 @@ fn braced(at: At, kind: Keyed, expected: Option<&Type>, scope: &Scope) -> Result
                 Ok((contained, side)) => {
                     let span = at.body.origin(at.to(used).own().used.at).span;
                     let again = Location::new(scope.file, span);
+                    let local = index == 0 && reads_local(at.to(used), scope);
                     if index == 0
+                        && !local
                         && let Some(first) = written.repeats(contained, &side.value, again)
                     {
                         fault.get_or_insert(Fault::Duplicate { kind, first, again });
                     }
                     read.push(Typed {
-                        place: Some(again),
+                        place: Some(EntryOrigin { at: again, local }),
                         ..side
                     });
                 }
@@ -3430,14 +3547,15 @@ fn numeric_hint(expected: Option<&Type>) -> Option<&Type> {
 /// operand that is itself nested, `(a + b)`, is read by a call, as deep
 /// as the source nests.
 fn binary<'b>(at: At<'b>, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
-    // Each link, outermost first, with the type expected of it.
-    let mut links: Vec<(At<'b>, Option<Type>)> = Vec::new();
+    // Each link, outermost first, with the hints for its operands.
+    let mut links = Vec::new();
     let mut link = at;
     let mut expected = expected.cloned();
     let innermost = loop {
-        let (left, _, operator) = operands(link)?;
-        let hint = operand_hint(operator, expected.as_ref()).cloned();
-        links.push((link, expected));
+        let (left, right, operator) = operands(link)?;
+        let hints = operand_hints(operator, expected.as_ref(), left, right, scope);
+        links.push((link, hints));
+        let hint = hints[0].expected();
         if left.form() != WrittenForm::Binary {
             break value(left, hint.as_ref(), scope)?;
         }
@@ -3445,8 +3563,8 @@ fn binary<'b>(at: At<'b>, expected: Option<&Type>, scope: &Scope) -> Result<Type
         expected = hint;
     };
     let mut read = innermost;
-    for (link, expected) in links.iter().rev() {
-        read = joined(*link, read, expected.as_ref(), scope)?;
+    for (link, hints) in links.into_iter().rev() {
+        read = joined(link, read, hints, scope)?;
     }
     Ok(read)
 }
@@ -3477,58 +3595,199 @@ fn operands<'b>(at: At<'b>) -> Result<(At<'b>, At<'b>, BinaryOperator), Fault> {
     .ok_or(Fault::NotConstant)?;
     Ok((left, right, operator))
 }
-/// The type expected of each operand of `operator` where `expected` is
-/// expected of the whole.
-///
-/// GEN-5: "where a candidate that gives the requested output takes
-/// every integer literal as an `i64`, none is widened". `+`, `-`, `*`,
-/// `//` and `%` of two `i64` give an `i64`, so where an `f64` is
-/// requested their literals are widened; `/` of two gives an `f64`
-/// already (NUM-1), and its literals are not.
-fn operand_hint(operator: BinaryOperator, expected: Option<&Type>) -> Option<&Type> {
+
+/// CTRL-10, GEN-5h: keep the type without a surrounding hint and
+/// whether the place can still make an integer literal an f64.
+struct OperandType {
+    ty: Option<Type>,
+    flexible: bool,
+}
+
+impl OperandType {
+    fn integer_literal() -> Self {
+        Self {
+            ty: Some(Type::Scalar(Scalar::I64)),
+            flexible: true,
+        }
+    }
+
+    fn settled(ty: Option<Type>) -> Self {
+        Self {
+            ty,
+            flexible: false,
+        }
+    }
+
+    /// GEN-5h: classify only the final operands of a floating result.
+    fn hint(&self, peer: &Self) -> NumericHint {
+        if self.flexible {
+            match peer.ty {
+                Some(Type::Scalar(Scalar::F64)) => NumericHint::Plain,
+                Some(Type::Scalar(Scalar::I64)) => NumericHint::Float,
+                _ => NumericHint::Deferred,
+            }
+        } else if self.ty == Some(Type::Scalar(Scalar::I64)) {
+            NumericHint::Plain
+        } else {
+            NumericHint::Float
+        }
+    }
+}
+
+/// EXPR-1, NUM-1: grouping and plain numeric negation keep the type.
+fn numeric_base(mut at: At) -> At {
+    at = at.to(walk::ungrouped(at.body, at.used));
+    while at.form() == WrittenForm::Unary && !walk::configured(at.body, at.used) {
+        let Some(input) = operand(at, Operand::Sole) else {
+            break;
+        };
+        at = at.to(walk::ungrouped(at.body, input.value));
+    }
+    at
+}
+
+/// EXPR-5, CTRL-10: inspect arm types without evaluating guards,
+/// statements or calls. Only the chosen arm runs.
+fn operand_type(at: At, scope: &Scope) -> OperandType {
+    let at = numeric_base(at);
+    match at.term() {
+        Term::Atom(Literal::Integer(_)) => OperandType::integer_literal(),
+        Term::Atom(atom) => OperandType::settled(literal(atom).map(|(_, ty)| Type::Scalar(ty))),
+        Term::Select {
+            subject: None,
+            arms,
+        } => {
+            let mut result = OperandType::integer_literal();
+            for arm in arms {
+                let next = computed::arm_type(at.to(arm.body).own(), scope);
+                if result.flexible {
+                    result = next;
+                } else if !next.flexible && result.ty != next.ty {
+                    return OperandType::settled(None);
+                }
+            }
+            result
+        }
+        _ => OperandType::settled(computed::declared_operand_type(at, scope)),
+    }
+}
+
+/// CTRL-10, OPS-1, NUM-1: keep the full type of each intermediate
+/// operand. For example, duration // duration yields i64 while duration
+/// / duration yields f64. Walk left-associated chains as in `binary`.
+/// The ordinary folding path already computes these types as it goes.
+fn arm_expression(at: At, scope: &Scope) -> OperandType {
+    let mut at = numeric_base(at);
+    let mut links = Vec::new();
+    while at.form() == WrittenForm::Binary {
+        let Ok((left, right, op)) = operands(at) else {
+            return OperandType::settled(None);
+        };
+        links.push((op, right));
+        at = numeric_base(left);
+    }
+    let mut kind = operand_type(at, scope);
+    for (op, right) in links.into_iter().rev() {
+        let rhs = arm_expression(right, scope);
+        kind = OperandType::settled(binary_type(op, kind.ty.as_ref(), rhs.ty.as_ref()));
+    }
+    kind
+}
+
+/// EXPR-5: only the floating context widens an integer literal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumericHint {
+    Plain,
+    Float,
+    /// Keep a literal exact until the peer's type is known.
+    Deferred,
+}
+
+impl NumericHint {
+    fn expected(self) -> Option<Type> {
+        (self == Self::Float).then_some(Type::Scalar(Scalar::F64))
+    }
+
+    /// GEN-5h, GEN-7: only a syntactically flexible operand can be
+    /// deferred. Its literal leaves still take the floating context
+    /// when a symbolic guard has put them in a choice. Keep the guard
+    /// and any pending failures intact for specialization.
+    fn widen_deferred(self, read: &mut Typed) {
+        fn widen(value: &mut ConstantValue) {
+            match value {
+                ConstantValue::Int(n) => *value = ConstantValue::Float(*n as f64),
+                ConstantValue::Choice(parts) => {
+                    let [_, yes, no] = &mut **parts;
+                    widen(yes);
+                    widen(no);
+                }
+                ConstantValue::Unary(UnaryOperator::Negate, inner) => widen(inner),
+                _ => {}
+            }
+        }
+        if self == Self::Deferred {
+            widen(&mut read.value);
+            read.ty = Some(Type::Scalar(Scalar::F64));
+            read.open = Open::No;
+        }
+    }
+}
+
+/// GEN-5h, NUM-2: choose the hints before reading either operand.
+/// R3 keeps a literal integer beside a float, including a symbolic one.
+/// R7 widens both literals when two integers would give the wrong result
+/// type. True division already gives f64 for two integers.
+fn operand_hints(
+    operator: BinaryOperator,
+    expected: Option<&Type>,
+    left: At,
+    right: At,
+    scope: &Scope,
+) -> [NumericHint; 2] {
+    use BinaryOperator as Op;
+    use NumericHint::{Float, Plain};
+    if !expected.is_some_and(is_float) {
+        return [Plain; 2];
+    }
     match operator {
-        BinaryOperator::Add
-        | BinaryOperator::Subtract
-        | BinaryOperator::Multiply
-        | BinaryOperator::FloorDivide
-        | BinaryOperator::Modulo => numeric_hint(expected),
-        _ => None,
+        Op::Add | Op::Subtract | Op::Multiply => {
+            let a = operand_type(left, scope);
+            let b = operand_type(right, scope);
+            [a.hint(&b), b.hint(&a)]
+        }
+        Op::FloorDivide | Op::Modulo => [Float; 2],
+        _ => [Plain; 2],
     }
 }
 
 /// `left op right` of the binary operation `at`, its left operand read
 /// as `left`.
-fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result<Typed, Fault> {
+fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result<Typed, Fault> {
     let (left_node, right_node, operator) = operands(at)?;
     let mut left = left;
+    let right_hint = hints[1].expected();
     // EXPR-20: configured connectives are calls and evaluate both operands.
     if walk::configured(at.body, at.used) {
-        let right = value(right_node, operand_hint(operator, expected), scope)?;
+        let right = value(right_node, right_hint.as_ref(), scope)?;
         return configuration::configured_binary(at, scope, operator, left, right);
     }
-    // EXPR-6: "Boolean connectives short-circuit left to right": the
-    // right operand of `false &&` and of `true ||` is not evaluated, so
-    // a failure of its evaluation is none, and the connective is the
-    // left operand. Its type is still held to a `bool`, and one of no
-    // type is still of none.
-    let skipped = matches!(
-        (operator, &left.value),
-        (BinaryOperator::And, ConstantValue::Bool(false))
-            | (BinaryOperator::Or, ConstantValue::Bool(true))
-    );
-    // EXPR-6, GEN-13: an invalid skipped comparison must not prevent a
-    // default from supplying a value to an equality before operator checks.
+    // EXPR-6: only the left operand decides whether to skip the right.
+    let skip = skipping(operator);
+    let skipped = matches!(left.value, ConstantValue::Bool(value) if skip == Some(value));
+    // GEN-13, GEN-8c: the typer checks skipped operands separately.
     if skipped
-        && scope
-            .constants
-            .followed
-            .as_ref()
-            .is_some_and(|calls| calls.default_owner == Some(at.owner))
+        && let Some(calls) = &scope.constants.followed
+        && calls.checked_owner == Some(at.owner)
     {
+        calls.skip(right_node, scope.file);
         return Ok(left);
     }
-    let may_skip = skipped || skipping(operator).is_some() && awaits_left(&left.value);
-    let mut right = match value(right_node, operand_hint(operator, expected), scope) {
+    let may_skip = skipped || skip.is_some() && awaits_left(&left.value);
+    let mut right = match value(right_node, right_hint.as_ref(), scope) {
+        // EXPR-6, EXPR-9: a skipped literal contributes no evaluation fault.
+        Err(Fault::Duplicate { .. }) if skipped && scope.constants.followed.is_some() => {
+            return Ok(left);
+        }
         // EXPR-6, GEN-2d: the call's type can be known without running it.
         // Keep the guard for substitution in a dependent default.
         Err(Fault::NotConstant) if may_skip && computed::boolean_call(right_node, scope) => {
@@ -3536,6 +3795,13 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
         }
         read => read?,
     };
+    // GEN-5h: a compound operand whose type was unknown until folding
+    // can itself be i64. Fit the other literal to the requested result
+    // without running its guard or any of its statements again.
+    if left.ty == Some(Type::Scalar(Scalar::I64)) && right.ty == left.ty {
+        hints[0].widen_deferred(&mut left);
+        hints[1].widen_deferred(&mut right);
+    }
     if skipped && right.failed {
         right.value = left.value.clone();
         right.failed = false;
@@ -3548,7 +3814,8 @@ fn joined(at: At, left: Typed, expected: Option<&Type>, scope: &Scope) -> Result
     let compares = equality
         || matches!(
             operator,
-            BinaryOperator::Less
+            BinaryOperator::Compare
+                | BinaryOperator::Less
                 | BinaryOperator::LessEqual
                 | BinaryOperator::Greater
                 | BinaryOperator::GreaterEqual
@@ -3696,13 +3963,8 @@ fn awaits_left(left: &ConstantValue) -> bool {
 
 /// Fold two checked operands, retaining the literal widening options
 /// (EXPR-5) and any required-constant failure (ERR-9).
-fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> Typed {
-    // An integer literal beside an `f64` in arithmetic is taken as the
-    // `f64` it is nearest: core's mixed candidates make it one (NUM-1,
-    // "Unconfigured mixed i64/f64 and f64 arithmetic returns f64"). A
-    // comparison keeps it an `i64`: NUM-2, "Mixed numeric comparison
-    // must not first round an i64 operand to f64".
-    let float = Some(Type::Scalar(Scalar::F64));
+fn fold_binary(operator: BinaryOperator, left: Typed, right: Typed) -> Typed {
+    // NUM-2, GEN-5: keep integers that operand_hints did not widen.
     let arithmetic = matches!(
         operator,
         BinaryOperator::Add
@@ -3712,12 +3974,6 @@ fn fold_binary(operator: BinaryOperator, mut left: Typed, mut right: Typed) -> T
             | BinaryOperator::FloorDivide
             | BinaryOperator::Modulo
     );
-    if arithmetic && left.open == Open::Integer && right.ty == float {
-        left = widened(left);
-    }
-    if arithmetic && right.open == Open::Integer && left.ty == float {
-        right = widened(right);
-    }
     let ty = binary_type(operator, left.ty.as_ref(), right.ty.as_ref());
     // NUM-1, OPS-1: distinguish incompatible scalar operands such as
     // 1 + "x" from a deferred operation on a type we do not yet know.
@@ -3968,7 +4224,8 @@ pub(crate) fn closed_requirement(used: (OwnerId, Use), scope: &Scope) -> Option<
 /// unrepresentable i64 result produces an HGL error"), a zero divisor
 /// of two `i64`, two durations or a duration by a number under the
 /// default `.fail` (NUM-12), a duration outside its range or scaled by
-/// a NaN or an infinity (OPS-10), and a tenor sum of two forms (TEN-2).
+/// a NaN or an infinity, a date displacement outside the civil range
+/// (OPS-10), and a tenor sum of two forms (TEN-2).
 pub(crate) fn fails(operator: BinaryOperator, left: &ConstantValue, right: &ConstantValue) -> bool {
     use BinaryOperator as Op;
     use ConstantValue as V;
@@ -3977,6 +4234,11 @@ pub(crate) fn fails(operator: BinaryOperator, left: &ConstantValue, right: &Cons
         (operator, left, right)
     {
         return *count < 0;
+    }
+    if let (Op::Add | Op::Subtract, V::Temporal(date), V::Duration(_))
+    | (Op::Add, V::Duration(_), V::Temporal(date)) = (operator, left, right)
+    {
+        return temporal_type(date) == Scalar::Date;
     }
     matches!(
         (operator, left, right),
@@ -4072,15 +4334,6 @@ fn implies(value: &ConstantValue) -> bool {
         | ConstantValue::Set(values, _)
         | ConstantValue::Dict(values, _) => values.iter().any(implies),
         _ => false,
-    }
-}
-
-/// An integer literal as the `f64` it is where one is expected.
-fn widened(read: Typed) -> Typed {
-    match read.value {
-        // `as` converts an integer to the nearest `f64`.
-        ConstantValue::Int(value) => Typed::scalar(ConstantValue::Float(value as f64), Scalar::F64),
-        _ => read,
     }
 }
 
@@ -4214,40 +4467,6 @@ pub(crate) fn binary_type(
     Some(Type::Scalar(result))
 }
 
-/// `-value` or `!value`, worked out where it can be.
-pub(crate) fn negated_or_not(operator: UnaryOperator, value: &ConstantValue) -> ConstantValue {
-    use ConstantValue as V;
-    // `None` where the result does not fit: NUM-2, "An unrepresentable
-    // i64 result produces an HGL error".
-    let worked_out = match (operator, value) {
-        (_, V::Unknown) => return V::Unknown,
-        (
-            _,
-            V::Parameter { .. }
-            | V::PackKeyMembership { .. }
-            | V::Named { .. }
-            | V::Constructed { .. }
-            | V::Unary(..)
-            | V::Binary(..)
-            | V::Choice(..)
-            | V::Field(..)
-            | V::Entry(..)
-            | V::RangeLength(..),
-        ) => {
-            return V::Unary(operator, Box::new(value.clone()));
-        }
-        (UnaryOperator::Negate, V::Int(value)) => rules::negate(*value).ok().map(V::Int),
-        // NUM-1: "Unary negation preserves the numeric type."
-        (UnaryOperator::Negate, V::Float(value)) => Some(V::Float(-value)),
-        (UnaryOperator::Negate, V::Duration(value)) => value.checked_neg().map(V::Duration),
-        // TEN-2: "a negation ... appl[ies] to each count".
-        (UnaryOperator::Negate, V::Tenor(tenor)) => tenor.negated().ok().map(V::Tenor),
-        (UnaryOperator::Not, V::Bool(value)) => Some(V::Bool(!value)),
-        _ => None,
-    };
-    worked_out.unwrap_or(V::Unevaluated)
-}
-
 // A value is symbolic where any part of it is: `[N] == [1]` is
 // worked out once `N` is given its value.
 fn needs_evaluation(value: &ConstantValue) -> bool {
@@ -4337,6 +4556,15 @@ pub(crate) fn combined(
     if needs_evaluation(left) || needs_evaluation(right) {
         return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
     }
+    // OPS-2: a constructor retains its type, so its comparison must wait
+    // for scoped selection even when all its fields are already known.
+    if operator.is_comparison()
+        && [left, right].into_iter().any(|operand| {
+            computed::copied_parts(operand).any(|part| matches!(part, V::Struct(..)))
+        })
+    {
+        return V::Binary(operator, Box::new(left.clone()), Box::new(right.clone()));
+    }
     // NUM-5: "NaN is neither equal nor close to any value, including
     // itself", and core's comparisons are false for a NaN operand but
     // `!=`. A NaN is a constant, UNIT-13: "any two NaNs, `0.0 / 0.0`
@@ -4414,20 +4642,21 @@ fn constant_arithmetic(
         // zero is a signed infinity, and zero by zero a NaN, which is a
         // constant, the same as any NaN constant (UNIT-13).
         (Op::Divide, V::Int(left), V::Int(right)) => float(rules::divide(*left, *right)),
-        // NUM-1: "Unconfigured mixed i64/f64 and f64 arithmetic returns
-        // f64": the `i64` as the `f64` nearest it.
-        (
-            Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::FloorDivide | Op::Modulo,
-            V::Int(whole),
-            V::Float(_),
-        ) => {
+        // NUM-1, NUM-2: round only the result of mixed +, -, * and /.
+        (Op::Add, V::Int(n), V::Float(x)) | (Op::Add, V::Float(x), V::Int(n)) => {
+            float(rules::mixed::add(*n, *x))
+        }
+        (Op::Subtract, V::Int(n), V::Float(x)) => float(rules::mixed::subtract(*n, *x)),
+        (Op::Subtract, V::Float(x), V::Int(n)) => float(rules::mixed::subtract_from(*x, *n)),
+        (Op::Multiply, V::Int(n), V::Float(x)) | (Op::Multiply, V::Float(x), V::Int(n)) => {
+            float(rules::mixed::multiply(*n, *x))
+        }
+        (Op::Divide, V::Int(n), V::Float(x)) => float(rules::mixed::divide(*n, *x)),
+        (Op::Divide, V::Float(x), V::Int(n)) => float(rules::mixed::divide_by(*x, *n)),
+        (Op::FloorDivide | Op::Modulo, V::Int(whole), V::Float(_)) => {
             return combined(operator, &V::Float(*whole as f64), right);
         }
-        (
-            Op::Add | Op::Subtract | Op::Multiply | Op::Divide | Op::FloorDivide | Op::Modulo,
-            V::Float(_),
-            V::Int(whole),
-        ) => {
+        (Op::FloorDivide | Op::Modulo, V::Float(_), V::Int(whole)) => {
             return combined(operator, left, &V::Float(*whole as f64));
         }
         // NUM-1, NUM-12: the default IEEE policy includes zero and infinities.
@@ -4478,6 +4707,13 @@ fn constant_arithmetic(
                 _ => None,
             }
         }
+        // OPS-10: a duration displaces a date from civil midnight.
+        (Op::Add | Op::Subtract, V::Temporal(date), V::Duration(micros))
+        | (Op::Add, V::Duration(micros), V::Temporal(date))
+            if temporal_type(date) == Scalar::Date =>
+        {
+            displaced_date(date, *micros, operator).map(V::Temporal)
+        }
         // TEN-2: "A sum, a difference, a negation, and a scaling apply
         // to each count. The operands of a sum or a difference are of
         // one form".
@@ -4492,208 +4728,6 @@ fn constant_arithmetic(
         _ => None,
     };
     worked_out.unwrap_or(V::Unevaluated)
-}
-
-/// A duration of `count` microseconds divided by `divisor`: "the exact
-/// result rounded to the nearest duration the type holds, a tie to the
-/// even one" (OPS-10). `None` for a zero divisor, which fails (NUM-12),
-/// and for a quotient out of range.
-fn rounded_quotient(count: i64, divisor: i64) -> Option<i64> {
-    // An `i128` holds every step, the least `i64` by -1 included.
-    let sign = i128::from(divisor.signum());
-    let (count, divisor) = (i128::from(count) * sign, i128::from(divisor) * sign);
-    let floor = count.checked_div_euclid(divisor)?;
-    let twice = 2 * count.rem_euclid(divisor);
-    let up = twice > divisor || (twice == divisor && floor % 2 != 0);
-    i64::try_from(floor + i128::from(up)).ok()
-}
-
-/// The mantissa and the power of two of a finite `f64`'s magnitude:
-/// `mantissa * 2^exponent`, exactly, the mantissa of at most 53 bits.
-fn exact_parts(value: f64) -> (u128, i32) {
-    let bits = value.to_bits();
-    let fraction = u128::from(bits & ((1 << 52) - 1));
-    // The mask leaves 11 bits, which fit.
-    let biased = i32::try_from((bits >> 52) & 0x7ff).unwrap_or(0);
-    if biased == 0 {
-        // A zero, or a subnormal, which has no leading 1.
-        (fraction, -1074)
-    } else {
-        (fraction | (1 << 52), biased - 1075)
-    }
-}
-
-/// How many bits `value` has, up to its highest 1.
-fn width(value: u128) -> i32 {
-    // At most 128, which fits.
-    i32::try_from(u128::BITS - value.leading_zeros()).unwrap_or(0)
-}
-
-/// `numerator / denominator`, neither of more than 126 bits, rounded to
-/// the nearest whole number, a tie to the even one, and given the sign:
-/// a count of microseconds, `None` where it is outside a duration's
-/// range (OPS-10).
-fn signed_quotient(negative: bool, numerator: u128, denominator: u128) -> Option<i64> {
-    let (floor, twice) = (numerator / denominator, 2 * (numerator % denominator));
-    let up = twice > denominator || (twice == denominator && floor % 2 != 0);
-    let magnitude = i128::try_from(floor + u128::from(up)).ok()?;
-    i64::try_from(if negative { -magnitude } else { magnitude }).ok()
-}
-
-/// A duration of `count` microseconds times `factor`: "the exact result
-/// rounded to the nearest duration the type holds, a tie to the even
-/// one" (OPS-10), so the product is not made an `f64` first. `None` for
-/// one out of range, and for a NaN or an infinity, which is out of range
-/// too. Worked out as the runtime library works it out
-/// (`runtime/hgraph/src/temporal.cpp`).
-fn scaled_duration(count: i64, factor: f64) -> Option<i64> {
-    if !factor.is_finite() {
-        return None;
-    }
-    let (mantissa, exponent) = exact_parts(factor);
-    // At most 64 and 53 bits: exact in a `u128`.
-    let product = u128::from(count.unsigned_abs()) * mantissa;
-    let negative = (count < 0) != factor.is_sign_negative();
-    if product == 0 {
-        return Some(0);
-    }
-    if exponent >= 0 {
-        return (width(product) + exponent <= 64)
-            .then(|| signed_quotient(negative, product << exponent, 1))?;
-    }
-    // A product less than half of the power of two rounds to zero.
-    if width(product) < -exponent {
-        return Some(0);
-    }
-    signed_quotient(negative, product, 1 << -exponent)
-}
-
-/// A duration of `count` microseconds divided by `divisor`, rounded as
-/// [`scaled_duration`]'s is. `None` for a zero divisor, which fails
-/// (NUM-12), for a NaN or an infinity, and for a quotient out of range
-/// (OPS-10).
-fn divided_duration(count: i64, divisor: f64) -> Option<i64> {
-    if !divisor.is_finite() || divisor == 0.0 {
-        return None;
-    }
-    let (mantissa, exponent) = exact_parts(divisor);
-    let negative = (count < 0) != divisor.is_sign_negative();
-    let count = u128::from(count.unsigned_abs());
-    if count == 0 {
-        return Some(0);
-    }
-    if exponent <= 0 {
-        // The quotient is more than 2^(width(count) - 1 - exponent -
-        // width(mantissa)): beyond every duration at 2^64, and below
-        // that the shifted count has at most 118 bits.
-        if width(count) - 1 - exponent - width(mantissa) >= 64 {
-            return None;
-        }
-        return signed_quotient(negative, count << -exponent, mantissa);
-    }
-    // A divisor more than twice the count gives less than one half.
-    if width(mantissa) + exponent > width(count) + 1 {
-        return Some(0);
-    }
-    signed_quotient(negative, count, mantissa << exponent)
-}
-
-/// An `f64` result as a constant: a NaN and an infinity too (UNIT-13:
-/// "any two NaNs, `0.0 / 0.0` among them, are one constant").
-fn float(value: f64) -> Option<ConstantValue> {
-    Some(ConstantValue::Float(value))
-}
-
-/// False where `left` and `right` are known to be values of two types,
-/// which OPS-2 gives no `==`: `1` and `"a"`, two enums' members, a date
-/// and a time, lists of those. An `i64` and an `f64` compare (OPS-2,
-/// "an `i64` with an `f64` included").
-fn one_type(left: &ConstantValue, right: &ConstantValue) -> bool {
-    use ConstantValue as V;
-    match (left, right) {
-        (V::Int(_), V::Float(_)) | (V::Float(_), V::Int(_)) => true,
-        // TYPE-14: "`null` has the nullable type its place expects":
-        // beside a `T`, a `T?`'s.
-        (V::Null, _) | (_, V::Null) => true,
-        (V::Temporal(left), V::Temporal(right)) => temporal_type(left) == temporal_type(right),
-        // TYPE-7: "Enum members are distinct typed constants"; one whose
-        // enum is not given it yet may be of either.
-        (V::Member(left), V::Member(right)) => match (&left.of, &right.of) {
-            (Some(left), Some(right)) => left.declared == right.declared,
-            _ => true,
-        },
-        (V::List(left), V::List(right)) => left
-            .iter()
-            .zip(right)
-            .all(|(left, right)| one_type(left, right)),
-        (V::Tuple(left), V::Tuple(right)) => {
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|(left, right)| one_type(left, right))
-        }
-        (V::Set(_, _), V::StringSet(_)) | (V::StringSet(_), V::Set(_, _)) => true,
-        _ => std::mem::discriminant(left) == std::mem::discriminant(right),
-    }
-}
-
-/// The order of numbers, temporal values, strings and bools
-/// (OPS-2). `None` for two values of any other type.
-/// The order of supported native scalar operands (NUM-2, OPS-2).
-pub(crate) fn ordered(left: &ConstantValue, right: &ConstantValue) -> Option<std::cmp::Ordering> {
-    match (left, right) {
-        (ConstantValue::Int(left), ConstantValue::Int(right))
-        | (ConstantValue::Duration(left), ConstantValue::Duration(right)) => Some(left.cmp(right)),
-        (ConstantValue::Float(left), ConstantValue::Float(right)) => left.partial_cmp(right),
-        // A string by its characters, which is the order of their
-        // UTF-8 bytes; `false` before `true`.
-        (ConstantValue::Str(left), ConstantValue::Str(right)) => Some(left.cmp(right)),
-        (ConstantValue::Bool(left), ConstantValue::Bool(right)) => Some(left.cmp(right)),
-        (ConstantValue::Int(whole), ConstantValue::Float(real)) => Some(mixed(*whole, *real)),
-        (ConstantValue::Float(real), ConstantValue::Int(whole)) => {
-            Some(mixed(*whole, *real).reverse())
-        }
-        // OPS-2: datetimes compare by instant. Zoned values have no order.
-        (ConstantValue::Temporal(a), ConstantValue::Temporal(b))
-            if temporal_type(a) == temporal_type(b) =>
-        {
-            let date = |d: crate::hir::CalendarDate| (d.year, d.month, d.day);
-            let time = |t: crate::hir::ClockTime| (t.hour, t.minute, t.second, t.microsecond);
-            match temporal_type(a) {
-                Scalar::Date => Some(date(a.date?).cmp(&date(b.date?))),
-                Scalar::Time => Some(time(a.time?).cmp(&time(b.time?))),
-                Scalar::Datetime => Some(instant(a)?.cmp(&instant(b)?)),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-/// How the `i64` `whole` orders beside the `f64` `real`, exactly: the
-/// integer is not rounded to an `f64` first (NUM-2). No constant is a
-/// NaN.
-fn mixed(whole: i64, real: f64) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    // 2^63 is exact as an `f64`: every `i64` is below it, and at or
-    // above -2^63.
-    const BOUND: f64 = 9_223_372_036_854_775_808.0;
-    if real >= BOUND {
-        return Ordering::Less;
-    }
-    if real < -BOUND {
-        return Ordering::Greater;
-    }
-    // In range, the floor of `real` is an `i64` exactly, and `as`
-    // gives it.
-    let floor = real.floor();
-    #[allow(clippy::cast_possible_truncation)]
-    let floor_whole = floor as i64;
-    match whole.cmp(&floor_whole) {
-        Ordering::Equal if real > floor => Ordering::Less,
-        order => order,
-    }
 }
 
 /// True when `value` contains a `type(...)` query deferred from `read`
@@ -5027,6 +5061,48 @@ fn constructed<'m>(
     Some(named.map(|(name, _)| name.as_str()))
 }
 
+/// Evaluate one already selected concrete compare_ before body publication.
+pub(crate) use computed::selected_comparison;
+pub(crate) use parts::struct_argument;
+
+/// Compare constructed or named values only after candidate selection.
+fn has_comparison_operand(value: &ConstantValue) -> bool {
+    computed::copied_parts(value).any(|part| {
+        matches!(
+            part,
+            ConstantValue::Named { .. } | ConstantValue::Struct(..)
+        )
+    })
+}
+
+/// OPS-12: settle a scoped read and retain errors for its required place.
+pub(crate) fn compared_read(
+    mut read: Typed,
+    program: &Program,
+    constants: &Constants,
+    select: CompareConstants,
+) -> Typed {
+    if !matches!(
+        read.value,
+        ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
+    ) || !has_comparison_operand(&read.value)
+    {
+        return read;
+    }
+    let value = parts::read_out(&read.value, program, constants, Some(select));
+    if fails_when_given(&value, &|_| None) {
+        read.failed = true;
+        read.value = ConstantValue::Unevaluated;
+    } else {
+        let value = value.substituted(&|_| None);
+        if let ConstantValue::Member(MemberOf { of: Some(of), .. }) = &value {
+            read.ty = Some(enum_type(program, of.declared));
+        }
+        read.value = value;
+    }
+    read
+}
+
 /// GEN-8c: an operation on a named constant's field or entry can
 /// become concrete after substitution. Keep a direct read by name
 /// (UNIT-13), and retain failures for the argument diagnostic (ERR-9).
@@ -5034,12 +5110,12 @@ pub(crate) fn fold_instance_operation(
     value: ConstantValue,
     program: &Program,
     constants: &Constants,
-    select: Option<CoreEquality>,
+    select: Option<CompareConstants>,
 ) -> ConstantValue {
     if !matches!(
         value,
         ConstantValue::Unary(..) | ConstantValue::Binary(..) | ConstantValue::Choice(..)
-    ) || !contains_query(&value, &|part| matches!(part, ConstantValue::Named { .. }))
+    ) || !has_comparison_operand(&value)
     {
         return value;
     }
@@ -5078,7 +5154,7 @@ pub(crate) fn unvalued_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
-    select: Option<CoreEquality>,
+    select: Option<CompareConstants>,
 ) -> Option<Unvalued> {
     let placed = value.substituted(given);
     let repeated = || repeated_when_given(value, given, known, select).map(Unvalued::Repeats);
@@ -5123,7 +5199,7 @@ pub(crate) fn default_failure(
     default: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
-    select: Option<CoreEquality>,
+    select: Option<CompareConstants>,
 ) -> Option<NoDefault> {
     // GEN-2d, CTRL-10: a default can contain the same guarded failure
     // as an explicit argument. An undecided choice alone is no failure.
@@ -5145,7 +5221,7 @@ pub(crate) fn repeated_when_given(
     value: &ConstantValue,
     given: &dyn Fn(Location) -> Option<ConstantValue>,
     known: (&Program, &Constants),
-    select: Option<CoreEquality>,
+    select: Option<CompareConstants>,
 ) -> Option<Repeated> {
     let within = |value: &ConstantValue| repeated_when_given(value, given, known, select);
     let read = |value: &ConstantValue| {
@@ -5195,11 +5271,11 @@ pub(crate) fn repeated_when_given(
     let placed = read.iter().map(|part| part.substituted(&|_| None));
     // The parts stand in one order however they are written: the first that
     // repeats another is told in the order of the source.
-    let mut placed: Vec<_> = places.iter().zip(placed).collect();
-    placed.sort_by_key(|(place, _)| place.span.start);
-    let (places, placed): (Vec<Location>, Vec<ConstantValue>) = placed.into_iter().unzip();
-    let (first, again) = kind.repeated(&placed)?;
-    let places = (*places.get(first)?, *places.get(again)?);
+    let mut placed: Vec<_> = places.iter().copied().zip(placed).collect();
+    placed.sort_by_key(|(origin, _)| origin.at.span.start);
+    let (origins, placed): (Vec<EntryOrigin>, Vec<ConstantValue>) = placed.into_iter().unzip();
+    let (first, again) = kind.repeated(&placed, &origins)?;
+    let places = (origins.get(first)?.at, origins.get(again)?.at);
     Some(Repeated { kind, places })
 }
 
@@ -5290,14 +5366,16 @@ pub(crate) fn fails_when_given(
             values.iter().any(|value| fails_when_given(value, given))
         }
         // EXPR-9: so do braces in which two members or keys are then the same.
-        ConstantValue::Set(values, _) | ConstantValue::Dict(values, _) => {
+        ConstantValue::Set(values, origins) | ConstantValue::Dict(values, origins) => {
             let kind = match value {
                 ConstantValue::Set(..) => Keyed::Member,
                 _ => Keyed::Key,
             };
             let placed = || values.iter().map(|value| value.substituted(given));
             values.iter().any(|value| fails_when_given(value, given))
-                || kind.repeated(&placed().collect::<Vec<_>>()).is_some()
+                || kind
+                    .repeated(&placed().collect::<Vec<_>>(), origins)
+                    .is_some()
         }
         _ => false,
     }
@@ -5353,11 +5431,23 @@ impl ConstantValue {
 pub(crate) fn distinct(
     kind: Keyed,
     parts: Vec<ConstantValue>,
-    written: &[Location],
+    written: &[EntryOrigin],
 ) -> ConstantValue {
     kind.told_apart(parts, written.to_vec(), None)
 }
 
+/// EXPR-9: preserve a repeated key or member as a failure until evaluated.
+fn placed_braces(
+    kind: Keyed,
+    parts: Vec<ConstantValue>,
+    written: &[EntryOrigin],
+    held: bool,
+) -> ConstantValue {
+    if held && kind.repeated(&parts, written).is_some() {
+        return computed::failing();
+    }
+    distinct(kind, parts, written)
+}
 /// A constant with arguments in the place of parameters.
 #[ext(ConstantSubstitution)]
 impl ConstantValue {
@@ -5421,14 +5511,7 @@ impl ConstantValue {
     ) -> ConstantValue {
         let part = |value: &ConstantValue| value.placed(given, descriptor, held);
         let unevaluated = |value: &ConstantValue| matches!(value, ConstantValue::Unevaluated);
-        // EXPR-9: braces that repeat a member or a key fail, and where `held`
-        // only once they are evaluated.
-        let braces = |kind: Keyed, parts: Vec<ConstantValue>, written: &[Location]| {
-            if held && kind.repeated(&parts).is_some() {
-                return computed::failing();
-            }
-            distinct(kind, parts, written)
-        };
+
         match self {
             ConstantValue::BoxRead(required, value) => box_read(*required, part(value)),
             ConstantValue::Boxed(ty, value, lifted) => {
@@ -5557,11 +5640,14 @@ impl ConstantValue {
             // `[N, 1]`: each element given its value.
             ConstantValue::List(values) => ConstantValue::List(values.iter().map(part).collect()),
             ConstantValue::Tuple(values) => ConstantValue::Tuple(values.iter().map(part).collect()),
-            ConstantValue::Set(values, written) => {
-                braces(Keyed::Member, values.iter().map(part).collect(), written)
-            }
+            ConstantValue::Set(values, written) => placed_braces(
+                Keyed::Member,
+                values.iter().map(part).collect(),
+                written,
+                held,
+            ),
             ConstantValue::Dict(values, written) => {
-                braces(Keyed::Key, values.iter().map(part).collect(), written)
+                placed_braces(Keyed::Key, values.iter().map(part).collect(), written, held)
             }
             _ => self.clone(),
         }

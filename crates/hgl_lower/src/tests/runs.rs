@@ -103,6 +103,61 @@ fn test_of(program: &hgl_analyser::Program, name: &str) -> (usize, usize) {
     (module, test)
 }
 
+/// EXPR-2, EXPR-13, FN-15, RUN-6: a single assigning call orders
+/// the bounds or the entry arguments even when its sibling cannot fail.
+#[test]
+fn eval_holds_bounds_and_arguments_across_var_calls() {
+    let program = program(&[(
+        "m.hgl",
+        r#"module m
+const fn delay_start(var t: datetime) -> duration {
+    t = t + 1s
+    return 3us
+}
+const fn bump(var n: i64) -> i64 {
+    n += 1
+    return n
+}
+fn values(const first: i64, const second: i64) -> i64 {
+    yield 1us: first
+    yield 1us: second
+}
+test ordered {
+    var t = @2026-01-05T09:30:00Z
+    assert eval{length: delay_start(t), start: t} values(1, 2) == [_, 1, 2]
+    var n = 1
+    assert eval values(n, bump(n)) == [_, 1, 2]
+}"#,
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    let (module, test) = test_of(&program, "ordered");
+    let places = evals(&program, test);
+    let plan = |at| {
+        lowered
+            .runs
+            .eval(module, test, at)
+            .unwrap()
+            .as_ref()
+            .unwrap()
+    };
+    let configured = plan(places[0]);
+    assert!(configured.sequenced && configured.bounds.sequenced);
+    assert!(matches!(
+        configured.bounds.given.as_slice(),
+        [
+            (crate::runs::Field::Length, _),
+            (crate::runs::Field::Start, _)
+        ]
+    ));
+    let entry = plan(places[1]);
+    assert!(entry.sequenced);
+    assert!(matches!(
+        entry.given.as_slice(),
+        [Given::Held { .. }, Given::Held { .. }]
+    ));
+}
+
 /// TST-5, SVC-3, EXPR-2: sequencing the bounds of a direct feed eval
 /// leaves its instance selector on the call and no held input.
 #[test]
@@ -380,11 +435,11 @@ test values {
     let printed = crate::print::lowered(&lowered);
     let start = printed.find("=== runs").unwrap();
     let end = printed.find("=== services").unwrap_or(printed.len());
-    let runs = &printed[start..end];
+    let runs = super::golden::name_core_declarations(&program, &printed[start..end]);
     let file = hgl_test_paths::path!("CARGO_MANIFEST_DIR")
         .join("src/tests/goldens/test_statements.lowered");
     if std::env::var_os("HGL_UPDATE_GOLDENS").is_some() {
-        std::fs::write(file, runs).unwrap();
+        std::fs::write(file, &runs).unwrap();
     } else {
         assert_eq!(runs, std::fs::read_to_string(file).unwrap());
     }

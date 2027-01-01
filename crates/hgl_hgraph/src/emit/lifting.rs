@@ -361,7 +361,7 @@ impl Emitter<'_> {
     /// published by the result's call. The lifted node is then the one given
     /// the nullable by a call. `None` keeps the read in the lifted node: one
     /// that can fail, whose place its failure names (ERR-17), and one of a
-    /// nullable that has no connection here, as a list's.
+    /// nullable that has no connection here, as that of a tuple holding a list.
     fn nullable_apart<'a>(&mut self, input: &'a wire::Input, admit: &Admits) -> Option<&'a Type> {
         // An input with no fallback applies its read in the lifted body.
         if !is_shared_nullable(&input.reads) || admit.fallback.is_none() {
@@ -444,6 +444,7 @@ impl Emitter<'_> {
             }
             let argument = match admit {
                 Some(admit) => {
+                    let form = given.get(id).copied().unwrap_or(Given::AsDeclared);
                     let ty = nullable.unwrap_or(&admit.input);
                     let schema = self.temporal_schema(ty, at)?;
                     let whole = nullable.map_or(admit.holds_back, |ty| may_hold_back(program, ty));
@@ -462,11 +463,11 @@ impl Emitter<'_> {
                             // END-7: hgraph calls a dictionary valid that has
                             // only entries with a size and no value.
                             wakes.push(format!("{ticked}({name})"));
-                            if !whole && (observes_failures || sized) {
+                            if form != Given::Composite && !whole && (observes_failures || sized) {
                                 admission
                                     .push_str(&format!("{indent}if (!{valid}({name})) return;\n"));
                             }
-                            let policy = if observes_failures {
+                            let policy = if observes_failures || form == Given::Composite {
                                 // ERR-12 and ERR-15: observe failures even
                                 // while another input is still invalid.
                                 ", ::hgraph::InputValidity::Unchecked"
@@ -553,13 +554,22 @@ impl Emitter<'_> {
                     }
                     // TIME-9a.3: a structure query waits for concrete fields
                     // only where the graph knows a whole collection.
-                    let form = given.get(id).copied().unwrap_or(Given::AsDeclared);
-                    if form == Given::Structure
+                    if matches!(form, Given::Structure | Given::Composite)
                         || (form == Given::Whole && admit.fallback.is_some())
                     {
                         port = Printer::hold(self, scope, "whole", "auto", port);
                         let held = HeldBack::of(self, id, &port, at, &indent, form);
                         admission.push_str(&held.admission);
+                        if form == Given::Composite {
+                            // FN-11, FN-12: the whole port is silent both for a gap
+                            // and for an absent argument. Only the gap needs a read
+                            // error after every other argument has been admitted.
+                            let guard = &held.name;
+                            let lib = runtime::NAMESPACE;
+                            admission.push_str(&format!(
+                                "{indent}if (!{valid}({name}) && ::{lib}::detail::guard_state({guard}) != ::{lib}::detail::unreadable) return;\n"
+                            ));
+                        }
                         bindings.push_str(&held.read);
                         held_back.push((slot, held));
                     }
@@ -780,6 +790,23 @@ impl Emitter<'_> {
         // with. One the call also projects crosses on both routes.
         let routes =
             hgl_lower::references::capture_references(program, self.instances, scope.body, capture);
+        // ERR-7, TIME-9a.1: a single compilation is shared by the
+        // initial and restart hosts. Pass concrete fields in the input slots.
+        let mut carried = false;
+        for ty in capture.inputs.iter().map(|input| &input.ty).chain(
+            capture
+                .child
+                .gives
+                .iter()
+                .map(|output| output.ty(&scope.body.locals)),
+        ) {
+            if self.keeps_given(ty) {
+                if !self.plain_abstract(ty) {
+                    return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
+                }
+                carried = true;
+            }
+        }
         let mut given = Vec::new();
         let mut references = Vec::new();
         let mut designations = Vec::new();
@@ -903,6 +930,16 @@ impl Emitter<'_> {
             [Output::Returned(ty)] => Some((ty, self.temporal_schema(ty, capture.at)?)),
             _ => None,
         };
+        // ERR-7, FN-16: the sample slot cannot carry a designation made
+        // inside the child. Forwarded arguments are checked at wiring time.
+        if routes.returned
+            && routes.passed.is_empty()
+            && returned
+                .as_ref()
+                .is_some_and(|(ty, _)| self.plain_abstract(ty))
+        {
+            return Some(self.missing_reason(at, &reasons::PLAIN_ABSTRACT));
+        }
         let result = match &returned {
             Some((_, schema)) => format!("::hgraph::Port<{schema}>"),
             None => "void".to_string(),
@@ -966,7 +1003,12 @@ impl Emitter<'_> {
             context.lifted.push(text);
         }
         self.piece.capture = true;
-        let boundary = if capture.restart.is_some() {
+        let boundary = if carried {
+            if capture.restart.is_none() {
+                outer.insert(1, "true".to_string());
+            }
+            "given_capture"
+        } else if capture.restart.is_some() {
             "capture_with_restart"
         } else {
             "capture"

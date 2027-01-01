@@ -309,3 +309,121 @@ const fn again(n: i64) -> bool => first()
         checked.report,
     );
 }
+
+/// FN-17d.3–4, GEN-2d.1: a bare reference needs a template binding,
+/// including when the reference appears inside a generic value default.
+#[test]
+fn bare_callbacks_report_unresolved_generics_at_the_reference() {
+    for (generic, parameter, body) in [("const x: i64 = three()", "x", "x"), ("T", "T", "3")] {
+        let prelude = format!(
+            "module m\nconst fn three() -> i64 => 3\n\
+             const fn called<{generic}>() -> i64 => {body}\n\
+             const fn apply(f: const fn() -> i64) -> i64 => f()\n"
+        );
+        for (declaration, column) in [
+            ("const fn rejected() -> i64 => apply(called)", 37),
+            (
+                "const fn outer<const y: i64 = apply(called)>() -> i64 => y",
+                37,
+            ),
+        ] {
+            let source = format!("{prelude}{declaration}\n");
+            let checked = check(&[("m.hgl", &source)]);
+            assert_eq!(
+                checked.summary(),
+                [format!("m.hgl:5:{column} type/generic.unresolved FN-17")],
+                "{}",
+                checked.report,
+            );
+            assert!(
+                checked
+                    .report
+                    .contains(&format!("generic `{parameter}` unresolved")),
+                "{}",
+                checked.report,
+            );
+        }
+    }
+}
+
+/// FN-17d.3–5: candidate admission cannot take a bare reference's
+/// unresolved public generic default.
+#[test]
+fn bare_operator_callbacks_need_public_value_arguments() {
+    let source = |reference| {
+        format!(
+            "module m\n\
+             operator pick<const n: i64 = 3>(value: i64) -> i64\n\
+             impl const fn pick<const n: i64>(value: i64) -> i64 => n\n\
+             const fn apply(f: const fn(i64) -> i64) -> i64 => f(1)\n\
+             const fn use_it() -> i64 => apply({reference})\n"
+        )
+    };
+    let rejected = check(&[("m.hgl", &source("pick"))]);
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:5:35 type/generic.unresolved FN-17"],
+        "{}",
+        rejected.report,
+    );
+    assert!(rejected.report.contains("generic `n` unresolved"));
+    let explicit = check(&[("m.hgl", &source("pick<3>"))]);
+    assert!(explicit.summary().is_empty(), "{}", explicit.report);
+}
+
+/// FN-17d.3–5, GEN-17: a reflected named entry does not bind a same-named
+/// public generic when the entry belongs to the operator's input pack.
+#[test]
+fn reflected_operator_pack_names_do_not_bind_public_value_arguments() {
+    let source = |reference| {
+        format!(
+            "module m\n\
+             operator pick<const n: i64 = 3, ...Ks>(entries: ...{{Ks}}) -> i64\n\
+             impl const fn pick<const n: i64, ...Ks>(entries: ...{{Ks}}) -> i64 => n\n\
+             const fn apply<...Ps, ...As>(f: const fn(...{{Ps}}) -> i64, args: ...{{As for f}}) -> i64 => f(...args)\n\
+             const fn use_it() -> i64 => apply({reference}, n: 1)\n"
+        )
+    };
+    let rejected = check(&[("m.hgl", &source("pick"))]);
+    assert_eq!(
+        rejected.summary(),
+        ["m.hgl:5:35 type/generic.unresolved FN-17"],
+        "{}",
+        rejected.report,
+    );
+    assert!(rejected.report.contains("generic `n` unresolved"));
+}
+
+/// FN-17a, FN-17d: a temporal candidate binds the size from the
+/// callback input's atomic list type.
+#[test]
+fn bare_temporal_operator_callbacks_bind_sizes_from_atomic_inputs() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+operator width<const N: i64 = 3>(items: atomic<list<i64, N>>) -> i64
+impl fn width<const N: i64>(items: atomic<list<i64, N>>) -> i64 {
+    when valid(items) { return N }
+}
+fn apply(f: fn(atomic<list<i64, 2>>) -> i64, items: atomic<list<i64, 2>>) -> i64 => f(items)
+fn use_it(items: atomic<list<i64, 2>>) -> i64 => apply(width, items)
+"#,
+    )]);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}
+
+/// FN-17a, FN-17d, GEN-17: a lifted value candidate binds the size from
+/// the held list of a reflected atomic input.
+#[test]
+fn bare_lifted_operator_callbacks_bind_sizes_from_reflected_atomic_inputs() {
+    let checked = check(&[(
+        "m.hgl",
+        r#"module m
+operator width<const N: i64 = 3>(items: list<i64, N>) -> i64
+impl const fn width<const N: i64>(items: list<i64, N>) -> i64 => N
+fn apply<...Ps, ...As>(f: fn(...{Ps}) -> i64, args: ...{As for f}) -> i64 => f(...args)
+fn use_it(items: atomic<list<i64, 2>>) -> i64 => apply(width, items)
+"#,
+    )]);
+    assert!(checked.summary().is_empty(), "{}", checked.report);
+}

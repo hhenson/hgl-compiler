@@ -487,6 +487,14 @@ fn selected_price_hears_only_its_own_writes() {
 /// Publishing the same ask again still wakes its reader.
 #[test]
 fn selected_member_price_hears_only_its_own_writes() {
+    for through_switch in [false, true] {
+        check_member_price(through_switch);
+    }
+}
+
+/// CTRL-13. A continuing switch arm must copy only this walk's edits.
+fn check_member_price(through_switch: bool) {
+    use crate::common::branches::SWITCH;
     use crate::common::composites::PartialQuote;
 
     let mut graph = Wiring::new();
@@ -502,6 +510,13 @@ fn selected_member_price_hears_only_its_own_writes() {
         inner.node::<PartialQuote>((), (x,))
     });
     let key = crate::common::members::value(&mut graph, vec![(1, 1)]);
+    let quotes = if through_switch {
+        graph.switch(SWITCH, key, |cases| {
+            cases.case(1, |arm| arm.outer(quotes));
+        })
+    } else {
+        quotes
+    };
     let ask = graph.select_parts(quotes, key).rest.first;
     graph.node::<PriceSink>((), (ask,));
     let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();

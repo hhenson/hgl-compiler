@@ -88,6 +88,17 @@ test the_average_waits_for_two_readings {
 }
 ```
 
+A baseline window records the first reading. Its guard sees `null` until
+the window publishes. Later evaluations see the previous publication time
+([END-6][core-endpoints]).
+
+```hgl
+fn baseline(reading: i64) -> rolling_window<i64, 2> {
+    inject out
+    when last_modified(out) == null { out = reading }
+}
+```
+
 A test can work out its readings and what it expects with ordinary
 statements first ([TST-3][tests]):
 
@@ -212,6 +223,23 @@ fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
 test count_only_connected_feeds {
     assert eval paired_count(a: [1.0], b: [2.0]) == [2]
     assert eval feed_count(feeds: null) == []
+}
+```
+
+A second window can keep just the readings the handler accepts. When it
+forwards the feed, only the latest arrival enters that window. The skipped
+30 stays out of the average ([TIME-7][time]).
+
+```hgl
+# TIME-7, TYPE-11. Only the arrivals accepted here enter the second window.
+fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
+    when all_valid(r) && valid(take) { if take { return r } }
+}
+fn accepted_mean(reading: f64, take: bool) -> f64 =>
+    mean_of(accepted_feed(feed(reading), take).kept)
+
+test a_skipped_reading_stays_out_of_the_average {
+    assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
 }
 ```
 
@@ -409,6 +437,7 @@ $ hgl run .
 ran examples.rolling_average.replay on hgraph: 7 publications
 ```
 
+[time]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [expressions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/expressions-and-bindings.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md

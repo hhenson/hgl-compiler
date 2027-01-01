@@ -4,8 +4,8 @@
 use super::{Value, Values};
 use crate::endpoints::{Declared, declared, key_before_parent};
 use crate::nodes::is_out;
-use hgl_analyser::Type;
 use hgl_analyser::hir::{Expr, ExprKind};
+use hgl_analyser::{EndpointShapes as _, Type};
 
 /// EXPR-2, EXPR-7. How the container survives evaluation of the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +52,14 @@ impl Values<'_> {
         if matches!(child, Some(Declared::Endpoint(_))) {
             return None;
         }
+        // TIME-9a.3: a loop binds the child itself. A list in it whose elements
+        // have no whole value is no ordinary list, and its position is a child.
+        let root = whole.place_root().local_read();
+        if root.is_some_and(|local| self.shown.contains(&local))
+            && base.ty.has_abstract_endpoint(self.program)
+        {
+            return None;
+        }
         Some(self.indexed(base, index))
     }
 
@@ -66,7 +74,7 @@ impl Values<'_> {
             ElementHold::Own
         } else if !list.fails || !position.fails {
             ElementHold::Inline
-        } else if self.reads.refers(base) {
+        } else if self.reads.refers(self.program, self.locals, base) {
             ElementHold::Borrow
         } else {
             ElementHold::Own

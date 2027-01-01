@@ -1125,7 +1125,7 @@ impl Typer<'_> {
 
     /// GEN-7a.1, GEN-3c: only positive type equalities give the body
     /// the entries of a caller pack. Keep the original HIR for instances.
-    fn stated_entries(&self, source: Location) -> Option<Vec<Type>> {
+    pub(super) fn stated_entries(&self, source: Location) -> Option<Vec<Type>> {
         if self.stated_widths(source) == (0, Some(0)) {
             return Some(Vec::new());
         }
@@ -3671,13 +3671,8 @@ impl Typer<'_> {
                     Type::Nullable(_) => nullable(expected.clone()),
                     _ => expected.clone(),
                 };
-                if *inference != IfInference::Otherwise {
-                    fit(then, &ty);
-                }
-                if *inference != IfInference::Then
-                    && let Some(otherwise) = otherwise
-                {
-                    fit(otherwise, &ty);
+                for branch in inference.value_branches(&mut **then, otherwise.as_deref_mut()) {
+                    fit(branch, &ty);
                 }
                 value.ty = ty;
                 return Some(self.fit_input(value, expected, "this value"));
@@ -3808,11 +3803,17 @@ impl Typer<'_> {
                 }
             }
             (Type::Dict { key, value }, Some(_)) => {
+                let before = self.results.diagnostics.len();
                 for entry in &entries {
                     if let [k, v] = written_entries(entry).as_slice() {
                         self.report_missing_context(k, key, given, (from, inside));
                         self.report_missing_context(v, value, given, (from, inside));
                     }
+                }
+                // EXPR-9, GEN-7a: a sibling may supply context while
+                // ruling out an entry even before the pack settles.
+                if undecided && !inside && self.results.diagnostics.len() == before {
+                    self.report_two_types(&node, place, given, from);
                 }
             }
             (Type::Result { value, error }, _) => {
@@ -4114,7 +4115,12 @@ impl Typer<'_> {
         let own = self.own_parts_of(node, place, given);
         self.report_without_context(node, from, |report| {
             let parts = own.structs.iter().chain(&own.entries).chain(&own.conflicts);
-            is_two_types(report) && parts.clone().any(within(report))
+            // TYPE-14: a null given a non-nullable sibling's place
+            // reports at the literal, before EXPR-5 fits the tuple.
+            (is_two_types(report)
+                || report.rule == Some("TYPE-14")
+                    && report.code == Code::Catalogued(codes::TYPE_MISMATCH))
+                && parts.clone().any(within(report))
         });
     }
 
@@ -4346,7 +4352,8 @@ impl Typer<'_> {
         reports.iter().any(is_two_types)
     }
 
-    fn report_without_context(
+    /// ERR-9: retain selected diagnostics from a read without an expected type.
+    pub(super) fn report_without_context(
         &mut self,
         node: &SourceUse,
         from: usize,

@@ -1240,7 +1240,7 @@ fn an_option_and_a_label_select_by_the_names_of_the_operator() {
                 const fn use_it() -> i64 => pick<H>()\n";
     let option = |call: &str| {
         format!(
-            "operator op<T>{{mode: T}}(x: f64) -> i64\n\
+            "operator op<T, X>{{mode: T}}(x: X) -> i64\n\
              impl const fn op{{mode: i64}}(x: i64) -> i64 => 1\n\
              impl const fn op{{mode: str}}(x: f64) -> i64 => {AT}.hour\n\
              const H: i64 = {call}\n{used}"
@@ -1338,11 +1338,12 @@ fn a_candidate_that_misses_an_option_is_not_selected() {
 
 /// GEN-6f, GEN-6g.3, LEX-12: only the second candidate admits XS.
 /// Move the literal between them so both a missed read and an extra read fail.
+/// EXPR-9: the singleton set needs its comma to supply a set as XS.
 #[test]
 fn an_inherited_option_checks_the_type_of_the_whole_constant() {
     for (other, actual, value) in [
         ("list<i64>", "list<str>", "[\"a\"]"),
-        ("set<i64>", "set<str>", "{\"a\",}"), // EXPR-9: a singleton set.
+        ("set<i64>", "set<str>", "{\"a\",}"),
         ("dict<str, i64>", "dict<str, str>", "{\"k\": \"a\"}"),
         ("tuple<i64, i64>", "tuple<i64, str>", "(1, \"a\")"),
         ("Box<i64>", "Box<str>", "Box<str>(v: \"a\")"),

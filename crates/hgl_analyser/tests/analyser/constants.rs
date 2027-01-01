@@ -889,7 +889,8 @@ fn a_field_label_reads_no_constant() {
     let findings = |rest: &str| check(&[("m.hgl", &format!("{shared}{rest}"))]).summary();
     for rest in [
         "struct Limits { lot: i64 }\nconst limits: Limits = {lot: 5}\nconst lot: i64 = limits.lot\n",
-        "struct Outer { inner: S }\nconst fn get<const O: Outer>() -> i64 => O.inner.a\nconst a: i64 = get<{inner: {a: 5}}>()\n",
+        // UNIT-11, CORE-11: get is a prelude operator.
+        "struct Outer { inner: S }\nconst fn read_inner<const O: Outer>() -> i64 => O.inner.a\nconst a: i64 = read_inner<{inner: {a: 5}}>()\n",
         "const a: S = {a: 1}\n",
         "const a: result<S, error> = ok({a: 1})\n",
         "const a: S = ({a: 1})\n",
@@ -1076,8 +1077,9 @@ fn a_candidate_override_does_not_read_the_public_default() {
 fn invoked_callbacks_and_answers_read_generic_defaults() {
     for (call, declarations) in [
         (
-            "apply(width)",
+            "apply(wrapped)",
             "const fn width<const n: i64 = A>() -> i64 => n\n\
+             const fn wrapped() -> i64 => width()\n\
              const fn apply(f: const fn() -> i64) -> i64 => f()",
         ),
         (

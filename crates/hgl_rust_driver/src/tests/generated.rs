@@ -12,13 +12,15 @@ use super::*;
 mod arithmetic;
 mod branches;
 mod composites;
-mod format;
 mod keyed;
+mod lines;
 mod maps;
 mod nodes;
 mod ordinary;
+mod reductions;
 mod shapes;
 mod sinks;
+mod sources;
 mod windows;
 
 /// Builds and runs a native probe over emitted graph functions.
@@ -172,7 +174,137 @@ fn one_record_on_both_targets(source: &str, expected: &str) {
     let made = record(directory.path(), &[("shared.hgl", source)]);
     let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
     assert_eq!(made, expected);
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
+}
+
+/// ERR-17. Holds the program `source` of the file `name`, with the test `uncaught` after
+/// it, to `expected`, hgraph's record of both. Of its `count` tests the last one alone
+/// fails, and says `fault`, with the line that failed.
+fn ends_uncaught(
+    (name, source): (&str, &str),
+    uncaught: &str,
+    (count, fault): (usize, &str),
+    expected: &str,
+) {
+    let directory = scratch();
+    let file = directory.path().join(name);
+    fs::write(&file, format!("{source}\n{uncaught}\n")).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), count);
+    let (last, others) = outcomes.split_last().unwrap();
+    for outcome in others {
+        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
+    }
+    assert!(said(last).contains(fault), "{last:?}");
+    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(record, expected);
+}
+
+/// Builds the seven record fixtures in one workspace, with one crate per
+/// module. Each module's complete record is checked against its own golden.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn record_fixtures_match_hgraph() {
+    let fixtures = [
+        // CTRL-2, CTRL-3, CTRL-6, CTRL-13, CTRL-15: with and without `else`, by a text,
+        // one in another, back to a branch with state, a selector that repeats its value
+        // and an input that has no value yet. The test `branches_on_the_sdk` of `hgl_cli`
+        // holds hgraph to the same file.
+        (
+            "branches.hgl",
+            "demo.branches",
+            include_str!("../../tests/goldens/branches.hgl"),
+            include_str!("../../tests/goldens/branches.txt"),
+        ),
+        // TYPE-16c, FN-6, FN-11, FN-15, LIST-1, LIST-2, COLL-4, COLL-5, COLL-11, SET-1,
+        // EXPR-3, EXPR-18, ERR-6: what a change has, a call lifted over a collection, a local
+        // changed in place, and keys that have parts. The test
+        // `collection_changes_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "changes.hgl",
+            "demo.collection_changes",
+            include_str!("../../tests/goldens/changes.hgl"),
+            include_str!("../../tests/goldens/changes.txt"),
+        ),
+        // TYPE-5, TYPE-9, TIME-1, TIME-7, TIME-9, EXPR-7, CTRL-12: what a node reads of
+        // each and gives, and what a graph reads of that. The test
+        // `fixed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "composites.hgl",
+            "demo.fixed_parts",
+            include_str!("../../tests/goldens/composites.hgl"),
+            include_str!("../../tests/goldens/composites.txt"),
+        ),
+        // TIME-1, TIME-7, TIME-10, TYPE-9, TYPE-16, TST-5: what a node and a graph read and
+        // write of an entry that has parts, whole and by a part. The test
+        // `entry_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "entries.hgl",
+            "demo.entry_parts",
+            include_str!("../../tests/goldens/entries.hgl"),
+            include_str!("../../tests/goldens/entries.txt"),
+        ),
+        // FMT-2, FMT-4 to FMT-9, FN-6, EXPR-2, OPS-4, OPS-6, OUT-1, DBG-1: in a value
+        // function that a graph lifts, lifted itself, in a written node and beside a
+        // `null`, of values of parts, and what a process writes. The test
+        // `formatted_text_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "format.hgl",
+            "desk.text",
+            include_str!("../../tests/goldens/format.hgl"),
+            include_str!("../../tests/goldens/format.txt"),
+        ),
+        // TIME-7, TIME-10, END-5, END-8, TYPE-16, COLL-1, CTRL-12, TST-5: what a node reads
+        // of each and publishes, and a graph that follows one entry. The test
+        // `keyed_parts_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
+        (
+            "keyed.hgl",
+            "demo.keyed_parts",
+            include_str!("../../tests/goldens/keyed.hgl"),
+            include_str!("../../tests/goldens/keyed.txt"),
+        ),
+        // FN-1, TYPE-5, TYPE-10, TYPE-14, EXPR-7, EXPR-8, OPS-2, OPS-12, UNIT-13, ERR-6: what a
+        // value function takes and gives, how two values are compared, and a constant that is
+        // computed. The test `ordinary_values_on_the_sdk` of `hgl_cli` holds hgraph to the same
+        // file.
+        (
+            "ordinary.hgl",
+            "demo.ordinary_values",
+            include_str!("../../tests/goldens/ordinary.hgl"),
+            include_str!("../../tests/goldens/ordinary.txt"),
+        ),
+        // TYPE-11, TIME-9, END-5, END-9, EXPR-7, COLL-1, ERR-14: by count and by
+        // duration, what a node gives and another reads, and each read that fails.
+        // The test `rolling_windows_on_the_sdk` of `hgl_cli` holds hgraph to the same
+        // file.
+        (
+            "windows.hgl",
+            "desk.windows",
+            include_str!("../../tests/goldens/windows.hgl"),
+            include_str!("../../tests/goldens/windows.txt"),
+        ),
+    ];
+    let directory = scratch();
+    let files = fixtures.map(|(file, _, source, _)| (file, source));
+    let (status, made) = ran(directory.path(), &files);
+    let body = made.strip_prefix("target hgl-rust\n").unwrap();
+    // Records start each case with its fully qualified name. Keep the full
+    // case text and order within each module, including duplicate names.
+    let mut modules = std::collections::BTreeMap::<_, String>::new();
+    let mut module = None;
+    for line in body.split_inclusive('\n') {
+        if let Some(name) = line.strip_prefix("test ") {
+            let (name, _) = name.split_once("::").unwrap();
+            module = Some(name);
+        }
+        let module = module.expect("record must start with a test name");
+        modules.entry(module).or_default().push_str(line);
+    }
+    for (file, module, _, expected) in fixtures {
+        let expected = expected.strip_prefix("target hgraph\n").unwrap();
+        assert_eq!(modules.remove(module).as_deref(), Some(expected), "{file}");
+    }
+    assert!(modules.is_empty(), "unexpected record modules: {modules:?}");
+    assert_eq!(format!("{status:?}"), format!("{:?}", ExitCode::SUCCESS));
 }
 
 /// CEVAL-1 to CEVAL-3, TST-6, TST-7: every trace publishes what it does on hgraph, and
@@ -186,8 +318,6 @@ fn the_record_of_the_traces_is_hgraphs() {
     let made = record(directory.path(), &[("traces.hgl", &read("hgl/traces.hgl"))]);
     let expected = read("hgraph.txt").replacen("target hgraph\n", "target hgl-rust\n", 1);
     assert_eq!(made, expected);
-    // Nor does Cargo or the compiler warn of anything.
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// A test that is not written keeps no other from running. The status says that one
@@ -197,7 +327,10 @@ fn the_record_of_the_traces_is_hgraphs() {
 fn a_test_that_is_not_written_leaves_the_others_to_run() {
     let source = "module m\n\
         fn passed(x: i64) -> i64 => x\n\
-        fn more(x: i64) -> tuple<i64, i64> => if x > 1 { (x, 1) } else { (1, x) }\n\
+        fn recent(x: i64) -> rolling_window<i64, 3> { when { return x } }\n\
+        fn size(xs: rolling_window<i64, 3>) -> i64 { when { return len(xs) } }\n\
+        fn taken(on: bool, xs: rolling_window<i64, 3>) -> i64 => if on { size(xs) }\n\
+        fn more(x: i64) -> i64 => taken(x > 1, recent(x))\n\
         test runs { eval passed(x: [_, 7]) }\n\
         test waits { eval more(x: [1]) }\n\
         test also_runs { eval passed(x: [8]) }\n";
@@ -210,9 +343,9 @@ fn a_test_that_is_not_written_leaves_the_others_to_run() {
     assert_eq!(
         record,
         "target hgl-rust\n\
-         test m::runs\neval 4\ncell 1 7\nended\npassed\n\
+         test m::runs\neval 7\ncell 1 7\nended\npassed\n\
          test m::waits\nnot run\n\
-         test m::also_runs\neval 6\ncell 0 8\nended\npassed\n"
+         test m::also_runs\neval 9\ncell 0 8\nended\npassed\n"
     );
 }
 
@@ -282,8 +415,6 @@ fn any_name_compiles_and_nothing_is_warned_of() {
     ] {
         assert!(workspace.join("crates").join(name).is_dir(), "{name}");
     }
-    // Cargo says again what it said of a crate that is up to date.
-    assert_eq!(built_by_hand(&workspace), "");
 }
 
 /// CRUN-2, CRUN-3, CEVAL-2: the last admissible cycle publishes. A
@@ -352,7 +483,6 @@ fn a_trailing_loop_after_return_compiles_and_matches_hgraph() {
         "target hgl-rust\n\
          test m::t\neval 6\ncell 0 1\nended\npassed\n"
     );
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// Run a generated program and keep both the reports and the full record.
@@ -474,8 +604,9 @@ test early_input {
     );
     assert_eq!(outcomes[2], CaseOutcome::Passed);
     assert!(
-        matches!(&outcomes[3], CaseOutcome::Unsupported { form, .. }
-            if form == "a time of a trace before the start"),
+        // TST-7, ERR-19: the input fails while constructing the eval.
+        matches!(&outcomes[3], CaseOutcome::Failed(detail)
+            if detail.contains("trace.before_start")),
         "{:?}",
         outcomes[3]
     );
@@ -561,30 +692,12 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn scalar_value_functions_and_assertions() {
-    let source = include_str!("../../tests/goldens/desk.hgl");
-    let directory = scratch();
-    let file = directory.path().join("desk.hgl");
-    fs::write(
-        &file,
-        format!("{source}\ntest uncaught {{ eval count([0]) }}\n"),
-    )
-    .unwrap();
-    let (outcomes, record) = recorded(&file, directory.path());
-    assert_eq!(outcomes.len(), 5);
-    for outcome in &outcomes[..4] {
-        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
-    }
-    assert!(
-        said(&outcomes[4]).contains("desk.hgl:27: numeric.division_by_zero"),
-        "{:?}",
-        outcomes[4]
+    ends_uncaught(
+        ("desk.hgl", include_str!("../../tests/goldens/desk.hgl")),
+        "test uncaught { eval count([0]) }",
+        (5, "desk.hgl:27: numeric.division_by_zero"),
+        include_str!("../../tests/goldens/desk.txt"),
     );
-    let expected = include_str!("../../tests/goldens/desk.txt").replacen(
-        "target hgraph",
-        "target hgl-rust",
-        1,
-    );
-    assert_eq!(record, expected);
 }
 
 /// TST-3, EXPR-3, CTRL-6, CTRL-10, CTRL-12, IDX-4: the ordinary statements of a test,

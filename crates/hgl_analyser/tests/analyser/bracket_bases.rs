@@ -656,7 +656,7 @@ fn generic_bracket_bases_check_direct_and_forwarded_instances() {
     assert_eq!(valid.summary(), Vec::<String>::new(), "{}", valid.report);
 }
 
-/// EXPR-7, GEN-7, TYPE-9, ERR-12, ERR-15: wrapped generic bracket bases
+/// EXPR-7, GEN-7, TYPE-9, ERR-12, ERR-15, TIME-1: wrapped generic bracket bases
 /// (`T?`, `result<T?, error>`, `atomic<T>` in graphs, nested `list<T?>`,
 /// nullable struct fields, nullable `var` places, and function references)
 /// are rechecked in each concrete instance.
@@ -676,7 +676,7 @@ fn wrapped_generic_bracket_bases_check_concrete_instances() {
         "    return kept\n",
         "}\n",
         "const fn apply_opt(f: const fn(list<bool>?) -> i64, x: list<bool>?) -> i64 => f(x)\n",
-        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} { when { return value[0] } }\n",
+        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} { when all_valid(value) { return value[0] } }\n",
         "fn graph_opt<T>(value: T?) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
         "fn graph_atomic<T>(value: atomic<T>) -> i64 requires T in {list<i64>, list<bool>} => value[0]\n",
         "test calls {\n",
@@ -718,7 +718,7 @@ fn wrapped_generic_bracket_bases_check_concrete_instances() {
         "const fn opt_forwarded<U>(value: U?) -> i64 requires U in {list<i64>, tuple<i64, str>} => opt_zero(value)\n",
         "const fn opt_key<T>(value: T?) -> i64 requires T in {dict<str, i64>} => value[\"k\"]\n",
         "const fn res_opt_zero<T>(value: result<T?, error>) -> i64 requires T in {list<i64>} => value[0]\n",
-        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>} { when { return value[0] } }\n",
+        "fn node_opt<T>(value: T?) -> i64 requires T in {list<i64>} { when all_valid(value) { return value[0] } }\n",
         "test calls {\n",
         "    let xs: list<i64>? = [7]\n",
         "    assert opt_zero(xs) == 7\n",

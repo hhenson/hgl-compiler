@@ -19,6 +19,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `for price in pair { total = total + price }`, `[for price in pair: twice(price)]` | In a graph, over a connection of a `list<T, N>`: the body `N` times, as the graph is built | [CTRL-7][ctrl], [CTRL-15][ctrl], [EXPR-17][expr] |
 | `flag: bool, const route: i64`<br>`switch route { default: let saved = item + 1 }`<br>`if flag { saved } else { item }` | The case of the ordinary switch binds `saved` for the comprehension entry tail | [EXPR-17][expr], [UNIT-12][unit], [CTRL-15][ctrl] |
 | `flag: bool, route: i64`<br>`switch route { default: let saved = item + 1 }`<br>`if flag { saved } else { item }` | Reading a temporal switch's case binding in the entry tail is **not yet** supported ([#1042][i1042]). The target reports `build/target.unsupported` at the switch | [EXPR-17][expr], [UNIT-12][unit], [CTRL-15][ctrl] |
+| `const fn sizes{n: i64 = 1}() -> list<i64> => [n, 2]`<br>`[for size in sizes{n: 3}(): size + offset]` | With a connected offset, the configured call gives a fixed `list<i64, 2>`. Omitting the braces defaults `n` to 1. | [GEN-8c][gen], [EXPR-17][expr] |
 | `[for size in sizes: size + offset]` | In a graph, over a `const sizes: list<T>`: an entry for each, as the graph is built | [EXPR-17][expr] |
 | `width([for i in 0..<3: i])` | For a parameter `list<i64, N>`, the three passes give `N` its value. A runtime bound cannot supply `N` | [EXPR-17][expr], [GEN-5d][gen] |
 | `const LOTS: dict<str, i64> = {"a": 1, "b": 2}`<br>`[for name, size in LOTS: size]` | In value code, the two entries of the constant make a `list<i64, 2>` where one is expected | [EXPR-17][expr], [UNIT-13][unit] |
@@ -46,7 +47,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 
 | Write | What is missing | Rule |
 | --- | --- | --- |
-| `reduce{associative: true, commutative: true}(plus, book)` | Of a dictionary, set or growing list; run **not yet** ([370][i370]) | [RED-4][map] |
+| `reduce{associative: true, commutative: true}(plus, book)` | Running this dictionary reduction on hgraph is **not yet** supported ([370][i370]). `hgl-rust` runs it over scalars | [RED-4][map] |
 
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md
 [err]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/errors-and-diagnostics.md

@@ -40,6 +40,17 @@ test worked_out {
     let double = if total > 5 { total * 2 } else { 0 }
     assert double == 14
     assert eval doubled(value: [total]) == [double]
+    var order = Order(item: "tea", size: 1)
+    order.size = 3
+    order.size += 1
+    assert order == Order(item: "tea", size: 4)
+    var bounds = (1, 2)
+    bounds[1] = total
+    assert bounds == (1, 7)
+}
+struct Order {
+    item: str
+    size: i64
 }
 
 const fn whole_lot(items: i64) -> bool {
@@ -122,6 +133,12 @@ test repeated_key {
     eval doubled([keep(1us): 7, 1us: 9])
 }
 
+# EXPR-13, RUN-6, FN-15, TST-7: the zero offset uses the start updated by length.
+const fn delay_start(var t: datetime) -> duration {
+    t = t + 1s
+    return 2s
+}
+
 test scalar_traces {
     assert tick_label(100) == "regular"
     assert eval tick_label([100, 102]) == ["regular", "high"]
@@ -131,6 +148,10 @@ test scalar_traces {
     assert eval doubled(value: [0s: 7, 2s: 9]) == [0s: 14, 2s: 18]
     assert eval{start: @2300-01-01T00:00Z} doubled(value: [7]) == []
     assert eval{length: 2s} doubled(value: [0s: 7, 3s: 9]) == [0s: 14]
+    var t = @2026-01-01T00:00:00Z
+    assert eval{length: delay_start(t), start: t} doubled([0s: 7]) == [@2026-01-01T00:00:01Z: 14]
+    # TST-7, ERR-19: the default start is one microsecond after the epoch.
+    assert raises("trace.before_start") { eval doubled(value: [@1970-01-01T00:00Z: 7]) }
     # TST-4, TST-7: both values are 14, and the expected key is 1us earlier.
     assert eval doubled(value: [0us: 7]) != [@1970-01-01T00:00Z: 14]
     assert eval{start: @2026-01-01T00:00Z, end: @2026-01-02T00:00Z} doubled(value: [7]) == [14]
@@ -213,6 +234,10 @@ test abstract_result {
 
 # TST-4, CTRL-10: each branch gives a recorded trace.
 test a_trace_chosen_by_an_if {
+    # TST-4, TST-16 compare publication instants across runs.
+    let morning = eval{start: @2026-01-01T00:00:00Z} doubled(value: [7])
+    let tomorrow = eval{start: @2026-01-02T00:00:00Z} doubled(value: [7])
+    assert morning != tomorrow
     let first = true
     let seen = eval doubled(value: [7, _])
     let other = eval doubled(value: [8, _])

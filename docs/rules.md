@@ -156,6 +156,7 @@ for tests and [RUN-1](rules/program-execution.md) for applications.
 | `mesh_decl` in a module or test (MESH-1) | parser | done |
 | `as` at comparison precedence (EXPR-34, #3868) | parser | done |
 | `key_argument`, `key_holder`, nested key types and dotted key parts (TYPE-25, #3884) | parser | done |
+| `order_statement` in a `configuration_entry` (GEN-45, #4735) | parser | done |
 | All others | parser | partial |
 
 The parser reads `ordered: false` and `ordered: requires …` in a callable's configuration braces (GEN-45). The analyser restricts the entry to `compare_` candidates.
@@ -232,7 +233,8 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | The delta of a nullable, an `atomic<W?>`, a list, a set, a dictionary and a struct, built by its properties and read through them; a tuple's as a tuple | TYPE-16 |
 | An enum's member made from its number or its name | TYPE-7 |
 | `timezone` and `zoned_time`, and their literals; a zone's literal checked against the run provider's catalogue, and a `zoned_datetime`'s offset against its zone, or taken from it where none is written; a `T?` compared with a `T` | TYPE-2, LEX-12, TYPE-14, OPS-2 |
-| A `var` place beside an argument that runs statements, taken where the call is made | FN-15, EXPR-2 |
+| A `var` place resolved after argument evaluation. Writeback keeps the list position and precedes the next operand | FN-15, EXPR-2 |
+| A nullable fixed list passed to a nullable growing list parameter in value code | TYPE-10, GEN-5d |
 | A node of scalars: its inputs' activity and validity, handlers in source order, `state` and `cache`, `start` and `stop` | FN-2, TIME-3, TIME-4, TIME-5, TIME-6 |
 | A `const` parameter of any ordinary value, given to a node, a source, a lifted call or a branch; a nullable one tested against null and read narrowed in a hook | FN-1, ERR-12 |
 | `return value`, `out = value`, `invalidate(out)`, `invalidate(out.bid)` in a handler | TIME-7, FN-7, END-4, END-11 |
@@ -244,7 +246,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | `inject scheduler` and `inject alarm` in a node; `schedule`, `un_schedule`, `reset`; what woke the node, which decides the handlers it runs; `scheduled()` and `modified([])` read as a `bool` | TIME-3, TIME-8, TIME-9, TIME-11, CAP-4, CAP-5 |
 | A graph; a value where a connection is expected; a lifted call, an input that binds its default or null where it is not valid, a parameter left out bound as configuration, a sink | FN-2, FN-3, FN-6, FN-11 |
 | A constant tuple with supported member forms, published whole at graph start | FN-3, TYPE-9, TIME-7 |
-| `eval`, dense and timed traces, their comparison, a `let` of one, a trace given to a `const fn`; an eval of a value function | TST-4 to TST-8, TST-16 |
+| `eval`, dense and timed traces, recordings compared by publication instant, a `let` of one, a trace given to a `const fn`; an eval of a value function | TST-4 to TST-8, TST-16 |
 | `capture`, its `.value` and `.error`; an `error` and a `result` as temporal values and in a trace; `?` in a `when`; an error's `.message`, `.code` and `.context`, on a value and on a connection | ERR-2, ERR-4, ERR-5, ERR-7, ERR-8, FN-6, TST-5 |
 | A connection of T where one of `T?` is taken | TYPE-14, FN-11 |
 | A temporal candidate of an operator | GEN-4, OPS-9 |
@@ -267,7 +269,7 @@ in `crates/hgl_hgraph/ci/unsupported_cases.toml` ([architecture](architecture/hg
 | A position of an atomic tuple or an ordinary index into an atomic list, including an input that may be omitted | TYPE-9, TYPE-14, EXPR-7 |
 | An atomic struct's set, dictionary and growing-list fields given whole to lifted helpers, with source-located diagnostics for unsupported dictionary fields | TYPE-9, FN-6, TST-5 |
 | A field of a struct or a constant position of a tuple of a `var` connection assigned in a graph: the `var` rebound to a structural port of its other children and the assigned one, an earlier `let` keeping what it took | EXPR-15, CTRL-14 |
-| A temporal nullable scalar or enum: a published null, its delta, a test against null of an input, a trace cell; a nullable tuple of supported positions as one endpoint, published whole or null, tested against null and compared whole in a graph by each position's selected `==` | TYPE-14, TYPE-15, TYPE-16, END-1, END-3, END-6, ERR-12, OPS-2 |
+| A temporal nullable scalar or enum: a published null, its delta, a test against null of an input, a trace cell; a nullable tuple of supported positions, published whole, by position or null, tested against null and compared whole in a graph by each position's selected `==` | TYPE-14, TYPE-15, TYPE-16, END-1, END-3, END-6, ERR-12, OPS-2 |
 | A temporal set and dictionary: published whole and as a delta, read whole, `delta_value`, `all_valid` of a dictionary, an entry of a dictionary read in a hook and given to an endpoint operation, a guarded nested dictionary entry, or position of a list or tuple entry, read through its selected child, `invalidate(out)`, their trace cells whole and as deltas, and a dictionary's value that is an enum, a `result`, an `error`, a nullable of these or of a scalar, a struct, a list or an atomic as its own form; an element or a key that is an enum, a struct, a tuple or a growing list | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, END-3, END-4, TST-5, TST-9 |
 
 The [chapter entries](#chapters) list remaining emitter work under its
@@ -280,6 +282,9 @@ unsupported case blocks only the pieces that depend on it.
 
 | Rule | Remaining work |
 | --- | --- |
+| GEN-43, GEN-46 | Reject program candidates for closed comparisons with `impl.closed` (#4735). |
+| GEN-4d, GEN-49, GEN-50 | Candidate ownership across libraries and projects (#5082). |
+| GEN-3c, GEN-13c, GEN-18, TYPE-10, TYPE-16e, RUN-6, UNIT-14, TST-7, ERR-18, ERR-19 | Tied offers, supplied functions, fixed list sizes, configuration injection and early eval inputs (#5075). |
 | CTRL-7, CTRL-12, CTRL-15, CTRL-2 | Move dynamic child startup to core mapping. The dictionary conformance case stays passing. [#370](https://github.com/hhenson/hgl-compiler/issues/370) |
 | IDX-4 | Bind `book[key]` to Core's dictionary `getitem_` candidate (#1283), once Core declares one. |
 | FN-17, GEN-17, FN-8 | Parameter reflection and packs declared for a function, including `pack.name`. [#366](https://github.com/hhenson/hgl-compiler/issues/366) |
@@ -291,7 +296,6 @@ unsupported case blocks only the pieces that depend on it.
 | LIFT-1 to LIFT-23, TADD-1 to TADD-3 | Cite each rule where it is implemented and tested, and set its state. [#1409](https://github.com/hhenson/hgl-compiler/issues/1409) |
 | END-5 | Enforce the rule for changing input activity during stop. |
 | END-3 to END-5, TIME-7 | Finish net changes. |
-| TYPE-16, END-3 | Name a lost child that is no scalar in the `removed` of a struct's and a tuple's delta. [#2026](https://github.com/hhenson/hgl-compiler/issues/2026) |
 | CTRL-3, CTRL-13 | Verify and preserve validity when a branch with no publication is selected. |
 
 ## The hgraph target's runtime library
@@ -315,7 +319,7 @@ the runtime case counts.
 | `add_`, `sub_`, `mul_`, `neg_`, `floordiv_`, `mod_` of `i64`, checked, with their zero policies | NUM-1, NUM-2, NUM-3, NUM-9, NUM-12 | `scalar.h` | `scalar_tests.cpp` |
 | `add_`, `sub_`, `mul_`, `neg_` of `f64`; `div_` of two `f64` and of two `i64` under each zero policy | NUM-1, NUM-2, NUM-3, NUM-9, NUM-12 | `scalar.h` | `scalar_tests.cpp` |
 | `sqrt` of `f64`, IEEE correctly rounded, preserving `-0.0` and `+inf` | NUM-14 | `scalar.h` | `scalar_tests.cpp` |
-| `add_`, `sub_`, `mul_` of an `i64` and an `f64`; `div_`, `floordiv_`, `mod_` of an `i64` and an `f64`, and `floordiv_`, `mod_` of two `f64`, under each zero policy, special values included | NUM-1, NUM-2, NUM-3, NUM-9, NUM-12 | `scalar.h` | `scalar_tests.cpp` |
+| `add_`, `sub_`, `mul_` of an `i64` and an `f64` with one rounding, as for mixed `div_`; `floordiv_`, `mod_` of an `i64` and an `f64`, and `floordiv_`, `mod_` of two `f64`, under each zero policy, special values included | NUM-1, NUM-2, NUM-3, NUM-9, NUM-12 | `scalar.h` | `scalar_tests.cpp` |
 | `eq_`, `ne_` of `i64` and `i64`, `f64` and `f64`, `i64` and `f64`: exact, and within `abs` and `rel` | NUM-2, NUM-4, NUM-5 | `scalar.h` | `scalar_tests.cpp` |
 | `eq_<T>`, `ne_<T>`; `lt_<T>`, `le_<T>`, `gt_<T>`, `ge_<T>`, `compare_<T>` of each ordered type; `lt_`, `le_`, `gt_`, `ge_`, `compare_` of an `i64` and an `f64`, exactly | OPS-2, OPS-3, NUM-2, NUM-6 | `scalar.h` | `scalar_tests.cpp`, `text_tests.cpp` |
 | `and_`, `or_`, `not_`, `all_`, `any_` | OPS-5 | `scalar.h` | `scalar_tests.cpp` |
@@ -349,7 +353,8 @@ the runtime case counts.
 | The channels an adaptor of HGL serves: what is sent, the three takes, a call in a child, the status, and an instance that nothing calls, at core's times | CSVC-1, CSVC-3, CSVC-4, CSVC-11 to CSVC-13, CSVC-19, CSVC-20, CSVC-33, CSVC-38, CSVC-39 | `service_channels.h` | the `service_channels` tests, `services_integration_tests.cpp`, `demo.channels.hgl` |
 | The branch of no `else`, a connection that never ticks; the branch of no `default`, which fails with the selector's value; a child's result given a terminal of its own | CTRL-3, CTRL-6, CTRL-13, FN-9 | `control.h` | `control_tests.cpp` |
 | Stopping a child on selector loss and sampling a newly selected result once, including through an outer selection or the same connection | CTRL-2, CTRL-13, CTRL-14, CTRL-15, EXPR-7, TIME-3, TIME-10, TYPE-11 | `control.h`, `control.cpp` | `control_tests.cpp`, `demo.branch_samples.hgl` |
-| A nullable scalar's temporal form: its payload read checked, a published null; a nullable value held by hgraph as an atomic; `==` and `!=` of two connections of one nullable type compared whole, by a program's selected equality where one is given; a nullable struct or tuple held whole, a tuple's delta published only where it gives every position or none | TYPE-14, TYPE-15, TYPE-16, TIME-1, TIME-7, OPS-2 | `nullables.h`, `structs.h` | `structs_nullable_tests.cpp` |
+| A nullable scalar's temporal form: its payload read checked, a published null; a nullable value held by hgraph as an atomic; `==` and `!=` of two connections of one nullable type compared whole, by a program's selected equality where one is given; a nullable struct or tuple with a null mark beside its own children | TYPE-14, TYPE-15, TYPE-16, TIME-1, TIME-7, OPS-2 | `nullables.h`, `structs.h` | `structs_nullable_tests.cpp` |
+| A nullable set, dictionary or fixed or growing list: whole, by a delta, a null, repeated, and a delta after it; no value left by an invalidation; its null test; its port widened and refined | TYPE-9, TYPE-14, TYPE-15, TIME-7, TIME-9, ERR-12, ERR-15, END-4 | `structs.h`, `nullable_collections.h` | `nullable_collections_tests.cpp`, `demo.nullable_collections.hgl` |
 | A struct's, a tuple's and an atomic struct's temporal forms: a child's view and connection, a whole read checked, `all_valid`, a publication whole and by a delta, the delta read, a field of an atomic struct, what a whole cell publishes and the text of a struct; one as a part of a list, and a list as a part of one, a list field carried whole across hgraph's value layer | TYPE-9, TYPE-16, TIME-1, TIME-7, TIME-9, EXPR-7, TST-9 | `structs.h` | `structs_tests.cpp` |
 | A set's and a dictionary's temporal forms, hgraph's `TSS` and `TSD`: published whole and by a delta, an empty delta and a removal of what is not held no tick but where it makes one valid, two deltas in a cycle one change, a pair that cancels no tick where direct replay ticks an empty one, an invalidation emptying it; read whole checked; an entry of a dictionary an endpoint whether or not it is held; a nullable value's entry, a held null among them; an entry that is a struct, a tuple or a list published through its own form; whole trace cells published as their change; their names and text | TYPE-9, TYPE-14, TYPE-16, TIME-1, TIME-2, TIME-7, TIME-9, END-3, END-4, END-5, END-6, SET-1, ERR-14, TST-5, TST-9 | `keyed.h`, `key_sets.h` | the `keyed` tests |
 | An enum as a value of the library and of the test host: its HGL name, its members' text, its schema with hgraph; core's `CmpResult`, `ZeroPolicy`, `Rounding`, `ByteOrder`, `InvalidPolicy`, `LogLevel`, `ClosedEnds` | TYPE-7, TST-4, TST-5, OPS-3 | `values.h`, `traces.h` | `traces_tests.cpp` |

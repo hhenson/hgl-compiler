@@ -20,9 +20,10 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("reduction.rs", 4, 0),
     ("lists.rs", 20, 10),
     ("structs.rs", 24, 13),
-    ("nullables.rs", 8, 0),
-    // TST-5: the test writer recognizes the typed null literal of a delta result.
-    ("tests.rs", 12, 5),
+    // TIME-9 (#1605): a hook reads a child through a nullable, and its null mark.
+    ("nullables.rs", 8, 4),
+    // TST-4: an assert can compare traces. TST-5: recognize typed null in a delta result.
+    ("tests.rs", 12, 6),
     ("apps.rs", 1, 0),
     ("control.rs", 4, 1),
     ("each.rs", 1, 0),
@@ -30,18 +31,20 @@ const GRAPH_FORMS: &[(&str, usize, usize)] = &[
     ("nodes.rs", 17, 10),
     ("scheduling.rs", 6, 3),
     // N2 starts at 64ef43f29 (#3296). GEN-20g visits nullable place receivers.
-    ("statements.rs", 24, 10),
+    ("statements.rs", 24, 9),
     ("statements/hooks.rs", 0, 0),
     // GEN-20g follows a nullable receiver to check for abstract fields.
     ("calls.rs", 27, 5),
     // Includes the typed leaf for a materialized nullable generic value (GEN-8).
-    ("expressions.rs", 77, 34),
+    // A null test names the binding whose mark it asks (TIME-9, #1605).
+    ("expressions.rs", 77, 35),
     ("values.rs", 2, 0),
     ("windows.rs", 25, 15),
     ("types.rs", 0, 0),
     ("composites.rs", 0, 0),
     // TYPE-16 starts at 9105421ef (#3585). GEN-20g visits nullable var arguments.
-    ("composites/construction.rs", 11, 10),
+    // TYPE-4, TYPE-5: emit an empty dictionary default with its field type.
+    ("composites/construction.rs", 11, 11),
     ("store.rs", 32, 2),
     // Child paths start at 0148ccf85 (#3582).
     ("endpoints.rs", 38, 16),
@@ -60,14 +63,17 @@ const TYPED_VALUES: &[(&str, usize, usize)] = &[("statements/hooks.rs", 3, 0), (
 // The two files that classified small values and borrowed fields had
 // no expression reads. Track their type matches as well (#3296).
 const TYPE_FORMS: &[(&str, usize, usize)] = &[
-    ("types.rs", 42, 37),
+    // CTRL-10, TST-4, TST-16: a trace choice uses the storage type of its sources.
+    ("types.rs", 42, 38),
     // TYPE-16a: recognize a delta of a template parameter in a delta property.
     ("composites.rs", 60, 50),
     // TYPE-9: whole atomic outputs use the checked output reader. TIME-1: so
     // does a set `out` (#4702).
     ("endpoints.rs", 32, 13),
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
-    ("composites/layouts.rs", 113, 63),
+    // TYPE-16a: list and dictionary members need their element delta checked
+    // when an atomic argument changes how the member is read whole.
+    ("composites/layouts.rs", 113, 66),
     // TYPE-16 starts at 9105421ef (#3585).
     ("composites/construction.rs", 70, 27),
 ];

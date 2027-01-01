@@ -1275,7 +1275,7 @@ const TIED_EQ: &str = "impl const fn eq_<T>(lhs: Grade, rhs: T) -> bool => true\
 
 /// An operator of the module's own whose candidates tie on a `Grade`
 /// beside a `str?`, and `describe`, whose candidates each test gives.
-const TIED_MARK: &str = "operator marked<T>(a: T, b: T) -> bool\n\
+const TIED_MARK: &str = "operator marked<A, B>(a: A, b: B) -> bool\n\
      operator describe<T>(value: T) -> bool\n\
      impl const fn marked<T>(a: Grade, b: T) -> bool => true\n\
      impl const fn marked<T>(a: T, b: str?) -> bool => false\n";
@@ -3920,4 +3920,373 @@ export fn exact() -> str => g((1, 2))"#,
         "{}",
         checked.report
     );
+}
+
+/// GEN-6e, GEN-6h.2. The declaration warning needs a call that supplies
+/// both required generic options together.
+#[test]
+fn two_required_generic_options_can_tie() {
+    for (guard, value) in [("", "false"), (" requires a && b", "true")] {
+        check_boolean_tie(
+            "const a: bool, const b: bool",
+            guard,
+            &format!("a: {value}, b: {value}"),
+        );
+    }
+}
+
+const EIGHT_BOOLEAN_OPTIONS: &str = "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool";
+
+/// GEN-6e.4, GEN-6f.3, GEN-6h.2: comparisons with constants test
+/// required options. Opposite guards on h cannot tie.
+#[test]
+fn equality_bound_options_leave_only_one_required_input() {
+    let common =
+        " requires b == true && c == true && d == true && e == true && f == true && g == true";
+    let supplied = "a: false, b: true, c: true, d: true, e: true, f: true, g: true";
+    for (one, two) in [(true, false), (false, true)] {
+        let declarations = format!(
+            "operator pick(x: i64) -> i64\n\
+             impl const fn pick<{EIGHT_BOOLEAN_OPTIONS}>(x: i64) -> i64{common} && h == {one} => 1\n\
+             impl const fn pick<{EIGHT_BOOLEAN_OPTIONS}>(x: i64) -> i64{common} && h == {two} => 2\n"
+        );
+        let checked = module(&format!(
+            "{declarations}const fn use_pick() -> i64 => pick{{a: false}}(1)\n"
+        ));
+        assert!(warnings(&checked).is_empty(), "{}", checked.report);
+        assert!(no_candidate(&checked), "{}", checked.report);
+        let accepted = module(&format!(
+            "{declarations}test picks {{\n    assert pick{{{supplied}, h: {one}}}(1) == 1\n    assert pick{{{supplied}, h: {two}}}(1) == 2\n}}\n"
+        ));
+        assert!(accepted.judged().is_empty(), "{}", accepted.report);
+    }
+}
+
+/// GEN-3c, GEN-6h.2. Each candidate needs the other's inferred key
+/// explicitly. Neither seven-key product can supply both.
+#[test]
+fn complementary_equalities_can_require_both_keys() {
+    for (guard, c) in [("", "false"), (" && c", "true")] {
+        let a = format!(" requires a == true{guard}");
+        let b = format!(" requires b == true{guard}");
+        let left = (EIGHT_BOOLEAN_OPTIONS, a.as_str());
+        let right = (EIGHT_BOOLEAN_OPTIONS, b.as_str());
+        for (one, two) in [(left, right), (right, left)] {
+            check_guarded_tie(
+                one,
+                two,
+                &format!(
+                    "a: true, b: true, c: {c}, d: false, e: false, f: false, g: false, h: false"
+                ),
+            );
+        }
+    }
+}
+
+/// GEN-6h.2. All eight Booleans must be true. The complete set
+/// of 256 assignments fits if incomplete calls wait their turn.
+#[test]
+fn a_tie_can_require_the_last_complete_boolean_assignment() {
+    check_boolean_tie(
+        EIGHT_BOOLEAN_OPTIONS,
+        " requires a && b && c && d && e && f && g && h",
+        "a: true, b: true, c: true, d: true, e: true, f: true, g: true, h: true",
+    );
+}
+
+/// GEN-6h.2. The first 256 binary combinations all leave i false.
+#[test]
+fn a_late_required_option_can_expose_a_tie() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool",
+        " requires i == true",
+        "a: false, b: false, c: false, d: false, e: false, f: false, g: false, h: false, i: true",
+    );
+}
+
+/// GEN-6e.4, GEN-6h.2. All required-only calls fail the guard.
+/// An explicit option can override the default on a complete call.
+#[test]
+fn a_guard_can_require_overriding_a_default_before_the_product_is_exhausted() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const z: bool = false",
+        " requires z",
+        "a: false, b: false, c: false, d: false, e: false, f: false, g: false, h: false, z: true",
+    );
+}
+
+/// GEN-6h.2. The guard needs two options together, whether i is
+/// first in declaration order or beyond the first 256 combinations.
+#[test]
+fn a_guard_can_require_two_options_in_either_declaration_order() {
+    for options in [
+        "const i: bool, const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool",
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool",
+    ] {
+        check_boolean_tie(
+            options,
+            " requires i && a",
+            "i: true, a: true, b: false, c: false, d: false, e: false, f: false, g: false, h: false",
+        );
+    }
+}
+
+/// GEN-6h.2. A hint that repeats z's default must leave the full
+/// 256 trials available for the required options.
+#[test]
+fn an_existing_default_leaves_room_for_the_last_boolean_assignment() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const z: bool = true",
+        " requires z && a && b && c && d && e && f && g && (h || !a)",
+        "a: true, b: true, c: true, d: true, e: true, f: true, g: true, h: true",
+    );
+}
+
+/// GEN-6e.4, GEN-6h.2. Either branch supplies the second true option,
+/// even when a is outside the first 256 assignments of the first signature.
+#[test]
+fn a_disjunction_can_supply_a_late_options_partner() {
+    let late = "const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool, const a: bool";
+    let early = "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool";
+    for (left, right) in [(late, late), (late, early), (early, late)] {
+        check_boolean_tie_orders(
+            left,
+            right,
+            " requires a && (b || c)",
+            "a: true, b: true, c: false, d: false, e: false, f: false, g: false, h: false, i: false",
+        );
+    }
+}
+
+/// GEN-6e.4, GEN-6h.2. The required product alone never overrides z or w.
+#[test]
+fn a_disjunction_can_override_a_default_with_a_required_option() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const z: bool = false, const w: bool = false",
+        " requires a && (z || w)",
+        "a: true, b: false, z: true",
+    );
+}
+
+/// GEN-6h.2. Repeating the same branch twelve times must leave
+/// room for the disjunction that requires an explicit override.
+#[test]
+fn repeated_branches_keep_the_final_option_choices() {
+    for (prefix, branch) in [
+        ("", "(a || a)"),
+        ("a && ", "(a || (a))"),
+        ("a && ", "(((a)) || a)"),
+    ] {
+        let repeated = [branch; 12].join(" && ");
+        check_boolean_tie(
+            "const a: bool, const b: bool, const z: bool = false, const w: bool = false",
+            &format!(" requires {prefix}{repeated} && (z || w)"),
+            "a: true, b: false, z: true",
+        );
+    }
+}
+
+/// GEN-6h.2. Neither disjunction is satisfied by the defaults.
+/// One override from each is needed in the same call.
+#[test]
+fn a_tie_can_require_two_disjunctions_to_override_defaults_together() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const z: bool = false, const w: bool = false, const p: bool = false, const q: bool = false",
+        " requires a && (z || w) && (p || q)",
+        "a: true, b: false, z: true, p: true",
+    );
+}
+
+/// GEN-6f.3, GEN-6h.2. Each candidate needs an override from a separate
+/// guard. Opposite defaults for t must both survive the joint override.
+#[test]
+fn separate_guards_can_require_joint_overrides() {
+    let options = "const z: bool = false, const w: bool = false, const p: bool = false, const q: bool = false";
+    let with_true = format!("{options}, const t: bool = true");
+    let with_false = format!("{options}, const t: bool = false");
+    // GEN-6h.2: these unrelated defaults have 242 nonempty
+    // combinations. Leave room for the other pair in either order.
+    let unrelated = "const a: bool = false, const b: bool = false, const c: bool = false, const d: bool = false, const e: bool = false";
+    let disjoint = [(unrelated, " requires a"), (unrelated, " requires !a")];
+    let arguments = "z: true, p: true";
+    for [left, right] in [
+        [(options, " requires z || w"), (options, " requires p || q")],
+        [
+            (with_true.as_str(), " requires t && (z || w)"),
+            (with_false.as_str(), " requires !t && (p || q)"),
+        ],
+    ] {
+        for (one, two) in [(left, right), (right, left)] {
+            check_guarded_tie(one, two, arguments);
+        }
+        check_tie_with_unrelated_pair([left, right], disjoint, arguments);
+    }
+}
+
+/// GEN-6h.2. The unrelated joint product has 256 calls, none of which
+/// can satisfy both guards. The four z,w calls must still get a turn.
+#[test]
+fn small_required_product_precedes_unrelated_joint_product() {
+    let tied = [("const z: bool, const w: bool", " requires z && w"); 2];
+    let options = format!("{EIGHT_BOOLEAN_OPTIONS}, const i: bool, const j: bool");
+    let disjoint = [
+        (options.as_str(), " requires a == true && c"),
+        (options.as_str(), " requires b == true && !c"),
+    ];
+    check_tie_with_unrelated_pair(tied, disjoint, "z: true, w: true");
+}
+
+/// GEN-6h.2. The two opposing guards have 128 alternatives each.
+/// Both whole z,w guards must get a turn before those arms exhaust the budget.
+#[test]
+fn whole_guards_precede_unrelated_alternatives() {
+    let tied = [("const z: bool, const w: bool", " requires z && w"); 2];
+    let alternatives = ('b'..='h')
+        .map(|key| format!("({key} || !{key})"))
+        .collect::<Vec<_>>()
+        .join(" && ");
+    let yes = format!(" requires a && {alternatives}");
+    let no = format!(" requires !a && {alternatives}");
+    let disjoint = [
+        (EIGHT_BOOLEAN_OPTIONS, yes.as_str()),
+        (EIGHT_BOOLEAN_OPTIONS, no.as_str()),
+    ];
+    check_tie_with_unrelated_pair(tied, disjoint, "z: true, w: true");
+}
+
+/// GEN-6h.2. The integer seed and its 16 × 16 changes alone exceed
+/// the budget. The first Boolean branch supplies both z and w.
+#[test]
+fn guard_alternatives_share_trials_with_single_key_changes() {
+    let tied = [(
+        "const z: bool, const w: bool, const y: bool",
+        " requires z && (w || y)",
+    ); 2];
+    let options = (1..=16)
+        .map(|index| format!("const k{index}: i64"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let membership = "k1 in {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}";
+    let yes = format!(" requires {membership}");
+    let no = format!(" requires !({membership})");
+    let disjoint = [
+        (options.as_str(), yes.as_str()),
+        (options.as_str(), no.as_str()),
+    ];
+    check_tie_with_unrelated_pair(tied, disjoint, "z: true, w: true, y: false");
+}
+
+/// GEN-6h.2. Both products fit separately, but the 128 unrelated
+/// calls would leave too few trials to reach g and h together.
+#[test]
+fn guard_proposals_precede_competing_required_products() {
+    let tied = [(EIGHT_BOOLEAN_OPTIONS, " requires g && h"); 2];
+    let options = "const p: bool, const q: bool, const r: bool, const s: bool, const t: bool, const u: bool, const v: bool";
+    let disjoint = [(options, " requires p"), (options, " requires !p")];
+    check_tie_with_unrelated_pair(
+        tied,
+        disjoint,
+        "a: false, b: false, c: false, d: false, e: false, f: false, g: true, h: true",
+    );
+}
+
+fn check_tie_with_unrelated_pair(
+    tied: [(&str, &str); 2],
+    disjoint: [(&str, &str); 2],
+    arguments: &str,
+) {
+    for (first, second, expected) in [
+        (disjoint, tied, ["m.hgl:5", "m.hgl:6"]),
+        (tied, disjoint, ["m.hgl:3", "m.hgl:4"]),
+    ] {
+        check_guarded_candidates(first.into_iter().chain(second), arguments, expected);
+    }
+}
+
+/// GEN-6h.2. Both defaults already satisfy the last disjunction.
+/// A failed override must leave room for the last required assignment.
+#[test]
+fn an_optional_hint_cannot_displace_the_last_required_assignment() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const z: bool = false, const w: bool = false",
+        " requires a && b && c && d && e && f && g && (h || !a) && (!z || w)",
+        "a: true, b: true, c: true, d: true, e: true, f: true, g: true, h: true",
+    );
+}
+
+/// GEN-6f.3, GEN-6h.2. Each omitted option would exclude one candidate.
+#[test]
+fn different_defaults_can_require_both_options_to_be_explicit() {
+    let left = "const a: bool = true, const b: bool = false";
+    let right = "const a: bool = false, const b: bool = true";
+    for (first, second) in [(left, right), (right, left)] {
+        check_boolean_tie_orders(first, second, " requires a && b", "a: true, b: true");
+    }
+}
+
+/// GEN-6f.3, GEN-6h.2. Only omission lets each guard read its own z.
+/// The required options alone fill the entire 256-call budget.
+#[test]
+fn opposite_defaults_can_tie_only_when_omitted() {
+    let required = EIGHT_BOOLEAN_OPTIONS;
+    let guard = "a && b && c && d && e && f && g && h";
+    let left = format!("{required}, const z: bool = true");
+    let right = format!("{required}, const z: bool = false");
+    let positive = format!(" requires z && {guard}");
+    let negative = format!(" requires !z && {guard}");
+    let first = (left.as_str(), positive.as_str());
+    let second = (right.as_str(), negative.as_str());
+    for (one, two) in [(first, second), (second, first)] {
+        check_guarded_tie(
+            one,
+            two,
+            "a: true, b: true, c: true, d: true, e: true, f: true, g: true, h: true",
+        );
+    }
+}
+
+/// GEN-6h.2. The hints repeat single changes. Counting them twice
+/// would exhaust the budget before assignment 236.
+#[test]
+fn repeated_guard_probes_leave_room_for_a_late_combination() {
+    check_boolean_tie(
+        "const a: bool, const b: bool, const c: bool, const d: bool, const e: bool, const f: bool, const g: bool, const h: bool, const i: bool",
+        " requires (c && d && f && g && h) || (i && a)",
+        "a: false, b: false, c: true, d: true, e: false, f: true, g: true, h: true, i: false",
+    );
+}
+
+fn check_boolean_tie(options: &str, guard: &str, arguments: &str) {
+    check_boolean_tie_orders(options, options, guard, arguments);
+}
+
+fn check_boolean_tie_orders(left: &str, right: &str, guard: &str, arguments: &str) {
+    check_guarded_tie((left, guard), (right, guard), arguments);
+}
+
+/// GEN-6h.2. Check the warnings before adding the ambiguous call.
+fn check_guarded_tie(left: (&str, &str), right: (&str, &str), arguments: &str) {
+    check_guarded_candidates([left, right], arguments, ["m.hgl:3", "m.hgl:4"]);
+}
+
+fn check_guarded_candidates<'a>(
+    candidates: impl IntoIterator<Item = (&'a str, &'a str)>,
+    arguments: &str,
+    expected: [&str; 2],
+) {
+    let mut declarations = String::from("operator pick(x: i64) -> i64\n");
+    for (index, (options, guard)) in candidates.into_iter().enumerate() {
+        declarations.push_str(&format!(
+            "impl const fn pick<{options}>(x: i64) -> i64{guard} => {}\n",
+            index + 1
+        ));
+    }
+    let checked = module(&declarations);
+    assert_eq!(checked.front_end_errors, 0, "{}", checked.report);
+    assert_eq!(warnings(&checked), expected, "{}", checked.report);
+    let called = module(&format!(
+        "{declarations}const fn use_pick() -> i64 => pick{{{arguments}}}(1)\n"
+    ));
+    assert_eq!(called.front_end_errors, 0, "{}", called.report);
+    assert_ambiguous(&called);
 }

@@ -27,7 +27,7 @@
 //! composites and native types, of `any` and of unbundled
 //! structs, a tuple, a list or a dictionary in a struct's field that holds a window
 //! of a nullable, a collection or a tuple ([`held_apart`]), windows whose bounds are unknown, handlers that
-//! select on their own window result, a native call borrowing that window in a
+//! need their own window's pending arrival in a guard, a native call borrowing that window in a
 //! `when`, and a window given whole inside another value ([`refuses_whole`], hgl-compiler#2417).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -82,8 +82,8 @@ struct Window {
 /// did. hgraph replaces the samples of a window it is given whole, all at
 /// the present time: no arrival is in its delta, and a window of a duration
 /// is not all valid after it. What changed, `delta_value(book)`, is
-/// published as the arrival it is. Passing an input on will be that change
-/// (hgl-compiler#2417). An instance of core's `replay` is not reported: the
+/// published as the arrival it is. A direct input of the result type passes
+/// on that change (#5171). An instance of core's `replay` is not reported: the
 /// library gives it the change that each cell of a trace makes (TST-9).
 pub(super) fn refuses_whole(emitter: &mut Emitter, given: &Expr) -> bool {
     refuse_window(
@@ -566,8 +566,8 @@ impl Emitter<'_> {
     }
 }
 
-/// True where the header of `handler` names `out`, the local of the
-/// node's result: it requires it or tests it.
+/// END-6, END-9: true where the header needs the window's current state.
+/// `last_modified(out)` uses the timestamp from before the evaluation.
 fn selects(handler: &When, out: usize) -> bool {
     if handler.header.required().any(|id| id == out) {
         return true;
@@ -577,7 +577,11 @@ fn selects(handler: &When, out: usize) -> bool {
         .iter()
         .map(|condition| Stmt::Expr((*condition).clone()))
         .collect();
-    super::nodes::reads_out(&tested, |id| id == out)
+    super::nodes::reads_out(
+        &tested,
+        |id| id == out,
+        |operation| operation != EndpointOperation::LastModified,
+    )
 }
 
 /// True where the delta of `ty`, the V of a window, is by parts and no whole
@@ -862,7 +866,9 @@ impl Family for Windows {
                         }
                         emitter.observation_view(locals, *local)?
                     }
-                    ExprKind::ChildEndpointOf(child) => emitter.read_endpoint_view(scope, child)?,
+                    ExprKind::ChildEndpointOf(child) => {
+                        emitter.asked_endpoint_view(scope, child)?
+                    }
                     _ => return Some(emitter.missing(value.at, "this `removed_value`")),
                 };
                 scope.acted = true;

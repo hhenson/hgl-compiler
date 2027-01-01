@@ -1099,6 +1099,12 @@ fn pending_fields(kind: &ExprKind) -> bool {
     matches!(kind, ExprKind::Construct { pending, .. } if !pending.contextual.is_empty())
 }
 
+/// GEN-8, EXPR-9: an unread dictionary entry kept for its column
+/// offers no type of its own. The settled column must read it once.
+pub(super) fn waiting_entry(entry: &Expr) -> bool {
+    matches!(entry.kind, ExprKind::Unread) && entry.ty == Type::Unknown
+}
+
 /// EXPR-9: whether a key or value differs from its settled column type.
 fn pending_entries(dict: &Expr) -> bool {
     let (ExprKind::Pairs(entries), Type::Dict { key, value }) = (&dict.kind, &dict.ty) else {
@@ -1108,9 +1114,11 @@ fn pending_entries(dict: &Expr) -> bool {
         return false;
     }
     let key = key.without_key_parts();
+    let needs =
+        |entry: &Expr, place: &Type| waiting_entry(entry) || whole(&entry.ty) && entry.ty != *place;
     entries
         .iter()
-        .any(|(k, v)| (whole(&k.ty) && k.ty != key) || (whole(&v.ty) && v.ty != **value))
+        .any(|(k, v)| needs(k, &key) || needs(v, value))
 }
 
 /// Settle a concrete graph with source branch and field inference available.
@@ -1663,7 +1671,8 @@ fn contextual_type(value: &Expr, typer: Option<&Typer<'_>>) -> Option<Type> {
 }
 
 /// EXPR-9: the type the `entries` of a collection give a part of it, which
-/// is `known` so far. A `null` and an unread `.member` take it instead.
+/// is `known` so far. A `null`, an unread `.member` and a retained
+/// dictionary entry waiting for its result type take it instead (GEN-8).
 fn contextual_part(
     entries: &mut dyn Iterator<Item = &Expr>,
     known: &Type,
@@ -1673,7 +1682,13 @@ fn contextual_part(
         .filter(|entry| {
             let tail = block_tail(entry);
             !matches!(tail.kind, ExprKind::Literal(Value::Null))
-                && !typer.is_some_and(|typer| contextual_member(typer, tail).is_some())
+                && !typer.is_some_and(|typer| {
+                    contextual_member(typer, tail).is_some()
+                        || waiting_entry(entry)
+                            && typer.sources.entries.as_ref().is_some_and(|entries| {
+                                entries.contains_key(&(typer.env.read_root().owner, entry.at))
+                            })
+                })
         })
         .map(|entry| &entry.ty)
         .collect();
@@ -2105,7 +2120,7 @@ pub(super) fn composed_extent<'a>(
 /// EXPR-17: "Any other ordinary iterable has a count known only when the
 /// graph is built, among them a range with a bound that is no compile-time
 /// constant, a `const` parameter of `list<T>`, `set<T>`, or `dict<K, V>`
-/// and a call of a value function that gives one".
+/// and a call of a value function that gives one but is no compile-time constant".
 /// A constant (UNIT-13) or a generic value parameter is a compile-time
 /// constant (GEN-8c): a count the constant reader cannot prove for one
 /// stays `list.size`. A range's bounds are judged where it is written, and

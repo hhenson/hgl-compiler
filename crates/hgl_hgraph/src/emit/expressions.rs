@@ -33,7 +33,6 @@ use hgl_lower::code::{
 use hgl_lower::wire::property;
 
 use super::Emitter;
-use super::calls::changes;
 use super::names;
 use super::reasons;
 use super::statements::Scope;
@@ -58,6 +57,7 @@ impl Emitter<'_> {
             program: self.program,
             locals: &scope.body.locals,
             reads: self,
+            shown: &scope.shown,
             selected_empty: self
                 .temporal
                 .as_ref()
@@ -134,10 +134,24 @@ impl Emitter<'_> {
                 // even though argument ordering counts every named read.
                 scope.acted |= !Constant::simple_initializer(self.program, *module, *declaration);
                 self.piece.reach.uses.insert((*module, *declaration, None));
-                format!(
-                    "{}()",
-                    names::function(self.program, *module, *declaration, None)
-                )
+                let name = names::function(self.program, *module, *declaration, None);
+                // GEN-13, TYPE-10: a generic slot may know more list sizes
+                // than the named initializer. Keep the single UNIT-13 read.
+                let payload = match &value.ty {
+                    Type::Nullable(inner) => inner.as_ref(),
+                    ty => ty,
+                };
+                if matches!(payload, Type::List { .. })
+                    && let Detail::Constant(declared) =
+                        &self.program.modules[*module].details[*declaration]
+                    && declared != &value.ty
+                {
+                    let Some(target) = self.written_type(&value.ty, at) else {
+                        return "0".to_string();
+                    };
+                    return format!("::hglrt::sized_constant<{target}>({name}())");
+                }
+                format!("{name}()")
             }
             K::Literal(Constant::Member(module, declaration, member)) => {
                 let Some(Detail::Enum(read)) =
@@ -335,6 +349,16 @@ impl Emitter<'_> {
 
     /// ERR-12. The optional tested may live in a port or in configuration.
     fn test_null(&mut self, scope: &mut Scope, of: &Code, equal: bool, test: Tested) -> String {
+        let endpoint = match (test, of.expression()) {
+            (Tested::Binding(local), _) => Some(leaf(of, ExprKind::Local(local))),
+            (Tested::Optional, Some(expr)) => Some(expr.clone()),
+            _ => None,
+        };
+        if let Some(endpoint) = endpoint
+            && let Some(null) = self.null_mark(scope, &endpoint)
+        {
+            return if equal { null } else { format!("(!{null})") };
+        }
         let name = match test {
             Tested::Null | Tested::Present => {
                 let result = (test == Tested::Null) == equal;
@@ -613,7 +637,7 @@ impl Emitter<'_> {
             }
             // ERR-4: `error(message: text, code: code)`, with no context.
             // EXPR-2: the two in the order written, named arguments in
-            // any order; where both may fail, or one runs statements,
+            // any order. Where both may fail or one may assign,
             // each is held in turn first.
             ExprKind::Error { message, code } => {
                 if !self.check_any_conversion(&Type::Scalar(Scalar::Str), message)
@@ -626,8 +650,10 @@ impl Emitter<'_> {
                 {
                     return "0".to_string();
                 }
-                let ordered = changes(message)
-                    || code.as_deref().is_some_and(changes)
+                let ordered = self.changes(scope, message)
+                    || code
+                        .as_deref()
+                        .is_some_and(|code| self.changes(scope, code))
                     || (self.may_fail_here(message)
                         && code.as_deref().is_some_and(|code| self.may_fail_here(code)));
                 let code_first = code
@@ -697,17 +723,15 @@ impl Emitter<'_> {
         }
     }
 
-    /// The entries of a tuple or a list, each as its place expects, in
-    /// the order written: C++ evaluates the entries of a braced list in
-    /// order (EXPR-13).
-    /// `ty{entries...}`, a tuple or a list, its entries evaluated in
-    /// the order written (EXPR-2). Where an entry after the first runs
-    /// statements, which may change what an earlier one reads, each is
-    /// first held as a value of its own, of its own type: `std::tuple`'s
-    /// constructor would copy an earlier entry only after the later ones
-    /// had run.
+    /// EXPR-2, EXPR-13, FN-15: C++ evaluates braced entries in order,
+    /// but a tuple constructor can copy references after the last entry
+    /// runs. Snapshot each value if a later entry can change it.
     pub(super) fn constructed(&mut self, scope: &mut Scope, ty: &str, entries: &[Expr]) -> String {
-        if !entries.iter().skip(1).any(changes) {
+        if !entries
+            .iter()
+            .skip(1)
+            .any(|value| self.changes(scope, value))
+        {
             let written: Vec<String> = entries
                 .iter()
                 .map(|entry| self.expression(scope, entry))
@@ -1115,7 +1139,7 @@ impl Emitter<'_> {
 
     /// `left == right` or `left != right` where at least one operand is
     /// `any` and neither is `null` or nullable (TYPE-8, OPS-2). Evaluation
-    /// order follows EXPR-2: when either side runs statements or both may
+    /// order follows EXPR-2: when either side may assign or both may
     /// fail, both operands are held in source order first.
     fn any_equality(
         &mut self,
@@ -1143,8 +1167,8 @@ impl Emitter<'_> {
             return Some("0".to_string());
         }
         let symbol = if equal { "==" } else { "!=" };
-        let ordered = changes(left)
-            || changes(right)
+        let ordered = self.changes(scope, left)
+            || self.changes(scope, right)
             || (self.may_fail_here(left) && self.may_fail_here(right));
         let left_text = self.expression(scope, left);
         let right_text = self.expression(scope, right);
@@ -1227,13 +1251,15 @@ impl Emitter<'_> {
         format!("[&]() -> {ty} {{ {first} {second} return {read}({list}, {position}{site}); }}()")
     }
 
-    /// True where an element read of the list `base` at `index` holds the
-    /// list, then the index, before it reads, so that they are evaluated in
-    /// that order (EXPR-2): where either runs statements, which may change
-    /// what the other reads, and where both may fail, which C++ would
-    /// evaluate in either order. The element read is then a value of its own.
-    pub(super) fn held_read(&self, base: &Expr, index: &Expr) -> bool {
-        hgl_lower::code::Reads::held_read(self, base, index)
+    /// EXPR-2, FN-15: use the same effects as lowered value code.
+    pub(super) fn changes(&self, scope: &Scope, value: &Expr) -> bool {
+        hgl_lower::calls::changes_in_scope(self.program, &scope.body.locals, value)
+    }
+
+    /// EXPR-2, EXPR-7: evaluate the operands in order when one can
+    /// change what the other reads or both can fail.
+    pub(super) fn held_read(&self, scope: &Scope, base: &Expr, index: &Expr) -> bool {
+        hgl_lower::code::Reads::held_read(self, self.program, &scope.body.locals, base, index)
     }
 }
 

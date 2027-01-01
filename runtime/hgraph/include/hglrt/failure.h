@@ -108,6 +108,10 @@ inline constexpr std::string_view struct_unknown = "struct.unknown";
 /// An ordinary list index below the negative of its size or at or past
 /// its size, where a read or assignment evaluates it (EXPR-3, EXPR-7).
 inline constexpr std::string_view index_out_of_range = "value.index_out_of_range";
+/// TYPE-16e, ERR-18: publication would change a fixed size.
+inline constexpr std::string_view size_mismatch = "value.size_mismatch";
+/// TST-7, ERR-19: an input precedes the resolved start.
+inline constexpr std::string_view trace_before_start = "trace.before_start";
 /// A strict dictionary lookup or a read of an absent global store key (ERR-6, CAP-6).
 inline constexpr std::string_view missing_key = "value.missing_key";
 /// A struct's delta names in `removed` what is no field of it (TYPE-16i).

@@ -33,7 +33,9 @@ use hgl_analyser::{Detail, Injectable, LocalKind, Phase, Signature, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Endpoint, Lent, Pass};
 use hgl_lower::nodes::{self, Demand, Reason, Selects, Timer, When, Work};
-use hgl_lower::types::{fixed_list_size, read_whole_all_valid, read_with_children};
+use hgl_lower::types::{
+    fixed_list_size, nullable_children, read_whole_all_valid, read_with_children,
+};
 
 use super::Emitter;
 use super::expectations::Guard;
@@ -111,9 +113,7 @@ pub(super) struct Context {
     /// A result published in one of the forms a call can take (ERR-15).
     pub(super) result_forms: Option<ResultForms>,
     /// True where an instance of core's `replay` is written: it yields
-    /// the cells a test gives, each of which `nullables` writes whole or
-    /// null, so a `delta<T>` it yields is no partial delta (TYPE-16,
-    /// TST-5, `nullables::refuses_tuple_delta`).
+    /// the cells a test gives, and no arrival of a window (`windows`).
     pub(super) replay: bool,
     /// Reads performed inside the handlers on physical input endpoints.
     pub(super) input_reads: Vec<Reading>,
@@ -783,7 +783,9 @@ impl Emitter<'_> {
             .collect();
         let start = node.start.as_ref().map(|hook| hook.source.block(body));
         let stop = node.stop.as_ref().map(|hook| hook.source.block(body));
-        let Work::Handlers(handlers) = &node.work;
+        let Work::Handlers(handlers) = &node.work else {
+            unreachable!("`sources` writes a source");
+        };
         let running: Vec<_> = handlers.iter().map(|handler| handler.typed(body)).collect();
         let expectations = self.expectations_of(index, instance);
         let (starting, evaluated): (Vec<_>, Vec<_>) =
@@ -1366,8 +1368,11 @@ impl Emitter<'_> {
             if stop.is_some() && user_state {
                 hook.push(state_parameter.clone());
             }
-            let reads_output =
-                reads_out(statements, |id| context.roles.get(id) == Some(&Role::Out));
+            let reads_output = reads_out(
+                statements,
+                |id| context.roles.get(id) == Some(&Role::Out),
+                |_| true,
+            );
             if let Some(output) = &output
                 && reads_output
             {
@@ -2088,14 +2093,19 @@ impl Emitter<'_> {
     }
 
     /// TIME-7: only the runtime knows whether the child has a delta to admit.
-    pub(super) fn pass_on(&self, view: &str, at: &str) -> String {
+    pub(super) fn pass_on(&self, view: &str, at: &str, observed: Option<&str>) -> String {
         let mark = if self.marks_invalidation() {
             format!(", &{INVALIDATED}")
+        } else if observed.is_some() {
+            ", nullptr".into()
         } else {
             String::new()
         };
+        let taking = observed.map_or_else(String::new, |observed| {
+            format!(", ::{}::fn_taking({observed})", runtime::NAMESPACE)
+        });
         format!(
-            "::{}::pass_on({OUT}, {view}, {at}{mark});",
+            "::{}::pass_on({OUT}, {view}, {at}{mark}{taking});",
             runtime::NAMESPACE
         )
     }
@@ -2303,12 +2313,18 @@ pub(super) fn holds_sized_entries(program: &hgl_analyser::Program, ty: &Type) ->
 /// TIME-3, TIME-7: a dictionary, on its own or as a list row, needs the
 /// resize check only if an entry can contain a growing list. A tuple of
 /// scalars in an entry cannot cause a silent resize.
-fn needs_wake_check(program: &hgl_analyser::Program, ty: &Type) -> bool {
+fn needs_wake_check<'t>(program: &hgl_analyser::Program, ty: &'t Type) -> bool {
+    // TYPE-9: a `V?` with parts is told of them as its V is, also as a list row.
+    let held = |ty: &'t Type| match ty {
+        Type::Nullable(payload) if nullable_children(program, payload) => &**payload,
+        _ => ty,
+    };
+    let ty = held(ty);
     if read_whole_all_valid(program, ty) {
         return true;
     }
     let collection = if let Type::List { element, .. } = ty {
-        let row = element.as_ref();
+        let row = held(element);
         if matches!(row, Type::List { .. }) || read_whole_all_valid(program, row) {
             return true;
         }
@@ -2600,8 +2616,13 @@ pub(super) fn uses(statements: &[Stmt], local: usize) -> bool {
     found
 }
 
-/// True where `statements` name the node's `out`.
-pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> bool {
+/// True where `statements` read or name `out`, or ask it an endpoint
+/// operation accepted by `includes`.
+pub(super) fn reads_out(
+    statements: &[Stmt],
+    is_out: impl Fn(usize) -> bool,
+    includes: impl Fn(EndpointOperation) -> bool,
+) -> bool {
     let mut found = false;
     hgl_analyser::hir::walk_statements(statements, &mut |value| {
         found |= match &value.kind {
@@ -2609,9 +2630,9 @@ pub(super) fn reads_out(statements: &[Stmt], is_out: impl Fn(usize) -> bool) -> 
                 is_out(*local)
             }
             ExprKind::Endpoint {
+                operation,
                 inputs: Some(inputs),
-                ..
-            } => inputs.iter().any(|local| is_out(*local)),
+            } => includes(*operation) && inputs.iter().any(|local| is_out(*local)),
             _ => false,
         };
     });

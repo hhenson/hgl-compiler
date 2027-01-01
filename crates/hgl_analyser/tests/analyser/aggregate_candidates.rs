@@ -1301,7 +1301,7 @@ fn a_whole_result_beats_keeping_an_integer_in_a_box() {
     let checked = module(
         r#"struct Box<T> { value: T }
 const fn make_box<T>(value: T) -> Box<T> => Box(value: value)
-operator combine(r: any, b: any) -> str
+operator combine<R, B>(r: R, b: B) -> str
 impl const fn combine(r: i64, b: Box<i64>) -> str => "payload"
 impl const fn combine(r: result<i64, error>, b: Box<f64>) -> str => "whole"
 const fn calls(r: result<i64, error>) {
@@ -1327,7 +1327,7 @@ fn tied_candidates_compare_literals_in_generic_call_arguments() {
     closing: B
 }
 const fn reversed<A, B>(last: B, first: A) -> Bounds<A, B> => Bounds(opening: first, closing: last)
-operator pick(b: any) -> str
+operator pick<B>(b: B) -> str
 impl const fn pick(b: Bounds<f64, i64>) -> str => "first"
 impl const fn pick(b: Bounds<i64, f64>) -> str => "last"
 impl const fn pick(b: Bounds<f64, f64>) -> str => "both"
@@ -1355,14 +1355,14 @@ const fn calls() {
 fn r7_requires_agreement_outside_written_call_arguments() {
     let source = r#"struct Tag<T, const N: i64> { value: T }
 const fn make_tag<T, const N: i64 = 1>(value: T) -> Tag<T, N> => Tag<T, N>(value: value)
-operator pick(a: any, b: any) -> str
+operator pick<A, B>(a: A, b: B) -> str
 impl const fn pick(a: Tag<i64, 2>, b: f64) -> str => "first"
 impl const fn pick(a: Tag<f64, 3>, b: f64) -> str => "second"
 const fn tag() -> str => pick(make_tag(1), 2)
 
 struct Box<T> { value: T }
 const fn boxed<T>(value: T, other: T? = null) -> Box<T> => Box(value: value)
-operator choose(a: any, b: any) -> str
+operator choose<A, B>(a: A, b: B) -> str
 impl const fn choose(a: Box<i64>, b: f64) -> str => "first"
 impl const fn choose(a: Box<f64>, b: f64) -> str => "second"
 const fn omitted() -> str => choose(boxed(1), 2)
@@ -1391,7 +1391,7 @@ const fn omitted() -> str => choose(boxed(1), 2)
 fn r7_ignores_a_fixed_call_beside_an_arithmetic_literal() {
     let checked = module(
         r#"const fn id<T>(x: T) -> T => x
-operator label(t: any) -> str
+operator label<T>(t: T) -> str
 impl const fn label(t: tuple<f64, i64>) -> str => "integer"
 impl const fn label(t: tuple<f64, f64>) -> str => "float"
 const fn calls(n: i64) {
@@ -1808,6 +1808,8 @@ const fn call() -> i64 => pick([1])
     );
 }
 
+/// LEX-9: run is reserved and cannot name the test function.
+/// TIME-1: all_valid admits the dictionary but leaves key presence to runtime.
 /// GEN-5f, GEN-5k, ERR-12, ERR-14, ERR-15: count each implicit
 /// read at its own round, including a nullable success.
 #[test]
@@ -1817,12 +1819,12 @@ fn a_nullable_result_place_and_a_nullable_success_avoid_reads() {
 impl const fn look(x: result<i64, error>?) -> str => "whole"
 impl const fn look(x: i64) -> str => "read"
 fn probe(d: dict<str, i64>) -> str {
-    when valid(d) { return look(d["a"]) }
+    when all_valid(d) { return look(d["a"]) }
 }
 operator take<X>(x: X) -> str
 impl const fn take<T>(x: T?) -> str => "whole"
 impl const fn take(x: i64) -> str => "read"
-const fn run(r: result<i64?, error>) -> result<str, error> => ok(take(r))
+const fn probe_success(r: result<i64?, error>) -> result<str, error> => ok(take(r))
 "#,
     );
     assert!(!checked.rejected, "{}", checked.report);
@@ -1833,7 +1835,7 @@ const fn run(r: result<i64?, error>) -> result<str, error> => ok(take(r))
         "{}",
         checked.report
     );
-    assert_eq!(selected(&checked, "run"), ["take(T?)"]);
+    assert_eq!(selected(&checked, "probe_success"), ["take(T?)"]);
 }
 
 /// GEN-5l.6, TYPE-7, CTRL-10: only an enum supplies a member's

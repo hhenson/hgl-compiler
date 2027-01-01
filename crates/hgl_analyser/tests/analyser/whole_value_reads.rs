@@ -33,14 +33,10 @@ fn module(text: &str) -> Checked {
     check(&[("core.hgl", CORE), ("m.hgl", &format!("module m\n{text}"))])
 }
 
-/// TIME-1: "A read of a struct, a tuple or a fixed list whole, `return
-/// quote`, requires `all_valid` of it ... Where such a read is seen when
-/// the program is compiled and `all_valid` does not admit it, it rejects
-/// (`payload.unguarded`)." TIME-9: `valid` of a collection "admits no
-/// child's read". Core's rejection case `quote_without_admission`, and
-/// the language's `when { return quote }`.
+/// TIME-1, TIME-4, TIME-7: returning a matching input passes on its
+/// delta. The input needs ordinary admission even when only one field ticks.
 #[test]
-fn a_struct_a_tuple_and_a_fixed_list_are_read_whole_where_all_valid() {
+fn a_composite_input_passes_on_its_delta() {
     let checked = module(concat!(
         "struct Quote { bid: i64\n ask: i64 }\n",
         "fn relayed(quote: Quote) -> Quote {\n",
@@ -65,15 +61,31 @@ fn a_struct_a_tuple_and_a_fixed_list_are_read_whole_where_all_valid() {
         "    }\n",
         "}\n",
     ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+}
+
+/// TIME-1, TIME-7: a Quote can pass its delta to a nullable field.
+/// TYPE-9: an atomic field takes the whole Quote instead.
+#[test]
+fn output_fields_pass_on_matching_inputs() {
+    let checked = module(
+        "struct Quote { bid: i64\n ask: i64 }
+struct Book { quote: Quote? }
+struct Snapshot { quote: atomic<Quote> }
+fn forward(q: Quote) -> Book {
+    inject out
+    when { out.quote = q }
+}
+fn snapshot(q: Quote) -> Snapshot {
+    inject out
+    when { out.quote = q }
+}",
+    );
     assert_eq!(
         checked.summary(),
-        [
-            "m.hgl:5:19 phase/payload.unguarded TIME-1",
-            // `valid(quote)` is true once any field is.
-            "m.hgl:8:32 phase/payload.unguarded TIME-1",
-            "m.hgl:14:19 phase/payload.unguarded TIME-1",
-            "m.hgl:17:19 phase/payload.unguarded TIME-1",
-        ]
+        ["m.hgl:12:24 phase/payload.unguarded TIME-1"],
+        "{}",
+        checked.report
     );
 }
 
@@ -186,13 +198,10 @@ fn a_test_of_all_valid_guards_a_whole_read() {
     );
 }
 
-/// TIME-1: "So does one of a child that is a struct, a tuple or a fixed
-/// list: `return rows[0]`, for `rows: list<Quote, 2>`, requires
-/// `all_valid(rows[0])`, which `all_valid(rows)`, one level deep, does
-/// not give ... Elsewhere, `rows[i]` read whole, it is checked when it
-/// runs". TIME-4: "`all_valid(rows[0])` for `rows[0]`".
+/// TIME-1, TIME-7: passing on a child requires its own admission or
+/// all_valid of its parent. Copying the child still reads it whole.
 #[test]
-fn a_child_read_whole_needs_its_own_all_valid() {
+fn a_forwarded_child_needs_delta_admission() {
     let checked = module(concat!(
         "struct Quote { bid: i64\n ask: i64 }\n",
         "struct Outer { inner: Quote\n tag: i64 }\n",
@@ -229,15 +238,45 @@ fn a_child_read_whole_needs_its_own_all_valid() {
     ));
     assert_eq!(
         checked.summary(),
+        // `outer.tag` is not admitted by `all_valid(outer.inner)`.
+        ["m.hgl:25:60 phase/payload.unguarded TIME-1"],
+        "{}",
+        checked.report
+    );
+}
+
+/// TIME-1, TIME-7: only a direct publication passes on a delta.
+#[test]
+fn copying_a_composite_still_reads_it_whole() {
+    let checked = module(
+        "struct Quote { bid: i64 }
+fn copy(q: Quote) -> Quote {
+    when { var held = q
+        return held }
+}
+fn first(rows: list<Quote, 2>) -> Quote {
+    when all_valid(rows) { var held = rows[0]
+        return held }
+}
+fn unguarded(q: Quote) -> Quote {
+    when valid([]) { return q }
+}
+fn selected(quote: Quote) -> Quote {
+    when valid(quote) { var held = quote }
+}",
+    );
+    assert_eq!(
+        checked.summary(),
         [
-            "m.hgl:7:35 phase/payload.unguarded TIME-1",
-            "m.hgl:10:34 phase/payload.unguarded TIME-1",
-            "m.hgl:19:36 phase/payload.unguarded TIME-1",
-            // `outer.tag` is not admitted by `all_valid(outer.inner)`.
-            "m.hgl:25:60 phase/payload.unguarded TIME-1",
-            "m.hgl:28:36 phase/payload.unguarded TIME-1",
-            "m.hgl:34:36 phase/payload.unguarded TIME-1",
-        ]
+            "m.hgl:4:23 phase/payload.unguarded TIME-1",
+            "m.hgl:8:39 phase/payload.unguarded TIME-1",
+            // TIME-4: forwarding still requires ordinary input admission.
+            "m.hgl:12:29 phase/payload.unguarded TIME-4",
+            // TIME-1: valid alone cannot admit a whole copy.
+            "m.hgl:15:36 phase/payload.unguarded TIME-1",
+        ],
+        "{}",
+        checked.report
     );
 }
 

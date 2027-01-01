@@ -54,6 +54,15 @@ impl StatedPack {
         (self.fewest, self.most)
     }
 
+    /// GEN-10a: keep the stated keys while trying one admitted length.
+    pub(super) fn at_length(self, length: u64) -> Self {
+        Self {
+            fewest: length,
+            most: Some(length),
+            ..self
+        }
+    }
+
     /// GEN-10a: every admitted width is zero.
     pub(super) fn is_empty(&self) -> bool {
         self.most == Some(0)
@@ -274,6 +283,16 @@ pub(super) fn exact(pack: &TypePackArgument) -> bool {
             .all(|ty| pack.element_source(ty).0.is_none())
 }
 
+/// GEN-17a: only a reflected prefix gives positions before a symbolic
+/// suffix. Written arguments still have to bind to the callback (FN-8b).
+pub(super) fn reflected_prefix(pack: &TypePackArgument) -> &[PackKey] {
+    if pack.reflected.is_some() {
+        pack.known_keys()
+    } else {
+        &[]
+    }
+}
+
 /// GEN-17c: whether `pack` has `key`. An entry that is the marker of a pack
 /// of the caller's stands for as many types as that one takes, which `caller`
 /// says: a position that only some of those lengths reach is not told
@@ -312,8 +331,15 @@ fn has_key(
     }
     // GEN-17a: the callback's fixed inputs have known keys even
     // where the positions standing for a forwarded tail do not.
-    if matches!(key, PackKey::Name(_)) && pack.known_keys().contains(&key) {
+    let fixed = reflected_prefix(pack);
+    let prefix = pack.known_keys();
+    if fixed.contains(&key) || matches!(key, PackKey::Name(_)) && prefix.contains(&key) {
         return Some(true);
+    }
+    // GEN-17a: a named fixed input occupies its slot without giving
+    // it a positional key. No suffix can supply that position.
+    if matches!(key, PackKey::Position(position) if position < fixed.len()) {
+        return Some(false);
     }
     // A pack with no entry has no key, by name or by position.
     if most == Some(0) {
@@ -330,13 +356,27 @@ fn has_key(
             PackKey::Name(_) => Some(false),
         };
     }
-    // The caller's pack whole, given on with its names: `need(rest, f)`.
-    let source = pack.key_source?;
-    let source = caller(source);
+    // GEN-17a: names survive reflection. Positions in the caller's
+    // suffix count from zero after the fixed inputs, including named ones.
+    let source = caller(pack.key_source?);
+    // FN-8b: a written positional argument may bind to a named input.
+    // Its placeholder neither shifts suffix keys nor proves absence.
+    let unbound =
+        pack.reflected.is_none() && prefix.iter().any(|key| matches!(key, PackKey::Position(_)));
+    let key = match key {
+        PackKey::Position(_) if unbound => return None,
+        PackKey::Position(position) => PackKey::Position(position - fixed.len()),
+        name => name,
+    };
     let stated = source.keys.iter().find(|(stated, _)| *stated == key);
     // Where the keys stated are as many as its entries, it has no other.
-    let all = most.is_some_and(|most| present(&source.keys).count() as u64 >= most);
-    stated.map(|(_, has)| *has).or(all.then_some(false))
+    let all = most.is_some_and(|most| {
+        present(&source.keys).count() as u64 >= most.saturating_sub(prefix.len() as u64)
+    });
+    stated
+        .map(|(_, has)| *has)
+        .or(all.then_some(false))
+        .filter(|has| *has || !unbound)
 }
 
 /// Each key that `keys` states a pack has, once.

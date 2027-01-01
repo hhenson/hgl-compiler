@@ -292,7 +292,7 @@ impl Builder<'_, '_> {
             let supplied = given.iter().position(|(pos, _)| *pos == position);
             // EXPR-2, FN-17: count even a static callback in the conservative
             // failure tally, though it supplies no runtime slot.
-            let changing = supplied.is_none() && order.include(arg);
+            let changing = supplied.is_none() && order.include(self.site, arg);
             if matches!(arg.kind, ExprKind::StaticCallable(_)) {
                 continue;
             }
@@ -533,6 +533,7 @@ impl Builder<'_, '_> {
             received: None,
             graph: None,
             dispatch: None,
+            fold: None,
         };
         let lifted = Box::new(Lifted {
             at: operation,

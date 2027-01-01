@@ -2,7 +2,8 @@
 //! of a constructor decided, where one of them settles in the graph
 //! instance (GEN-1c, GEN-2e, GEN-7, #2384).
 
-use super::{NONE, body, called, instance_called_by, module};
+use super::{NONE, body, called, instance_called_by, module, walk_statements};
+use hgl_analyser::hir::ExprKind;
 
 /// GEN-1c, GEN-2e: a later field of an abstract parent widens what an
 /// earlier one decided, also where that one settles in the graph instance.
@@ -118,21 +119,20 @@ fn widened() -> i64 => wide(1)"#
     }
 }
 
-/// GEN-1c, GEN-7, TYPE-5: while a later field can still widen the struct
-/// that an earlier one decided, the others are read as that struct, and
-/// again as the one the instance decides. A keyed literal takes its fields
-/// from it, though a local has the name of one, and a constructor its
-/// generic arguments.
-#[test]
-fn a_field_takes_the_struct_that_a_late_field_can_widen() {
-    let found = |chosen: &str, made: &str| {
-        let checked = module(&format!(
-            r#"operator predicate<T>(input: T) -> bool
+/// A graph whose construction `made` has a field `chosen` that settles in
+/// the instance `widened` calls. `chosen` is what that field settles as.
+fn late_field_program(chosen: &str, made: &str) -> String {
+    format!(
+        r#"operator predicate<T>(input: T) -> bool
 impl const fn predicate<T>(input: T) -> bool => false
 impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}
 abstract struct Base {{ count: i64 }}
 struct Child : Base {{}}
 struct Other : Base {{}}
+abstract struct Wide : Base {{}}
+struct Leaf : Wide {{}}
+abstract struct Unrelated {{ count: i64 }}
+struct Foreign : Unrelated {{}}
 struct Box<V> : Base {{ value: V }}
 struct Three<U> {{
     a: U
@@ -145,18 +145,30 @@ struct NullableThree<U> {{
     c: U
 }}
 const fn as_base() -> Base => Child(count: 2)
+const fn as_wide() -> Wide => Leaf(count: 2)
 const fn as_box() -> Box<f64> => Box<f64>(count: 1, value: 1.5)
 const fn no_box() -> Box<i64?> => Box<i64?>(count: 1, value: null)
 
-fn wide<T>(const input: T, const outcome: result<i64, error>) -> i64 {{
+fn wide<T>(const input: T, const outcome: result<i64, error>, const flag: bool, const held: i64?) -> i64 {{
     let count = 7
     let chosen = if predicate(input) {{ {chosen} }}
     let made = {made}
     return 0
 }}
 
-fn widened(const outcome: result<i64, error>) -> i64 => wide(1, outcome)"#
-        ));
+fn widened(const outcome: result<i64, error>, const flag: bool, const held: i64?) -> i64 => wide(1, outcome, flag, held)"#
+    )
+}
+
+/// GEN-1c, GEN-7, TYPE-5: while a later field can still widen the struct
+/// that an earlier one decided, the others are read as that struct, and
+/// again as the one the instance decides. A keyed literal takes its fields
+/// from it, though a local has the name of one, and a constructor its
+/// generic arguments.
+#[test]
+fn a_field_takes_the_struct_that_a_late_field_can_widen() {
+    let found = |chosen: &str, made: &str| {
+        let checked = module(&late_field_program(chosen, made));
         let codes: Vec<String> = checked
             .findings
             .iter()
@@ -251,6 +263,87 @@ fn widened(const outcome: result<i64, error>) -> i64 => wide(1, outcome)"#
             "Three(a: Child(count: 1), b: { let n = 3\n n }, c: chosen)",
             "type/type.mismatch",
         ),
+        // CTRL-10: each branch at the block's tail waits for the settled
+        // struct, which can take both (#2533).
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: {\n let n = 3\n if flag { Child(count: n) } else { Other(count: n) }\n }, c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: {\n let n = 3\n if flag { Other(count: n) } else { Child(count: n) }\n }, c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(c: chosen, b: { let n = 3\n if flag { Child(count: n) } else { if n > 2 { Other(count: n) } else { Child(count: 4) } } }, a: Child(count: 1))",
+            "Three<Base>",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: if flag { Child(count: 3) } else { Other(count: 3) }, c: chosen)",
+            "Three<Base>",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { Other(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "Child(count: 2)",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Other(count: n) } else { Child(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { n } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        // Each branch is judged in the settled field: one that fits does not
+        // hide one that has another parent.
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Other(count: n) } else { Foreign(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Foreign(count: n) } else { Other(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { Foreign(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Foreign(count: n) } else { Child(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_base()",
+            "Three(a: Child(count: 1), b: { let n = 3\n if flag { Child(count: n) } else { if n > 2 { Other(count: n) } else { Foreign(count: n) } } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_wide()",
+            "Three(a: Leaf(count: 1), b: { let n = 3\n if flag { as_wide() } else { Foreign(count: n) } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        (
+            "as_wide()",
+            "Three(a: Leaf(count: 1), b: { let n = 3\n if flag { Foreign(count: n) } else { as_wide() } }, c: chosen)",
+            "type/type.mismatch",
+        ),
+        // GEN-2e, TYPE-14: the struct found first gives the tail its generic
+        // argument, and the field keeps that struct.
+        (
+            "no_box()",
+            "Three(a: no_box(), b: { let n = 3\n Box(count: n, value: null) }, c: chosen)",
+            "Three<Box<i64?>>",
+        ),
         // GEN-2e: declared first, the literal decides, and is a dictionary.
         (
             "Child(count: 2)",
@@ -308,6 +401,86 @@ fn widened(const outcome: result<i64, error>) -> i64 => wide(1, outcome)"#
     ] {
         assert_eq!(found(chosen, made), result, "{chosen}: {made}");
     }
+    // GEN-2e, TYPE-14: once the field is widened, a tail whose generic argument
+    // came from the earlier struct rejects as under a written `Base` (#2533).
+    for block in [
+        "{\n let n = 3\n Box(count: n, value: null)\n }",
+        "{ let n = 3\n if flag { no_box() } else { Box(count: n, value: null) } }",
+        "{ let n = 3\n Box(count: { let m = n\n m }, value: null) }",
+    ] {
+        let given = format!("(a: no_box(), b: {block}, c: chosen)");
+        let inferred = found("as_base()", &format!("Three{given}"));
+        let written = found("as_base()", &format!("Three<Base>{given}"));
+        assert!(written.starts_with("type/"), "{block}: {written}");
+        assert_eq!(inferred, written, "{block}");
+    }
+}
+
+/// GEN-2e, EXPR-5, CTRL-10: once a late field has widened the struct, a
+/// constructor at the tail of a block with statements takes the generic
+/// arguments that the same constructor written directly takes (#5202). What
+/// its branch proves still holds there (ERR-12).
+#[test]
+fn a_block_tail_takes_its_arguments_from_the_widened_field() {
+    // The type of each `Box` constructed in the instance, and of its `value`.
+    let boxes = |first: &str, chosen: &str, field: &str| {
+        let made = format!("Three(a: {first}, b: {field}, c: chosen)");
+        let checked = module(&late_field_program(chosen, &made));
+        assert_eq!(checked.summary(), NONE, "{field}: {}", checked.report);
+        let instance = instance_called_by(&checked, body(&checked, "widened"));
+        // The statements of a block are read once.
+        let inner = instance.locals.iter().filter(|local| local.name == "m");
+        assert!(inner.count() <= 1, "{field}");
+        let mut found = Vec::new();
+        walk_statements(&instance.statements, &mut |value| {
+            if let ExprKind::Construct { arguments, .. } = &value.kind
+                && value.ty.to_string().starts_with("Box<")
+            {
+                // A value placed as a `T?` can keep the type `T`.
+                let given = arguments[1].value.ty.to_string();
+                found.push(format!("{} {}", value.ty, given.trim_end_matches('?')));
+            }
+        });
+        found
+    };
+    for (first, direct, block, widened, kept) in [
+        (
+            "as_box()",
+            "Box(count: 1, value: 1)",
+            "{ let n = 3\n Box(count: n, value: 1) }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "as_box()",
+            "(Box(count: 1, value: 1))",
+            "{ let n = 3\n { let m = n\n Box(count: m, value: 1) } }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "as_box()",
+            "if flag { as_box() } else { Box(count: 1, value: 1) }",
+            "{ let n = 3\n if flag { as_box() } else { Box(count: n, value: 1) } }",
+            &["Box<i64> i64"][..],
+            &["Box<f64> f64"][..],
+        ),
+        (
+            "no_box()",
+            "if held != null { Box(count: 1, value: held) } else { Box(count: 1, value: 1) }",
+            "{ let n = 3\n if held != null { Box(count: n, value: held) } else { Box(count: n, value: 1) } }",
+            &["Box<i64> i64", "Box<i64> i64"][..],
+            &["Box<i64?> i64", "Box<i64?> i64"][..],
+        ),
+    ] {
+        for field in [direct, block] {
+            assert_eq!(boxes(first, "as_base()", field), widened, "{field}");
+            assert_eq!(boxes(first, first, field), kept, "{field}");
+        }
+    }
+    // CTRL-10: one that holds statements is not read again (#5229).
+    let field = "{ let n = 3\n Box(count: { let m = n\n m }, value: 1) }";
+    assert_eq!(boxes("as_box()", "as_base()", field), ["Box<f64> f64"]);
 }
 
 /// GEN-2b, GEN-2e: a constructor, or a call, given to a parameter an
@@ -392,5 +565,28 @@ fn a_constructor_operand_is_ranked_in_each_instance() {
             let instance = instance_called_by(&checked, body(&checked, caller));
             assert_eq!(called(&checked, &instance), [selected], "{given}");
         }
+    }
+}
+
+/// GEN-1c, GEN-2e, TYPE-3: the abstract payload wins in either
+/// declaration order and either spelling of the named arguments.
+#[test]
+fn atomic_fields_widen_the_inferred_payload() {
+    for fields in ["a: r, b: s", "b: s, a: r", "a: s, b: r", "b: r, a: s"] {
+        let checked = module(&format!(
+            r#"abstract struct Shape {{ id: i64 }}
+struct Round : Shape {{ radius: i64 }}
+struct Pair<T> {{
+    a: atomic<T>
+    b: atomic<T>
+}}
+fn pair_of(r: atomic<Round>, s: atomic<Shape>) -> i64 {{
+    let pair = Pair({fields})
+    return 0
+}}"#
+        ));
+        assert_eq!(checked.summary(), NONE, "{fields}: {}", checked.report);
+        let graph = body(&checked, "pair_of");
+        assert_eq!(graph.locals[2].ty.to_string(), "Pair<Shape>", "{fields}");
     }
 }

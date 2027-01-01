@@ -271,7 +271,7 @@ analyser: partial
 
 lowering: partial
 
-- A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426).
+- A value function's `Switch` records the selector, ordered labels, escaping case bindings (UNIT-12) and the default, coverage or failure at the switch (#4426). That of a hook has the same beside the typed statement (#5200).
 - A `switch` over a connection wires every case and the written `default` (FN-3, FN-9).
   A covered default contributes no exit or assignment, including to an
   enclosing temporal selection. Its writes still wire within the default
@@ -305,6 +305,7 @@ hgl-rust: partial
 - A graph `switch` over a connection selects by a `bool`, an integer, a text or an enum, and a label may be computed.
   Wiring indexes the labels in construction order and keeps the default separately (#4825).
   An unmatched value without a default fails at the `switch`.
+- A `switch` in a hook of a node does as one in a value function, and each arm can publish and leave (#5200).
 - Left: a graph `switch` over an ordinary value.
 
 ## CTRL-7
@@ -466,6 +467,7 @@ analyser: done
 - In a graph the condition of an `if` expects a `bool`, a value or a connection, reading a result or nullable where necessary (ERR-12, ERR-15); the `if` has its branches' one type, and is a connection when its condition or a branch is one; with no `else` it is a `T` connection under a temporal condition, and a `T?` or a `T` connection under a wiring-time one by what its branch is
 - When an instance selects a deferred operator call, the resulting categories settle a no-else expression. Its type propagates through inferred tuple and list members, block tails and local reads. The analyser fits newly known types at their conditions, assignments, arguments and returns, including any required implicit reads (GEN-7, EXPR-5).
 - A consumed `if` with an `else` reconciles newly known branch types using the source rules. When one branch returns, the surviving branch supplies the type. A dropped `if` still has no common type requirement (CTRL-10, GEN-7).
+- When a conditional supplies an inferred value pack entry, its settled branches must share a type. A partial tuple sharing the pack supplies no expected type (CTRL-10, EXPR-9, GEN-2b, #2152).
 
 lowering: partial
 
@@ -540,13 +542,16 @@ hgl-rust: partial
   ownership without requiring cloneable leaves
   (`moving_reader_keeps_the_quote_before_edits`,
   `moving_reader_accepts_opaque_fixed_outputs`, #4547).
+- A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
+  an entry only the parts that ticked tick, and a new branch gives each part that it has
+  (`results.hgl`, #5200). On repeated walks a continuing branch copies only the fields
+  its map members published in that walk (`selected_member_price_hears_only_its_own_writes`, #4825).
 - A branch gives a struct, a tuple, a fixed list, or a set or a dictionary of scalars. At a
   change of branch each part and key of the new result ticks, and one that it lacks is removed
   (`graph::branch_parts` against a model, `branch_parts.hgl`, #4737).
 - Whole struct and list references remain open.
 - A new selection copies the held scalar once. A branch with no value loses the old one.
-- Left: a result that is a nullable, a dictionary of structs, a growing list, an `atomic`, a
-  window or a reference.
+- Left: a result that is a nullable composite, a growing list, a window or a reference.
 
 ## CTRL-14
 
@@ -580,11 +585,12 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A branch gives one `var`, or the graph's result. A `var` that each path replaces before a
+- A branch gives each `var` that it assigns, or the graph's result. Several are the parts of one
+  composite, and each ticks alone (#5200). A `var` that each path replaces before a
   read keeps no producer (FN-3).
 - A bare graph return leaves struct fields silent, including nested fields
   (TIME-9, TST-7, #4830).
-- Left: a selection that gives more than one connection.
+- Left: a set or a dictionary among several results.
 
 ## CTRL-15
 
@@ -645,7 +651,7 @@ analyser: partial
 - A guard can combine a constant range index and a struct field name in a nested comprehension. A list element remains an ordinary value. Past the pass limit, the runtime fallback covers an index in a guarded arm only if it depends on the guarded range, directly or through inner range bounds. Independent indexes remain checked. A rejected arm reports `range.passes` only when the guard could select a branch in a pass. A temporal input prevents that selection. This also holds when a local names the struct or list (EXPR-17, EXPR-7).
 - In a pass of such a range, in a statement and in a loop form, the name is a tuple's index, a generic value argument of a function, after its name or by name, or of a struct, whose `requires` is held in each pass (GEN-7c), a `switch` label, a pack key and the operand of a constant condition, and an `if` on it checks only the branch it selects (#1277). A body that needs this is read once for each pass. Any other stays one loop, whose constant list indexes are judged for each pass (`list.index`). A range bounded by the name of an outer pass has its passes there too. Where a bound names a generic value parameter, the passes are each instance's, and a fault in one reports at the call that makes the instance (GEN-7i, GEN-7j). Unit: `values/range_passes`. Tests: `range_passes`.
 - Left: when a `for` statement needs separate readings for more than 4096 passes, counting nested ranges together, the name is read as an ordinary `i64`. A list index using it is checked as a runtime read (#4491). If the ordinary reading rejects, the analyser also reports `range.passes`, a local code. A loop form past the limit can still check a list index across the whole range. An operator that the program adds (GEN-4a) is not worked out: in a condition both branches are checked, and in a bound the range stays one loop, whose list form is `list.size`. The name is no size of a written list, `list<f64, i>`, nor a generic argument of an operator (#3961).
-- An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type. A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
+- An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type, also to the `null` at a block's tail (#1751). A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
   bindings (TYPE-18). The body reader uses the current field name and the
@@ -741,7 +747,8 @@ hgraph: done
 
 hgl-rust: partial
 
-- A hand-written source uses the piece's hooks. Stop sees the state before the first yield, during suspension and after completion. Source emission is left.
+- A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`.
+- Left: `clock`, `logger` and `global_state` in a source, a setting that is no scalar, an `expect` line, and a result that is a window of a duration over lists, sets or dictionaries.
 
 ## SOURCE-2
 
@@ -758,7 +765,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The engine starts the body on first evaluation and checks the duration or absolute target after the payload. Emitting the expressions in order is left.
+- The engine starts the body on first evaluation and checks the duration or absolute target after the payload. Generated code evaluates the time and then the payload. Each generic instance has the form of its own time type.
 
 ## SOURCE-3
 
@@ -769,7 +776,7 @@ hgraph: done
 
 hgl-rust: partial
 
-- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Capture and source emission are left.
+- The engine checks rising targets including skipped ones, publishes current changes and holds future ones until their wake. A failed write stops the body at the yield (ERR-17). Generated code gives each yield with its place. `capture` in generated graphs is left.
 
 ## SOURCE-4
 
@@ -788,4 +795,4 @@ hgraph: done
 
 hgl-rust: partial
 
-- The hand-written machine keeps locals in the frame, ends on return or completion and starts fresh in a new instance. Restore and source emission are left.
+- Lowering cuts the body into stages at each yield, and generated code is a state machine of them. The locals that two stages share lie in the frame. It ends on return or completion and starts fresh in a new instance. Restore is left.

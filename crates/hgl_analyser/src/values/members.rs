@@ -400,6 +400,15 @@ impl Typer<'_> {
     /// GEN-7 D1, TIME-1: require whole admission in the declaration
     /// where every type the requirement permits needs it.
     pub(super) fn requires_whole_admission(&self, ty: &Type) -> bool {
+        // GEN-7q: the `T?` of a type parameter has the children of T (TYPE-9).
+        let ty: &Type = match ty {
+            Type::Nullable(payload)
+                if matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. }) =>
+            {
+                payload
+            }
+            _ => ty,
+        };
         super::children::read_whole_all_valid(ty)
             || (matches!(ty, Type::Parameter { .. } | Type::PackMember { .. })
                 && (self.requires_struct(ty)
@@ -439,7 +448,13 @@ impl Typer<'_> {
             return value;
         }
         let names_fields = self.names_fields(node, &value.ty);
-        self.read_child_leaf(node, value, names_fields, Self::requires_whole_admission)
+        // TIME-1, TIME-7: a forwarded child has the admission of delta_value.
+        let admission: fn(&Self, &Type) -> bool = if self.modes.relays(node.at(), &value.ty) {
+            |_: &Self, _: &Type| false
+        } else {
+            Self::requires_whole_admission
+        };
+        self.read_child_leaf(node, value, names_fields, admission)
     }
 
     /// FN-1: only a reread with substituted inputs can need the original
@@ -1158,7 +1173,12 @@ impl<'a> Typer<'a> {
     /// a window, or the value a dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
     /// dictionary brackets ... are strict point-in-time reads"), or a
     /// pack entry under a constant key (FN-19).
-    pub(super) fn index(&mut self, node: Written<'_>) -> (ExprKind, Type) {
+    /// `fixed_list_result` is the destination of a direct publication (TIME-7).
+    pub(super) fn index(
+        &mut self,
+        node: Written<'_>,
+        fixed_list_result: Option<&Type>,
+    ) -> (ExprKind, Type) {
         let (Some(base), Some(index)) = (node.operand(Operand::Base), node.operand(Operand::Key))
         else {
             return (ExprKind::Unread, Type::Unknown);
@@ -1212,12 +1232,13 @@ impl<'a> Typer<'a> {
                     && (key.is_some()
                         || !matches!(self.modes.hook(), Some(Hook::When | Hook::Stop)))
                 {
-                    self.pack_input_read(
-                        pack,
-                        key,
-                        node,
-                        super::children::read_whole_all_valid(&ty),
-                    );
+                    // TIME-7: passing on a fixed-list input uses its delta's
+                    // admission. A whole copy still needs all_valid (TIME-1).
+                    let passes_on = self.reads_children()
+                        && !self.is_reference(pack)
+                        && fixed_list_result == Some(&ty);
+                    let needs_all_valid = !passes_on && super::children::read_whole_all_valid(&ty);
+                    self.pack_input_read(pack, key, node, needs_all_valid);
                 }
                 self.signal_read(pack, at, Some((&ty, node.text())));
             }
@@ -1677,6 +1698,15 @@ impl<'a> Typer<'a> {
         // EXPR-34, condition 5: whatever its key, the entry's type is a
         // member of the pack where the declaration names its tests.
         if self.modes.naming_tests() {
+            // GEN-7c, FN-19a: xs[0] selects the same member in every
+            // pass. Only xs[k] should expand with the loop's key.
+            let signature = self.env.signature;
+            if self.flow.symbolic_key_names().next().is_some()
+                && let Some(slot) = type_pack(&signature.parameters[pack], &signature.generics)
+                && let Some(member) = self.fixed_pack_member(slot, index)
+            {
+                return (ExprKind::DeferredPackRead, member);
+            }
             return self.pack_member(pack, index);
         }
         let (wanted, key) = match self.pack_entry_key(index) {
@@ -1790,20 +1820,10 @@ impl<'a> Typer<'a> {
     /// pack even after substitution has erased the name of its slot.
     fn queried_pack_entry(&self, pack: usize, key: &ConstantValue) -> Option<Type> {
         let types = self.env.inputs.type_packs?;
-        let Detail::Callable(signature) =
-            self.env.module.details.get(self.env.declaration_index()?)?
-        else {
-            return None;
-        };
-        let parameter = signature.parameters.get(pack)?;
-        if self.env.signature.parameters.get(pack)?.at != parameter.at {
-            return None;
-        }
-        let slot = type_pack(parameter, &signature.generics)?;
+        let generic = self.declared_type_pack(pack)?;
+        let parameter = &self.env.signature.parameters[pack];
         let (_, entries) = types.bindings().iter().find(|(at, entries)| {
-            *at == signature.generics[slot].at
-                && entries.forwarded_from.is_none()
-                && !entries.infer_from_arguments
+            *at == generic.at && entries.forwarded_from.is_none() && !entries.infer_from_arguments
         })?;
         entries
             .member_at(key, parameter.pack == Some(Pack::Positional))

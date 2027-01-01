@@ -29,6 +29,15 @@ const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
     return pending
 }
 
+# GEN-3, GEN-5. Start a batch whose sample must be Money.
+operator empty_amounts<U, T>(sample: U) -> list<T> requires T == Money
+impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn new_amount_batch(sample: Money) -> list<Money> {
+    let batch = empty_amounts(sample)
+    return batch
+}
+
 /** What a running summary has seen so far. */
 export struct Summary<T> {
     count: i64
@@ -68,6 +77,8 @@ test totals_start_at_zero {
 
 # GEN-5b, FN-15. Advance a local counter in place. A graph can only
 # lift the candidate that leaves its input alone.
+# GEN-6b. The two take `count` as different types, so the operator declares
+# `T` for it. With `count: i64` there, the second would be rejected.
 operator advance<T>(count: T) -> i64
 impl const fn advance(var count: i64) -> i64 {
     count += 1
@@ -80,6 +91,9 @@ test advancing_counts {
     var count = 5
     assert advance(count) == 6
     assert count == 6
+    assert advance(count) + count == 14
+    # EXPR-2: the first entry keeps the count before the call.
+    assert (count, advance(count)) == (7, 8)
     assert eval advance_input(count: [5, 7]) == [0, 0]
 }
 
@@ -200,7 +214,13 @@ struct SourceId { label: str }
 impl const fn compare_{ordered: false}(lhs: SourceId, rhs: SourceId) -> CmpResult =>
     if lhs.label == rhs.label { .equivalent } else { .unordered }
 
+const SOURCE: SourceId = SourceId(label: "venue")
+
+const fn source_match<const Matches: bool>() -> bool => Matches
+
 test source_identity {
     assert SourceId(label: "venue") == SourceId(label: "venue")
     assert SourceId(label: "venue") != SourceId(label: "consolidated")
+    assert source_match<(SOURCE == SourceId(label: "venue"))>()
+    assert !source_match<(SOURCE == SourceId(label: "consolidated"))>()
 }

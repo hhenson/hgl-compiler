@@ -306,8 +306,7 @@ impl<'a> Typer<'a> {
             placeless,
             provisional: facts.is_some()
                 && placing.generic_body
-                && node.ungrouped().callee().is_some()
-                && reads_by_place(self.env.program, node),
+                && super::contextual_result(self.env.program, node),
         };
         let mut argument =
             self.read_in_place(placing, &place, (value, unfitted), &mut placed.contextual);
@@ -724,16 +723,27 @@ impl<'a> Typer<'a> {
     }
 
     /// Neither the reference nor its receiving template supplies every generic.
-    pub(in crate::values) fn unresolved_reference(&mut self, node: &SourceUse, name: &TokenSite) {
+    pub(in crate::values) fn unresolved_reference(
+        &mut self,
+        node: &SourceUse,
+        name: &TokenSite,
+        missing: Option<&str>,
+    ) {
+        let name = name.text.as_ref();
+        let message = match missing {
+            Some(generic) => {
+                format!("the function type leaves generic `{generic}` unresolved in `{name}`")
+            }
+            None => {
+                format!("the function type does not determine every generic argument of `{name}`")
+            }
+        };
         self.results.diagnostics.emit(
             error(
                 Category::Type,
                 codes::GENERIC_UNRESOLVED,
                 node.at(),
-                format!(
-                    "the function type does not determine every generic argument of `{}`",
-                    name.text.as_ref()
-                ),
+                message,
                 "FN-17",
             )
             .with_note("supply the template's missing generic arguments explicitly"),

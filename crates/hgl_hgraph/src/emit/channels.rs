@@ -34,8 +34,8 @@ use hgl_analyser::hir::{Bind, Body, ReceivingForm, ServiceMember};
 use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::services::{
-    AdaptorBody, BodyId, ChannelSite, ChannelWiring, Composed, Received, ServicePlan, ServiceTypes,
-    Sites,
+    AdaptorBody, BodyId, ChannelInput, ChannelSite, ChannelWiring, Composed, Received, ServicePlan,
+    ServiceTypes, Sites,
 };
 use hgl_lower::wire::Call;
 
@@ -68,7 +68,7 @@ impl Emitter<'_> {
     fn channel_types(&mut self, ends: &ServiceTypes, at: Location) -> Option<String> {
         self.piece.channels = true;
         let mut schema = |ty: &Option<Type>| match ty {
-            Some(ty) => self.temporal_schema(ty, at),
+            Some(ty) => self.crossing_schema(ty, at),
             None => Some("void".to_string()),
         };
         Some(format!(
@@ -110,6 +110,8 @@ impl Emitter<'_> {
         &mut self,
         adaptor: &AdaptorBody,
         names: &names::LocalNames,
+        body: &mut Scope,
+        checks: &mut Vec<String>,
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let mut scope = Scope::with_names(self.program, &adaptor.body, names.clone());
@@ -126,16 +128,25 @@ impl Emitter<'_> {
         for called in &adaptor.calls {
             self.piece.channels = true;
             let name = names.local(&adaptor.body.locals, called.name);
-            let alternatives = self
+            let mut alternatives = self
                 .sites
                 .map(|sites| sites.alternatives(called.call))
                 .unwrap_or_default();
+            // SVC-13: even a single conditional call needs a record
+            // when its member may be read independently of the call.
+            if alternatives.is_empty()
+                && !called.members.is_empty()
+                && self
+                    .sites
+                    .is_some_and(|sites| sites.channels[called.call].composed != Composed::Once)
+            {
+                alternatives.push(called.call);
+            }
             if self
                 .sites
                 .is_some_and(|sites| sites.channels[called.call].composed == Composed::MemberOnly)
             {
-                // A lone fallback is already a direct member parameter.
-                // With alternatives it supplies the initial value only.
+                // Keep its port slot, without registering a possible caller.
                 if let Some(&first) = alternatives.first() {
                     groups.entry(first).or_default().push(format!(
                         "{{.name = {name}, .form = {LIBRARY}::Form::plain, .member_only = true}}"
@@ -165,11 +176,22 @@ impl Emitter<'_> {
                 "[[maybe_unused]] const {LIBRARY}::CallSites {sites}{{{}}};",
                 said.join(", ")
             ));
+            let called = &adaptor.calls[first];
+            if !called.members.is_empty() {
+                checks.push(format!("{sites}.check_members();"));
+                if said.len() == 1 {
+                    let start = called.name + ChannelInput::ALL.len();
+                    for local in start..start + called.members.len() {
+                        body.channel_members.insert(local, sites.clone());
+                    }
+                }
+            }
             for member in &adaptor.chosen {
                 if member.of.first().map(|(call, _)| *call) != Some(first) {
                     continue;
                 }
                 let local = |local: usize| names.local(&adaptor.body.locals, local);
+                body.channel_members.insert(member.local, sites.clone());
                 let of: Vec<String> = member.of.iter().map(|(_, one)| local(*one)).collect();
                 lines.push(format!(
                     "[[maybe_unused]] const auto {} = {sites}.member({WIRING}, {{{}}});",
@@ -297,15 +319,26 @@ impl Emitter<'_> {
             return Some(given);
         };
         for (place, call) in sites.channels.iter().enumerate() {
-            let instance = match plan.graphs[graph].member_inputs.get(&place) {
-                Some(&instance) => instance,
-                None => {
-                    plan.sends
-                        .iter()
-                        .find(|send| send.graph == graph && send.call == place)?
-                        .instance
+            if call.composed == Composed::MemberOnly {
+                // SVC-13: no instance supplies these ports. Wiring rejects
+                // any actual read unless a different site was composed.
+                let silent =
+                    |ty: &str| format!("::hglrt::never<::hgraph::TS<::hglrt::{ty}>>({WIRING})");
+                given.push(names::string(""));
+                given.push(silent("i64"));
+                if sites.reads(call.channel, ServiceMember::Status) {
+                    given.push(silent("channel_status"));
                 }
-            };
+                if sites.reads(call.channel, ServiceMember::Error) {
+                    given.push(silent("error"));
+                }
+                continue;
+            }
+            let instance = plan
+                .sends
+                .iter()
+                .find(|send| send.graph == graph && send.call == place)?
+                .instance;
             let channel = opened.get(&instance)?;
             given.push(names::string(&services.name(self.program, instance)));
             given.push(format!("{channel}.wake"));

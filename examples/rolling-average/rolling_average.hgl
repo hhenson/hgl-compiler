@@ -17,6 +17,16 @@ fn last_three(reading: f64) -> rolling_window<f64, 3, 2> {
     when { return reading }
 }
 
+/** Keep the first reading as a baseline (TIME-9, END-6). */
+fn baseline(reading: i64) -> rolling_window<i64, 2> {
+    inject out
+    when last_modified(out) == null { out = reading }
+}
+
+test a_baseline_window_keeps_its_first_arrival {
+    assert eval baseline(reading: [1, 2]) == [1, _]
+}
+
 /** Counts the samples of an optional sensor window once it is ready (TYPE-11, TYPE-14, FN-12). */
 fn sample_count(readings: rolling_window<f64, 3, 2>?) -> i64 => len(readings)
 
@@ -66,6 +76,17 @@ fn paired_count(a: f64, b: f64) -> i64 => feed_count([feed(a), feed(b)])
 test count_only_connected_feeds {
     assert eval paired_count(a: [1.0], b: [2.0]) == [2]
     assert eval feed_count(feeds: null) == []
+}
+
+# TIME-7, TYPE-11. Only the arrivals accepted here enter the second window.
+fn accepted_feed(r: Recent<f64>, take: bool) -> Recent<f64> {
+    when all_valid(r) && valid(take) { if take { return r } }
+}
+fn accepted_mean(reading: f64, take: bool) -> f64 =>
+    mean_of(accepted_feed(feed(reading), take).kept)
+
+test a_skipped_reading_stays_out_of_the_average {
+    assert eval accepted_mean([2.0, 30.0, 6.0], [true, false, true]) == [2.0, _, 4.0]
 }
 
 /** How much warmer it is indoors, over every pair of `batches`. */

@@ -488,6 +488,8 @@ fn admitted_arguments(
     if let Some((condition, held, _)) =
         typer.requires_told_with_packs(callee, &generics, &type_packs, None)
     {
+        // GEN-18: a request supplies no callback. An unknown law stays
+        // pending until a call supplies one, even with all generics given.
         // GEN-8a.3, GEN-2d: a binding from requires can close the request.
         // An omitted default can supply an instance but leaves admission open.
         if !took_default && held == Some(false) && !has_error_in(typer.results.diagnostics, at) {
@@ -598,6 +600,19 @@ fn completed(
         .collect()
 }
 
+/// GEN-15: only a definite refusal rules out an open instantiation.
+fn refuses_instance(
+    typer: &mut Typer<'_>,
+    target: (usize, usize),
+    generics: &[Argument],
+    packs: &[hir::TypePackArgument],
+) -> bool {
+    matches!(
+        typer.requires_told_with_packs(target, generics, packs, None),
+        Some((_, Some(false), _))
+    )
+}
+
 /// Materializes every non-test generic candidate of `operator` whose own
 /// generic parameters are completely fixed by `arguments` and whose `requires`
 /// hold (GEN-6, GEN-8).
@@ -632,10 +647,7 @@ fn materialize_operator(
     let projected = supplied.is_empty()
         || project_requested(&mut request, public, &supplied, &public_arguments);
     if (complete || request.found.iter().all(Option::is_some))
-        && matches!(
-            typer.requires_told_with_packs(target, &public_arguments, &supplied, None),
-            Some((_, Some(false), _))
-        )
+        && refuses_instance(typer, target, &public_arguments, &supplied)
     {
         report_no_candidate(typer, at, operator_declaration, complete);
         return Judged::default();
@@ -676,17 +688,12 @@ fn materialize_operator(
             };
             let bound = match bound {
                 CandidateBinding::Open(generics, packs) => {
-                    if !matches!(
-                        typer.requires_told_with_packs(
-                            (cand_module_index, cand_decl_index),
-                            &generics,
-                            &packs,
-                            None,
-                        ),
-                        Some((_, Some(false), _))
-                    ) {
-                        may_admit = true;
-                    }
+                    may_admit |= !refuses_instance(
+                        typer,
+                        (cand_module_index, cand_decl_index),
+                        &generics,
+                        &packs,
+                    );
                     continue;
                 }
                 CandidateBinding::Concrete(bound) => bound,
@@ -696,10 +703,7 @@ fn materialize_operator(
             // GEN-15: the operator's own `requires` is judged with every
             // argument the call would give it, a default included. GEN-5,
             // GEN-2d: a candidate a `requires` drops takes no default.
-            if matches!(
-                typer.requires_told_with_packs(target, &bound.public, &supplied, None),
-                Some((_, Some(false), _))
-            ) {
+            if refuses_instance(typer, target, &bound.public, &supplied) {
                 continue;
             }
             let condition = typer.requires_told_with_packs(

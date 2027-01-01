@@ -601,12 +601,21 @@ impl<'a> Typer<'a> {
                 None
             };
             let diagnostic = missing.unwrap_or_else(|| {
-                self.no_one_candidate(
+                let diagnostic = self.no_one_candidate(
                     (name.text.as_ref(), at),
                     public,
                     (given, wanted),
                     (!candidates.is_empty(), &selected),
-                )
+                );
+                // GEN-5 A6: a candidate for a generic result also has
+                // to satisfy the operator's own condition.
+                if selected.is_empty()
+                    && let Some(condition) = function_errors.public_condition
+                {
+                    diagnostic.with_related(condition, "the operator's requires condition")
+                } else {
+                    diagnostic
+                }
             });
             let diagnostic = if selected.is_empty() {
                 let of = (operator.module, operator.declaration);

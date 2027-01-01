@@ -51,7 +51,7 @@
 //! atomic position, a tuple as a list's element in a struct's bundle, or as that of
 //! a window that is not itself the field, a struct or a tuple with a part whose form is not a scalar's, an enum's, a
 //! nullable's, a list's, a window's, a set's, a dictionary's or another of
-//! this family's, and a read of a part of `out`.
+//! this family's.
 
 use std::cell::RefCell;
 
@@ -673,7 +673,8 @@ fn bundle_field(
         Type::Delta(_) | Type::Error | Type::Result { .. } => cpp_type(program, ty),
         // TYPE-14: an optional struct field holds the struct's own schema,
         // or nothing, as hgraph's `Optional` of it (`std::optional<S>`), and
-        // an optional error or result (ERR-15) the atomic it is.
+        // an optional error or result (ERR-15) the atomic it is. Core IDs
+        // use their scalar schema as the payload (CSVC-6, TYPE-9).
         Type::Nullable(inner)
             if matches!(
                 **inner,
@@ -686,6 +687,7 @@ fn bundle_field(
                         ..
                     }
             ) || enumeration(program, inner)
+                || id(program, inner)
                 || is_native_value(program, inner) =>
         {
             let payload = bundle_field(program, inner, depth, checked)?;
@@ -883,7 +885,8 @@ pub(super) fn enumeration(program: &Program, ty: &Type) -> bool {
 /// The form of a part of a struct or a tuple, a field or a position, of
 /// type `ty`: hgraph's schema of it, where it is one whose value the
 /// library reads and publishes whole or part by part (structs.h): a
-/// scalar's or an enum's `TS<T>`, a nullable's `TS<Optional<T>>`, a
+/// scalar's or an enum's `TS<T>`, a nullable's `TS<Optional<T>>`, or `null_or`
+/// of V's form where V has parts, a
 /// struct's, a tuple's or an atomic struct's of this family, and a list's,
 /// a window's, a set's or a dictionary's, read and published through its own form
 /// (TYPE-9, TYPE-11; endpoints.h, `whole` and `publisher`). Asked of the dispatch
@@ -909,6 +912,7 @@ fn part_schema(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     ) || matches!(ty, Type::Atomic(payload) if matches!(**payload, Type::Named { .. }));
     let whole = cpp_type(program, ty).map(|written| format!("::hgraph::TS<{written}>"));
     let nullable = match ty {
+        Type::Nullable(_) if super::nullables::with_parts(emitter, ty) => Some(schema.clone()),
         Type::Nullable(inner) => cpp_type(program, inner)
             .map(|written| format!("::hgraph::TS<::hgraph::Optional<{written}>>")),
         _ => None,
@@ -1041,6 +1045,12 @@ fn form(emitter: &mut Emitter, ty: &Type) -> Option<Form> {
     }
 }
 
+/// True where a temporal value of `ty` is a struct or a tuple with an endpoint for
+/// each field or position (TYPE-9).
+pub(super) fn has_parts(emitter: &mut Emitter, ty: &Type) -> bool {
+    matches!(form(emitter, ty), Some(Form::Struct(_) | Form::Tuple(_)))
+}
+
 impl Family for Structs {
     fn schema(&self, emitter: &mut Emitter<'_>, ty: &Type) -> Option<String> {
         match form(emitter, ty)? {
@@ -1075,9 +1085,8 @@ impl Family for Structs {
                 // `NativeTSB` where each is as its mapping has it, and
                 // otherwise, an optional field or an atomic one, at any
                 // depth, `NominalTSB` of each field's own form.
-                if held_form(program, ty) {
-                    // hgraph's held form of the struct (RFC 0046): its
-                    // name, with these fields' forms.
+                let parted = super::nullables::holds_with_parts(program, ty);
+                if parted || held_form(program, ty) {
                     let ns = runtime::NAMESPACE;
                     let origin = if super::composites::changes_whole(ty) {
                         let delta = cpp_type(program, &Type::delta(ty.clone()))?;
@@ -1087,6 +1096,15 @@ impl Family for Structs {
                     };
                     // A struct with no field has no part to separate.
                     let parts: String = parts.iter().map(|part| format!(", {part}")).collect();
+                    // TYPE-9: hgraph's held form projects the ordinary bundle,
+                    // whose `Optional` of a struct is no mark and struct.
+                    if parted {
+                        return Some(format!(
+                            "::hgraph::NominalTSB<::{ns}::parted<{origin}{parts}>{parts}>"
+                        ));
+                    }
+                    // hgraph's held form of the struct (RFC 0046): its
+                    // name, with these fields' forms.
                     let parents = held_parents(emitter, ty)?;
                     Some(format!(
                         "::hgraph::NominalTSB<::hgraph::HeldNominalBundle<{origin}, {parents}{parts}>{parts}>"
@@ -1280,7 +1298,7 @@ impl Family for Structs {
             // that child's admission", which the analyser has proved; it
             // is read as the child's own form reads it.
             ExprKind::Field { .. } | ExprKind::Index { .. } if hook => {
-                let Some((view, out)) = child_view(emitter, scope, value) else {
+                let Some((view, _)) = child_view(emitter, scope, value) else {
                     if !below_a_list(emitter, scope, value) {
                         return None;
                     }
@@ -1290,9 +1308,8 @@ impl Family for Structs {
                     let native = checked_reader(emitter, scope, value, true, false);
                     return Some(format!("::{}::{native}({view})", runtime::NAMESPACE));
                 };
-                if out {
-                    return Some(emitter.missing(value.at, "a read of a part of `out`"));
-                }
+                // TIME-7. A child of out sees the writes so far through
+                // the same view used to write it, even if a sibling is absent.
                 scope.read = true;
                 scope.acted = true;
                 // TIME-9: an optional child that is not valid is null. Any other
@@ -1392,10 +1409,7 @@ impl Family for Structs {
             return true;
         }
         let ty = child_type(emitter, scope, place);
-        if super::nullables::refuses_tuple_delta(emitter, &ty, &value.ty, value.at)
-            || super::losses::refuses_lost_field(emitter, &ty, value)
-            || super::windows::refuses_whole(emitter, value)
-        {
+        if super::windows::refuses_whole(emitter, value) {
             return true;
         }
         let written = emitter.expression(scope, value);

@@ -5,6 +5,10 @@ const noon: time = @12:00
 const instant: datetime = @2026-07-24T12:00Z
 const offset: datetime = @2026-07-24T12:00+04:00
 const civil: civil_datetime = @2026-07-24T12:00
+# OPS-10, ERR-9: the shift starts at the date's midnight.
+const first: civil_datetime = @0001-01-01 - 0us
+# expect-error(type, "constant.failure")
+const before_first: civil_datetime = @0001-01-01 - 1us
 const zoned: zoned_datetime = @2026-07-24T12:00[Europe/London]
 const written: zoned_datetime = @2026-07-24T12:00+01:00[Europe/London]
 const early_new_york: zoned_datetime = @1883-11-02T00:03:58[America/New_York]
@@ -13,6 +17,7 @@ const elapsed: duration = 1h30m
 const settles: tenor = 3M
 
 test literals {
+    assert first == @0001-01-01T00:00
     assert @2026-07-24T12:00 + 100s == @2026-07-24T12:01:40
     assert zoned == written
     assert @1884-01-01T00:00-05:00[America/New_York] - 60d == early_new_york
@@ -226,7 +231,13 @@ fn resize_entry(shrink: bool) -> dict<i64, list<i64>> {
     }
 }
 
+# TYPE-10, TYPE-16e, ERR-18
+fn resize_pair(n: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(size_modified: n) }
+}
+
 test resize_one_entry {
+    assert raises("value.size_mismatch") { eval resize_pair([1]) }
     assert eval resize_entry(shrink: [false, true]) ==
         [{0: [1, 2, 3], 1: [4]}, {0: [1, 2], 1: [4]}]
 }
@@ -279,6 +290,25 @@ test one_field_of_an_entry {
     ]
 }
 
+/** Each name's two prices, never more than 2.0 apart: the entry just written is read whole. */
+fn narrowed(name: str, bid: f64, ask: f64) -> dict<str, Sides> {
+    inject out
+    when {
+        out[name] = Sides(bid: bid, ask: ask)
+        if all_valid(out[name]) {
+            let sides = out[name]
+            if sides.ask - sides.bid > 2.0 { out[name].ask = sides.bid + 2.0 }
+        }
+    }
+}
+
+test a_whole_entry_just_written {
+    assert eval narrowed(name: ["a", "b"], bid: [1.0, 2.0], ask: [9.0, 3.0]) == [
+        {"a": Sides(bid: 1.0, ask: 3.0)},
+        delta<dict<str, Sides>>(updated: {"b": delta<Sides>(bid: 2.0, ask: 3.0)}),
+    ]
+}
+
 /** The price while it is one: a negative price clears the result. */
 fn priced(price: f64) -> f64 {
     inject out
@@ -317,6 +347,21 @@ fn one_side(price: f64) -> Quote {
 
 test clears_a_field {
     assert eval one_side(price: [2.0, 1.0]) == [Quote(bid: 2.0, ask: 2.0), delta<Quote>(bid: 1.0, removed: {"ask",})]
+}
+
+struct Pair {
+    a: i64
+    b: i64
+}
+fn first_only(x: i64) -> Pair? {
+    inject out
+    when {
+        if x > 1 { out = Pair(a: x, b: x) } else { invalidate(out.b) }
+    }
+}
+
+test clears_a_field_of_a_nullable {
+    assert eval first_only(x: [2, 1]) == [Pair(a: 2, b: 2), delta<Pair>(removed: {"b",})]
 }
 
 fn cleared_first(price: f64) -> f64 {

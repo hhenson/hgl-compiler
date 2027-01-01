@@ -142,8 +142,8 @@ impl Wiring {
 
     /// A temporal switch with fixed cases (CTRL-2, CTRL-6, CTRL-15).
     /// The selector is an integer, a boolean, a text or a member of an enum. Each
-    /// branch gives a wire of a scalar, a set or a dictionary of some, or those of
-    /// the parts of a composite. Any of them may be one brought in with
+    /// branch gives a wire of a scalar, a nullable, an `atomic` composite, a set or a
+    /// dictionary, or those of the parts of a composite. Several results are such parts. Any of them may be one brought in with
     /// [`outer`](Self::outer).
     pub fn switch<K, W>(
         &mut self,

@@ -8,6 +8,7 @@ use super::SourceUse;
 use super::arguments::endpoint_argument;
 use super::children::OwnTick;
 use super::modes::Modes;
+use super::written::Written;
 use crate::body::{Slot, TokenSite};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -27,7 +28,7 @@ use crate::hir::{
 use crate::instance_set::walk_nested_calls;
 use crate::program::{DeclarationKind, Module, Phase, Role};
 use crate::types::{
-    Argument, CallArguments, ConstantValue, Detail, GenericKind, NamedKind, Scalar, Signature, Type,
+    Argument, CallArguments, ConstantValue, Detail, GenericKind, Scalar, Signature, Type,
 };
 use crate::{codes, error};
 
@@ -49,9 +50,16 @@ impl<'a> Typer<'a> {
     /// under manual admission, as a `when` under `valid([])` does: no
     /// header stands over it, so each payload read is dominated by a
     /// guard".
-    pub(super) fn payload_read(&mut self, local: LocalId, at: Location) {
-        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty);
-        self.input_read(local, at, whole);
+    ///
+    /// ERR-12: a comparison with null reads no whole value, and needs the
+    /// input's validity alone (`tested_for_null`).
+    pub(super) fn payload_read(&mut self, local: LocalId, node: Written<'_>) {
+        // TIME-1, TIME-4: passing on an input still requires its admission.
+        let input = &self.flow.locals()[local].ty;
+        let whole = self.requires_whole_admission(input)
+            && !self.modes.relays(node.at(), input)
+            && !self.tested_for_null(node);
+        self.input_read(local, node.at(), whole);
     }
 
     /// END-3: a delta read needs the input's validity, but reads no
@@ -282,7 +290,7 @@ if only.sequence() && only.view().entries().next().is_none());
             let given = arguments.len();
             arguments.retain(|argument| !self.own_tick(read, at, argument));
             if arguments.is_empty() && given != 0 && !none {
-                return (ExprKind::Unread, read.ty());
+                return (ExprKind::Unread, Type::Unknown);
             }
         }
         if matches!(
@@ -416,10 +424,16 @@ if only.sequence() && only.view().entries().next().is_none());
             && inputs.contains(&out)
         {
             match self.modes.hook() {
-                Some(Hook::Start) => self.out_lifecycle(
-                    at,
-                    "`out` is neither read nor written in `start`".to_string(),
-                ),
+                Some(Hook::Start) => {
+                    self.out_lifecycle(
+                        at,
+                        "`out` is neither read nor written in `start`".to_string(),
+                    );
+                    // TIME-7: a rejected tick read has no value to fit.
+                    if operation == EndpointOperation::Modified {
+                        return (ExprKind::Unread, Type::Unknown);
+                    }
+                }
                 Some(Hook::Stop) if writes => {
                     self.out_lifecycle(at, "`out` is read in `stop`, and not written".to_string());
                 }
@@ -437,6 +451,10 @@ if only.sequence() && only.view().entries().next().is_none());
             // TYPE-16). For a scalar it is the value published".
             EndpointOperation::DeltaValue => {
                 let input = inputs.as_ref().and_then(|inputs| inputs.first()).copied();
+                // TIME-5, TIME-7: its lifecycle error is already reported.
+                if input.is_some() && self.modes.hook() == Some(Hook::Start) {
+                    return (ExprKind::Unread, Type::Unknown);
+                }
                 let of = input.map(|input| self.flow.locals()[input].ty.clone());
                 // FN-16: "the endpoint operations take them (TIME-9),
                 // `delta_value` aside ... A read of the value or of the
@@ -452,9 +470,7 @@ if only.sequence() && only.view().entries().next().is_none());
                     // delta requires its admission, including in a result
                     // or nullable place. A delta is not a whole payload
                     // read of every child of a type with children.
-                    if let Some(input) = input.filter(|&input| self.is_temporal_input(input))
-                        && self.modes.hook() != Some(Hook::Start)
-                    {
+                    if let Some(input) = input.filter(|&input| self.is_temporal_input(input)) {
                         self.delta_read(input, at);
                     }
                     delta
@@ -946,6 +962,10 @@ pub(crate) fn node_endpoint_reads(
         .iter()
         .map(|generic| generic.at)
         .collect();
+    let generic_window = |ty: &Type| {
+        matches!(ty, Type::RollingWindow { maximum, .. }
+            if maximum.value.names_one_of(&parameters))
+    };
     let depends_on_shape = |local: LocalId, delta: bool| {
         let Some(parameter) = signature.parameters.get(local) else {
             return false;
@@ -954,10 +974,7 @@ pub(crate) fn node_endpoint_reads(
             return false;
         }
         let source = parameter.ty.omission_removed();
-        let unsettled = matches!(source, Type::Parameter { .. })
-            || delta
-                && matches!(source, Type::RollingWindow { maximum, .. }
-                    if maximum.value.names_one_of(&parameters));
+        let unsettled = type_parameter(source).is_some() || delta && generic_window(source);
         unsettled
             && concrete.is_none_or(|(concrete, _)| {
                 let ty = concrete.parameters[local].ty.omission_removed();
@@ -968,20 +985,31 @@ pub(crate) fn node_endpoint_reads(
                 }
             })
     };
-    // GEN-7q.1: a child whose type is a type parameter, `d["a"]` of a
-    // `dict<str, T>`. Its shape is the argument the instance gives.
-    let child_depends_on_shape = |ty: &Type| {
-        let Type::Parameter { at, .. } = ty else {
+    // GEN-7q.1, TYPE-11: the instance can supply the child itself
+    // (T or T?) or just the maximum of its window.
+    let child_depends_on_shape = |ty: &Type, delta: bool| {
+        let ty = ty.omission_removed();
+        if delta && generic_window(ty) {
+            return concrete.is_none_or(|(_, arguments)| {
+                let map: Vec<_> = parameters.iter().copied().zip(arguments).collect();
+                duration_window(&crate::declared::substitute_within(ty, &map))
+            });
+        }
+        let Some(at) = type_parameter(ty) else {
             return false;
         };
-        let Some(position) = parameters.iter().position(|parameter| parameter == at) else {
+        let Some(position) = parameters.iter().position(|&parameter| parameter == at) else {
             return false;
         };
         concrete.is_none_or(|(_, arguments)| {
-            matches!(
-                arguments.get(position),
-                Some(Argument::Type(ty)) if whole_read_depends_on_shape(ty)
-            )
+            let Some(Argument::Type(given)) = arguments.get(position) else {
+                return false;
+            };
+            if delta {
+                duration_window(given.omission_removed())
+            } else {
+                whole_read_depends_on_shape(given)
+            }
         })
     };
     let mut pending = false;
@@ -1004,6 +1032,19 @@ pub(crate) fn node_endpoint_reads(
     pending || reads_child_where(&body.statements, &child_depends_on_shape)
 }
 
+/// Where the type parameter T is written that decides the children of `ty`, a T
+/// or a `T?`, which has T's (GEN-7q.1, TYPE-9); none for any other type.
+fn type_parameter(ty: &Type) -> Option<Location> {
+    let ty: &Type = match ty {
+        Type::Nullable(payload) => payload,
+        _ => ty,
+    };
+    match ty {
+        Type::Parameter { at, .. } => Some(*at),
+        _ => None,
+    }
+}
+
 /// Whether a whole read of a `ty` has an admission or a form that a scalar's
 /// has not: a struct, a tuple or a fixed list needs its `all_valid` (TIME-1),
 /// and a read of a dictionary or an unsized list can fail (ERR-14).
@@ -1014,20 +1055,25 @@ fn whole_read_depends_on_shape(ty: &Type) -> bool {
 
 /// Whether `statements` read a child whose type `wanted` holds of, in the
 /// body of an anonymous function they call or pass on too (FN-14). A child
-/// that an endpoint operation or an inferred `let` names is not read there
-/// (TIME-9, ERR-14). A part of an ordinary value counts as well: the
-/// instance then reads its body again, and that read needs no guard.
-fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type) -> bool) -> bool {
+/// named by `delta_value` is judged for its delta alone (TYPE-11). Other
+/// endpoint operations and an inferred `let` only name it (TIME-9, ERR-14).
+/// A part of an ordinary value counts too. The instance then reads its
+/// body again, and that read needs no guard.
+fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type, bool) -> bool) -> bool {
     // The named children are identified by address. The walk visits what
     // names a child before the child.
     let mut named: Vec<*const Expr> = Vec::new();
     let mut found = false;
     walk_nested_calls(statements, &mut |value| match &value.kind {
-        ExprKind::ChildEndpoint { child, .. } | ExprKind::ChildEndpointOf(child) => {
+        ExprKind::ChildEndpoint { operation, child } => {
             named.push(&**child);
+            if *operation == EndpointOperation::DeltaValue {
+                found |= wanted(&child.ty, true);
+            }
         }
+        ExprKind::ChildEndpointOf(child) => named.push(&**child),
         ExprKind::Index { .. } | ExprKind::Field { .. } | ExprKind::BoundChild(_) => {
-            found |= wanted(&value.ty) && !named.contains(&std::ptr::from_ref(value));
+            found |= !named.contains(&std::ptr::from_ref(value)) && wanted(&value.ty, false);
         }
         _ => {}
     });
@@ -1037,6 +1083,17 @@ fn reads_child_where(statements: &[Stmt], wanted: &dyn Fn(&Type) -> bool) -> boo
 /// The shape of an endpoint.
 #[ext(EndpointShapes)]
 impl Type {
+    /// TIME-9: `all_valid` takes a window or a type with children, or a `V?` of
+    /// one (TYPE-9). An unknown type is not judged. What a type parameter is
+    /// known to be is for its declaration to say (`takes_all_valid` of the
+    /// typing pass).
+    pub fn all_valid_shape(&self) -> bool {
+        let shape = children::of_nullable(self);
+        children::collection(shape)
+            || matches!(shape, Type::RollingWindow { .. } | Type::Unknown)
+            || matches!(shape, Type::Nullable(payload) if **payload == Type::Unknown)
+    }
+
     /// TIME-9a.3: these core calls can use the structure of a list or
     /// dictionary without taking an ordinary value from its children.
     pub fn structure_only(&self, program: &crate::Program, callee: &crate::hir::Callee) -> bool {
@@ -1057,24 +1114,6 @@ impl Type {
     pub fn has_window_field(&self, program: &crate::Program) -> bool {
         !matches!(super::held::struct_with_a_window(program, self), Ok(None))
     }
-
-    /// TIME-9: `all_valid` takes a window or a type with children. An unknown
-    /// type is not judged. What a type parameter is known to be is for its
-    /// declaration to say (`takes_all_valid` of the typing pass).
-    pub fn all_valid_shape(&self) -> bool {
-        matches!(
-            self,
-            Type::List { .. }
-                | Type::Tuple(_)
-                | Type::Dict { .. }
-                | Type::Named {
-                    kind: NamedKind::Struct,
-                    ..
-                }
-                | Type::RollingWindow { .. }
-                | Type::Unknown
-        )
-    }
 }
 
 impl Typer<'_> {
@@ -1087,6 +1126,12 @@ impl Typer<'_> {
                 self.parameter_takes_all_valid(ty, *at, &self.requirement_facts())
             }
             Type::PackMember { .. } => self.requires_struct(ty),
+            // TYPE-9: a `T?` has the children of the `T`.
+            Type::Nullable(payload)
+                if matches!(**payload, Type::Parameter { .. } | Type::PackMember { .. }) =>
+            {
+                self.takes_all_valid(payload)
+            }
             _ => ty.all_valid_shape(),
         }
     }

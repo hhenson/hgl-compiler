@@ -224,7 +224,7 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     }
     // Nor does it take more than the step reads.
     for other in [
-        "crates/hgl_analyser/src/tests.rs",
+        "crates/hgl_analyser/src/tests/mod.rs",
         "crates/hgl_program/src/body/goldens/types.hgl",
         "examples/pricing/README.md",
     ] {
@@ -342,6 +342,131 @@ fn the_runtime_steps_start_for_each_file_they_read() {
     }
 }
 
+/// #5141: keep the native gates and their integration step on the same inputs.
+#[test]
+fn the_native_gates_only_exclude_standalone_rust_tests() {
+    let tree = Tree::repository();
+    let (build, tests) = (tree.table("recipe.toml"), tree.table("tests.toml"));
+    let paths = &step(&tests, "gate-core")["paths"];
+    let gate = Filter::new(paths);
+    for prefix in ["", "macos-"] {
+        for name in ["gate-core", "gate-sdk", "sdk-integration"] {
+            let name = format!("{prefix}{name}");
+            assert_eq!(&step(&tests, &name)["paths"], paths, "{name}");
+        }
+        for name in ["sdk-full", "sdk-integration-full", "sdk-sanitize-full"] {
+            assert!(
+                step(&tests, &format!("{prefix}{name}"))
+                    .get("paths")
+                    .is_none()
+            );
+        }
+    }
+    assert!(step(&tests, "check-lists").get("paths").is_none());
+    assert!(
+        step(&tests, "macos-core-cases-sanitize")
+            .get("paths")
+            .is_none()
+    );
+
+    let inert = Filter::new(&build["inert"]);
+    let excluded: BTreeSet<_> = build["inert"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|path| path.starts_with("runtime/rust/"))
+        .collect();
+    assert!(!excluded.is_empty());
+    for path in &excluded {
+        assert!(
+            path.starts_with("runtime/rust/tests/")
+                && !path.starts_with("runtime/rust/tests/baseline/")
+                && !path.starts_with("runtime/rust/tests/common/")
+                && !path.contains('*'),
+            "{path}"
+        );
+        assert!(tree.exists(path) && !tree.is_folder(path), "{path}");
+        assert!(
+            !gate.has(path),
+            "{path} is both a gate input and an exclusion"
+        );
+    }
+    let steps = [&build, &tests].map(|plan| plan["step"].as_array().unwrap());
+    let filters = steps.into_iter().flatten().filter_map(|s| s.get("paths"));
+    let known: Vec<_> = filters.map(Filter::new).collect();
+    let is_known = |path: &str| inert.has(path) || known.iter().any(|filter| filter.has(path));
+    for path in tree.files("runtime/rust") {
+        assert!(
+            gate.has(&path) || excluded.contains(path.as_str()) || !is_known(&path),
+            "{path} is known to the planner but does not start the native gates"
+        );
+    }
+    for path in [
+        "runtime/rust/tests/graph/new_test.rs",
+        "unknown-input/new-file",
+        ".gitignore",
+    ] {
+        assert!(!is_known(path), "{path}");
+    }
+
+    // The Rust pack embeds what its build script names, including whole folders.
+    let carried =
+        sources::named_by_build_script(&tree, "crates/hgl_rust", "crates/hgl_rust/build.rs");
+    assert!(carried.contains("runtime/rust/tests/common/mod.rs"));
+    gate.covers("native gates", &carried);
+
+    // Follow the SDK harness, packed Core verifier and CLI entry point.
+    let mut read = BTreeSet::new();
+    for (krate, entry, tests) in [
+        ("crates/hgl_cli", "tests/hgraph.rs", true),
+        ("crates/hgl_cli", "src/main.rs", false),
+        ("crates/hgl_build_tool", "src/main.rs", false),
+        ("crates/hgl_hgraph", "build.rs", false),
+        ("crates/hgl_hgraph_driver", "build.rs", false),
+    ] {
+        read.extend(sources::cross_tree_inputs(
+            &tree,
+            krate,
+            &format!("{krate}/{entry}"),
+            tests,
+            "runtime/rust/tests",
+        ));
+    }
+    assert!(read.contains("runtime/rust/tests/baseline/hgraph.txt"));
+    for path in read {
+        assert!(
+            !excluded.contains(path.as_str()),
+            "native pack reads {path}"
+        );
+    }
+
+    // Shell commands can name a Rust test directory independently of the readers.
+    let named = Regex::new(r"runtime/(?:rust|engine)/tests(?:/[\w.-]+)*").unwrap();
+    for reader in tree.files("scripts") {
+        let Ok(source) = fs::read_to_string(tree.0.join(&reader)) else {
+            continue;
+        };
+        for line in source.lines().map(str::trim_start) {
+            if line.starts_with("//") || line.starts_with('#') {
+                continue;
+            }
+            for path in named.find_iter(line) {
+                let path = path
+                    .as_str()
+                    .replacen("runtime/engine/", "runtime/rust/", 1);
+                let folder = format!("{path}/");
+                assert!(
+                    excluded.iter().all(
+                        |&excluded| excluded != path.as_str() && !excluded.starts_with(&folder)
+                    ),
+                    "{reader} names {path}, which reaches a native gate exclusion"
+                );
+            }
+        }
+    }
+}
+
 /// A path that no filter knows starts every step, so each of these also has to
 /// be known.
 #[test]
@@ -358,17 +483,18 @@ fn the_filters_leave_out_what_the_steps_cannot_see() {
         assert!(!runtime.has(path), "the runtime steps: {path}");
     }
     for path in [
-        "crates/hgl_analyser/src/tests.rs",
-        "crates/hgl_analyser/src/values/candidates/tests.rs",
+        "crates/hgl_analyser/src/tests/mod.rs",
+        "crates/hgl_analyser/src/values/candidates/tests/mod.rs",
         "crates/hgl_analyser/tests/analyser/expected_calls.rs",
         "crates/hgl_hgraph/build.rs",
-        "crates/hgl_lower/src/operations_tests.rs",
+        "crates/hgl_lower/src/tests/operations.rs",
         "crates/hgl_lower/src/tests/service_bodies.rs",
         "crates/hgl_parser/tests/total.rs",
-        "crates/hgl_program/src/body/tests.rs",
-        "crates/hgl_rust/src/maps_tests.rs",
+        "crates/hgl_program/src/body/tests/mod.rs",
+        "crates/hgl_rust/src/tests/maps.rs",
         "examples/pricing/README.md",
         "runtime/rust/net/src/lib.rs",
+        "runtime/rust/tests/baseline/activity.hgl",
         "runtime/rust/tests/graph/main.rs",
         "scripts/check-doc-browser.mjs",
         "scripts/pack/keep-runtime",
@@ -457,6 +583,138 @@ fn each_way_to_name_an_input_is_found() {
             "extra/in.txt",
         ]
     );
+}
+
+#[test]
+fn the_native_reader_follows_external_modules_and_reads() {
+    let library = r#"
+        #[path = "../../extra/reader.rs"]
+        mod reader;
+        fn contents() {
+            let file = workspace().join("extra").join("in.txt");
+            fs::read(file);
+            Command::new("sh").args(["-c", "cat extra/command.txt"]);
+        }
+    "#;
+    let (_root, tree) = crate_with(library, "");
+    fs::write(tree.0.join("extra/reader.rs"), "").unwrap();
+    fs::write(tree.0.join("extra/command.txt"), "").unwrap();
+    let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra");
+    assert!(found.contains("extra/reader.rs"));
+    assert!(found.contains("extra/in.txt"));
+    assert!(found.contains("extra/command.txt"));
+    assert!(!found.contains("extra/other.txt"));
+
+    fs::create_dir(tree.0.join("extra/nested")).unwrap();
+    fs::write(tree.0.join("extra/nested/input.txt"), "").unwrap();
+    for (body, reads_child) in [
+        (r#"collect(&workspace().join("extra"));"#, true),
+        (
+            r#"Command::new("sh").args(["-c", "find extra -type f -exec cat {} +"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep extra README.md"]);"#,
+            false,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -r marker extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -r extra README.md"]);"#,
+            false,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -r 'match extra here' README.md"]);"#,
+            false,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -rn marker extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -r marker 2>&1 extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -r marker &>log extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep marker README.md & cat extra/nested/input.txt"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -r -n marker extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -R -e marker extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep 'extra/nested/input.txt' README.md;cat extra/nested/input.txt"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep 'marker'; grep -r marker extra"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep --regexp='marker; cat extra/nested/input.txt' README.md"]);"#,
+            false,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -f extra/nested/input.txt README.md"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -nfextra/nested/input.txt README.md"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep --file extra/nested/input.txt README.md"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep --file=extra/nested/input.txt README.md"]);"#,
+            true,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "grep -eextra/nested/input.txt README.md"]);"#,
+            false,
+        ),
+        (
+            r#"Command::new("sh").args(["-c", "find a -name extra"]);"#,
+            false,
+        ),
+        (r#"workspace().join("extra").is_dir();"#, false),
+        (r#"fs::metadata(workspace().join("extra"));"#, false),
+        (r#"workspace().join("extra");"#, false),
+        (
+            r#"workspace().join({ fs::read(workspace().join("extra/nested/input.txt")); "out" });"#,
+            true,
+        ),
+        (
+            r#"workspace().join({ fs::read(workspace().join("extra/nested/input.txt")); "out" }).is_dir();"#,
+            true,
+        ),
+        (
+            r#"let path = workspace().join({ fs::read(workspace().join("extra/nested/input.txt")); "out" });"#,
+            true,
+        ),
+    ] {
+        let library = format!("fn contents() {{ {body} }}");
+        fs::write(tree.0.join("a/src/lib.rs"), library).unwrap();
+        let found = sources::cross_tree_inputs(&tree, "a", "a/src/lib.rs", false, "extra/nested");
+        assert_eq!(
+            found.contains("extra/nested/input.txt"),
+            reads_child,
+            "{body}"
+        );
+        assert!(!found.contains("extra/other.txt"), "{body}");
+    }
 }
 
 #[test]

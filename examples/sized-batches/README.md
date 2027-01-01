@@ -13,6 +13,10 @@ missing or of any length, and are totalled too.
 
 ## Features
 
+- `opening_reading` follows the first position of a nullable pair. A missing
+  pair clears that position until another reading arrives ([TYPE-9][types],
+  [TIME-9][temporal]).
+
 - `batch_close` calls `is_closing` for each named reading. With no closing
   reading, `close_or_zero` uses its default of zero ([FN-19a][functions],
   [CTRL-16][control]).
@@ -51,6 +55,8 @@ missing or of any length, and are totalled too.
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
   lets it call `reduce(add_, fills)` without a start value. The example
   supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
+- `offered_total` sums the distinct batch sizes in a set in any order
+  ([RED-4](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
@@ -59,6 +65,9 @@ missing or of any length, and are totalled too.
 - `primary_update` publishes the primary reading's change from a pack of
   live readings. It uses `modified(readings[0])` to admit that entry's
   delta ([FN-19][functions], [TIME-4][temporal]).
+- `route_primary_pair` relays the selected readings pack entry. Switching
+  to a quiet backup publishes its held readings and removes positions it
+  does not hold ([FN-19][functions], [TIME-7][temporal], [TIME-10][temporal]).
 - A graph, `weighted`, whose loop over a constant range gives each position
   as a generic argument and to a constant `if` ([CTRL-16][control],
   [EXPR-17][expressions]).
@@ -201,16 +210,27 @@ The second call supplies an optional batch, so the nullable candidate
 handles the missing value ([TYPE-14][types]). Each Boolean flag passed to
 `observations` counts as one reading.
 
-The checker also selects the nullable candidate for an optional pair.
-Running that conversion on HGraph is still [open](https://github.com/hhenson/hgl-compiler/issues/2467).
+For an optional pair, the nullable candidate receives both readings
+as a growing list when present and null otherwise ([TYPE-10][types]).
+The same conversion applies to default pairs.
 
 ```hgl
 const fn pair_total(pair: list<f64, 2>?) -> f64 => batch_total(pair)
+
+# UNIT-8, TYPE-10: an omitted batch can supply a pair or null.
+const OPENING_PAIR: list<f64, 2>? = [2.0, 5.0]
+const NO_PAIR: list<f64, 2>? = null
+const fn opening_total(values: list<f64>? = OPENING_PAIR) -> f64 => batch_total(values)
+const fn no_readings(values: list<f64>? = NO_PAIR) -> bool => values == null
 
 test batch_totals_accept_missing_readings {
     let missing: list<f64>? = null
     assert batch_total([2.0, 5.0]) == 7.0
     assert batch_total(missing) == 0.0
+    assert pair_total([2.0, 5.0]) == 7.0
+    assert pair_total(null) == 0.0
+    assert opening_total() == 7.0
+    assert no_readings()
     assert observations(true) + observations(false) == 2
 }
 ```
@@ -402,7 +422,8 @@ test a_ratio_check_runs_alongside_raw_fills {
 The size of a batch need not be written out. A value function of constants
 computes it where the call is compiled, so `quiet` is a `list<f64, 4>`
 ([GEN-8][generics]). The same calculation inside `ok` supplies a fixed
-result to `usable_size`.
+result to `usable_size`. In `backup_batch`, the original batch gives
+`N` its value and `M == N` sets the backup's size to four ([GEN-3c][generics]).
 
 ```hgl
 /** How many readings a batch holds for so many venues, two from each. */
@@ -413,6 +434,10 @@ const VENUES: i64 = 2
 /** A batch of one size that repeats a quiet market's reading. */
 const fn flat_batch<const N: i64>(reading: f64) -> list<f64, N> => [for i in 0..<N: reading]
 
+/** Fill a backup batch with one reading per original position (GEN-3c). */
+const fn backup_batch<const N: i64, const M: i64>(original: list<f64, N>, reading: f64) -> list<f64, M>
+    requires M == N => flat_batch<M>(reading)
+
 /** A fixed batch size can also arrive as a successful result (FN-1, ERR-2). */
 const fn usable_size(const size: result<i64, error>) -> bool => is_ok(size)
 const fn has_batch_size(const venues: i64) -> bool => usable_size(ok(readings_for(venues)))
@@ -421,6 +446,8 @@ test a_batch_size_is_computed_from_the_venues {
     assert has_batch_size(VENUES)
     let quiet: list<f64, 4> = flat_batch<readings_for(VENUES)>(2.5)
     assert mean(quiet) == 2.5
+    let backup = backup_batch(quiet, 1.0)
+    assert backup[3] == 1.0
 }
 ```
 

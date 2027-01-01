@@ -101,10 +101,15 @@ auto child(const E& values, i64 index, std::source_location where = std::source_
     const auto position = !Shape::growing || index < 0
                               ? detail::list_position(index, Shape::growing ? held : Shape::size, where)
                               : static_cast<std::uint64_t>(index);
-    if (position >= held) {
-        return Child<View>{};
+    if constexpr (detail::staged_place<detail::viewed_t<E>>) {
+        // TIME-7: what an evaluation holds of a fixed list has every position.
+        return detail::viewed(values)[static_cast<std::size_t>(position)];
+    } else {
+        if (position >= held) {
+            return Child<View>{};
+        }
+        return Child<View>{detail::viewed(values)[static_cast<std::size_t>(position)]};
     }
-    return Child<View>{detail::viewed(values)[static_cast<std::size_t>(position)]};
 }
 
 // ---- Reading whole (TIME-1, FN-12) -----------------------------------------
@@ -131,11 +136,11 @@ std::optional<V> hole() {
 template <class C, class V>
 std::optional<schema_value_t<C>> part(const V& child) {
     if constexpr (nullable_schema<C>::value) {
-        if (!child.valid()) {
+        if (!fn_valid(child)) {
             return schema_value_t<C>{};
         }
     }
-    return whole<C>::read(child);
+    return read_whole(child);
 }
 
 } // namespace detail
@@ -156,7 +161,7 @@ struct whole<hgraph::TSL<C, N>> {
             out.reserve(view.size());
             for (std::size_t index = 0; index < view.size(); ++index) {
                 const auto element = view[index];
-                std::optional<V> read = element.valid() ? whole<C>::read(element) : detail::hole<V>();
+                std::optional<V> read = fn_valid(element) ? whole<C>::read(element) : detail::hole<V>();
                 if (!read.has_value()) {
                     return std::nullopt;
                 }
@@ -716,7 +721,8 @@ void invalidate_at(const E& endpoint, std::span<const i64> path, std::vector<i64
                 if (part.present()) {
                     // END-11, END-5: a later clear or shrink must see the
                     // value before this invalidation, even several levels up.
-                    if constexpr (list_schema<S>::value) {
+                    // What an evaluation holds is settled when it ends.
+                    if constexpr (list_schema<S>::value && !staged_place<E>) {
                         if constexpr (list_schema<S>::growing) {
                             remember_list_value(endpoint.base());
                         }
@@ -784,7 +790,9 @@ void resized(const O& out, std::size_t size) {
 template <class O>
 auto written_position(const O& out, std::size_t index) {
     using C = typename list_schema<schema_of<O>>::element;
-    if constexpr (tracked_position<C>) {
+    if constexpr (staged_place<O>) {
+        // What an evaluation holds is settled when it ends.
+    } else if constexpr (tracked_position<C>) {
         writing_position(out.base(), index, PositionWrite::Supply);
     } else if (!out.base().indexed_child_at(index).valid()) {
         writing_position(out.base(), index, PositionWrite::Supply);
@@ -792,9 +800,57 @@ auto written_position(const O& out, std::size_t index) {
     return out[index];
 }
 
+/// TIME-7: makes `out`, a struct, a tuple or a fixed list with no part, valid
+/// where it is not, which ticks. Given to a valid one it is no tick.
+template <class O>
+void give_empty(const O& out) {
+    if (!out.valid()) {
+        if constexpr (staged_place<O>) {
+            out.hold_empty();
+        } else {
+            out.begin_mutation(out.evaluation_time()).mark_empty_delta();
+        }
+    }
+}
+
 /// Fails publication when a delta tries to resize a fixed list (TYPE-16).
-/// The catalogue assigns no code to this size change.
+/// TYPE-16e, ERR-18: position checks precede this failure.
 [[noreturn]] void refused_delta(std::string message, std::source_location where);
+
+/// TYPE-16e.3, TYPE-16f.3,7, END-3: fails where `delta` names a position outside a
+/// fixed list of `size`, or moves its size. Updates must fit both the declared size
+/// and the size after any reduction.
+template <class D>
+void check_fixed_delta(const D& delta, std::size_t size, std::source_location where) {
+    const auto after = list_size_after(size, delta);
+    const auto bound = std::min(size, after);
+    for (const auto& [index, element] : delta.updated) {
+        static_cast<void>(element);
+        check_absolute_index(index, bound, where);
+    }
+    for (const i64 index : delta.removed) {
+        check_absolute_index(index, size, where);
+    }
+    if (after != size) {
+        refused_delta(std::format("a list of {} keeps its size, which the delta moves", size), where);
+    }
+}
+
+/// A fixed list's own positions, and then what each update names in its element.
+/// No evaluation holds the writes of a list that grows.
+template <class C, auto N>
+struct delta_check<hgraph::TSL<C, N>> {
+    template <class D>
+    static void of(const D& delta, std::source_location where) {
+        if constexpr (!list_schema<hgraph::TSL<C, N>>::growing) {
+            check_fixed_delta(delta, list_schema<hgraph::TSL<C, N>>::size, where);
+            for (const auto& [index, element] : delta.updated) {
+                static_cast<void>(index);
+                delta_check<C>::of(element, where);
+            }
+        }
+    }
+};
 
 } // namespace detail
 
@@ -881,24 +937,7 @@ struct publisher<hgraph::TSL<C, N>> {
             }
         } else {
             size = Shape::size;
-            // TYPE-16e.3, TYPE-16f.3,7, END-3: updates must fit both the
-            // declared size and the size after any reduction.
-            const auto bound = std::min(size, detail::list_size_after(size, delta));
-            for (const auto& [index, element] : delta.updated) {
-                static_cast<void>(element);
-                detail::check_absolute_index(index, bound, where);
-            }
-            for (const i64 index : delta.removed) {
-                detail::check_absolute_index(index, size, where);
-            }
-            if (delta.size_modified.has_value()) {
-                const i64 written = *delta.size_modified;
-                const bool kept = written >= 0 && static_cast<std::uint64_t>(written) == size;
-                if (!kept) {
-                    detail::refused_delta(
-                        std::format("a list of {} keeps its size, which the delta moves", size), where);
-                }
-            }
+            detail::check_fixed_delta(delta, size, where);
             if constexpr (Shape::size == 0) {
                 publish_empty(out);
             }
@@ -910,7 +949,7 @@ struct publisher<hgraph::TSL<C, N>> {
                 if (!fn_valid(part)) {
                     continue;
                 }
-                if constexpr (detail::tracked_position<C>) {
+                if constexpr (detail::tracked_position<C> && !detail::staged_place<O>) {
                     if (detail::removing_position(out.base(), static_cast<std::size_t>(index))) {
                         continue;
                     }
@@ -928,18 +967,17 @@ struct publisher<hgraph::TSL<C, N>> {
     // value or a checked delta makes it valid once, also after invalidation.
     template <class O>
     static void publish_empty(const O& out) {
-        if (!out.valid()) {
-            out.begin_mutation(out.evaluation_time()).mark_empty_delta();
-        }
+        detail::give_empty(out);
     }
 
+    // A position that an evaluation holds publishes into the evaluation.
     template <class P, class V>
     static void publish_part(const P& part, const V& value, std::source_location where) {
-        publisher<C>::whole(part, value, where);
+        detail::publisher_of<P, C>::type::whole(part, value, where);
     }
     template <class P, class D>
     static void change_part(const P& part, const D& delta, std::source_location where) {
-        publisher<C>::change(part, delta, where);
+        detail::publisher_of<P, C>::type::change(part, delta, where);
     }
 };
 

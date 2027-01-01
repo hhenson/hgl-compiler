@@ -37,8 +37,10 @@ hgraph: partial
   cycle, as one with a single source is: given to a `ref` parameter, followed by a `ref` result, or taken as a
   `REF` by a map, a branch or a `capture` (`hglrt::designated`, #2618). A part that is a `ref` result and comes to
   designate another endpoint leaves the whole's designation as it is.
-- A node that subscribes to a nonempty fixed list or reads its modification or delta also observes the
-  list it designates, a second `REF` input
+- A node observes a nonempty fixed-list input's designation when it subscribes to the list,
+  reads its modification or delta, or passes it directly to a matching result. Direct forwarding
+  also observes a passive input, so a handler woken by another input can sample its new designation
+  (TIME-7, #5176). The observer is a second `REF` input
   on the same port (`hgl.designation.input.N`; `hgl_lower::nodes::observed_inputs`). The observer is
   declared passive, so hgraph schedules nothing for it at start. The generated start hook subscribes it
   where a handler subscribes to the list, and `activate` and `passivate` change both subscriptions (END-5).

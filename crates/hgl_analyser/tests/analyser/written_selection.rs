@@ -258,7 +258,7 @@ fn a_written_null_excludes_an_incompatible_candidate() {
             "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: i64?) -> i64 => 1\n",
             "const fn rejected() -> i64 => mk<str>(null)",
         ),
-        ["operator.no_candidate"],
+        ["operator/operator.no_candidate"],
     );
 }
 
@@ -271,7 +271,7 @@ fn a_written_null_keeps_its_unsized_list_type() {
             "operator mk<T>(value: T?) -> i64\nimpl const fn mk(value: list<i64, 2>?) -> i64 => 1\n",
             "const fn rejected() -> i64 => mk<list<i64>>(null)",
         ),
-        ["operator.no_candidate"],
+        ["operator/operator.no_candidate"],
     );
 }
 
@@ -304,7 +304,7 @@ operator lists<T>(x: T) -> i64
 impl const fn lists<U>(x: U) -> i64 requires U is list<f64> => 2
 operator tuples<T>(x: T) -> i64
 impl const fn tuples<U>(x: U) -> i64 requires U is tuple<f64> => 2
-operator pair<T>(x: T, y: list<f64>) -> i64
+operator pair<T, Y>(x: T, y: Y) -> i64
 impl const fn pair<U>(x: U, y: list<U>) -> i64 => 2
 const fn number(q: bool, v: f64?) -> i64 => held<f64?>(if q { v } else { 7 })
 const fn items(q: bool, v: list<f64>?) -> i64 => lists<list<f64>?>(if q { v } else { [7] })
@@ -430,7 +430,7 @@ fn written_braces_rank_the_operand_not_the_nullable_place() {
 impl const fn pick(xs: dict<str, f64>) -> i64 => 1
 impl const fn pick(xs: dict<str, f64>?) -> i64 => 2
 operator hold<T>(xs: set<T>?) -> i64
-impl const fn hold<U>(xs: U) -> i64 => 1
+impl const fn hold<U>(xs: set<U>) -> i64 => 1
 const fn direct() -> i64 => pick<f64>({"a": 7})
 const fn branch(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { {"b": 8} })
 const fn optional(q: bool) -> i64 => pick<f64>(if q { {"a": 7} } else { null })
@@ -443,7 +443,7 @@ const fn members() -> i64 => hold<i64>({7,})"#,
     let ExprKind::Call { callee, .. } = &returned(&checked, "members").kind else {
         panic!("expected a call");
     };
-    assert_eq!(callee.generics()[0].to_string(), "set<i64>");
+    assert_eq!(callee.generics()[0].to_string(), "i64");
 }
 
 /// FN-8, GEN-8, CTRL-10: pack entries have no per-parameter brace
@@ -526,33 +526,33 @@ const fn longer() -> i64 => sized<f64>([1.0, 2.0, 3.0])"
     );
 }
 
-/// GEN-8, TYPE-10: the written element type leaves the extent to the candidate.
+/// GEN-8, TYPE-10: the written element type types the literal beside its extent.
 #[test]
 fn a_written_element_still_allows_a_fixed_extent() {
     accepted(
-        "operator sized<T>(xs: list<T>) -> i64
+        "operator sized<T, const N: i64>(xs: list<T, N>) -> i64
 impl const fn sized(xs: list<f64, 2>) -> i64 => 1
-const fn probe() -> i64 => sized<f64>([1, 2])",
+const fn probe() -> i64 => sized<f64, 2>([1, 2])",
     );
 }
 
 /// GEN-5l, TYPE-10: taking the candidate's extent is exact at R5.
 /// A widening on the other argument leaves opposite preferences.
 #[test]
-fn a_candidate_extent_beats_nullable_widening_for_a_written_list() {
+fn a_candidate_extent_beats_nullable_widening_for_a_list_literal() {
     let checked = accepted(
-        "operator sized<T>(xs: list<T>) -> i64
+        "operator sized<L>(xs: L) -> i64
 impl const fn sized<U>(xs: list<U, 2>) -> i64 => 1
-impl const fn sized(xs: list<f64>?) -> i64 => 2
-const fn probe() -> i64 => sized<f64>([1, 2])",
+impl const fn sized(xs: list<i64>?) -> i64 => 2
+const fn probe() -> i64 => sized([1, 2])",
     );
     assert_eq!(selected(&checked, "probe"), ["sized(list<U, 2>)"]);
 
     let checked = module(
-        "operator sized<T>(y: i64, xs: list<T>) -> i64
-impl const fn sized(y: any, xs: list<f64, 2>) -> i64 => 1
-impl const fn sized(y: i64, xs: list<f64>?) -> i64 => 2
-const fn probe() -> i64 => sized<f64>(1, [1, 2])",
+        "operator sized<L>(y: i64, xs: L) -> i64
+impl const fn sized(y: any, xs: list<i64, 2>) -> i64 => 1
+impl const fn sized(y: i64, xs: list<i64>?) -> i64 => 2
+const fn probe() -> i64 => sized(1, [1, 2])",
     );
     let codes: Vec<_> = checked.findings.iter().map(|found| &found.code).collect();
     assert_eq!(codes, ["operator/operator.ambiguous"], "{}", checked.report);

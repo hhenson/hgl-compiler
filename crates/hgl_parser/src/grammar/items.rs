@@ -721,10 +721,8 @@ impl Parser<'_> {
         }
     }
 
-    /// `configuration_parameters = "{", parameter, { ",", parameter }, [ "," ], "}" ;`
-    ///
-    /// FN-18: a declaration's braced configuration parameters. The
-    /// cursor is on the `{`.
+    /// FN-18, GEN-45: read configuration parameters and order statements
+    /// from the declaration's opening `{`.
     pub(super) fn configuration_params(&mut self) {
         self.start(ConfigParamList);
         self.bump();

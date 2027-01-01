@@ -53,6 +53,8 @@ pub(super) enum ExpressionFit {
     Value,
     /// TIME-7: a dictionary written to a result publishes each entry.
     Publication,
+    /// TIME-7: a direct index at a fixed-list publication may pass on an input.
+    FixedListPublication,
     InputPattern,
     /// GEN-2b: a component fitted to a written operator input pattern.
     OperatorInput(Location),
@@ -92,6 +94,8 @@ pub(super) struct Anonymous {
 
 /// The values and calls learned while reading an anonymous body.
 pub(super) struct AnonymousFlow {
+    /// FN-7: a direct call kept only in the module has no instance selection replay.
+    pub(super) direct_only: bool,
     /// Known ordinary values of a direct call's inputs and immutable locals.
     pub(super) immediate_values: Option<ImmediateBindings>,
     /// Direct calls whose category can be revisited along a reached path.
@@ -640,7 +644,8 @@ pub(super) struct PackSlice {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum BoundPack {
     /// This binding awaits the instance or a condition's constant value.
-    Deferred,
+    /// Keep the comprehension for declaration-time requirement trials.
+    Deferred(Option<SourceUse>),
     /// This binding refers to the same entries as another pack.
     Alias(LocalId),
     /// Each entry is initialized once, in pass order, in its own local.

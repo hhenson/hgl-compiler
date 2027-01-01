@@ -4,6 +4,33 @@
 
 use super::*;
 
+/// GEN-3: a guard can be judged once its ordinary arguments, pack entries
+/// and the options it names are all known.
+fn guard_inputs_known(
+    taken: &TakenCandidate<'_>,
+    facts: &GuardFacts,
+    option_names: &[String],
+) -> bool {
+    let signature = &taken.signature;
+    let generics = &taken.generics;
+    let type_packs = &taken.type_packs;
+    // A pack's own argument says nothing of it: the
+    // types it takes are in `type_packs`.
+    let one = signature.generics.iter().zip(generics);
+    one.filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
+        .all(|(_, given)| super::super::requirements::all_known(std::slice::from_ref(given)))
+        && type_packs.iter().all(|pack| {
+            pack.types
+                .iter()
+                .all(|ty| whole(ty) && !names_parameter(ty))
+        })
+        && option_names.iter().all(|name| {
+            facts.options.iter().any(|(option, _, value)| {
+                option == name && super::super::requirements::resolved_default_constant(value)
+            })
+        })
+}
+
 impl<'a> Typer<'a> {
     /// Whether a candidate as `taken` gives what the call asks: a success it
     /// guarantees, the group's reading, and the callback's signature.
@@ -121,12 +148,7 @@ impl<'a> Typer<'a> {
                 .iter()
                 .all(|arg| self.category(&arg.value) == ValueCategory::Value);
         // The operator's own requirement of its result.
-        let among = match (&wanted.among, &signature.result) {
-            (Some(among), Some(result)) => among.contains(result),
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        if !result_fits || !among {
+        if !result_fits || !wanted.lists_result(signature.result.as_ref()) {
             return Ok(false);
         }
         // Match each supplied argument, including every entry a pack captures.
@@ -250,22 +272,43 @@ impl<'a> Typer<'a> {
         let signature = taken.signature.as_ref();
         let generics = taken.generics.as_slice();
         let type_packs = taken.type_packs.as_slice();
+        let listed = wanted.lists_result(signature.result.as_ref());
+        // GEN-5 A6: a listed-result mismatch can be caused by the public
+        // condition itself. Check the other fit constraints for attribution.
+        let independent =
+            (refused && !listed && options.public_condition.is_some()).then(|| Wanted {
+                among: None,
+                lifted: wanted.lifted.clone(),
+                ..*wanted
+            });
         match self.fits_call(
             (module, candidate, written, signature),
             (operator, public),
             type_packs,
-            (given, bound, wanted),
+            (given, bound, independent.as_ref().unwrap_or(wanted)),
             (widening, converting, requirement_probe),
             options.lacking,
         ) {
             Ok(true) => {}
             Ok(false) => return Admits::Misfit,
+            Err(_) if independent.is_some() => return Admits::Misfit,
             Err(_) => return Admits::storage_limited((module, declaration), candidate.at),
         }
         // GEN-2d, GEN-5: only a fitting call needs the public guard.
         // Its refusal skips the candidate's own guard.
         if refused {
-            return Admits::PublicRefusal;
+            if let Some(site) = options.public_condition
+                && let Some(condition) = self.env.program.modules[operator.module].declarations
+                    [operator.declaration]
+                    .requirement(self.env.program)
+            {
+                site.set(Some(condition.at()));
+            }
+            return if listed {
+                Admits::PublicRefusal
+            } else {
+                Admits::Misfit
+            };
         }
         let operator =
             &self.env.program.modules[operator.module].declarations[operator.declaration];
@@ -290,7 +333,10 @@ impl<'a> Typer<'a> {
         // the call or the requirement this candidate is tested for: the
         // repeat names this candidate as the one left out there.
         let id = (module, declaration);
-        if let Some(counted) = self.solver.repeated_candidate(options.frame, id) {
+        if let Some(counted) = self.solver.repeated_candidate(options.frame, id, |depth| {
+            matches!(operator.name.as_str(), "lt_" | "le_" | "gt_" | "ge_")
+                && self.order_tests.testing_order(depth)
+        }) {
             return if counted { Admits::Yes } else { Admits::No };
         }
         self.solver.testing_candidate(options.frame, id);
@@ -347,26 +393,7 @@ impl<'a> Typer<'a> {
                 let option_names =
                     condition_option_names(self.env.program, &condition, &signature.parameters);
                 let constant = unvalued.filter(|why| *why != Unvalued::Option);
-                let known = || {
-                    // A pack's own argument says nothing of it: the
-                    // types it takes are in `type_packs`.
-                    let one = signature.generics.iter().zip(generics);
-                    one.filter(|(generic, _)| !matches!(generic.kind, GenericKind::Pack { .. }))
-                        .all(|(_, given)| {
-                            super::super::requirements::all_known(std::slice::from_ref(given))
-                        })
-                        && type_packs.iter().all(|pack| {
-                            pack.types
-                                .iter()
-                                .all(|ty| whole(ty) && !names_parameter(ty))
-                        })
-                        && option_names.iter().all(|name| {
-                            facts.options.iter().any(|(option, _, value)| {
-                                option == name
-                                    && super::super::requirements::resolved_default_constant(value)
-                            })
-                        })
-                };
+                let known = || guard_inputs_known(taken, &facts, &option_names);
                 let own = (constant.is_some() || below.is_none() && !reported && known())
                     .then_some(Unjudged {
                         candidate: (module, declaration),

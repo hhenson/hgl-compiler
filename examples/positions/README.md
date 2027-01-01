@@ -23,6 +23,8 @@ and not the whole book each time.
   [TIME-7][temporal]).
 - A position-book change carried whole to another node as
   `delta<dict<str, i64>>` ([TYPE-16][types]).
+- The properties of a change: an entry that it `updated`, read by its key,
+  and the keys that it `removed` ([TYPE-16][types], [END-3][core-endpoints]).
 - A child graph for each key with `map`, each with its own `state`
   ([MAP-1][core-mapping], [MAP-2][core-mapping], [MAP-7][core-mapping],
   [TIME-5][temporal], [TIME-6][temporal]).
@@ -159,6 +161,38 @@ test a_fill_changes_one_entry {
         delta<dict<str, i64>>(updated: {"AAPL": 100}),
         delta<dict<str, i64>>(updated: {"MSFT": 50}),
     ]
+}
+```
+
+A node can read what a change says instead of the whole book: the entries
+that it updated, by their keys, and the keys that left
+([TYPE-16][types], [END-3][core-endpoints]):
+
+```hgl
+/** The new position in one instrument, where a change of the book moved it. */
+fn moved_position(book: dict<str, i64>, instrument: str) -> i64 {
+    when modified(book) {
+        let change = delta_value(book)
+        if has(change.updated, instrument) { return change.updated[instrument] }
+    }
+}
+
+/** How many instruments each change of the prices withdrew. */
+fn withdrawn(prices: dict<str, f64>) -> i64 {
+    when modified(prices) { return len(delta_value(prices).removed) }
+}
+```
+
+```hgl
+test a_change_says_what_moved_and_what_left {
+    assert eval moved_position(
+        book: [{"AAPL": 100}, delta<dict<str, i64>>(updated: {"MSFT": 50}), {"AAPL": 60}],
+        instrument: ["AAPL"],
+    ) == [100, _, 60]
+    assert eval withdrawn(prices: [
+        {"AAPL": 10.0, "MSFT": 20.0},
+        delta<dict<str, f64>>(removed: {"MSFT",}),
+    ]) == [0, 1]
 }
 ```
 
@@ -379,9 +413,25 @@ test each_side_of_the_market_keeps_its_own_total {
 }
 ```
 
-The book has no total. Summing a dictionary's entries is
-`reduce(add_, exposures, 0.0)`, which the hgraph target does not write
-yet (hgl-compiler#370).
+A book's total follows each exposure ([RED-4][core-mapping]), and is zero
+while there is none ([RED-6][core-mapping]). The hgraph target refuses a
+`reduce` over a dictionary so far (hgl-compiler#370), so `positions.hgl` has
+none. hgl-rust runs this one:
+
+```hgl no-run
+/** The exposure of the whole book. */
+export fn total_exposure(exposures: dict<str, f64>) -> f64 => reduce(add_, exposures, 0.0)
+```
+
+```hgl no-run
+test total_exposure_follows_each_instrument {
+    assert eval total_exposure(exposures: [
+        {"AAPL": 1000.0, "MSFT": 1025.0},
+        delta<dict<str, f64>>(updated: {"AAPL": 600.0}),
+        delta<dict<str, f64>>(removed: {"AAPL", "MSFT"}),
+    ]) == [2025.0, 1625.0, 0.0]
+}
+```
 
 For a feed that assigns each venue a position in a growing list of
 prices, the element type matters ([RED-2][core-mapping]). In a
@@ -558,6 +608,11 @@ runs only on the branch that goes on ([CTRL-5][sources]):
 /** The exposure of one position at its price, zero while the position is flat. */
 export fn open_exposure(position: i64, price: f64) -> f64 {
     return exposure(if position == 0 { return 0.0 } else { position }, price)
+}
+
+# NUM-2. Keep the last unit of the position until the exposure is rounded.
+test a_large_position_keeps_its_last_unit {
+    assert eval open_exposure(position: [9007199254740993], price: [3.0]) == [27021597764222980.0]
 }
 
 test a_flat_position_has_no_exposure {

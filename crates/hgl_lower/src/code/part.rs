@@ -9,7 +9,7 @@
 //! target that reads no typed expression. A part of a local can have both of the first
 //! two. Writes of parts have a statement plan (`collection`).
 
-use super::{Value, Values};
+use super::{Changes, Value, Values};
 use crate::endpoints::{self, Root, Selector, key_before_parent, read_path};
 use crate::nodes::is_out;
 use crate::types::{fields_of, fixed_list_size};
@@ -36,10 +36,13 @@ pub enum Step {
     Position(Box<Value>),
     /// The entry of a dictionary that has this key (END-8).
     Key(Box<Value>),
+    /// A property of the change of a set or a dictionary (TYPE-16c). Only a
+    /// [`Member`] has one.
+    Property(Changes),
 }
 
-/// A part of an ordinary value: a field of a struct, a position of a tuple or the
-/// value that a dictionary has for a key (EXPR-7). An element of a list is an
+/// A part of an ordinary value: a field of a struct, a position of a tuple, the
+/// value that a dictionary has for a key (EXPR-7) or a property of a change (TYPE-16c). An element of a list is an
 /// [`Element`](super::Element).
 #[derive(Debug, Clone)]
 pub struct Member {
@@ -135,6 +138,21 @@ impl Values<'_> {
         if endpoint {
             return None;
         }
+        // TYPE-16c: the properties of the change of a set or a dictionary, in the order
+        // that the type has them.
+        if let (Type::Delta(of), Selector::Field(nth)) = (&base.ty, selector)
+            && matches!(**of, Type::Set(_) | Type::Dict { .. })
+        {
+            let property = match nth {
+                0 => Changes::Given,
+                1 => Changes::Removed,
+                _ => return None,
+            };
+            return Some(Member {
+                of: self.apart(base),
+                step: Step::Property(property),
+            });
+        }
         let selected = endpoints::Step {
             base,
             selector,
@@ -182,7 +200,10 @@ impl Values<'_> {
             endpoints::Read::Key(key) if !key_before_parent(step.base, key) => {
                 Step::Key(Box::new(self.apart(key)))
             }
-            endpoints::Read::Position(_) | endpoints::Read::Key(_) => return None,
+            // TIME-9: a null on the way fails the read, which no plan says.
+            endpoints::Read::Position(_)
+            | endpoints::Read::Key(_)
+            | endpoints::Read::Payload(_) => return None,
         })
     }
 

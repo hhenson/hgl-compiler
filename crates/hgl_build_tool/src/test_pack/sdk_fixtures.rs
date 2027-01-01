@@ -3,7 +3,7 @@
 //! landing gate's lists hold most suites, and `--landing` runs the changed
 //! fixtures of the others there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -31,6 +31,10 @@ const FIXTURES: &str = "crates/hgl_cli/tests/hgraph/fixtures";
 
 /// The variable by which a suite of `hgraph/fixtures.rs` runs one file.
 const FILE: &str = "HGL_FIXTURE_FILE";
+/// A path list for several files in the same suite.
+const FILES: &str = "HGL_FIXTURE_FILES";
+/// Where a batch reports fixtures that need separate harnesses.
+const ISOLATED: &str = "HGL_FIXTURE_ISOLATED";
 
 /// The fixture beside the suites' folders, and its own test, which expects
 /// some of its cases to fail.
@@ -77,12 +81,11 @@ fn suite_case(fixture: &Path, tests: &BTreeSet<String>) -> Option<Case> {
     })
 }
 
-/// TST-14, TST-17: whether `file` has a case that the suite of `case` runs,
-/// or any case at all where no suite runs its folder. A companion module
-/// has none.
-fn has_cases(file: &Path, case: Option<&Case>) -> Result<bool> {
+/// TST-14, TST-17: whether the fixture has cases, and whether its suite
+/// can batch it. Declaration rejections are selected by path alone.
+fn fixture_cases(file: &Path, case: Option<&Case>) -> Result<(bool, bool)> {
     if case.is_some_and(|case| case.file.is_none()) {
-        return Ok(true);
+        return Ok((true, false));
     }
     let parsed = parse_program_as_written(
         &[SourcePath::given(file.to_owned())],
@@ -91,14 +94,32 @@ fn has_cases(file: &Path, case: Option<&Case>) -> Result<bool> {
     )
     .map_err(|_| format!("cannot read {}", file.display()))?;
     let shown = file.display().to_string();
-    Ok(hgl_runner::inventory(
+    let inventory = hgl_runner::inventory(
         &parsed.sources,
         &parsed.files,
         &parsed.diagnostics,
         case.is_none_or(|case| case.test == "fixtures::integration"),
-    )
-    .iter()
-    .any(|(_, place)| place.file == shown))
+    );
+    let mut has_cases = false;
+    let mut batchable = case.is_some();
+    for (kind, place) in inventory {
+        if place.file == shown {
+            has_cases = true;
+            if kind == hgl_runner::CaseKind::Rejection {
+                // TST-15: declaration identities start with the source name
+                // and line. Named rejections use the module and test name.
+                batchable &= hgl_runner::rejection_identities(
+                    &parsed.sources,
+                    &parsed.files,
+                    &parsed.diagnostics,
+                )
+                .iter()
+                .all(|name| !name.starts_with(&format!("{shown}:")));
+                break;
+            }
+        }
+    }
+    Ok((has_cases, batchable))
 }
 
 /// The SDK tests in the harness, or None where it did not list them in time.
@@ -222,16 +243,26 @@ fn run_fixtures(
         tests.as_ref(),
         Instant::now,
         deadline,
-        |case, out| {
+        |cases, out| {
+            let case = &cases[0];
+            let selection = tempfile::tempdir()?;
+            let isolated = selection.path().join("isolated.json");
             let harness = Harness::start(tree, program, Some(&case.test), |command| {
                 command
                     .env_remove(FILE)
+                    .env_remove(FILES)
+                    .env_remove(ISOLATED)
                     .env_remove("HGL_PACKED_CXX")
                     .env_remove("HGL_PACKED_OBJECTS")
                     .env("HGL_PACKED_SDK_TIMING", timings.path())
                     .args(["--ignored", "--exact", "--color=never", "--"])
                     .arg(&case.test);
-                if let Some(file) = &case.file {
+                if cases.len() > 1 {
+                    // Planning already checked that these paths can be joined.
+                    let files = env::join_paths(cases.iter().filter_map(|case| case.file.as_ref()))
+                        .expect("the batch has a representable path list");
+                    command.env(FILES, files).env(ISOLATED, &isolated);
+                } else if let Some(file) = &case.file {
                     command.env(FILE, file);
                 }
                 if let Some(store) = &store {
@@ -240,12 +271,23 @@ fn run_fixtures(
                         .env("HGL_PACKED_OBJECTS", store.path());
                 }
             });
-            harness
+            let code = harness
                 .and_then(|harness| {
                     let ended = harness.wait(|child| children::wait_until(child, expired));
                     ended.record(&report, out)
                 })
-                .map_err(|error| error.to_string().into())
+                .map_err(|error| error.to_string())?;
+            let isolated = match fs::read(isolated) {
+                Ok(report) => serde_json::from_slice(&report)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if cases.len() > 1 && code == Some(0) {
+                        return Err("fixture batch did not report its isolated fixtures".into());
+                    }
+                    BTreeSet::new()
+                }
+                Err(error) => return Err(error.into()),
+            };
+            Ok(FixtureRun { code, isolated })
         },
         out,
     )?;
@@ -291,56 +333,144 @@ impl Outcome {
     }
 }
 
-/// Run each fixture that `now` leaves time for before `deadline`. `execute`
-/// runs one and gives its exit code, or None where the limit stopped it.
-/// `tests` is None where the harness did not list its tests in time.
+/// The harness exit code and the positions it left for individual runs.
+struct FixtureRun {
+    code: Option<u8>,
+    isolated: BTreeSet<usize>,
+}
+
+/// Run fixtures of a folder together while there is time. Declaration
+/// rejections and fixtures excluded by the harness get individual results.
 fn run_in_time<W: Write>(
     tree: &Path,
     fixtures: &BTreeSet<PathBuf>,
     tests: Option<&BTreeSet<String>>,
     now: impl Fn() -> Instant,
     deadline: Instant,
-    mut execute: impl FnMut(&Case, &mut W) -> Result<Option<u8>>,
+    mut execute: impl FnMut(&[Case], &mut W) -> Result<FixtureRun>,
     out: &mut W,
 ) -> Result<Outcome> {
     let mut outcome = Outcome::default();
-    for fixture in fixtures {
-        let shown = Path::new(FIXTURES).join(fixture);
-        let Some(tests) = tests.filter(|_| now() < deadline) else {
-            outcome.late.push(shown);
-            continue;
-        };
-        let case = suite_case(fixture, tests);
-        if !has_cases(&tree.join(&shown), case.as_ref())? {
-            writeln!(
-                out,
-                "not run here: {} (it has no case of its own)",
-                shown.display()
-            )?;
-            continue;
+    let mut pending = fixtures.iter().peekable();
+    let mut queued = VecDeque::<(Vec<PathBuf>, Vec<Case>)>::new();
+    loop {
+        if queued.is_empty() {
+            let Some(first) = pending.next() else { break };
+            let mut batch = None;
+            let mut current = Some(first);
+            while let Some(fixture) = current {
+                let shown = Path::new(FIXTURES).join(fixture);
+                if let Some(tests) = tests.filter(|_| now() < deadline) {
+                    let case = suite_case(fixture, tests);
+                    let (has_cases, batchable) = fixture_cases(&tree.join(&shown), case.as_ref())?;
+                    match (has_cases, case) {
+                        (false, _) => writeln!(out, "not run here: {} (it has no case of its own)", shown.display())?,
+                        (true, None) => outcome.failed.push(format!(
+                            "{} has cases, and no line of {HARNESS}/fixture_folders.rs names its folder",
+                            shown.display()
+                        )),
+                        (true, Some(case)) => {
+                            if batchable && case.file.as_ref().is_some_and(|file| env::join_paths([file]).is_ok()) {
+                                let index = *batch.get_or_insert_with(|| {
+                                    queued.push_back((Vec::new(), Vec::new()));
+                                    queued.len() - 1
+                                });
+                                queued[index].0.push(shown);
+                                queued[index].1.push(case);
+                            } else {
+                                queued.push_back((vec![shown], vec![case]));
+                            }
+                        }
+                    }
+                } else {
+                    outcome.late.push(shown);
+                }
+                current = if pending
+                    .peek()
+                    .is_some_and(|next| next.parent() == first.parent())
+                {
+                    pending.next()
+                } else {
+                    None
+                };
+            }
         }
-        let Some(case) = case else {
-            outcome.failed.push(format!(
-                "{} has cases, and no line of {HARNESS}/fixture_folders.rs names its folder",
-                shown.display()
-            ));
+        let Some((mut paths, mut cases)) = queued.pop_front() else {
             continue;
         };
-        // Reading the file took time too.
         let began = now();
         if began >= deadline {
-            outcome.late.push(shown);
+            outcome.late.extend(paths);
             continue;
         }
-        writeln!(out, "Running {}", shown.display())?;
-        let Some(code) = execute(&case, out)? else {
-            outcome.late.push(shown);
+        if let [path] = paths.as_slice() {
+            writeln!(out, "Running {}", path.display())?;
+        } else {
+            for path in &paths {
+                writeln!(out, "Selecting {} for a fixture batch", path.display())?;
+            }
+        }
+        let FixtureRun { code, isolated } = execute(&cases, out)?;
+        if let Some(&last) = isolated.last()
+            && (cases.len() == 1 || last >= cases.len())
+        {
+            return Err("invalid isolated fixture positions".into());
+        }
+        if let Some(&first) = isolated.first() {
+            // Only the eligible prefix ran. Queue the suffix in its original
+            // order, with each ambiguous file in its own harness.
+            let suffix = paths
+                .split_off(first)
+                .into_iter()
+                .zip(cases.split_off(first));
+            let mut groups = Vec::<(Vec<PathBuf>, Vec<Case>)>::new();
+            let mut eligible = false;
+            for (offset, (path, case)) in suffix.enumerate() {
+                let batchable = !isolated.contains(&(first + offset));
+                if !eligible || !batchable {
+                    groups.push((Vec::new(), Vec::new()));
+                }
+                let (paths, cases) = groups.last_mut().unwrap();
+                paths.push(path);
+                cases.push(case);
+                eligible = batchable;
+            }
+            for group in groups.into_iter().rev() {
+                queued.push_front(group);
+            }
+        }
+        let Some(code) = code else {
+            outcome.late.extend(paths);
             continue;
         };
-        outcome.ran += 1;
-        writeln!(out, "{} took {:.2?}", shown.display(), now() - began)?;
-        if code != 0 {
-            outcome.failed.push(format!("{} failed", shown.display()));
+        if paths.is_empty() {
+            if code != 0 {
+                outcome
+                    .failed
+                    .push("fixture batch failed while selecting its cases".into());
+            }
+            continue;
+        }
+        outcome.ran += paths.len();
+        let elapsed = now() - began;
+        if paths.len() == 1 {
+            let shown = paths[0].display();
+            writeln!(out, "{shown} took {elapsed:.2?}")?;
+            if code != 0 {
+                outcome.failed.push(format!("{shown} failed"));
+            }
+        } else {
+            let names = paths
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>();
+            let names = names.join(", ");
+            writeln!(out, "Fixture batch [{names}] took {elapsed:.2?}")?;
+            if code != 0 {
+                outcome
+                    .failed
+                    .push(format!("fixture batch [{names}] failed"));
+            }
         }
     }
     Ok(outcome)
@@ -363,7 +493,10 @@ if [ "$1" = --list ]; then
     exit 0
 fi
 test "$1 $2 $4" = '--ignored --exact --' || exit 2
-echo "$5 $HGL_FIXTURE_FILE" >> "$HGL_TEST_ROOT/ran"
+echo "$5 ${HGL_FIXTURE_FILES:-$HGL_FIXTURE_FILE}" >> "$HGL_TEST_ROOT/ran"
+if [ -n "$HGL_FIXTURE_ISOLATED" ]; then
+    echo '[]' > "$HGL_FIXTURE_ISOLATED"
+fi
 case "$HGL_FIXTURE_FILE" in
     bad.hgl) exit 101 ;;
 esac
@@ -460,6 +593,89 @@ esac
         Ok(())
     }
 
+    #[test]
+    fn fixtures_of_one_folder_share_one_harness() -> Result<()> {
+        let fixtures = [
+            ("calls/a.hgl", PASSES),
+            ("calls/z.hgl", "module z\ntest passes { assert true }\n"),
+            (
+                "calls/rejected.hgl",
+                "module rejected\n# expect-error(type, \"type.mismatch\")\nconst fn bad() -> i64 => true\n",
+            ),
+            ("full/graph/c.hgl", PASSES),
+        ];
+        let (root, program) = pack(&fixtures)?;
+        assert_eq!(
+            run_fixtures(
+                root.path(),
+                &program,
+                &all(&fixtures),
+                LIMITS[0],
+                false,
+                &mut Vec::new()
+            )?,
+            0
+        );
+        assert_eq!(
+            fs::read_to_string(root.path().join("ran"))?,
+            "fixtures::calls a.hgl:z.hgl\nfixtures::calls rejected.hgl\nfixtures::full_graph c.hgl\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn ambiguous_fixture_failure_survives_a_later_timeout() -> Result<()> {
+        let fixtures = [
+            ("calls/a.hgl", PASSES),
+            ("calls/bad.hgl", PASSES),
+            ("calls/slow.hgl", PASSES),
+        ];
+        let (root, _) = pack(&fixtures)?;
+        let tests = BTreeSet::from(["fixtures::calls".to_owned()]);
+        let start = Instant::now();
+        let mut ran = Vec::new();
+        let mut out = Vec::new();
+        let outcome = run_in_time(
+            root.path(),
+            &all(&fixtures),
+            Some(&tests),
+            || start,
+            start + LIMITS[0],
+            |cases, _| {
+                let files: Vec<_> = cases
+                    .iter()
+                    .map(|case| case.file.as_ref().unwrap().clone())
+                    .collect();
+                let (code, isolated) = match files.len() {
+                    3 => (Some(0), BTreeSet::from([1])),
+                    _ if files[0] == Path::new("bad.hgl") => (Some(101), BTreeSet::new()),
+                    _ => (None, BTreeSet::new()),
+                };
+                ran.push(files);
+                Ok(FixtureRun { code, isolated })
+            },
+            &mut out,
+        )?;
+        assert_eq!(
+            ran,
+            [
+                ["a.hgl", "bad.hgl", "slow.hgl"].map(PathBuf::from).to_vec(),
+                vec![PathBuf::from("bad.hgl")],
+                vec![PathBuf::from("slow.hgl")],
+            ]
+        );
+        assert_eq!(outcome.ran, 2);
+        assert_eq!(outcome.late, [Path::new(FIXTURES).join("calls/slow.hgl")]);
+        assert_eq!(outcome.conclude(false, &mut out)?, 1);
+        let log = String::from_utf8(out)?;
+        assert!(log.contains("calls/bad.hgl failed"));
+        let slow = format!("{FIXTURES}/calls/slow.hgl");
+        assert!(log.contains(&format!("Selecting {slow} for a fixture batch")));
+        let running = format!("Running {slow}");
+        assert_eq!(log.lines().filter(|line| *line == running).count(), 1);
+        Ok(())
+    }
+
     /// #4701: at the limit the running fixture is stopped, and it and the
     /// next are left to the landing gate. The clock is the test's: each
     /// fixture takes ten seconds of it. No process starts.
@@ -467,8 +683,8 @@ esac
     fn at_the_limit_the_running_fixture_and_the_next_are_deferred() -> Result<()> {
         let fixtures = [
             ("calls/a.hgl", PASSES),
-            ("calls/slow.hgl", PASSES),
-            ("calls/z.hgl", PASSES),
+            ("calls/slow/slow.hgl", PASSES),
+            ("calls/z/z.hgl", PASSES),
         ];
         let (root, _) = pack(&fixtures)?;
         let tests = BTreeSet::from(["fixtures::calls".to_owned()]);
@@ -493,10 +709,14 @@ esac
                     || clock.get(),
                     deadline,
                     |case, _| {
-                        files.push(case.file.clone().unwrap());
+                        assert_eq!(case.len(), 1);
+                        files.push(case[0].file.clone().unwrap());
                         let end = clock.get() + Duration::from_secs(10);
                         clock.set(end.min(deadline));
-                        Ok((end <= deadline).then_some(0))
+                        Ok(FixtureRun {
+                            code: (end <= deadline).then_some(0),
+                            isolated: BTreeSet::new(),
+                        })
                     },
                     &mut out,
                 )?;
@@ -507,7 +727,7 @@ esac
                     outcome.conclude(landing, &mut out)?,
                     u8::from(landing && late)
                 );
-                let names = ["a.hgl", "slow.hgl", "z.hgl"].map(PathBuf::from);
+                let names = ["a.hgl", "slow/slow.hgl", "z/z.hgl"].map(PathBuf::from);
                 assert_eq!(files, names[..started]);
                 let log = String::from_utf8(out)?;
                 for (index, (path, _)) in fixtures.iter().enumerate() {

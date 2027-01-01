@@ -343,3 +343,277 @@ fn the_debug_release_check_binds_checksums_before_unpacking() {
     let unpacked = script.find("tar -x").expect("the archives are unpacked");
     assert!(checked < unpacked);
 }
+
+// #5103. The operator supplies the pin while its reference script still exists.
+#[test]
+#[ignore = "set RULE_HEAD_ROOT to the pinned checkout with Python 3 available"]
+fn rule_heads_match_python_on_pin_and_hidden_fault() {
+    let root = std::path::PathBuf::from(std::env::var_os("RULE_HEAD_ROOT").unwrap());
+    let seed = tempfile::tempdir().unwrap();
+    let bad = seed.path().join("hidden.md");
+    std::fs::write(&bad, "~~~md\n- **BAD-1. Title.** Hidden.\n~~~\n").unwrap();
+    for (extra, expected) in [(None, 0), (Some(&bad), 1)] {
+        let mut reference = Command::new("python3");
+        reference
+            .arg("-B")
+            .arg(root.join("scripts/check_rule_heads.py"));
+        let mut tool = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        tool.args(["check-rule-heads", "--nested-dir", "spec"]);
+        let run = |command: &mut Command| {
+            let output = command.arg(root.join("spec")).args(extra).output().unwrap();
+            assert_eq!(output.status.code(), Some(expected), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        assert_eq!(
+            run(&mut tool),
+            run(&mut reference).replace("check_rule_heads:", "check-rule-heads:")
+        );
+    }
+}
+
+// #5103. Reuse the actual language checkout so both readers verify its HEAD.
+#[test]
+#[ignore = "set CONFORMANCE_ROOT to the pinned checkout with Python 3 and Git available"]
+fn conformance_matches_python_on_pin_and_unknown_rule() {
+    use hgl_test_paths::copy::{Entry, copy_tree};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    let pin = PathBuf::from(std::env::var_os("CONFORMANCE_ROOT").unwrap())
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    symlink(pin.join("spec"), root.join("spec")).unwrap();
+    copy_tree(
+        &pin.join("tests"),
+        &root.join("tests"),
+        &mut |from, to, entry| {
+            match entry {
+                Entry::Directory => fs::create_dir(to)?,
+                Entry::File => {
+                    fs::copy(from, to)?;
+                }
+                Entry::Finished(_) => {}
+                _ => panic!("unexpected fixture {}", from.display()),
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let tool = || {
+        let mut command = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        command.arg("check-conformance").arg(root).arg(
+            hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("tests/fixtures/conformance.toml"),
+        );
+        command
+    };
+    let reference = || {
+        let mut command = Command::new("python3");
+        command
+            .arg("-B")
+            .arg(pin.join("scripts/check_conformance.py"))
+            .arg("--repo-root")
+            .arg(root);
+        command
+    };
+    let map = root.join("derived.json");
+    let read = |mut command: Command| {
+        let output = command.arg("--map").arg(&map).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&fs::read(&map).unwrap()).unwrap();
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("generated_by")
+            .unwrap();
+        value
+    };
+    assert_eq!(read(reference()), read(tool()));
+    assert!(
+        tool()
+            .arg("--check-map")
+            .arg(&map)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(&map, "{}").unwrap();
+    assert_eq!(
+        tool().arg("--check-map").arg(&map).status().unwrap().code(),
+        Some(1)
+    );
+    fs::remove_file(&map).unwrap();
+    fs::write(root.join("tests/conformance/runtime/seed.hgl"),
+        "module conformance.runtime part seed\n/**\nRules:\n    UNLISTED-999\nStatus:\n    agreed\n*/\ntest seed { assert true }\n").unwrap();
+    for mut command in [reference(), tool()] {
+        let output = command.arg("--map").arg(&map).output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("UNLISTED-999"),
+            "{output:?}"
+        );
+        assert!(!map.exists());
+    }
+}
+
+// #5167. Keep the pinned pages unchanged and add one invalid accepted module.
+#[test]
+#[ignore = "set CONFORMANCE_ROOT and HGL_BIN with Python 3 available"]
+fn accepted_matches_python_on_pin_and_rejected_module() {
+    use std::{fs, path::PathBuf};
+
+    let pin = PathBuf::from(std::env::var_os("CONFORMANCE_ROOT").unwrap());
+    let hgl = std::env::var_os("HGL_BIN").unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let pages = tmp.path().join("spec");
+    fs::create_dir(&pages).unwrap();
+    for entry in fs::read_dir(pin.join("spec")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|s| s == "md") {
+            fs::copy(&path, pages.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let manifest = pin.join("scripts/spec_accepted_fragments.json");
+    for fault in [false, true] {
+        if fault {
+            fs::write(pages.join("seed.md"), "```hgl\nmodule seed\nlet =\n```\n").unwrap();
+        }
+        let mut reference = Command::new("python3");
+        reference
+            .arg("-B")
+            .arg(pin.join("scripts/check_spec_accepted.py"))
+            .arg("--repo-root")
+            .arg(tmp.path())
+            .arg("--manifest")
+            .arg(&manifest);
+        let mut tool = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        tool.arg("check-spec-accepted").arg(&pages).arg(&manifest);
+        let run = |mut cmd: Command| {
+            let output = cmd
+                .arg("--hgl")
+                .arg(&hgl)
+                .arg("--core-dir")
+                .arg(pin.join("hgl"))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(i32::from(fault)), "{output:?}");
+            if fault {
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("seed.md:3:"),
+                    "{output:?}"
+                );
+            }
+            output.stdout
+        };
+        assert_eq!(run(reference), run(tool));
+    }
+}
+
+// #5167. A successful exit and the host's pass record are both required.
+#[test]
+fn native_output_checks_stream_bytes_and_case_result() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let keep = tempfile::tempdir().unwrap();
+    let program = r#"#!/bin/sh
+test "$2" = m.part::x || exit 2
+printf 'start 0\n%s 0\n' "$RESULT" > "$1"
+printf '%b' "$OUT"
+printf '%b' "$ERR" >&2
+exit "$STATUS"
+"#;
+    executable::publish_executable(
+        &keep.path().join("bin/test-m-part"),
+        program.as_bytes(),
+        fs::Permissions::from_mode(0o755),
+    );
+    let file = keep.path().join("lines.json");
+    fs::write(
+        &file,
+        r#"{"m.part::x":{"stdout":["a",["b","c"]],"stderr":[]}}"#,
+    )
+    .unwrap();
+    for (out, err, result, status, code) in [
+        ("a\nb\nc\n", "", "passed", "0", 0),
+        ("a\nc\nb\n", "", "passed", "0", 0),
+        ("b\na\nc\n", "", "passed", "0", 1),
+        ("a\nb\nc", "", "passed", "0", 1),
+        ("a\nb\nc\n", "\n", "passed", "0", 1),
+        ("a\nb\nc\n", "", "failed", "0", 1),
+        ("a\nb\nc\n", "", "passed", "1", 1),
+    ] {
+        let output = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"))
+            .arg("check-run-output")
+            .arg(&file)
+            .args(["--no-build", "--keep"])
+            .arg(keep.path())
+            .env("OUT", out)
+            .env("ERR", err)
+            .env("RESULT", result)
+            .env("STATUS", status)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
+
+// #5167. Build independently, then replay both kept builds with one extra expected line.
+#[test]
+#[ignore = "set CONFORMANCE_ROOT and HGL_BIN with Python 3 and the hgraph SDK available"]
+fn run_output_matches_python_on_pin_and_wrong_line() {
+    use std::{fs, path::PathBuf};
+
+    let pin = PathBuf::from(std::env::var_os("CONFORMANCE_ROOT").unwrap());
+    let hgl = PathBuf::from(std::env::var_os("HGL_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let original = pin.join("tests/core_conformance/run_output.json");
+    let fault = tmp.path().join("wrong.json");
+    let mut cases: serde_json::Value =
+        serde_json::from_slice(&fs::read(&original).unwrap()).unwrap();
+    let (name, case) = cases.as_object_mut().unwrap().iter_mut().next().unwrap();
+    let failed = format!("FAILED   {name}");
+    case["stdout"].as_array_mut().unwrap().push("extra".into());
+    fs::write(&fault, serde_json::to_vec(&cases).unwrap()).unwrap();
+    for (file, code) in [(original.canonicalize().unwrap(), 0), (fault, 1)] {
+        let mut reference = Command::new("python3");
+        reference
+            .args(["-B", "scripts/check_run_output.py", "--expectations"])
+            .arg(&file);
+        let mut tool = Command::new(hgl_test_paths::path!("CARGO_BIN_EXE_hgl_build_tool"));
+        tool.arg("check-run-output").arg(&file).args([
+            "tests/core_conformance",
+            "tests/conformance/runtime",
+            "--core-dir",
+            "hgl",
+        ]);
+        let run = |mut cmd: Command, keep: &str| {
+            if code == 1 {
+                cmd.arg("--no-build");
+            }
+            let output = cmd
+                .current_dir(&pin)
+                .arg("--hgl")
+                .arg(&hgl)
+                .arg("--keep")
+                .arg(tmp.path().join(keep))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(code), "{output:?}");
+            let text = String::from_utf8(output.stdout).unwrap();
+            if code == 1 {
+                assert!(text.lines().any(|line| line == failed), "{text}");
+            }
+            text.lines()
+                .find(|s| s.starts_with("run output cases:"))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(run(reference, "python"), run(tool, "rust"));
+    }
+}

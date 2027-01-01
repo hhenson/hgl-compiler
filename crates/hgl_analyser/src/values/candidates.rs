@@ -34,6 +34,8 @@ mod at_instance;
 pub(super) use at_instance::AtInstance;
 pub(crate) use at_instance::in_instance;
 mod binding;
+mod declared_inputs;
+pub(super) use declared_inputs::{InputScope, compared_inputs};
 mod defaults;
 pub(crate) use defaults::instance_default;
 pub(super) use defaults::{
@@ -46,7 +48,6 @@ mod inferred_bindings;
 use inferred_bindings::{candidate_bindings, instance};
 mod comparison_order;
 mod listed;
-pub(super) use comparison_order::OrderTests;
 mod literals;
 mod pack_literals;
 use pack_literals::AmbiguousLiteral;
@@ -61,8 +62,8 @@ mod slices;
 mod success;
 mod tag_tests;
 pub(super) use success::{
-    ParameterTypes, callback_result, guarantees_success, homogeneous_candidate_pack,
-    parameter_types, payload_fits, success_pattern,
+    Input, ParameterTypes, Unpaired, callback_result, guarantees_success,
+    homogeneous_candidate_pack, operator_types, parameter_types, payload_fits, success_pattern,
 };
 pub(super) use tag_tests::record_tag_tests;
 mod trial_values;
@@ -113,6 +114,8 @@ pub(super) struct Failure {
     pub(super) diagnostics: Vec<Diagnostic>,
     /// The parts among them, to record as reported with the errors.
     pub(super) parts: Vec<super::ReportedPart>,
+    /// GEN-5 A6: a public condition that refused an otherwise fitting reading.
+    pub(super) public_condition: Option<Location>,
 }
 
 impl Failure {
@@ -228,6 +231,7 @@ struct AdmissionOptions<'a> {
     refused: Option<&'a Refused>,
     template_role: Option<Role>,
     pending_default: Option<&'a ReflectedCall>,
+    public_condition: Option<&'a std::cell::Cell<Option<Location>>>,
     requirement_probe: bool,
     frame: Option<AdmissionFrame>,
     // Only to explain a rejection: takes a candidate whose settings the call
@@ -695,7 +699,8 @@ impl<'a> Typer<'a> {
         pending_default: Option<&ReflectedCall>,
         frame: Option<AdmissionFrame>,
     ) -> (Selection<'a>, usize) {
-        self.observed_admission(
+        let public_condition = std::cell::Cell::new(None);
+        let ((selection, mut failure), excluded) = self.observed_admission(
             operator,
             candidates,
             given,
@@ -703,9 +708,12 @@ impl<'a> Typer<'a> {
             AdmissionOptions {
                 pending_default,
                 frame,
+                public_condition: Some(&public_condition),
                 ..AdmissionOptions::default()
             },
-        )
+        );
+        failure.public_condition = public_condition.get();
+        ((selection, failure), excluded)
     }
 
     /// Ordinary admission and ranking within one reading (GEN-5).
@@ -873,7 +881,7 @@ impl<'a> Typer<'a> {
                 (Vec::new(), untold),
                 Failure {
                     diagnostics: first.clone(),
-                    parts: Vec::new(),
+                    ..Failure::default()
                 },
             );
         }
@@ -1478,6 +1486,38 @@ impl<'a> Typer<'a> {
         Some(())
     }
 
+    /// GEN-5: a whole-value tie refused by either guard can reopen a trial.
+    fn refused_ties(
+        &mut self,
+        trial: &CandidateTrial<'_>,
+        ties: &TieFrame,
+        before: u32,
+        trials: &mut ReadingTrials<'_>,
+        kept_whole: &mut [bool],
+    ) {
+        self.weigh_nested_ties(trial, ties, before);
+        if ties.keep_refused_whole(kept_whole) {
+            trials.restart();
+        }
+    }
+
+    /// GEN-5: track ties for requirement probes and whole-value readings.
+    fn trial_ties(
+        &mut self,
+        trial: &CandidateTrial<'_>,
+        probe: bool,
+        tried: &BoundCandidate<'_, 'a>,
+        taken: &TakenCandidate<'a>,
+    ) -> TieFrame {
+        if probe || taken.whole_generics.is_some() {
+            let readable = taken.whole_generics.as_deref();
+            let readable = readable.map(|whole| (whole, tried.payload_parameters.as_slice()));
+            self.tie_frame(trial, probe, readable)
+        } else {
+            TieFrame::default()
+        }
+    }
+
     /// Whether the call admits a candidate as `taken` (GEN-5). A refusal
     /// with defaults is returned for its reads alone (GEN-2d). `None` where
     /// it does not, or where it is not told and never will be: `admitted`
@@ -1512,13 +1552,7 @@ impl<'a> Typer<'a> {
         // requirement cannot be told of stays admitted.
         let trial = reading.trial(tried, taken);
         let ties_before = self.nullable_ties.count();
-        let ties = if options.requirement_probe || taken.whole_generics.is_some() {
-            let readable = taken.whole_generics.as_deref();
-            let readable = readable.map(|whole| (whole, tried.payload_parameters.as_slice()));
-            self.tie_frame(&trial, options.requirement_probe, readable)
-        } else {
-            TieFrame::default()
-        };
+        let ties = self.trial_ties(&trial, options.requirement_probe, tried, taken);
         let laws = self.public_laws(reading, tried);
         let ((public_holds, failure), ties) = self.with_tie_frame(ties, |typer| {
             typer.public_requirement_holds(
@@ -1540,10 +1574,7 @@ impl<'a> Typer<'a> {
         };
         let mut public_type_refusal = false;
         if public_holds == Some(false) {
-            self.weigh_nested_ties(&trial, &ties, ties_before);
-            if ties.keep_refused_whole(kept_whole) {
-                trials.restart();
-            }
+            self.refused_ties(&trial, &ties, ties_before, trials, kept_whole);
             // GEN-5i, GEN-5j: where only a quantifier failed, the
             // candidate is still judged on A1 to A5, to settle
             // what an integer literal is taken as. It is never
@@ -1563,7 +1594,9 @@ impl<'a> Typer<'a> {
                 if let Some(refused) = options.refused {
                     refused.borrow_mut().insert(declared);
                 }
-                if !check_defaults() {
+                // The rejection report needs to know whether A3–A5 fit
+                // even when a type guard already rules out this reading.
+                if !check_defaults() && options.public_condition.is_none() {
                     return None;
                 }
             }
@@ -1616,10 +1649,7 @@ impl<'a> Typer<'a> {
             return (admits == Admits::PublicRefusal && check_defaults()).then_some(admits);
         }
         if !matches!(admits, Admits::Yes | Admits::Unknown(_)) {
-            self.weigh_nested_ties(&trial, &ties, ties_before);
-            if ties.keep_refused_whole(kept_whole) {
-                trials.restart();
-            }
+            self.refused_ties(&trial, &ties, ties_before, trials, kept_whole);
             // GEN-2d, EXPR-6: check what the guard read after A1–A5
             // fit, even when a later operand settled it as false.
             return (admits != Admits::Misfit && check_defaults()).then_some(admits);
@@ -2199,6 +2229,7 @@ impl<'a> Typer<'a> {
                 return Some(Err(Failure {
                     diagnostics: errors,
                     parts,
+                    ..Failure::default()
                 }));
             }
             infer(&parameter.ty, &value.ty, generics, &mut found);

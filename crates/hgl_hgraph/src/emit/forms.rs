@@ -158,6 +158,7 @@ static FAMILIES: &[&dyn Family] = &[
     &super::activity::Activity,
     &super::lifting::Lifting,
     &super::lists::Lists,
+    &super::parts::Parts,
     &super::scalars::Scalars,
     &super::tests::Tests,
     &super::sources::Sources,
@@ -345,6 +346,13 @@ impl Emitter<'_> {
     /// ([`Family::constant`]); one no family writes is reported at `at`.
     pub(super) fn temporal_constant(&mut self, ty: &Type, value: &str, at: Location) -> String {
         let published = omission_removed(self.program, ty);
+        if self.keeps_given(published)
+            && !self.plain_abstract(published)
+            && !matches!(published, Type::Nullable(_))
+            && let Some(port) = self.composite_constant(published, value)
+        {
+            return port;
+        }
         match FAMILIES
             .iter()
             .find_map(|family| family.constant(self, published, value))
@@ -435,18 +443,6 @@ impl Emitter<'_> {
         value: &Expr,
         publication: Publication,
     ) -> String {
-        // TYPE-16: a nullable tuple, alone or inside another value, takes a
-        // whole value or a null alone (`nullables::tuple_delta`); a null
-        // cell is the null it publishes.
-        if super::nullables::published_tuple_delta(self.program, ty, publication) {
-            return self.missing_reason(
-                value.at,
-                reasons::with(&reasons::NULLABLE_TUPLE_DELTA, &[&ty]),
-            );
-        }
-        if super::losses::refuses_lost_field(self, ty, value) {
-            return "0".to_string();
-        }
         match FAMILIES
             .iter()
             .find_map(|family| family.cell(self, scope, ty, value, publication))

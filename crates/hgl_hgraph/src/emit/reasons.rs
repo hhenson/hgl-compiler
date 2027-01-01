@@ -33,8 +33,6 @@ catalogue! {
     READ_OUTSIDE = "a connection read outside a graph", Some("ERR-12"), None;
     STRUCT_WIDENING = "a connection of `{}` where `{}` is expected", Some("TYPE-14"), None;
     WHOLE_WINDOW = "a window given whole in a `{}` (give what changed instead, with `delta_value`)", Some("TIME-7"), Some(2417);
-    NULLABLE_TUPLE_DELTA = "a delta published to `{}`", Some("TYPE-16"), None;
-    NULLABLE_FIELD_LOSS = "a delta that removes a field, inside `{}`", Some("TYPE-16"), None;
     MAP_OUTSIDE = "a keyed map outside temporal composition", Some("MAP-1"), None;
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     ADAPTOR_INSTANCE = "an adaptor with these generic arguments", Some("GEN-2"), None;
@@ -98,7 +96,6 @@ catalogue! {
     UNSELECTED_PART_EQUALITY = "a part of `{}`, whose `==` selects no one candidate", Some("OPS-2"), None;
     RECURSIVE_EQUALITY = "`==` of `{}`, which holds itself, by a part's own `==`", Some("OPS-2"), None;
     NATIVE_FUNCTION = "the native function `{}`{}", Some("NATIVE-7"), Some(519);
-    ASSIGNING_CALL_EXPRESSION = "a call that assigns a place, inside an expression", Some("FN-15"), None;
     VALUE_PACK_ARGUMENT = "an argument given to a pack", Some("GEN-10"), None;
     VALUE_CALL_ENDPOINT_CAPTURE = "this captured endpoint", Some("FN-14"), None;
     VAR_ARGUMENT_PLACE = "this place given to a `var` parameter", Some("FN-15"), None;
@@ -210,7 +207,6 @@ mod tests {
             include_str!("reduction.rs"),
             include_str!("types.rs"),
             include_str!("forms.rs"),
-            include_str!("losses.rs"),
             include_str!("expressions.rs"),
             include_str!("statements.rs"),
             include_str!("calls.rs"),

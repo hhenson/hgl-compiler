@@ -111,8 +111,6 @@ mod left_out_offsets;
 mod list_indices;
 #[path = "hgraph/loops_counted_when_built.rs"]
 mod loops_counted_when_built;
-#[path = "hgraph/lost_children.rs"]
-mod lost_children;
 #[allow(dead_code)]
 #[path = "common/markdown.rs"]
 mod markdown;
@@ -829,7 +827,7 @@ fn a_nullable_struct_replays_and_records_on_the_sdk() {
             "test null_first { assert eval hold(value: [null, Quote(amount: 4), Quote(amount: 6)]) == [null, Quote(amount: 4), Quote(amount: 6)] }\n",
             "fn present(value: Quote?) -> bool { when { return value != null } }\n",
             "test null_test { assert eval present(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [true, false, true] }\n",
-            "fn amount(value: Quote?) -> i64 { when value != null { return value.amount } }\n",
+            "fn amount(value: Quote?) -> i64 { when valid(value.amount) && value != null { return value.amount } }\n",
             "test payload { assert eval amount(value: [Quote(amount: 4), null, Quote(amount: 1)]) == [4, _, 1] }\n",
             "fn changed(value: i64) -> Quote? { when { return delta<Quote>(amount: value) } }\n",
             "test delta_return { assert eval changed(value: [4, 6]) == [Quote(amount: 4), Quote(amount: 6)] }\n",
@@ -1879,7 +1877,7 @@ fn a_loop_form_in_an_entry_argument_reads_a_snapshot_on_the_sdk() {
 }
 
 /// MAP-1, RED-1, RED-4 and RED-5: C++ reports the remaining native forms.
-/// C++ writes joined keyed maps and growing ordered folds with
+/// C++ writes scalar set trees, joined maps and growing ordered folds with
 /// and without callback captures.
 #[cfg(feature = "nightly")]
 #[test]
@@ -1940,9 +1938,11 @@ export fn dictionary_tree(values: dict<str, i64>) -> i64 => reduce(add_, values,
         !stderr.contains("map(sum_for_map, left, right)"),
         "{stderr}"
     );
+    // RED-4, RED-7: only the exact growing-list and dictionary trees remain.
+    assert!(!stderr.contains("fn set_tree"), "{stderr}");
     assert_eq!(
         stderr.matches("error[build/target.unsupported]").count(),
-        3,
+        2,
         "{stderr}"
     );
 }

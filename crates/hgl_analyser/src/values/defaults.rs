@@ -142,16 +142,23 @@ pub(super) fn header_constants<'a>(
         } else if diagnostics.has_errors() && !refused {
             let default = written.retain();
             for report in diagnostics.as_slice() {
-                if settled_operator_error(
-                    program,
-                    &signature.generics,
-                    &default,
-                    ty,
-                    report,
-                    &|call| declared_arguments(program, call),
-                ) && !sink.as_slice().iter().any(|previous| {
-                    previous.code == report.code && previous.primary == report.primary
-                }) {
+                // FN-17d.3–4: a bare callback needs a binding even when
+                // the enclosing default is never used (GEN-2d).
+                let unresolved = report.rule == Some("FN-17")
+                    && report.code.as_str() == codes::GENERIC_UNRESOLVED;
+                if (unresolved
+                    || settled_operator_error(
+                        program,
+                        &signature.generics,
+                        &default,
+                        ty,
+                        report,
+                        &|call| declared_arguments(program, call),
+                    ))
+                    && !sink.as_slice().iter().any(|previous| {
+                        previous.code == report.code && previous.primary == report.primary
+                    })
+                {
                     sink.emit(report.clone());
                 }
             }
@@ -648,9 +655,10 @@ pub(crate) fn reread_parameter_default(
     // parameter type when available, rather than the operator's projected type
     // (which remains `Unknown` for an unbound parameter or `any` on a
     // non-generic operator).
-    // GEN-6b.4, TYPE-8: keep the operator's concrete context when the candidate
-    // only boxes the value into `any` / `any?`, so rereading does not erase an
-    // empty aggregate's element type or re-infer `[1]` as `list<i64>`.
+    // TYPE-8: keep the operator's concrete context when the candidate only
+    // boxes the value, so rereading does not erase an empty aggregate's element
+    // type or re-infer `[1]` as `list<i64>`. A candidate can take any type as
+    // `any` (GEN-6b.4), and as an `any?` only what the operator gives as one.
     let projected = project(&read.parameters[index].ty);
     let ty = expected
         .filter(|ty| {

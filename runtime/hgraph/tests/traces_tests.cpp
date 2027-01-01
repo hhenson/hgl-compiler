@@ -95,9 +95,9 @@ TEST_CASE("a trace replayed to an input is its publications' instants (CEVAL-2)"
     CHECK(hglrt::testing::replay_items(Dense<i64>{std::nullopt, std::nullopt}, start).empty());
     CHECK(hglrt::testing::replay_items(Timed<i64>{{{0s, 1}, {start + 1s, 2}}}, start) ==
           Recorded<i64>{{start, 1}, {start + 1s, 2}});
-    // "an input replay cannot publish before its run starts".
+    // TST-7, ERR-19: fail construction at the resolved start.
     CHECK(code_raised([&] { (void)hglrt::testing::replay_items(Timed<i64>{{{start - 1us, 1}}}, start); }) ==
-          "(no code)");
+          "trace.before_start");
 }
 
 TEST_CASE("a delta is T for a scalar, and a value of its own for a nullable and a list (TYPE-16)") {
@@ -217,6 +217,10 @@ TEST_CASE("a list's cells are its delta or a whole value, which replaces what it
     const Recording<ValuesDelta> changes{start, recorded.entries};
     CHECK(hglrt::testing::same(recorded, changes));
     CHECK(hglrt::testing::same(changes, recorded));
+    // TST-4, TST-16: a different origin can give the same recorded instants.
+    const Recording<ValuesDelta> earlier{start - 1us, recorded.entries};
+    CHECK(hglrt::testing::same(earlier, recorded));
+    CHECK(hglrt::testing::same(recorded, earlier));
     const Recording<ValuesDelta> different{
         start, {{start, grown}, {start + 1us, grown}, {start + 2us, shrunk}}};
     CHECK_FALSE(hglrt::testing::same(recorded, different));

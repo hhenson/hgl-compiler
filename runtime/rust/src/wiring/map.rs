@@ -605,6 +605,30 @@ impl Wiring {
         self.whole_ports(around, |led, _| led.seen)
     }
 
+    /// RED-2. The two sides of a step of a `reduce`, as entries of `items`. The host
+    /// says for each step which ones these are, and for a step above the lowest it
+    /// puts the results below in the place of the dictionary.
+    pub(super) fn sides<K: Key, V: Stored>(
+        &mut self,
+        items: Wire<Dict<K, V>>,
+    ) -> (Wire<V>, Wire<V>) {
+        let mut ports = Ports { inner: self };
+        (ports.split(items), ports.split(items))
+    }
+
+    /// For the host of these steps: what is new at each port as a step sees it, and
+    /// as the host does where that is no side.
+    pub(super) fn step_ports(&mut self, around: &mut Sources<'_>) -> Box<[(Option<Tell>, Tell)]> {
+        self.whole_ports(around, |led, _| {
+            let outside = match led.to {
+                To::Split(_) => None,
+                To::Whole(tell) => Some(tell),
+                To::Dict(..) => panic!("a step of a `reduce` selects no key of a dictionary"),
+            };
+            (outside, led.seen.1)
+        })
+    }
+
     /// MESH-2. For the members of one implementation, whose host looks for
     /// news once for all of them and is woken by key by no other.
     pub(super) fn mesh_ports(&mut self, around: &mut Sources<'_>) -> crate::mesh::Ports {

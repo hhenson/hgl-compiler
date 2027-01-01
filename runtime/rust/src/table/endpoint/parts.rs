@@ -7,37 +7,43 @@
 
 use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
-use crate::composite::{EntryParts, InPlace};
-use crate::memory::Stored;
+use crate::composite::{EntryParts, InPlace, Taken};
+use crate::memory::{Link, Stored};
 use crate::piece::{Fault, Place};
+use crate::publications::Report;
 use crate::table::EntryId;
 use crate::table::reads::walked;
-use crate::views::{In, News, Out};
+use crate::views::{In, News, Out, Stamp};
 
-impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
-    /// TIME-3. Did the latest evaluation touch this leaf of a published entry?
-    pub(crate) fn touched_leaf(&self, entry: EntryId, nth: u32) -> bool {
-        if self.slots().look(entry.slot).news != News::Value {
-            return false;
-        }
-        match &self.store {
-            // CTRL-13. Even an equal write saves the edited leaf's initial stamp.
-            Store::Own(dict) if dict.table.again => dict
-                .table
-                .later
-                .visits
-                .get(&entry.slot)
-                .is_none_or(|visit| visit.parts.is_empty() || visit.parts[nth as usize].is_some()),
-            // TIME-3, TIME-10. A member can publish just a sibling at the same time.
-            Store::Members(keys, _, result, Some(all)) if keys.again => {
+/// TIME-3, CTRL-13. Selection and branch copies read the same walk's edits.
+enum LeafEdits<'a, P: EntryParts> {
+    Owned(&'a [Option<Stamp>]),
+    Member(Report<'a>, Link<InPlace<P>>),
+}
+
+impl<P: EntryParts> LeafEdits<'_, P> {
+    fn touched(&self, nth: u32) -> bool {
+        match self {
+            // Even an equal write saves the edited leaf's initial stamp.
+            Self::Owned(parts) => parts[nth as usize].is_some(),
+            Self::Member(report, result) => {
                 let mut touched = false;
                 InPlace::<P>::parts(*result, Some(nth), &mut |offset, _| {
-                    touched = all.frame(entry.slot).part(offset) == News::Value;
+                    touched = report.part(offset) == News::Value;
                 });
                 touched
             }
-            _ => true,
         }
+    }
+}
+
+impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
+    /// TIME-3, TIME-10. Did the latest evaluation touch this leaf of a published entry?
+    pub(crate) fn touched_leaf(&self, entry: EntryId, nth: u32) -> bool {
+        self.slots().look(entry.slot).news == News::Value
+            && self
+                .edited(entry.slot)
+                .is_none_or(|edits| edits.touched(nth))
     }
 
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
@@ -51,9 +57,61 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
         });
         entries.collect()
     }
+
+    /// On the first walk stamps suffice. A whole owned write takes every leaf.
+    fn edited(&self, at: u32) -> Option<LeafEdits<'_, P>> {
+        match &self.store {
+            Store::Own(dict) if dict.table.again => {
+                let parts = &dict.table.later.visits.get(&at)?.parts;
+                (!parts.is_empty()).then_some(LeafEdits::Owned(parts))
+            }
+            Store::Members(keys, _, result, Some(all)) if keys.again => {
+                Some(LeafEdits::Member(all.frame(at), *result))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether each of its entries has a value in every part. It copies no value.
+    fn all_whole<'c, V>(&'c self, view: In<'c, V>) -> bool {
+        let mut bits = Vec::with_capacity(P::LEAVES as usize);
+        (0..self.slots().count()).all(|at| {
+            let Some(entry) = self.value(at) else {
+                return true;
+            };
+            walked();
+            bits.clear();
+            P::validity(&P::views(Some(&entry.0), view), &mut bits);
+            bits.iter().all(|valid| *valid)
+        })
+    }
 }
 
 impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
+    /// [`retain_dict`](Self::retain_dict) for entries with parts, of which each is
+    /// published alone (TYPE-9): a later walk gives an entry the parts that it changed.
+    pub(crate) fn retain_entries(
+        &mut self,
+        input: In<'_, Dict<K, InPlace<P>>>,
+        ticked: bool,
+        replace: bool,
+    ) -> News {
+        let now = self.now();
+        let source = input.delta_source();
+        self.retain_by(input, ticked, replace, |to, key, (at, entry)| {
+            let mut leaves;
+            let mut taken = if replace {
+                Taken::whole(now)
+            } else {
+                leaves = source
+                    .and_then(|source| source.edited(at))
+                    .map(|edits| (0..P::LEAVES).map(move |nth| edits.touched(nth)));
+                Taken::changed(now, leaves.as_mut())
+            };
+            to.change_parts(key, entry.0.passed(&mut taken));
+        })
+    }
+
     /// Publishes the parts of one entry that `change` gives, and leaves its others:
     /// `out[key].bid = value` (TIME-7). An entry that was not there has those alone.
     /// A change that gives nothing does nothing where there is no entry, and makes no
@@ -111,6 +169,11 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
     /// one of them has a part without one (TIME-1).
     pub fn wholes(self) -> Option<Vec<(K, P::Value)>> {
         self.value()?.wholes(self)
+    }
+
+    /// Whether it has a value and [`wholes`](Self::wholes) would give one (FN-11, LIFT-11).
+    pub fn all_whole(self) -> bool {
+        self.value().is_some_and(|dict| dict.all_whole(self))
     }
 
     /// What it published in this cycle, with what each entry did (END-3, TYPE-16c), or
@@ -204,6 +267,7 @@ mod tests {
         assert_eq!(parts.rest.first.last_modified(), Some(1));
         assert!(view.child(7).modified());
         assert_eq!(view.wholes(), Some(vec![(7, quote(2, 3))]));
+        assert!(view.all_whole());
         assert!(!view.parts(8).first.valid());
     }
 
@@ -222,6 +286,7 @@ mod tests {
         assert!(view.child(7).valid());
         assert!(view.all_valid());
         assert_eq!(view.wholes(), None);
+        assert!(!view.all_whole());
     }
 
     /// TIME-7, TYPE-16i: an entry that is removed and given again in part has lost the
@@ -408,6 +473,37 @@ mod tests {
         });
         assert_eq!(seen, Some((vec![(7, bid(1))], vec![])));
         assert!(!In::new(&place, 1).parts(7).rest.first.lost());
+    }
+
+    /// CTRL-13, TYPE-9: the copy of a branch's result is given in each walk the parts that
+    /// this walk changed, and not one of an earlier walk at the same time again. An entry
+    /// written whole gives each.
+    #[test]
+    fn a_copy_takes_the_parts_of_each_walk() {
+        let mut source = Stamped::never(Book::default());
+        let mut copy = Stamped::never(Book::default());
+        // Which leaves the copy's last walk edited, and what it holds.
+        let mut copied = |source: &Stamped<Book>, now, entering| {
+            Evaluation::new(&mut copy, now).retain_entries(In::new(source, now), true, entering);
+            let book = copy.inside();
+            let edited = book.edited(book.slots().member(&7).unwrap());
+            let edited =
+                edited.map(|leaves| (0..2).map(|nth| leaves.touched(nth)).collect::<Vec<_>>());
+            (edited, In::new(&copy, now).wholes().unwrap())
+        };
+        cycle(&mut source, 1, |out| whole(out, 7, (1, 3)));
+        let holds = |bid, ask| vec![(7, quote(bid, ask))];
+        assert_eq!(copied(&source, 1, true), (None, holds(1, 3)));
+        cycle(&mut source, 2, |out| out.change_entry(7, bid(2), AT));
+        assert_eq!(copied(&source, 2, false), (None, holds(2, 3)));
+        cycle(&mut source, 2, |out| {
+            out.change_entry(7, change(Moved::Kept, Moved::Given(4)), AT)
+        });
+        let ask = Some(vec![false, true]);
+        assert_eq!(copied(&source, 2, false), (ask, holds(2, 4)));
+        cycle(&mut source, 2, |out| whole(out, 7, (5, 6)));
+        let both = Some(vec![true, true]);
+        assert_eq!(copied(&source, 2, false), (both, holds(5, 6)));
     }
 
     /// CTRL-13: a second walk at one time reports against what was held before the

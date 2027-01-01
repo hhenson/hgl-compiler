@@ -82,6 +82,11 @@ impl Native {
         }
     }
 
+    /// ERR-15. Whether a failure is a value of its result, `result<T, error>`.
+    pub(crate) fn gives_result(&self) -> bool {
+        self.result.starts_with("result<")
+    }
+
     /// Whether `rust` names the crate `hgl_value_rules`.
     pub(crate) fn uses_rules(&self) -> bool {
         self.rust.contains("hgl_value_rules::")
@@ -351,15 +356,60 @@ pub(crate) fn resolve(
 pub(crate) fn is_length(id: OperationId) -> bool {
     let row = id.get();
     let collections: [&[&str]; 3] = [&["list<T>"], &["set<T>"], &["dict<K, V>"]];
-    row.name == "len" && collections.contains(&row.parameters)
+    match row.name {
+        "len" => collections.contains(&row.parameters),
+        "_list_len" | "_set_len" | "_dict_len" => true,
+        _ => false,
+    }
 }
 
-/// COLL-2, COLL-3. Whether `id` is the `has` of a set or a dictionary, which has no
-/// row here either (`nodes::keyed`).
+/// OUT-1. Whether `id` is `write`, which gives nothing and so has no row here
+/// (`nodes::texts`, `graphs::texts`).
+pub(crate) fn is_write(id: OperationId) -> bool {
+    id.get().name == "write" && id.get().parameters == ["str", "Stream", "bool"]
+}
+
+/// COLL-2, COLL-3, CORE-11. The private set lookup and both `has` candidates
+/// use the same value and input paths in `nodes::keyed`.
 pub(crate) fn is_membership(id: OperationId) -> bool {
     let row = id.get();
-    let collections: [&[&str]; 2] = [&["set<T>", "T"], &["dict<K, V>", "K"]];
-    row.name == "has" && collections.contains(&row.parameters)
+    match row.name {
+        "has" => row.parameters == ["dict<K, V>", "K"] || row.parameters == ["set<T>", "T"],
+        "_set_has" => row.parameters == ["set<T>", "T"],
+        _ => false,
+    }
+}
+
+/// A core native that changes the collection in its first argument, a `var` place
+/// (FN-15). `nodes::changes` writes each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mutation {
+    /// `append` (LIST-1).
+    Append,
+    /// `extend` (LIST-2).
+    Extend,
+    /// `remove` of a dictionary or of a set (COLL-4).
+    Remove,
+    /// The private `_set_insert` (COLL-8).
+    Insert,
+}
+
+/// What the native `id` does to its first argument. `None` for any other one.
+pub(crate) fn mutation(id: OperationId) -> Option<Mutation> {
+    let row = id.get();
+    Some(match (row.name, row.parameters) {
+        ("append", ["list<V>", "V"]) => Mutation::Append,
+        ("extend", ["list<V>", "list<V>"]) => Mutation::Extend,
+        ("remove", ["dict<K, V>", "K"] | ["set<T>", "T"]) => Mutation::Remove,
+        ("_set_insert", ["set<T>", "T"]) => Mutation::Insert,
+        _ => return None,
+    })
+}
+
+/// SET-1. Whether `id` gives the keys of a dictionary in value code.
+pub(crate) fn is_keys(id: OperationId) -> bool {
+    let row = id.get();
+    matches!(row.name, "keys" | "_dict_keys") && row.parameters == ["dict<K, V>"]
 }
 
 /// OPS-2. Whether `id` is core's structural `==`, called for two values of `ty`. It has
@@ -382,6 +432,7 @@ pub(crate) fn is_tolerance(parameter: &str) -> bool {
     matches!(parameter, "abs" | "rel")
 }
 
+// In the folder of unit tests, which a build that tests another crate does not read (#4992).
 #[cfg(test)]
-#[path = "natives_tests.rs"]
+#[path = "tests/natives.rs"]
 mod tests;

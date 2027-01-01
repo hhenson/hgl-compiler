@@ -2,9 +2,11 @@
 //! same preludes, line directives and branch writer as typed value code
 //! (EXPR-2, CTRL-10, FN-7).
 
-use super::{Alternatives, Emitter, INDENT, Scope};
+use super::{Alternatives, Emitter, INDENT, Scope, Type};
 use crate::emit::given::local_leaf;
-use crate::emit::{losses, nullables, windows};
+use crate::emit::lists::fixed_list;
+use crate::emit::nodes::Role;
+use crate::emit::windows;
 use hgl_lower::code::{Append, Bind, Effect, Otherwise, Over};
 use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, Value, ValueKind};
 
@@ -67,9 +69,7 @@ impl Emitter<'_> {
                 }
             }
             StatementKind::Do { value, effect } => {
-                scope.statement_call = true;
                 let written = self.code_value(scope, value);
-                scope.statement_call = false;
                 if matches!(effect, Effect::Void) {
                     text.push_str(&format!("{indent}{written};\n"));
                 } else {
@@ -182,19 +182,16 @@ impl Emitter<'_> {
                     );
                     return false;
                 };
-                if nullables::refuses_tuple_delta(self, &result, &value.ty, value.at)
-                    || value.any_result(&mut |leaf| match &leaf.kind {
-                        ValueKind::Typed(expr) => losses::refuses_lost_field(self, &result, expr),
-                        _ => false,
-                    })
-                    || windows::refuses_value(self, value)
-                {
-                    return false;
-                }
-                if let Some(view) = self.passed_on(scope, value) {
+                if let Some((view, observed)) = self.passed_on(scope, value, &result) {
                     let at = self.source_location(statement.at);
-                    text.push_str(&format!("{indent}{}\n", self.pass_on(&view, &at)));
+                    text.push_str(&format!(
+                        "{indent}{}\n",
+                        self.pass_on(&view, &at, observed.as_deref())
+                    ));
                     return true;
+                }
+                if windows::refuses_value(self, value) {
+                    return false;
                 }
                 let written = self.code_value(scope, value);
                 text.push_str(&self.publish_result(&result, &written, statement.at, indent));
@@ -210,10 +207,29 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
-    /// TIME-9a.3, TIME-7: the endpoint that `value` names, where its type has
-    /// a plain abstract struct in it. It has no whole value to publish, so
-    /// what it published in the cycle is passed on.
-    fn passed_on(&mut self, scope: &mut Scope, value: &Value) -> Option<String> {
+    /// TIME-7, TIME-9a.3. A matching fixed-list input or an input that holds
+    /// a window or abstract struct passes on its delta. Use the declared
+    /// endpoint type before a window read turns into a list of samples (TYPE-11).
+    fn passed_on(
+        &mut self,
+        scope: &mut Scope,
+        value: &Value,
+        result: &Type,
+    ) -> Option<(String, Option<String>)> {
+        if let ValueKind::Read(local) = value.kind
+            && self.role(local) == Role::Input
+            && self.input_reader(local).is_none()
+            && scope.body.locals[local].ty == *result
+            && !matches!(result, Type::RollingWindow { .. })
+            && (fixed_list(result)
+                || self.keeps_given(result)
+                || windows::holds_window(self.program, result))
+        {
+            scope.read = true;
+            scope.acted = true;
+            let view = self.view(&scope.body.locals, local)?;
+            return Some((view, self.observation(local)));
+        }
         if !self.keeps_given(&value.ty) {
             return None;
         }
@@ -227,6 +243,7 @@ impl Emitter<'_> {
             _ => return None,
         };
         self.structure_delta_view(scope, endpoint)
+            .map(|view| (view, None))
     }
 }
 

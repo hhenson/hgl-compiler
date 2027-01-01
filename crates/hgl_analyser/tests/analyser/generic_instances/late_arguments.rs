@@ -946,17 +946,17 @@ fn late_graph_uncalled_callback() {
         ),
         // GEN-17b: only the element depends on the pack.
         (
-            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> list<Ts[K]>\n",
+            "native const fn gid<const K: i64, ...Ts>(x: tuple<...Ts>) -> list<Ts[K]>\n",
             positional,
             "(1,)",
-            "return ap(gid, chosen)",
+            "return ap(gid<0>, chosen)",
             &returned,
         ),
         (
-            "native const fn gid<const K: i64 = 0, ...Ts>(x: tuple<...Ts>) -> Ts[K]\n",
+            "native const fn gid<const K: i64, ...Ts>(x: tuple<...Ts>) -> Ts[K]\n",
             positional,
             "(1,)",
-            "return ap(gid, chosen)",
+            "return ap(gid<0>, chosen)",
             &NONE,
         ),
         // GEN-10c: a mandatory entry counts even before the pack settles.
@@ -1007,7 +1007,7 @@ fn late_graph_uncalled_callback() {
             "const fn gid<const N: i64 = 1, U>(x: U) -> U => x\n",
             positional,
             "1",
-            identity,
+            "return ap(gid<1>, chosen)",
             &NONE,
         ),
     ] {
@@ -1102,14 +1102,13 @@ fn late_graph_uncalled_callback_constraints() {
             &["m.hgl:9:11 type/pack.name GEN-17"],
         ),
         (member, tag, "return ap(gid<0>, chosen)", &NONE),
-        // GEN-2d: a usable default supplies its value. A cycle cannot.
+        // FN-17d.3–4: the template supplies neither K nor J.
         (
             "native const fn gid<const K: i64 = J, const J: i64 = 0, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n",
             tag,
-            bare,
+            "return ap(gid<0, 0>, chosen)",
             &NONE,
         ),
-        (member, tag, bare, &NONE),
         (
             "const fn gid<const N: i64 = N, U>(x: U) -> U => x\n",
             "const fn ap<P, R>(f: const fn(P) -> R, x: P) -> R => f(x)",
@@ -1145,16 +1144,16 @@ fn late_graph_uncalled_callback_infers_from_held_inputs() {
 }
 
 /// GEN-2d, TYPE-10, FN-17b: the open tuple member cannot supply N
-/// through the separate size expression. Its default fixes the size.
+/// through the separate size expression. The reference writes N.
 #[test]
 fn late_graph_uncalled_callback_fixed_size() {
-    let gid = "const fn gid<const N: i64 = 1, U>(x: tuple<U, list<i64, N * 2>>) -> i64 => 1\n";
+    let gid = "const fn gid<const N: i64, U>(x: tuple<U, list<i64, N * 2>>) -> i64 => 1\n";
     let mismatch = ["m.hgl:9:11 type/type.mismatch FN-17"];
     for (size, expected) in [(2, &NONE[..]), (3, &mismatch)] {
         let ap = format!(
             "const fn ap<P>(f: const fn(tuple<P, list<i64, {size}>>) -> i64, x: P) -> i64 => 1"
         );
-        check_uncalled(gid, &ap, "1", "return ap(gid, chosen)", expected);
+        check_uncalled(gid, &ap, "1", "return ap(gid<1>, chosen)", expected);
     }
 }
 
@@ -1177,22 +1176,15 @@ fn late_graph_uncalled_callback_repeated_input() {
     );
 }
 
-/// GEN-2d.2–5: replay resolves both orders of the same dependent defaults.
+/// FN-17d.5: replay infers U and the pack after the reference writes its keys.
 #[test]
-fn late_graph_callback_replay_defaults() {
-    for defaults in [
-        "const K: i64 = J, const J: i64 = 0",
-        "const J: i64 = 0, const K: i64 = J",
-    ] {
-        settled_graph(&late_graph(
-            &format!(
-                "native const fn gid<{defaults}, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n\
-                const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1"
-            ),
-            "i64",
-            "return ap(gid, chosen)",
-        ));
-    }
+fn late_graph_callback_replay_written_keys() {
+    settled_graph(&late_graph(
+        "native const fn gid<const K: i64, const J: i64, U, ...Ts>(x: U, tag: tuple<...Ts>) -> Ts[K]\n\
+         const fn ap<P>(f: const fn(P, tuple<i64>) -> i64, x: P) -> i64 => 1",
+        "i64",
+        "return ap(gid<0, 0>, chosen)",
+    ));
 }
 
 const UNARY_AP: &str = "const fn ap<P>(f: const fn(P) -> i64, x: P) -> i64 => 1";
@@ -1209,10 +1201,10 @@ fn late_graph_callback_replay_member() {
     ] {
         let read = |key| {
             super::late_graph_body(
-                &format!("native const fn gid<const K: i64 = {key}, ...Ts>{signature}\n{template}"),
+                &format!("native const fn gid<const K: i64, ...Ts>{signature}\n{template}"),
                 "(1,)",
                 "i64",
-                "return ap(gid, chosen)",
+                &format!("return ap(gid<{key}>, chosen)"),
             )
         };
         settled_graph(&read(0));
@@ -1490,6 +1482,27 @@ fn direct_dictionary_tuple_context() {
         let direct = body(&checked, "direct");
         assert_settled(direct, entries);
         assert_dictionary(direct, entries, "dict<i64, tuple<i64, i64?>>");
+    }
+}
+
+/// CTRL-10, EXPR-9, TYPE-14: neither a tuple's own inferred shape nor a
+/// second tuple with the same hole supplies a type for a null.
+#[test]
+fn dictionary_tuple_positions_without_context() {
+    for (entries, count) in [
+        ("1: (1, null)", 1),
+        ("1: (1, null), 2: (2, null)", 2),
+        ("1: { let n = 1\n (n, null) }", 1),
+        ("1: if flag { (1, null) } else { (2, null) }", 2),
+    ] {
+        let checked = super::module(&format!(
+            "const fn direct(flag: bool) -> i64 {{\n    let d = {{{entries}}}\n    return 0\n}}\n"
+        ));
+        assert_eq!(checked.findings.len(), count, "{}", checked.report);
+        for finding in &checked.findings {
+            assert_eq!(finding.code, "type/null.context_type", "{}", checked.report);
+            assert_eq!(finding.primary, "null");
+        }
     }
 }
 
@@ -1796,6 +1809,7 @@ fn late_graph_constructor_gives_a_nested_call_its_place() {
 
 /// The struct of two fields and the calls that the cases below read.
 const PLACES: &str = "\
+const fn lost<V, W>(a: V) -> W? => null
 struct Two<V> {
     first: V
     second: V
@@ -1836,6 +1850,121 @@ fn both_readings(cases: &[(&str, &str)]) -> [super::Checked; 2] {
         );
     }
     [super::module(&direct), super::module(&graph)]
+}
+
+/// GEN-2, GEN-8, EXPR-5, EXPR-9, CTRL-13 (#4693, #4695): the
+/// first input supplies the missing result parameter or both arm types.
+/// Check the actual generic bindings, including both arms of the graph.
+#[test]
+fn a_late_place_decides_open_results_and_disagreeing_branches() {
+    for (first, second, name, expected) in [
+        ("chosen", "lost(1)", "lost(", vec!["lost(V) <i64, f64>"]),
+        (
+            "mk(chosen)",
+            "if flag { mk(1.0) } else { mk(2) }",
+            "mk(",
+            vec!["mk(V) <f64>"; 3],
+        ),
+    ] {
+        for expression in [
+            format!("same({first}, {second})"),
+            format!("Two(first: {first}, second: {second})"),
+            format!("{{1: {first}, 2: {second}}}"),
+        ] {
+            let statements = format!("let flag = maybe != null\nlet result_value = {expression}");
+            let [direct, graph] = both_readings(&[("1.5", &statements)]);
+            for checked in [&direct, &graph] {
+                assert_eq!(checked.summary(), NONE, "{expression}\n{}", checked.report);
+            }
+            let instance = instance_called_by(&graph, body(&graph, "run_0"));
+            for (checked, read) in [(&direct, body(&direct, "direct_0")), (&graph, &instance)] {
+                let mut calls = super::called(checked, read);
+                calls.retain(|call| call.starts_with(name));
+                assert_eq!(calls, expected, "{expression}");
+            }
+        }
+    }
+}
+
+/// GEN-8, EXPR-9 (#4693): an open result cannot be its own witness.
+#[test]
+fn a_dictionary_without_a_result_witness_reports_the_missing_type() {
+    for checked in both_readings(&[("1.5", "let d = {1: lost(1)}")]) {
+        assert_unresolved(&checked, "W");
+    }
+}
+
+/// EXPR-9, TYPE-14 (#4693): the open result's question mark belongs
+/// to the call. Only an actual null here makes the column nullable.
+#[test]
+fn an_open_result_does_not_make_the_dictionary_nullable() {
+    for (entries, expected) in [
+        ("1: chosen, 2: lost(1)", "dict<i64, f64>"),
+        ("1: lost(1), 2: chosen", "dict<i64, f64>"),
+        ("1: lost(1), 2: chosen, 3: null", "dict<i64, f64?>"),
+    ] {
+        let statements = format!("let d = {{{entries}}}");
+        let [direct, graph] = both_readings(&[("1.5", &statements)]);
+        for checked in [&direct, &graph] {
+            assert_eq!(checked.summary(), NONE, "{entries}\n{}", checked.report);
+        }
+        assert_dictionary(body(&direct, "direct_0"), entries, expected);
+        let instance = instance_called_by(&graph, body(&graph, "run_0"));
+        assert_dictionary(&instance, entries, expected);
+        assert_settled(&instance, entries);
+    }
+}
+
+/// GEN-8, CTRL-13: replay still checks an incompatible generic argument
+/// and a parameter that cannot be inferred from the result.
+#[test]
+fn a_late_place_keeps_independent_errors() {
+    check(
+        "const fn unused<V, W>(a: V) -> V => a",
+        &[
+            (
+                "1.5",
+                "same(chosen, unused(1))",
+                &["type/generic.unresolved"],
+            ),
+            (
+                "1.5",
+                "same(mk(chosen), if true { mk(1.0) } else { mk(\"x\") })",
+                MISMATCH,
+            ),
+        ],
+    );
+}
+
+/// GEN-8, ERR-9 (#5188): the body reports the inner call, which waits for
+/// nothing. The outer one waits, and its own open parameter is reported in the
+/// instance, also where it is the same parameter of the same function.
+#[test]
+fn a_nested_call_does_not_hide_what_the_outer_one_leaves_open() {
+    for (inner, left) in [("pair", "W"), ("other", "X")] {
+        let checked = super::late_graph_body(
+            "const fn pair<V, U, W>(a: V, b: U) -> V => a\n\
+             const fn other<V, U, X>(a: V, b: U) -> V => a",
+            "1.5",
+            "bool",
+            &format!("let y = pair(chosen, {inner}(1, 1))\nreturn true"),
+        );
+        let mut found: Vec<_> = (checked.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        found.sort_unstable();
+        let code = "type/generic.unresolved";
+        assert_eq!(
+            found,
+            [(code, inner), (code, "wrapper(1)")],
+            "{}",
+            checked.report
+        );
+        for name in [left, "W"] {
+            let message = format!("leaves `{name}` unresolved");
+            assert!(checked.report.contains(&message), "{}", checked.report);
+        }
+    }
 }
 
 /// GEN-2, EXPR-5, EXPR-9 (#2977): a generic call in a constructor's field, or

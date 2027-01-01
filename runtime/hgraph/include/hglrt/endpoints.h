@@ -232,12 +232,39 @@ template <class N>
 concept whole_optional = whole_optional_schema<hgraph::TS<N>>::value;
 } // namespace detail
 
+/// The temporal form of a `V?` whose V has parts, `Quote?` or
+/// `tuple<i64, str>?` (TYPE-9: "A temporal `V?` of a composite V has V's
+/// temporal form, and may hold a null in place of a V"): V's own form, `S`,
+/// with a null mark beside it. The mark is valid only while a null is held and
+/// is never false. So V's children are endpoints of their own, and a null is
+/// told from a V with no value. What reads and publishes one is in structs.h.
+template <class S>
+using null_or = hgraph::UnNamedTSB<hgraph::Field<"null", hgraph::TS<hgraph::Bool>>, hgraph::Field<"held", S>>;
+
+namespace detail {
+template <class S>
+struct nullable_schema<null_or<S>> : std::true_type {};
+
+/// Whether `S` is the form of a `V?` whose V has parts, and V's own form.
+template <class S>
+struct null_or_schema : std::false_type {};
+template <class S>
+struct null_or_schema<null_or<S>> : std::true_type {
+    using held = S;
+};
+} // namespace detail
+
 /// The value schema of a struct's field that may be left out, a `V?` of an
 /// atomic or a window (TYPE-5, TYPE-14): that of the V, `Schema`, as the field's
 /// child holds it. A null in the struct leaves the field unset (structs.h,
 /// `detail::may_be_left_out`).
 template <class Schema>
 struct omitted_value {};
+
+template <class S>
+struct schema_value<null_or<S>> {
+    using type = std::optional<schema_value_t<S>>;
+};
 
 /// How a temporal value of the schema `S` is read whole: a static
 /// `read(view)` gives its value, a `schema_value_t<S>`, or nothing where it
@@ -316,9 +343,26 @@ struct publisher<hgraph::TS<hgraph::Optional<T>>> {
 
 namespace detail {
 
+/// Whether `E` is a place of an evaluation that holds its writes, a part of
+/// what it holds and no view of hgraph's (TIME-7, part_writes.h).
+template <class E>
+concept staged_place = requires { typename std::remove_cvref_t<E>::staged_place; };
+
+/// Fails where the publication of `delta`, a delta of the form `S`, would fail for
+/// what it names: a part that the form has not, at any depth (TYPE-16f, TYPE-16i).
+/// An evaluation that holds its writes asks before it records any of it, so that a
+/// write that fails leaves those before it as they were (ERR-8). A form whose
+/// delta names parts specializes this beside its `publisher`.
+template <class S>
+struct delta_check {
+    template <class D>
+    static void of(const D&, std::source_location) {}
+};
+
 /// How a value is published to the output `O` of the schema `S`: as `publisher`
 /// says of the schema, or as the output says itself, which holds the write until
-/// its evaluation ends (`KeyedEvaluation` or `WholeEvaluation`).
+/// its evaluation ends (`KeyedEvaluation`, `WholeEvaluation` or a part of a
+/// `PartsEvaluation`).
 template <class O, class S>
 struct publisher_of {
     using type = publisher<S>;
@@ -341,10 +385,16 @@ void publish(O&& out, const V& value, std::source_location where = std::source_l
     using T = schema_value_t<S>;
     using Given = std::remove_cvref_t<V>;
     using Delta = typename endpoint_read<S>::delta_type;
+    [[maybe_unused]] const auto change = [&](const auto& delta) {
+        if constexpr (detail::staged_place<O>) {
+            detail::delta_check<S>::of(delta, where);
+        }
+        Form::change(out, delta, where);
+    };
     if constexpr (std::is_same_v<Given, T>) {
         Form::whole(out, value, where);
     } else if constexpr (std::is_same_v<Given, Delta>) {
-        Form::change(out, value, where);
+        change(value);
     } else if constexpr (requires { Form::arrival(out, value); }) {
         // TIME-7, TYPE-11: a window takes a V, which is neither its samples
         // nor, for a nullable V, its delta.
@@ -355,7 +405,7 @@ void publish(O&& out, const V& value, std::source_location where = std::source_l
         // a change. A payload or null publishes the optional whole.
         if constexpr (std::is_same_v<Given, typename Delta::delta_type> &&
                       !std::is_same_v<Given, typename Delta::payload_type>) {
-            Form::change(out, Delta(value), where);
+            change(Delta(value));
         } else {
             Form::whole(out, T(value), where);
         }
@@ -392,7 +442,11 @@ struct not_held {};
 /// publication and after an invalidation (END-4).
 template <class E>
 bool fn_valid(const E& endpoint) {
-    if constexpr (requires { endpoint_read<schema_of<E>>::valid(endpoint); }) {
+    if constexpr (requires { endpoint.staged_valid(); }) {
+        // TIME-7: a part of a result whose evaluation holds its writes
+        // (part_writes.h) answers for every part below it.
+        return endpoint.staged_valid();
+    } else if constexpr (requires { endpoint_read<schema_of<E>>::valid(endpoint); }) {
         return endpoint_read<schema_of<E>>::valid(endpoint);
     } else {
         return endpoint.valid();
@@ -503,6 +557,18 @@ decltype(auto) viewed(const E& endpoint) {
     }
 }
 
+/// The endpoint `endpoint` read whole (TIME-1, TIME-7): what the writes of its
+/// evaluation have made of it where it holds them, and what hgraph holds
+/// otherwise.
+template <class E>
+std::optional<schema_value_t<schema_of<E>>> read_whole(const E& endpoint) {
+    if constexpr (requires { endpoint.staged_whole(); }) {
+        return endpoint.staged_whole();
+    } else {
+        return ::hglrt::whole<schema_of<E>>::read(endpoint);
+    }
+}
+
 /// The view of an endpoint `E`, unwrapped from a `Child`.
 template <class E>
 using viewed_t = std::remove_cvref_t<decltype(viewed(std::declval<const E&>()))>;
@@ -521,20 +587,12 @@ template <read_as As = read_as::value, class E>
 auto checked_whole(const E& endpoint, std::source_location where = std::source_location::current()) {
     using S = schema_of<E>;
     using T = schema_value_t<S>;
-    auto read = [&endpoint] {
-        // TIME-7: an evaluation that holds its writes, or an entry in one,
-        // gives what they have made (keyed.h).
-        if constexpr (requires { endpoint.staged_whole(); }) {
-            return endpoint.staged_whole();
-        } else {
-            return whole<S>::read(endpoint);
-        }
-    }();
+    auto read = detail::read_whole(endpoint);
     if constexpr (As == read_as::admitted_value || As == read_as::admitted_result) {
         // TIME-9: a field or position the parent holds reads as null when
         // invalid. A missing position or an invalid dictionary entry fails.
         if constexpr (detail::nullable_schema<S>::value || detail::whole_optional_schema<S>::value) {
-            if (detail::present(endpoint) && !detail::entry(endpoint) && !endpoint.valid()) {
+            if (detail::present(endpoint) && !detail::entry(endpoint) && !fn_valid(endpoint)) {
                 read.emplace();
             }
         }
@@ -616,8 +674,17 @@ class BoundChild {
         requires (!std::is_same_v<std::remove_cvref_t<Select>, BoundChild>
                   && std::is_invocable_v<const Select&, std::source_location>)
     BoundChild(Select& select, detail::taking mode = detail::taking::kept)
-        : select_(&select), taking_(mode), project_([](const void* binding, std::source_location at) {
-        const auto child = (*static_cast<const Select*>(binding))(at);
+        : select_(&select), taking_(mode), project_([](const void* binding, std::source_location at,
+                                                               [[maybe_unused]] bool reads) {
+        const auto& bound = *static_cast<const Select*>(binding);
+        const auto child = [&] {
+            // A child bound through a nullable is told whether its value is read.
+            if constexpr (std::is_invocable_v<const Select&, std::source_location, bool>) {
+                return bound(at, reads);
+            } else {
+                return bound(at);
+            }
+        }();
         if (!detail::present(child)) {
             return Child<View>{};
         }
@@ -638,14 +705,17 @@ class BoundChild {
     /// Borrow the parent input of a child that the helper binds.
     template <hgraph::fixed_string Name, auto... Policy>
     BoundChild(const hgraph::In<Name, S, Policy...>& input, detail::taking mode = detail::taking::kept)
-        : select_(&input), taking_(mode), project_([](const void* binding, std::source_location) {
+        : select_(&input), taking_(mode), project_([](const void* binding, std::source_location, bool) {
             const auto& view = *static_cast<const hgraph::In<Name, S, Policy...>*>(binding);
             return Child<View>{View{view.base().borrowed_ref()}};
         }) {}
 
-    /// Resolve the selected endpoint at this consuming use.
-    [[nodiscard]] Child<View> operator()(std::source_location at) const {
-        return project_(select_, at);
+    /// Resolve the selected endpoint at this consuming use. Where the use
+    /// `reads` a value, a null held on the way to the child fails it
+    /// (`value.null`); an operation that asks about the endpoint reads none
+    /// (TIME-9, ERR-12).
+    [[nodiscard]] Child<View> operator()(std::source_location at, bool reads = false) const {
+        return project_(select_, at, reads);
     }
 
     /// The capturing reader's standing to the child's list this cycle
@@ -659,7 +729,7 @@ class BoundChild {
   private:
     const void* select_;
     detail::taking taking_ = detail::taking::kept;
-    Child<View> (*project_)(const void*, std::source_location);
+    Child<View> (*project_)(const void*, std::source_location, bool);
 };
 
 /// `all_valid<T>(input: endpoint<T>) -> bool` (END-7, END-9): whether every
@@ -966,23 +1036,42 @@ Before child_before_cycle(const E& parent, std::size_t index) {
     }
 }
 
+/// Whether `part`, of any form, which has no value now, held one before the cycle
+/// and lost it in the cycle (END-3, TYPE-16i). The data of the output that `part`
+/// reads says so: hgraph stamps what it clears with the cycle, and the library
+/// keeps which parts held nothing before their first write. So each reader gets
+/// the same answer, a passive one too, however often it asks
+/// (docs/design/delta-builder.md).
+[[nodiscard]] bool lost_its_value(const hgraph::TSInputView& part);
+[[nodiscard]] bool lost_its_value(const hgraph::TSOutputView& part);
+
+/// The same of a child, a view or a `Child`. One that is not there lost none.
+template <class E>
+bool child_lost_its_value(const E& child) {
+    if (!present(child)) {
+        return false;
+    }
+    const auto& view = viewed(child);
+    if constexpr (requires { lost_its_value(view.base()); }) {
+        return lost_its_value(view.base());
+    } else {
+        return lost_its_value(view);
+    }
+}
+
 /// Whether the delta of `parent` names its child `child`, at `index`, in
 /// `removed` (TYPE-16i): it has no value, and the reader held one before the
 /// cycle (END-3). A reader that moved lost what the source it left held there,
-/// whatever the new source did (CTRL-13.2). For one that did not move, hgraph
-/// tells of a clear, of a scalar alone, and also of one that had no value before
-/// a write that the same evaluation cleared (#2026).
+/// whatever the new source did (CTRL-13.2). One that did not move lost what the
+/// child's own source lost, which a parent assembled from connections asks of
+/// each child's.
 template <class P, class E>
 bool lost(const P& parent, const E& child, std::size_t index) {
-    if constexpr (requires { child.invalidated(); }) {
-        if (fn_valid(child)) {
-            return false;
-        }
-        const Before before = child_before_cycle(parent, index);
-        return before == Before::Held || (before == Before::Unmoved && child.invalidated());
-    } else {
+    if (fn_valid(child)) {
         return false;
     }
+    const Before before = child_before_cycle(parent, index);
+    return before == Before::Held || (before == Before::Unmoved && child_lost_its_value(child));
 }
 
 } // namespace detail

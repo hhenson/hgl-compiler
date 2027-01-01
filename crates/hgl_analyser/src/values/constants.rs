@@ -250,7 +250,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::typed(used, expected, scope)
+            crate::constant::typed(used, expected, scope).map(|read| {
+                crate::constant::compared_read(
+                    read,
+                    scope.program,
+                    scope.constants,
+                    super::part_equalities::compare_constants,
+                )
+            })
         })
     }
 
@@ -281,7 +288,14 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::computed(used, expected, scope)
+            crate::constant::computed(used, expected, scope).map(|read| {
+                crate::constant::compared_read(
+                    read,
+                    scope.program,
+                    scope.constants,
+                    super::part_equalities::compare_constants,
+                )
+            })
         })
     }
 
@@ -336,6 +350,114 @@ impl<'a> Typer<'a> {
         self.in_constant_scope(node, &|at| self.value_parameter(at), &arguments, |scope| {
             read((node.owner, node.used), scope)
         })
+    }
+
+    /// GEN-8c: both explicit arguments and resolved generic slots given
+    /// by name or configuration take the same lexical evaluation path.
+    pub(super) fn read_generic_argument(&mut self, node: &SourceUse, expected: &Type) -> Expr {
+        let skipped = if self.env.instance().is_empty() {
+            None
+        } else {
+            let context = whole(expected).then_some(expected);
+            let parts = self.value_scope(node.view(), |used, scope| {
+                crate::constant::skipped_in_argument(used, context, scope)
+            });
+            (!parts.is_empty()).then(|| parts.into())
+        };
+        self.with_position(super::modes::Modes::SKIPPED, skipped, |typer| {
+            typer.read_source(node, Some(expected))
+        })
+    }
+
+    /// GEN-7l, OPS-2: keep the guard of a computed key symbolic until
+    /// the instance can select structural equality for a named argument.
+    /// Reading the call with the name already substituted can lose the
+    /// choice before that selection.
+    pub(super) fn computed_instance_key(
+        &self,
+        node: Written<'_>,
+        ty: &Type,
+    ) -> Option<ConstantValue> {
+        if self.env.instance().is_empty() || !whole(ty) {
+            return None;
+        }
+        let read = self
+            .in_constant_scope(node, &|at| self.value_parameter(at), &[], |scope| {
+                crate::constant::computed((node.owner, node.used), Some(ty), scope)
+            })
+            .ok()?;
+        // As in checked_value, a call that reads a zone without its
+        // offset cannot supply a known key (LEX-12).
+        if read.evaluation_failed()
+            || !matches!(read.value, ConstantValue::Choice(_))
+            || !read.value.names_one_of(&self.env.generic_locations())
+            || self
+                .constants
+                .reads_left_out(self.env.program, (node.owner, node.used))
+        {
+            return None;
+        }
+        let value = crate::constant::fit(read, Some(ty), self.env.program).ok()?;
+        Some(self.substitute_given(value))
+    }
+
+    /// GEN-13: normalize a named struct once its generic slot and field
+    /// layout are available, even if the declaration reader lacked them.
+    pub(super) fn normalize_struct_argument(
+        &self,
+        node: Written<'_>,
+        value: ConstantValue,
+        expected: Option<&Type>,
+    ) -> ConstantValue {
+        if !matches!(value, ConstantValue::Named { .. })
+            || !matches!(
+                expected,
+                Some(Type::Named {
+                    kind: NamedKind::Struct,
+                    ..
+                })
+            )
+        {
+            return value;
+        }
+        // TYPE-3, TYPE-14: the root can be a child even when the name
+        // written at the call declares a parent or a nullable type.
+        if let ConstantValue::Named {
+            alias: Some(alias), ..
+        } = &value
+            && !matches!(
+                self.env.program.modules[alias.0].details.get(alias.1),
+                Some(Detail::Constant(ty)) if Some(ty) == expected
+            )
+        {
+            return value;
+        }
+        self.value_scope(node, |_, scope| {
+            let found = crate::constant::given_type(scope.program, &value);
+            crate::constant::struct_argument(Typed::of(value, found), expected, scope).value
+        })
+    }
+
+    /// EXPR-2, EXPR-9, GEN-7l: a call may have consumed a duplicate
+    /// before discarding the argument. Prefer the specific report (ERR-9).
+    pub(super) fn report_named_failure(
+        &mut self,
+        node: &SourceUse,
+        expected: Option<&Type>,
+        why: Refused,
+        name: &str,
+    ) {
+        if matches!(why, Refused::Fails)
+            && !self.env.instance().is_empty()
+            && crate::constant::contains_braces(node.body(), node.used)
+        {
+            let before = self.results.diagnostics.len();
+            self.read_generic_argument(node, expected.unwrap_or(&Type::Unknown));
+            if self.results.diagnostics.len() != before {
+                return;
+            }
+        }
+        self.results.diagnostics.emit(why.report(node.at(), name));
     }
 
     /// Like [`Self::source_constant`], following value calls when needed for
@@ -805,7 +927,7 @@ impl<'a> Typer<'a> {
     /// expected type of the default expression (EXPR-5).
     pub(super) fn instance_default_value(
         &self,
-        select: crate::constant::CoreEquality,
+        select: crate::constant::CompareConstants,
         node: Written<'_>,
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),
@@ -818,7 +940,7 @@ impl<'a> Typer<'a> {
     /// OPS-2: the caller supplies equality selection for comparisons that settle here.
     pub(super) fn instance_value_with_keys(
         &self,
-        select: crate::constant::CoreEquality,
+        select: crate::constant::CompareConstants,
         node: Written<'_>,
         expected: &Type,
         (generics, arguments): (&[GenericParameter], &[Argument]),

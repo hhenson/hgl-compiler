@@ -4,14 +4,16 @@
 
 use super::*;
 use crate::values::Fact;
+use crate::values::fit::{field_value_type, lacks_place, not_null, nullable};
 use crate::values::inference::{
-    infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
+    counted, infer_complete, known_arguments, revisit_tuple_inputs, widen_inputs, widenable,
 };
-use crate::values::lifting::{fill_type, settle_type};
-use crate::values::operands::{generic_default, has_ordered_block};
+use crate::values::lifting::{contextual_tail_use, fill_type, settle_type, waiting_entry};
+use crate::values::operands::{generic_default, has_ordered_block, ungrouped};
 use crate::values::shared_packs::{
     bind_packs, settled_packs, spreads_two_packs, supplies_pack, waiting_for_part, without_packs,
 };
+use crate::values::typer::Mark;
 
 /// GEN-13: sources of value arguments that must be checked once
 /// their parameter types settle in a graph instance.
@@ -182,6 +184,15 @@ impl<'a> Typer<'a> {
         ) else {
             return false;
         };
+        if self.report_inferred_pack_branches(
+            signature,
+            (arguments, contextual),
+            type_packs,
+            &found,
+        ) {
+            call.kind = ExprKind::Unread;
+            return true;
+        }
         if !unsupplied.is_empty() {
             for &index in &unsupplied {
                 found[index] = None;
@@ -417,6 +428,56 @@ impl<'a> Typer<'a> {
         true
     }
 
+    /// CTRL-10, CTRL-13, EXPR-9: each value that supplies a pack entry
+    /// must have a type on its own. A trial read's recovery type cannot
+    /// supply context that hides a disagreement between its branches.
+    fn report_inferred_pack_branches(
+        &mut self,
+        signature: &Signature,
+        (arguments, contextual): (&[hir::Argument], &[hir::ContextualArgument]),
+        provisional: &[hir::TypePackArgument],
+        found: &[Option<Argument>],
+    ) -> bool {
+        let before = self.results.diagnostics.len();
+        let rule = self.conditional_rule();
+        for source in contextual {
+            let Some(index) = arguments[source.position]
+                .parameter
+                .and_then(|slot| type_pack(&signature.parameters[slot], &signature.generics))
+            else {
+                continue;
+            };
+            // Settlement keeps the pack placeholder when values supply
+            // its entries. A complete tuple supplies a tuple binding.
+            if !matches!(found[index], Some(Argument::Type(Type::Unknown)))
+                || !provisional
+                    .iter()
+                    .any(|pack| pack.parameter == index && pack.infer_from_arguments)
+            {
+                continue;
+            }
+            let Some(node) = self.contextual_source(source.at) else {
+                continue;
+            };
+            // CTRL-10: blocks pass through the type of their tail.
+            // Read the whole argument so names in the block stay in scope.
+            let mut tail = node.ungrouped();
+            while let Some(value) = tail.tail().filter(|_| tail.block()) {
+                tail = value.ungrouped();
+            }
+            if !tail.conditional() {
+                continue;
+            }
+            self.index_instance_locals();
+            let previous = self.replay_facts(source);
+            self.report_without_context(&node, before, |report| {
+                report.code.as_str() == codes::TYPE_MISMATCH && report.rule == Some(rule)
+            });
+            self.flow.replace_facts(previous);
+        }
+        self.results.diagnostics.len() != before
+    }
+
     /// GEN-2, FN-17: in parameter order, let each callback decide its
     /// result after the ordinary inputs and before applying defaults.
     fn infer_settled_callbacks(
@@ -636,8 +697,130 @@ impl<'a> Typer<'a> {
                 self.replay_argument(argument, own, &slot, Takes::Fields);
             }
         }
+        for (position, argument) in arguments.iter_mut().enumerate() {
+            let replayed = (pending.contextual.iter()).any(|source| source.position == position);
+            if !replayed
+                && let Some(index) = argument.parameter
+                && matches!(
+                    argument.value.kind,
+                    ExprKind::Block { .. } | ExprKind::If { .. }
+                )
+            {
+                let place = field_value_type(&types[index]);
+                self.replay_widened_tails(&mut argument.value, &place);
+            }
+        }
         pending.contextual.clear();
         true
+    }
+
+    /// GEN-2e, EXPR-5, CTRL-10: a field's block with statements is not read
+    /// again, for they keep their scope. Each tail of `value` that took its
+    /// generic arguments from the struct the field had before it was widened is
+    /// read again in the settled `place`, with what its block and branches prove
+    /// (ERR-3, ERR-12), as a constructor written directly is. True where one was.
+    fn replay_widened_tails(&mut self, value: &mut Expr, place: &Type) -> bool {
+        match &mut value.kind {
+            ExprKind::Block {
+                value: Some(tail),
+                returns: false,
+                ..
+            } => {
+                let replayed = self.replay_widened_tails(tail, place);
+                if replayed {
+                    value.ty.clone_from(&tail.ty);
+                }
+                replayed
+            }
+            ExprKind::If {
+                then,
+                otherwise,
+                inference,
+                ..
+            } => {
+                let mut replayed = false;
+                for branch in inference.value_branches(&mut **then, otherwise.as_deref_mut()) {
+                    replayed |= self.replay_widened_tails(branch, place);
+                }
+                if !replayed {
+                    return false;
+                }
+                // The type of a branch that `place` still has to fit, if any.
+                let ty = inference
+                    .value_branches(&**then, otherwise.as_deref())
+                    .map(|branch| &branch.ty)
+                    .find(|ty| *ty != place)
+                    .unwrap_or(place)
+                    .clone();
+                // CTRL-13: an `if` keeps the `?` it has of its own.
+                value.ty = match &value.ty {
+                    Type::Nullable(_) => nullable(ty),
+                    _ => ty,
+                };
+                // The settled place gives the type now, not the branches.
+                if *inference == hir::IfInference::Both {
+                    *inference = hir::IfInference::None;
+                }
+                true
+            }
+            _ => self.replay_widened_tail(value, place),
+        }
+    }
+
+    /// [`Typer::replay_widened_tails`] of one tail. One that holds a block with
+    /// statements keeps its reading, for another would declare or assign again
+    /// (CTRL-10, #5229): it only reports what it lacks in the settled `place`.
+    fn replay_widened_tail(&mut self, value: &mut Expr, place: &Type) -> bool {
+        let schema = not_null(Some(place)).unwrap_or(place);
+        let own = not_null(Some(&value.ty)).unwrap_or(&value.ty);
+        if !self.widens(own, schema) {
+            return false;
+        }
+        let Some(node) = contextual_tail_use(self, value).map(ungrouped) else {
+            return false;
+        };
+        let before = self.results.diagnostics.len();
+        let read = |typer: &mut Self| typer.expression(&node, Some(schema));
+        let Some((mark, mut read)) = self.replay_kept(value.at, place, read) else {
+            return false;
+        };
+        if node.stateful_block() {
+            let lacking: Vec<_> = self.results.diagnostics.as_slice()[before..]
+                .iter()
+                .filter(|report| lacks_place(report))
+                .cloned()
+                .collect();
+            self.take_back(mark, false);
+            if lacking.is_empty() {
+                return false;
+            }
+            for report in lacking {
+                self.results.diagnostics.emit(report);
+            }
+        }
+        read.at = value.at;
+        *value = read;
+        true
+    }
+
+    /// GEN-7: what `read` gives in its settled `place` of the source kept `at`
+    /// with its facts, and the mark to take that reading back to. `None` where
+    /// nothing is kept there, or the construct may read nothing again.
+    fn replay_kept(
+        &mut self,
+        at: Location,
+        place: &Type,
+        read: impl FnOnce(&mut Self) -> Expr,
+    ) -> Option<(Mark, Expr)> {
+        let key = (self.env.read_root().owner, at);
+        let facts = self.sources.entries.as_ref()?.get(&key)?.clone();
+        if !self.may_reread() {
+            return None;
+        }
+        self.index_instance_locals();
+        let mark = self.mark();
+        let value = self.replay_in_place(&facts, place, read);
+        Some((mark, value))
     }
 
     /// EXPR-9: the expression kept for an argument that waits for its place.
@@ -672,34 +855,25 @@ impl<'a> Typer<'a> {
     /// column can decide a call's generic arguments. Returns whether any
     /// entry changed type.
     fn replay_entries(&mut self, entries: &mut [(Expr, Expr)], key: &Type, value: &Type) -> bool {
-        let Some(kept) = self.sources.entries.clone() else {
-            return false;
-        };
-        let owner = self.env.read_root().owner;
         let mut changed = false;
         for (entry_key, entry_value) in entries {
             for (entry, place, label) in [
                 (entry_key, key, "a dictionary's key"),
                 (entry_value, value, "a dictionary's value"),
             ] {
-                if !whole(&entry.ty) || entry.ty == *place {
+                if entry.ty == *place || !whole(&entry.ty) && !waiting_entry(entry) {
                     continue;
                 }
-                let Some(facts) = kept.get(&(owner, entry.at)) else {
-                    continue;
-                };
                 let Some(node) = self.contextual_source(entry.at) else {
                     continue;
                 };
-                if !self.may_reread() {
-                    return changed;
-                }
-                self.index_instance_locals();
-                let mark = self.mark();
-                let read = self.replay_in_place(facts, place, |typer| {
+                let read = |typer: &mut Self| {
                     let read = typer.read_source(&node, Some(place));
                     typer.fit_parts(read, place, label)
-                });
+                };
+                let Some((mark, read)) = self.replay_kept(entry.at, place, read) else {
+                    continue;
+                };
                 // One whose type does not turn on the place, as what `id<i64>(1)`
                 // gives, stays as it is: each pass would read it again.
                 if read.ty == entry.ty || !whole(&read.ty) {
@@ -737,6 +911,14 @@ impl<'a> Typer<'a> {
             let Some(node) = self.contextual_source(source.at) else {
                 return false;
             };
+            // GEN-8, CTRL-13: the provisional read supplied no result.
+            // Reading it alone again would offer a branch recovery type.
+            if matches!(argument.value.kind, ExprKind::Unread)
+                && crate::values::inference::contextual_result(self.env.program, &node)
+            {
+                source.offers = Some(Type::Unknown);
+                continue;
+            }
             // The settled place judges its branches, and nothing before it.
             argument.value.walk_mut(&mut |part| {
                 if let ExprKind::If { inference, .. } = &mut part.kind {
@@ -1262,12 +1444,20 @@ impl<'a> Typer<'a> {
             let Some(parameter) = signature.parameters.get(slot) else {
                 return false;
             };
+            // GEN-7, FN-3: once the category settles, an ordinary
+            // value supplies the payload just as in source inference.
+            let payload = self.payload_pattern(false, value, &parameter.ty);
+            let pattern = payload.as_ref().unwrap_or(&parameter.ty);
             if let Some(source) = replay {
                 let partial = source.partial.as_slice();
                 match &source.offers {
                     None => return false,
                     Some(ty) if whole(ty) => {
-                        let input = (parameter.ty.clone(), ty.clone(), partial);
+                        let input = (
+                            pattern.clone(),
+                            counted(pattern, value, ty.clone()),
+                            partial,
+                        );
                         if source.last {
                             last.push(input);
                         } else {
@@ -1278,13 +1468,7 @@ impl<'a> Typer<'a> {
                     Some(_) => {
                         let mut parts = Vec::new();
                         let program = self.env.program;
-                        contextual_inputs(
-                            program,
-                            &signature.generics,
-                            &parameter.ty,
-                            value,
-                            &mut parts,
-                        );
+                        contextual_inputs(program, &signature.generics, pattern, value, &mut parts);
                         inputs.extend(parts.into_iter().map(|(pattern, part)| {
                             (pattern, self.contextual_input_type(part), partial)
                         }));
@@ -1295,7 +1479,7 @@ impl<'a> Typer<'a> {
                     return false;
                 }
                 let ty = self.inferred_from(listed, value, Takes::Parameters);
-                inputs.push((parameter.ty.clone(), ty, &[]));
+                inputs.push((pattern.clone(), counted(pattern, value, ty), &[]));
             }
         }
         let generics = &signature.generics;

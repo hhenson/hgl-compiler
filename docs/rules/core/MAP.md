@@ -12,7 +12,7 @@ hgraph: partial
 
 hgl-rust: partial
 
-- Generated code has the keyed form over dictionaries of scalars, with a scalar result: one child graph, wired once (`hgl_rust`'s `graphs::maps`, #4736). Tests: `maps_tests` and `generated::maps`.
+- Generated code has the keyed form over dictionaries of scalars, with a scalar result: one child graph, wired once (`hgl_rust`'s `graphs::maps`, #4736). Tests: `tests::maps` and `generated::maps`.
 - Left: the forms by position, over a set, and of a function with no result. A struct or a collection as a value or a result.
 
 ## MAP-2
@@ -43,7 +43,7 @@ hgraph: partial
 - A callback reads a part of a struct, tuple or fixed list made of separate connections, captured or given whole, also in a branch that takes one made outside it (EXPR-7, EXPR-9, EXPR-15, #2617, #2049).
 - A fixed-size map gives a whole tuple, struct or fixed list, or an entry of a list of them, to a value function's parameter of `T?`, which waits for its parts as FN-11 says (TYPE-14, #1564). Tests: `demo.map_nullable_wholes.hgl`, `whole_forms::a_fixed_map_gives_a_whole_composite_to_a_value_function_unwidened`.
 - A keyed child is given a function whole, with what it captures (FN-14, FN-17, #2720). Test: `demo.given_functions.hgl`.
-- Left: a whole tuple, struct or fixed list, or an entry of a list of them, given by a fixed-size map to a node's or a graph's `T?`, which keeps each part's validity and delta (#1605, #2351).
+- Left: a whole tuple, struct or fixed list, or an entry of a list of them, given by a fixed-size map to a node's or a graph's `T?`, which keeps each part's validity and delta (#2351, #5140).
 - Left: a function given to a keyed child that the checker still defers (`MAP_DEFERRED`). Bare operator selection is tracked in #776.
 
 hgl-rust: partial
@@ -98,7 +98,7 @@ hgraph: done
 - Fixed-size maps compose positions `0..<N`. One split growing list gives positions `0..<n` for its length n, as hgraph's list map does.
 - A growing list returned by a keyed child keeps its positions on entry, loss of the last value and size-only changes, even while invalid. A positional map of a selected list observes the designation as well as the list (TIME-7, TIME-10, #4818).
 - The result over positions is a copy that HGL's own node writes (`published_map_positions` for one split, `position_list` for several), as the result over keys is, so a dropped position is cleared as it leaves (END-10, #2342).
-- For several growing lists, `position_entries` gives each split an integer key per position, including holes. `joined_map_keys` takes the intersection for `.inner`, the union for `.outer`, or the first split’s positions for `.left`. Tests in `docs/cheat-sheet/options.hgl` cover all three.
+- For several growing lists, `position_entries` gives each split an integer key per position, including holes. `joined_map_keys` takes the intersection for `.inner`, the union for `.outer`, or the first split’s positions for `.left`. The `positional_joins` test in `docs/cheat-sheet/options.hgl` covers all three over both `list<i64>` and `list<i64?>`.
 
 ## MAP-7
 
@@ -200,9 +200,14 @@ hgl-rust: partial
 
 ## MAP-11
 
-hgraph: planned
+hgraph: partial
 
-- `map` in value code is core's HGL, which runs as any. No test of this stage cites it yet (#2513).
+- Value `map` runs core's HGL (#2513). The fixture
+  `private_natives::private_calls_bind_the_value_providers` passes an `any`
+  dictionary key to the callback and checks emission of the private set
+  lookup (#5127).
+- This fixture leaves positional maps, joins across inputs and missing
+  entries untested.
 
 ## MAP-12
 

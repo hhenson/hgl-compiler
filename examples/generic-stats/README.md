@@ -21,6 +21,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - A user struct, `Money` ([TYPE-3][types]), and value candidates of
   core's `+` (`add_`) and `<=>` (`compare_`) operators for it
   ([GEN-4][generics], [GEN-5][generics]).
+- A source identity comparison supplies a Boolean generic argument from
+  a named constant and an inline constructor ([GEN-8][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).
@@ -32,9 +34,12 @@ changed. And it compares quotes by price, and trades of one kind by size.
   [TIME-3][temporal], [TIME-5][temporal], [TIME-6][temporal]), and
   requiring the `add_` its body uses ([GEN-16][generics]), and leaving
   the `lt_` that `larger` requires to each call ([GEN-7][generics]).
-- `advance(count)` increments a mutable integer. For a connection, only
+- `advance(count)` increments a mutable integer. In `(count, advance(count))`,
+  the first entry keeps the old count. For a connection, only
   the plain candidate can lift, so each tick gives zero ([GEN-5b][generics],
-  [FN-15][functions]).
+  [FN-15][functions]). Its candidates take `count` as different types, so the
+  operator declares `T` for it. A candidate that writes another type than its
+  operator is rejected where it is declared ([GEN-6][generics]).
 - A generic struct whose `const` argument is a `str`, `Amount<"GBP">`,
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
@@ -66,7 +71,13 @@ changed. And it compares quotes by price, and trades of one kind by size.
   `later: bool = T is DeferredTrade` ([GEN-13a][generics], [UNIT-8][units]).
 - An operator, `booking_desk`, that sends a `ForwardTrade` to the forwards
   desk because `DeferredTrade` is its nearer parent. The same choice holds
-  for `batch_desk([trade])` when both candidates take sets ([GEN-41][generics]).
+  for `batch_desk({trade,})` when both candidates take sets ([GEN-41][generics]).
+- A generic struct, `TradeSet`, whose type argument is inferred as `Trade`
+  from a trade that settles in the graph instance. Its hedge is a spot or a
+  forward trade, one in each branch of an `if` ([GEN-1c][generics],
+  [GEN-7][generics], [CTRL-10][control]). In `marked_hedge_size` the hedge is
+  a `MarkedTrade<i64>` beside an opening `MarkedTrade<f64>`, though a block
+  builds it ([GEN-2e][generics], [CTRL-10][control]).
 - An operator, `reference_queue`, that uses a written type argument to
   send a missing text reference to the general queue ([GEN-1c][generics],
   [GEN-5][generics], [TYPE-14][types]).
@@ -143,6 +154,20 @@ const fn pending_for<A, P>(sample: A) -> list<P> requires A in {P, list<P, 2>} =
 const fn pending_amounts(pair: list<Money, 2>) -> list<Money> {
     let pending = pending_for(pair)
     return pending
+}
+```
+
+A desk can also start a money-only batch from a single sample. The candidate
+infers the element type from the sample, and the operator checks that it
+is `Money` ([GEN-3][generics], [GEN-5][generics]).
+
+```hgl
+operator empty_amounts<U, T>(sample: U) -> list<T> requires T == Money
+impl const fn empty_amounts<U, T>(sample: U) -> list<T> requires T == U => []
+
+const fn new_amount_batch(sample: Money) -> list<Money> {
+    let batch = empty_amounts(sample)
+    return batch
 }
 ```
 
@@ -254,10 +279,14 @@ impl const fn price_change(prices: list<f64, 2>) -> f64 => prices[1] - prices[0]
 `assert eval` runs `summary` over dense traces, with `_` marking a
 silent cycle ([TST-5][tests], [TST-6][tests]). For `i64` and `f64`,
 `atomic<T>` normalizes to `T` and `T` is inferred from the trace
-([TYPE-9][types], [GEN-2][generics]):
+([TYPE-9][types], [GEN-2][generics]). A whole reading also seeds a
+nullable summary delta ([GEN-2][generics], [TYPE-16][types]).
 
 ```hgl
 test summary_runs_for_numbers {
+    # GEN-2e, TYPE-16: seed a nullable summary with one whole reading.
+    let first: delta<atomic<Summary<f64>?>> = Summary(count: 1, total: 2, largest: 2)
+    assert first.value != null
     assert price_change<f64>([1.5, 2.5]) == 1.0
     assert eval summary(value: [2, _, 1, 5]) == [
         Summary(count: 1, total: 2, largest: 2),
@@ -518,6 +547,7 @@ test an_audit_row_is_held_in_a_struct {
     assert audit_row_names(row) == "minor;"
     assert audit_cells(row.cells) == ("GBP", 250)
     assert first_cell_filled(row.cells)
+    assert first_cell_filled(("minor;", 250, true))
     assert eval amount_cells(row: [null, row.cells]) == [_, ("GBP", 250)]
 }
 ```
@@ -533,11 +563,11 @@ const fn audit_header_width() -> i64 => 1
 export const fn audit_cells<...Ts>(row: tuple<str, ...Ts>) -> tuple<...Ts> => row[audit_header_width():]
 ```
 
-`first_cell_filled` gives the first of those cells to the operator
-`cell_filled`. The bound `{1:*}` makes sure that there is one, and the
-`each` states that the operator takes every type of the pack, so the
-call is accepted where the function is declared ([GEN-7b][generics],
-[GEN-10][generics]).
+The bound `{1:*}` guarantees at least one cell after the changed field
+names. `Ts[FIRST_CELL]` selects its type, so only that cell needs a
+`cell_filled` candidate. In `("minor;", 250, true)`, the amount passes
+the check and the trailing approval flag can be a `bool`
+([GEN-16][generics], [GEN-17b][generics]).
 
 ```hgl
 /** Whether one cell of an audit row holds a value. */
@@ -545,9 +575,12 @@ operator cell_filled<T>(cell: T) -> bool
 impl const fn cell_filled(cell: str) -> bool => cell != ""
 impl const fn cell_filled(cell: i64) -> bool => cell != 0
 
+# GEN-16, GEN-17b: position zero in Ts follows the changed field names.
+const FIRST_CELL: i64 = 0
+
 /** Whether the first cell after the changed field names holds a value. */
 export const fn first_cell_filled<...Ts{1:*}>(row: tuple<str, ...Ts>) -> bool
-    requires each T in types(Ts) { cell_filled(T) -> bool }
+    requires cell_filled(Ts[FIRST_CELL]) -> bool
 {
     let cells = audit_cells(row)
     return cell_filled(cells[0])
@@ -721,6 +754,8 @@ test a_null_report_is_valid {
 
 A feed that always reports every bid can send an empty list to clear the
 book. Each update replaces all levels ([TYPE-9][types], [TYPE-16][types]).
+The two opening bids also tell `opening_depth` the fixed length of its
+input when the graph wires the list as one constant ([TYPE-10][types]).
 
 ```hgl
 struct Bids<T> { levels: atomic<list<T>> }
@@ -728,7 +763,13 @@ fn bid_levels(bids: Bids<i64>) -> atomic<list<i64>> {
     when modified(bids.levels) { return delta_value(bids.levels) }
 }
 
+fn opening_depth<const N: i64>(levels: atomic<list<i64, N>>) -> i64 {
+    when valid(levels) { return N }
+}
+fn opening_book() -> i64 => opening_depth([102, 101])
+
 test an_empty_book_replaces_all_bids {
+    assert eval opening_book() == [2]
     let full = Bids<i64>(levels: [102, 101])
     let empty = Bids<i64>(levels: [])
     assert eval bid_levels([full, empty]) == [[102, 101], []]

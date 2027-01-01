@@ -1449,7 +1449,7 @@ fn a_cell_and_a_yield_record_whole_or_delta() {
         "    when all_valid(quote) { return quote }\n",
         "}\n",
         "fn maybe(quote: Quote?) -> Quote? {\n",
-        "    when { return quote }\n",
+        "    when all_valid(quote) { return quote }\n",
         "}\n",
         "fn quotes() -> Quote {\n",
         "    yield 1s: Quote(bid: 1.0, ask: 2.0)\n",
@@ -2273,7 +2273,7 @@ fn change<...Ts>(items: ...Ts) -> i64 {
     )]);
 }
 
-/// ERR-14, TYPE-12: a field or index through a whole-input alias
+/// TIME-1, TIME-7, ERR-14, TYPE-12: a field or index through a whole-input alias
 /// selects a child of the same input (#3062).
 #[test]
 fn whole_window_input_aliases_keep_their_children() {
@@ -2281,7 +2281,8 @@ fn whole_window_input_aliases_keep_their_children() {
         "m.hgl",
         r#"module m
 struct Recent { w: rolling_window<i64, 3> }
-struct Outer { r: Recent }
+struct Outer { r: Recent
+    tag: i64 }
 fn relay(d: Outer) -> Recent {
     when all_valid(d) && all_valid(d.r) {
         let v = d
@@ -2296,8 +2297,15 @@ fn indexed(d: list<Recent, 2>) -> Recent {
         return b
     }
 }
-fn missing(d: Outer) -> Recent {
+fn admitted(d: Outer) -> Recent {
     when all_valid(d) {
+        let v = d
+        let b = v.r
+        return b
+    }
+}
+fn missing(d: Outer) -> Recent {
+    when valid(d) {
         let v = d
         let b = v.r
         return b #! phase/payload.unguarded TIME-1
@@ -2363,13 +2371,14 @@ fn known<...Ts>(items: ...Ts) -> i64 {
     )]);
 }
 
-/// FN-19, ERR-14, TYPE-12: a homogeneous pack already gives the element
+/// TIME-1, TIME-7, FN-19, ERR-14, TYPE-12: a homogeneous pack gives the element
 /// type needed to follow an alias through its field (#3062).
 #[test]
 fn a_homogeneous_window_input_keeps_its_origin_before_fitting() {
     let source = r#"module m
 struct Recent { w: rolling_window<i64, 3> }
-struct Outer { r: Recent }
+struct Outer { r: Recent
+    tag: i64 }
 fn relay(d: ...Outer) -> Recent {
     when all_valid(d[0]) && all_valid(d[0].r) {
         let v = d[0]
@@ -2378,8 +2387,15 @@ fn relay(d: ...Outer) -> Recent {
     }
 }
 fn wired(a: Outer) -> Recent => relay(a)
-fn missing(d: ...Outer) -> Recent {
+fn admitted(d: ...Outer) -> Recent {
     when all_valid(d[0]) {
+        let v = d[0]
+        let b = v.r
+        return b
+    }
+}
+fn missing(d: ...Outer) -> Recent {
+    when valid(d[0]) {
         let v = d[0]
         let b = v.r
         return b #! phase/payload.unguarded TIME-1
@@ -2699,6 +2715,89 @@ fn by_name<T, const f: str>(q: T) -> i64 requires T in struct {
     );
 }
 
+/// TYPE-9, TIME-1, TIME-9, ERR-12 (#1605): a `V?` has V's children. A test
+/// against null proves no child valid, and needs no `all_valid` itself.
+#[test]
+fn a_nullable_with_children_is_guarded_as_its_payload() {
+    let quote = "struct Quote {\n    bid: i64\n    ask: i64\n}\n";
+    let summary = |body: &str| module(&format!("{quote}{body}\n")).summary();
+    for accepted in [
+        "fn f(q: Quote?) -> i64 { when valid(q.ask) { return q.ask } }",
+        "fn f(q: Quote?) -> i64 { when all_valid(q) && q != null { return q.ask } }",
+        "fn f(q: Quote?) -> bool { when { return q != null } }",
+        "fn f(q: Quote?) -> bool { when { return null == q } }",
+        "fn f(q: tuple<i64, i64>?) -> i64 { when valid(q[1]) { return q[1] } }",
+        "fn f(q: list<i64>?) -> bool { when all_valid(q) { return true } }",
+        "fn f(q: dict<str, i64>?) -> bool { when all_valid(q) { return true } }",
+        "fn f(q: list<Quote?, 2>) -> bool { when all_valid(q[0]) {\n var held: Quote? = q[0]\n return held == null } }",
+        "fn f(x: i64) -> Quote? { inject out\n when { invalidate(out.bid) } }",
+        "fn f<T>(q: T?) -> i64 requires T in struct { when all_valid(q) { return 1 } }\nfn used(q: Quote?) -> i64 => f(q)",
+        "fn f<T>(q: T?) -> bool requires T in struct { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
+        "fn f<T>(q: T?) -> bool { when { return q == null } }\nfn used(q: Quote?) -> bool => f(q)",
+        "fn f<T>(q: T?) -> bool { when {\n var held: T? = q\n return held == null } }\nfn used(q: i64?) -> bool => f(q)",
+        // TIME-1, TIME-7: forwarding the nullable endpoint reads no whole value.
+        "fn f(q: Quote?) -> Quote? { when { return q } }",
+    ] {
+        assert_eq!(summary(accepted), NONE, "{accepted}");
+    }
+    for (rejected, code) in [
+        (
+            "fn f(q: Quote?) -> i64 { when q != null { return q.ask } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: Quote?) -> i64 { when valid(q.bid) { return q.ask } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: Quote?) -> i64 { when {\n if q == null { return -1 }\n return q.ask } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: Quote?) -> Quote? { when {\n var held = q\n return held\n } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: Quote?) -> bool { when valid([]) { return q == null } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: list<Quote?, 2>) -> bool { when all_valid(q) {\n var held: Quote? = q[0]\n return held == null } }",
+            "payload.unguarded",
+        ),
+        (
+            "fn f(q: set<str>?) -> bool { when all_valid(q) { return true } }",
+            "endpoint.argument",
+        ),
+        // GEN-7q.4: the `requires` makes `T?` a type with children, so its
+        // declaration is judged.
+        (
+            "fn f<T>(q: T?) -> bool requires T in struct { when {\n var held: T? = q\n return held == null } }",
+            "payload.unguarded",
+        ),
+        // GEN-7q.3: the instance is judged where nothing says what `T` is.
+        (
+            "fn f<T>(q: T?) -> bool { when {\n var held: T? = q\n return held == null } }\nfn used(q: Quote?) -> bool => f(q)",
+            "payload.unguarded",
+        ),
+        (
+            "fn f<T>(q: dict<str, T?>) -> bool { when all_valid(q) {\n var held: T? = q[\"a\"]\n return held == null } }\nfn used(q: dict<str, Quote?>) -> bool => f(q)",
+            "payload.unguarded",
+        ),
+        // GEN-7q: nothing in the declaration makes `T` a type with children.
+        (
+            "fn f<T>(q: T?) -> i64 { when all_valid(q) { return 1 } }",
+            "endpoint.argument",
+        ),
+    ] {
+        let found = summary(rejected);
+        assert!(
+            found.len() == 1 && format!("{found:?}").contains(code),
+            "{rejected}: {found:?}"
+        );
+    }
+}
+
 /// GEN-7q (I12), TIME-1: "`all_valid(rows)`, one level deep, does not give"
 /// the `all_valid` a whole read of a composite child needs. A generic hook
 /// cannot say what its child is, so each instance is judged as the node
@@ -2786,6 +2885,49 @@ fn a_generic_child_read_whole_is_judged_in_each_instance() {
                 generic.summary().is_empty(),
                 "{case}"
             );
+        }
+    }
+}
+
+/// GEN-7q.3, TIME-1, TIME-9: the nullable mark can come from the
+/// declaration or the argument. Only the child's own guard admits it whole.
+#[test]
+fn a_generic_nullable_composite_child_needs_its_own_all_valid() {
+    for payload in ["Quote", "tuple<i64, i64>", "list<i64, 2>"] {
+        let nullable = format!("{payload}?");
+        for (child, given) in [("T?", payload), ("T", nullable.as_str())] {
+            for guarded in [false, true] {
+                // GEN-7q.2: the declaration must justify asking all_valid of T.
+                let (requires, guard) = if guarded {
+                    (format!(" requires T == {given}"), "all_valid(rows[0])")
+                } else {
+                    (String::new(), "all_valid(rows)")
+                };
+                let source = format!(
+                    "struct Quote {{ bid: f64
+    ask: f64 }}
+fn take<T>(rows: list<{child}, 2>) -> bool{requires} {{
+    when {guard} {{
+        var held: {child} = rows[0]
+        return true
+    }}
+}}
+fn used(rows: list<{nullable}, 2>) -> bool => take<{given}>(rows)
+"
+                );
+                let checked = module(&source);
+                let summary = checked.summary();
+                if guarded {
+                    assert!(summary.is_empty(), "{source}{}", checked.report);
+                } else {
+                    assert_eq!(summary.len(), 1, "{source}{}", checked.report);
+                    assert!(
+                        summary[0].ends_with("phase/payload.unguarded TIME-1"),
+                        "{source}{}",
+                        checked.report
+                    );
+                }
+            }
         }
     }
 }

@@ -744,6 +744,30 @@ pub enum Stmt {
     },
 }
 
+impl Stmt {
+    /// SVC-13, FN-17: a synthetic binding for an anonymous function's
+    /// channel member. Unlike a written `let`, `bind_captured` gives the
+    /// local the location of the member expression itself.
+    pub fn channel_capture(&self, locals: &[Local]) -> Option<(LocalId, &Expr)> {
+        if let Self::Declare {
+            local,
+            value: Some(value),
+        } = self
+            && locals[*local].at == value.at
+            && matches!(
+                value.kind,
+                ExprKind::ServiceMember {
+                    member: ServiceMember::Status | ServiceMember::Error,
+                    ..
+                }
+            )
+        {
+            return Some((*local, value));
+        }
+        None
+    }
+}
+
 /// What a `when` header asks of its node (TIME-3, TIME-4), read by the
 /// analyser from the typed condition and given to the stages after it,
 /// which work none of it out again. TIME-3: "A selector sets subscription or
@@ -959,6 +983,17 @@ pub enum IfInference {
     Then,
     /// Only the `else` branch supplies a value. The other one returns.
     Otherwise,
+}
+
+impl IfInference {
+    /// CTRL-5: which of an `if`'s branches give it its value: one that returns
+    /// does not. `E` is a shared or a mutable reference to a branch, so a check
+    /// and a change of the branches take the same ones.
+    pub fn value_branches<E>(self, then: E, otherwise: Option<E>) -> impl Iterator<Item = E> {
+        let then = (self != Self::Otherwise).then_some(then);
+        let otherwise = otherwise.filter(|_| self != Self::Then);
+        then.into_iter().chain(otherwise)
+    }
 }
 
 /// The members an adaptor reads through an interface's name (SVC-9,
@@ -2289,7 +2324,7 @@ pub struct TypePackArgument {
     /// A complete key list supplied by the call while tuple types still
     /// contain a splice marker (GEN-32).
     pub keys_from_arguments: bool,
-    /// GEN-17a: the caller pack that supplies all keys. Its types may
+    /// GEN-17a: the caller pack supplying keys after any fixed inputs. Its types may
     /// already be known from a tuple equality even while the keys depend
     /// on the naming callback. In that case there is no remaining splice.
     pub key_source: Option<Location>,
@@ -2446,7 +2481,9 @@ impl TypePackArgument {
     pub fn known_keys(&self) -> &[PackKey] {
         if let Some(pending) = &self.pending_keys {
             &self.keys[..pending.start.min(self.keys.len())]
-        } else if self.key_source.is_some() {
+        } else if self.key_source.is_some() || self.reflected.is_some() && self.holds_its_source() {
+            // GEN-17a: the reflected prefix ends at the splice even if
+            // a different callback supplies the suffix keys.
             // A named spread may follow explicit arguments (GEN-32).
             let prefix = self
                 .types

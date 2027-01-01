@@ -18,6 +18,7 @@
 use hgl_analyser::hir::{Expr, Publication};
 use hgl_analyser::{NamedKind, Scalar, Type};
 use hgl_lower::nodes::When;
+use hgl_lower::types::has_members;
 
 use super::Emitter;
 use super::forms::Family;
@@ -58,6 +59,8 @@ impl Family for Scalars {
         handlers: &str,
     ) -> Option<String> {
         match ty {
+            // TYPE-9: a `V?` with parts publishes each of them, as V does.
+            Type::Nullable(inner) if has_members(inner) => return None,
             Type::Scalar(_)
             | Type::Nullable(_)
             | Type::Error

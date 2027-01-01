@@ -192,7 +192,7 @@ analyser: partial
 - Two are one where their values are the same, however each is written (`ConstantValue::same`): `1`, `1.0` and `1.00` of an `f64`, `60s` and `1m`, two `datetime`s at one instant; `-0.0` and `0.0` are two, though `-0.0 == 0.0`, and any two NaNs one, `0.0 / 0.0` among them. That sameness is a type's identity (TYPE-3) and a call's instance (GEN-13); an equality the program writes, in a `requires` as elsewhere, is the language's `==` (`ConstantValue::equals`, GEN-3): `Flag<(-0.0 == 0.0)>` is `Flag<true>`
 - How one is written is kept beside its value (`Constant::text`) and is never compared. A message shows it, except a constant argument inside a type's text, which a message writes by its canonical value, and by the text where no value is known (TYPE-18, FMT-5, #909)
 - A zoned datetime without an offset inside a list keeps the call and dependent operations, including division and string repetition, at run time even in an unused argument, default or local binding (LEX-12, EXPR-2). Each index in a chain contributes its own lookup (EXPR-7). An unselected arm of an `if` contributes none, even when the reader holds the selected result by name (CTRL-10). With an uncomputed argument, default or local, the reader still checks the selected body for later offset lookups and failures, including a required read of a null box at return (UNIT-8, ERR-9, ERR-12).
-- Configured `&&` and `||` evaluate both operands. A plain connective can skip a failing right operand (EXPR-6, EXPR-20).
+- Configured `&&` and `||` evaluate both operands. A plain connective can skip a failing right operand (EXPR-6, EXPR-20). Tests: `constant_values`.
 - Negative string repetition in either order, checked floor division overflow, division by zero under `.fail` and invalid numeric tolerances fail at the constant declaration (OPS-1, NUM-3, NUM-4, ERR-9).
 - One whose evaluation fails, an `i64` out of range, a division of two `i64` by zero, or a read of a constant list outside it or of a constant dictionary at a key it lacks, is `constant.failure` where it is declared ("a failure in evaluating it is a required-constant failure (ERR-9)"), and says nothing more where it is read
 - One the reader does not work out, a datetime moved by a duration, is no value a generic value argument is given (`generic.argument_constant`), as the same expression written in place is not
@@ -223,6 +223,7 @@ parser: partial
 
 analyser: done
 
+- An application `bind` option can read an earlier explicit `inject run_config` (RUN-6).
 - An application is a unit of its own, holding what a module holds
 - It exports nothing (`application.export`), no `use` names one (`application.import`), and it has one run statement (`application.run_count`), which follows its declarations and stands in no module (`run.position`)
 - Between its declarations and its run statement it injects `run_config`, giving its run's configuration defaults, and sets the run's store: `inject global_state`, and then calls of core's `put` on it, read together as the statements of one block are; a value given to `put` may read `run_config` (RUN-6)

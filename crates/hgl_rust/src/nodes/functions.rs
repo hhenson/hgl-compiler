@@ -1,5 +1,5 @@
 //! FN-1, TST-4. Ordinary code shares the node handler expression writer.
-use super::{Nested, Writer};
+use super::{Cycle, Nested, Writer};
 use crate::{
     graphs::Piece,
     names::{self, ProgramNames},
@@ -36,6 +36,8 @@ impl<'a> Writer<'a> {
             nested: None,
             updated: None,
             starting: false,
+            cycle: Cycle::None,
+            leaves: "Ok(())",
             locals: names::locals(bindings.iter().map(|l| l.name.as_str())),
             piece: Piece::default(),
         }
@@ -204,15 +206,17 @@ pub(crate) fn constant(lowered: &Lowered, names: &ProgramNames, constant: &Funct
     writer.finish()
 }
 
-/// TST-4. Return the expression together with its dependencies and refusals.
+/// TST-4. Return the expression together with its dependencies and refusals. `cycle` says
+/// whether it stands where the time of a cycle has its name.
 pub(crate) fn expression(
     lowered: &Lowered,
     names: &ProgramNames,
     module: usize,
-    locals: &[Local],
-    holds: &Value,
+    (locals, holds): (&[Local], &Value),
+    cycle: Cycle,
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, locals);
+    writer.cycle = cycle;
     writer.piece.text = writer.value(holds, 2);
     writer.finish()
 }

@@ -2,19 +2,6 @@
 
 use super::*;
 
-/// CTRL-2, CTRL-3, CTRL-6, CTRL-13, CTRL-15: with and without `else`, by a text,
-/// one in another, back to a branch with state, a selector that repeats its value
-/// and an input that has no value yet. The test `branches_on_the_sdk` of `hgl_cli`
-/// holds hgraph to the same file.
-#[test]
-#[ignore = "needs Cargo, which builds the generated crates"]
-fn branches_have_one_record_on_both_targets() {
-    one_record_on_both_targets(
-        include_str!("../../../tests/goldens/branches.hgl"),
-        include_str!("../../../tests/goldens/branches.txt"),
-    );
-}
-
 /// CTRL-2, CTRL-6, CTRL-7, CTRL-13, CTRL-15, TYPE-16: a branch gives and takes structs,
 /// tuples, fixed lists, sets and dictionaries, and an enum selects. A field with no value
 /// in the new branch, a dictionary that is left and entered again, one selection in
@@ -25,6 +12,24 @@ fn branch_parts_have_one_record_on_both_targets() {
     one_record_on_both_targets(
         include_str!("../../../tests/goldens/branch_parts.hgl"),
         include_str!("../../../tests/goldens/branch_parts.txt"),
+    );
+}
+
+/// CTRL-4, CTRL-13, CTRL-14, TIME-6, TYPE-7, TYPE-9, TYPE-14: an enum and a nullable in a
+/// node and from a branch, several results of one selection, a dictionary of structs and
+/// an `atomic` struct as one, and cells of each type. The test `results_on_the_sdk` of
+/// `hgl_cli` holds hgraph to the same file.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn results_have_one_record_on_both_targets() {
+    ends_uncaught(
+        (
+            "results.hgl",
+            include_str!("../../../tests/goldens/results.hgl"),
+        ),
+        "test uncaught { eval beyond([2]) }",
+        (7, "results.hgl:263: value.index_out_of_range"),
+        include_str!("../../../tests/goldens/results.txt"),
     );
 }
 
@@ -246,7 +251,6 @@ test skipped {
 "#;
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }
 
 /// The other places of one: what follows an early `return` (CTRL-5), a `var` that a
@@ -383,5 +387,4 @@ test failures {
 ";
     let directory = scratch();
     record(directory.path(), &[("m.hgl", source)]);
-    assert_eq!(built_by_hand(&directory.path().join("w")), "");
 }

@@ -13,6 +13,7 @@ mod part;
 mod value;
 pub use actions::{Append, Effect, Otherwise, Over};
 pub use bind::{Bind, Reads, by_value};
+pub(crate) use call::isolated;
 pub use call::{
     Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
     Source, Stop, Target, entries_list,
@@ -110,7 +111,8 @@ pub struct Statement {
     /// The action at this point in the block.
     pub kind: StatementKind,
     /// What a typed statement of a hook does, for a target that reads no typed
-    /// tree: a `var`, its assignment or a loop (CTRL-12, EXPR-3), and a write or an
+    /// tree: a `var` or a cell, the assignment of it or of a part of it, a mutating native
+    /// call, a loop or a `switch` (CTRL-6, CTRL-12, EXPR-3, FN-15, TIME-6), and a write or an
     /// `invalidate` of a collection or part of the result (TIME-7, END-11).
     /// Of a value function or a test, an assignment to a part of a local (EXPR-3).
     /// `None` for one that is lowered, and for a form that has no such plan yet.
@@ -286,7 +288,8 @@ pub(crate) struct Lower<'a> {
     pub(crate) returns: Returns,
     /// Copy analysis shared by reader variants.
     pub(crate) copies: &'a Copies,
-    /// TYPE-1. Append plans for a value function.
+    /// TYPE-1, UNIT-12. Append plans for a value function, and what a `switch` asks of
+    /// the uses of its bindings.
     pub(crate) optimisations: Option<&'a crate::optimise::Optimisations>,
     /// TIME-3. The handler selected an empty list of inputs.
     pub(crate) selected_empty: bool,
@@ -445,7 +448,14 @@ impl Lower<'_> {
                     let ty = &self.body.locals[*local].ty;
                     StatementKind::Let {
                         local: *local,
-                        bind: self.bind(self.program, self.copies, *local, ty, value),
+                        bind: self.bind(
+                            self.program,
+                            &self.body.locals,
+                            self.copies,
+                            *local,
+                            ty,
+                            value,
+                        ),
                         value: self.values().value(value),
                     }
                 }

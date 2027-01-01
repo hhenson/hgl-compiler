@@ -5,61 +5,7 @@
 use super::*;
 use crate::body::Slot;
 use crate::values::forms::Taken;
-use crate::values::requirement_solver::Tested;
-
-/// The active order queries and refusal evidence for one typing read.
-#[derive(Default)]
-pub(in crate::values) struct OrderTests {
-    active: Vec<OrderTest>,
-    refusals: Vec<([Location; 2], OrderRefusal)>,
-    counted_repeat: Option<[Type; 2]>,
-    requirement_base: usize,
-    guard_repeats: Vec<([Type; 2], Location, usize)>,
-    requirement_verdicts: Vec<(Vec<(Location, Tested)>, bool)>,
-}
-
-impl OrderTests {
-    /// Record only requirements evaluated during an order query.
-    pub(in crate::values) fn traces_requirements(&self) -> bool {
-        !self.active.is_empty()
-    }
-
-    /// Keep a definite requirement verdict before any enclosing negation.
-    pub(in crate::values) fn record_requirement(
-        &mut self,
-        path: Option<Vec<(Location, Tested)>>,
-        verdict: Option<bool>,
-    ) {
-        if let (Some(path), Some(verdict)) = (path, verdict) {
-            self.requirement_verdicts.push((
-                path.into_iter().skip(self.requirement_base).collect(),
-                verdict,
-            ));
-        }
-    }
-
-    /// The order diagnostic evidence at the start of a tentative reading.
-    pub(in crate::values) fn mark(&self) -> usize {
-        self.refusals.len()
-    }
-
-    /// Remove diagnostic evidence from a reading that was taken back.
-    pub(in crate::values) fn restore(&mut self, mark: usize) {
-        self.refusals.truncate(mark);
-    }
-}
-
-struct OrderTest {
-    operands: [Type; 2],
-    requirement_mark: usize,
-    guard: Option<Location>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct OrderRefusal {
-    candidate: Location,
-    condition: Option<Location>,
-}
+use crate::values::typer::{OrderRefusal, OrderTest};
 
 struct Comparison<'a> {
     owner: (usize, usize),
@@ -402,30 +348,9 @@ impl<'a> Typer<'a> {
                 }
                 return None;
             }
-            // A comparison guard asking for this same order cannot use
-            // the order it is still establishing (GEN-47.2).
-            let guard = self.order_tests.active[repeat..]
-                .iter()
-                .find_map(|test| test.guard);
-            if self.order_tests.counted_repeat.as_ref() == Some(&operands) {
-                return Some(Vec::new());
-            }
-            if self.order_tests.counted_repeat.is_none()
-                && let Some(guard) = guard
-                && !self
-                    .order_tests
-                    .guard_repeats
-                    .iter()
-                    .any(|(seen, _, _)| seen == &operands)
-            {
-                self.order_tests.guard_repeats.push((
-                    operands,
-                    guard,
-                    mark.saturating_sub(self.order_tests.requirement_base),
-                ));
-            }
             return Some(
-                guard
+                self.order_tests
+                    .repeat_refusal(repeat)
                     .map(|candidate| OrderRefusal {
                         candidate,
                         condition: None,

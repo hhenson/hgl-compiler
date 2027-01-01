@@ -1617,6 +1617,11 @@ impl<'a> Questions<'a> {
         };
         let answer = match asked {
             Question::Inherits => self.told(&ty, &other),
+            // GEN-3b.5, GEN-7c: one equality of a reflected member
+            // cannot settle a call before the other bounds on its key
+            // have been intersected by stated_member_choices. This also
+            // keeps an unrelated member out of an ordinary trial.
+            Question::Equal if matches!(ty, Type::PackMember { .. }) => None,
             Question::Equal => self.stated(&ty, &other, asked),
             Question::Contains => is_or_inherits(self.program, &other, &ty)
                 .or_else(|| self.stated(&ty, &other, asked)),
@@ -2041,17 +2046,29 @@ pub(in crate::values) struct ConditionArms {
 /// conjunction combines them. Endpoint checks can still use partial facts.
 pub(in crate::values) fn condition_arms(condition: &SourceUse) -> ConditionArms {
     let mut complete = true;
-    let arms = expand_arms(condition, true, &mut complete);
+    let arms = expand_arms(condition, true, &mut complete, false);
     ConditionArms { arms, complete }
+}
+
+/// GEN-6h.2: a partial alternative can still suggest a call because
+/// the matcher checks the full guard. Only this search folds duplicates.
+pub(in crate::values) fn proposal_arms(condition: &SourceUse) -> Vec<Vec<ArmTerm>> {
+    let mut complete = true;
+    expand_arms(condition, true, &mut complete, true)
 }
 
 /// Carry one completeness flag through both sides, including under negation.
 /// Once an inner expansion loses a term, an outer one cannot recover it.
-fn expand_arms(condition: &SourceUse, positive: bool, complete: &mut bool) -> Vec<Vec<ArmTerm>> {
+fn expand_arms(
+    condition: &SourceUse,
+    positive: bool,
+    complete: &mut bool,
+    deduplicate: bool,
+) -> Vec<Vec<ArmTerm>> {
     let condition = &condition.condition_term();
     match condition.predicate() {
         Some(Predicate::Not) => match condition.operand(Operand::Sole) {
-            Some(inner) => expand_arms(&inner, !positive, complete),
+            Some(inner) => expand_arms(&inner, !positive, complete, deduplicate),
             None => {
                 *complete = false;
                 vec![Vec::new()]
@@ -2062,8 +2079,19 @@ fn expand_arms(condition: &SourceUse, positive: bool, complete: &mut bool) -> Ve
                 *complete = false;
                 return vec![Vec::new()];
             };
-            let mut left = expand_arms(&left, positive, complete);
-            let right = expand_arms(&right, positive, complete);
+            // GEN-6h.2, GEN-7 D1: grouping a branch does not change
+            // its facts. Collapse duplicates before the product limit
+            // can discard a later conjunct.
+            if deduplicate
+                && crate::values::written::same_operand(
+                    left.view().ungrouped(),
+                    right.view().ungrouped(),
+                )
+            {
+                return expand_arms(&left, positive, complete, deduplicate);
+            }
+            let mut left = expand_arms(&left, positive, complete, deduplicate);
+            let right = expand_arms(&right, positive, complete, deduplicate);
             if (joined == Predicate::And) != positive {
                 if left.len() + right.len() > crate::INSTANCES {
                     *complete = false;
