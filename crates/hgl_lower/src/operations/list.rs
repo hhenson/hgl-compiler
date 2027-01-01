@@ -240,7 +240,4 @@ pub const OPERATIONS: &[Operation] = &[
 
     // CAP-2 (#2359).
     Operation::new(Function, "log_message", &["Logger", "LogLevel", "str"], None).ahead(),
-
-    // TYPE-2 (#5738, hgl_core#1046).
-    Operation::new(Function, "time_after_midnight", &["duration"], Some("time")).ahead(),
 ];
