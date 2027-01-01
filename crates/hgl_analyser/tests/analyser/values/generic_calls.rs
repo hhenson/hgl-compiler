@@ -276,6 +276,60 @@ fn a_call_that_leaves_a_generic_parameter_unresolved_is_rejected() {
     );
 }
 
+/// EXPR-9, GEN-8: "With no expected type, the entries of a list have one
+/// type ... So have a set's entries, a dictionary's keys and its values." A
+/// call whose result alone is open takes its type from the other entries of
+/// each, whichever is written first (#5295).
+#[test]
+fn a_sibling_supplies_the_open_result_of_a_call_in_each_collection() {
+    let empty = "const fn empty<T>() -> list<T> => []\n\
+                 const fn count<T>(x: list<T>) -> i64 => 1\n";
+    let mut wrong = Vec::new();
+    for (ty, entries) in [
+        ("list<list<i64>>", "[empty(), [x]]"),
+        ("list<list<i64>>", "[[x], empty()]"),
+        ("list<list<i64>>", "[empty(), empty(), [x]]"),
+        ("list<list<i64>>", "[{ let y = x\n empty() }, [x]]"),
+        ("list<list<i64>?>", "[empty(), null, [x]]"),
+        ("list<tuple<i64, list<i64>>>", "[(1, empty()), (2, [x])]"),
+        ("list<list<list<i64>>>", "[[empty()], [[x]]]"),
+        ("set<list<i64>>", "{empty(), [x]}"),
+        ("set<list<i64>>", "{[x], empty()}"),
+        ("dict<i64, list<i64>>", "{1: empty(), 2: [x]}"),
+    ] {
+        let checked = module(&format!(
+            "{empty}const fn uses(x: i64) -> {ty} {{\n    let d = {entries}\n    return d\n}}\n"
+        ));
+        if checked.summary() != NONE {
+            wrong.push(format!("{entries}: {}", checked.report));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let checked = module(&format!(
+        "{empty}const fn uses(x: i64) -> i64 => count([empty(), [x]])\n"
+    ));
+    assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    // No entry has a type to give.
+    for (entries, found) in [
+        ("[empty()]", vec!["type/generic.unresolved"]),
+        ("[empty(), empty()]", vec!["type/generic.unresolved"; 2]),
+        ("{empty(), empty()}", vec!["type/generic.unresolved"; 2]),
+    ] {
+        let checked = module(&format!(
+            "{empty}const fn uses(x: i64) {{\n    let d = {entries}\n}}\n"
+        ));
+        let codes: Vec<_> = (checked.findings.iter())
+            .map(|finding| finding.code.as_str())
+            .collect();
+        assert_eq!(codes, found, "{entries}: {}", checked.report);
+    }
+    // The type of the others is not one that the call can give.
+    let checked = module(&format!(
+        "{empty}const fn uses(x: i64) {{\n    let d = [empty(), x]\n}}\n"
+    ));
+    assert!(checked.rejected, "{}", checked.report);
+}
+
 /// GEN-8: "A call rejects when it leaves a generic parameter
 /// unresolved." A call that is itself an argument is read before its
 /// place is known. A parameter its result names may yet be resolved by
