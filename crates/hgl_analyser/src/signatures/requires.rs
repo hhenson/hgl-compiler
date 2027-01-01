@@ -168,11 +168,28 @@ impl Reader<'_> {
             Predicate::Equal => self.equality(left, right),
             Predicate::NotEqual => Some(Requires::Not(Box::new(self.equality(left, right)?))),
             Predicate::Membership => self.membership(left, right),
-            Predicate::Is => match (self.side(left)?, self.side(right)?) {
-                (Side::Type(ty), Side::Type(base)) => Some(Requires::Is(ty, base)),
-                _ => None,
-            },
+            Predicate::Is => Some(Requires::Is(self.tested(left)?, self.tested(right)?)),
             _ => None,
+        }
+    }
+
+    /// An operand of `is`, which is a type (GEN-3). `T is Shape` alone settles
+    /// no kind for `T` (GEN-13a), and asks of the type that the call gives it.
+    fn tested(&self, used: Use) -> Option<Type> {
+        let used = ungrouped(self.body, used);
+        let open = matches!(
+            self.scope.program.binding_of(self.owner, used),
+            Some(Binding::Local { at, kind: LocalKind::GenericParameter })
+                if self.generics.iter().any(|each| {
+                    each.at == *at && each.kind == GenericKind::Plain
+                })
+        );
+        if open {
+            return self.written(used);
+        }
+        match self.side(used)? {
+            Side::Type(ty) => Some(ty),
+            Side::Value => None,
         }
     }
 
@@ -283,9 +300,10 @@ impl Reader<'_> {
     /// known: that has been reported (ERR-9), or is left to a later pass.
     fn written(&self, used: Use) -> Option<Type> {
         let ty = &self.scope.program.written_of(self.owner, used)?.ty;
-        let open = ty.any_part(&|part| *part == Type::Unknown, &|constant| {
-            !told(&constant.value)
-        });
+        let open = ty.any_part(
+            &|part| matches!(part, Type::Unknown | Type::Hole),
+            &|constant| !told(&constant.value),
+        );
         (!open).then(|| ty.clone())
     }
 

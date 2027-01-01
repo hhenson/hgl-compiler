@@ -2392,6 +2392,15 @@ mod tests {
         ($of:ident, slice: $($name:ident),*) => {
             $(assert!(std::ptr::eq($of.$name(), $of.$name.as_slice()), stringify!($name));)*
         };
+        // Both are there, so a method that always gives `None` fails.
+        ($of:ident, option: $($name:ident),*) => {
+            $(assert!(
+                $of.$name()
+                    .zip($of.$name.as_ref())
+                    .is_some_and(|(read, field)| std::ptr::eq(read, field)),
+                stringify!($name)
+            );)*
+        };
         ($of:ident, cell: $($name:ident),*) => {
             $(assert!(std::ptr::eq(&*$of.$name(), &*$of.$name.borrow()), stringify!($name));)*
         };
@@ -2445,8 +2454,18 @@ mod tests {
         ] {
             *calls = vec![Vec::new()];
         }
-        module.store_body = Some(body.clone());
+        module.store_body = Some(body);
         let at = module.files[0].path_at;
+        module.run_body = Some(Run {
+            real_time: false,
+            locals: Vec::new(),
+            call: crate::hir::Expr::unsettled(
+                crate::hir::ExprKind::Literal(crate::hir::Value::Null),
+                Type::Unknown,
+                at,
+            ),
+            at,
+        });
         module.written = vec![WrittenType {
             at,
             ty: Type::Signal,
@@ -2461,8 +2480,7 @@ mod tests {
             default_selecting, direct_anonymous, graph_return_checks
         );
         reads!(module, cell: warning_reads);
-        assert!(module.run_body().is_none());
-        assert_eq!(module.store_body(), Some(&body));
+        reads!(module, option: run_body, store_body);
         // TYPE-18: the type that typing resolved.
         let written: Vec<_> = module.annotations().map(|written| &written.ty).collect();
         assert_eq!(written, [&Type::TypeValue]);

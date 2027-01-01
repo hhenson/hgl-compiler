@@ -156,7 +156,7 @@ impl Writer<'_> {
             return self.moved_property(of, (shape, property), at, depth);
         }
         // TYPE-16g. The change of a nullable is the `T?` that it publishes, its `value`.
-        if matches!(repr, Some(Repr::Optional(_))) {
+        if matches!(repr, Some(Repr::Published(_))) {
             return format!("{}.clone()", self.held_value(of, depth));
         }
         // The change of an entry can have no form of its own. The keys that left are

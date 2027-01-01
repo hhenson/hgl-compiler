@@ -12,6 +12,7 @@ use common::{Checked, module};
 const DECLARED: &str = "\
 enum Mode { fast, slow }
 abstract struct Shape { name: str }
+struct Round : Shape { radius: f64 }
 const LIMIT: i64 = 2
 operator sum_of<T>(a: T, b: T) -> T
 ";
@@ -78,14 +79,19 @@ fn assert_trees(rows: &[(&str, &str, &str)]) {
     assert!(!checked.rejected, "{}", checked.report);
     let m = checked.program.module("m").unwrap();
     assert_eq!(m.requires.len(), m.declarations.len());
-    for (index, (_, clause, expected)) in rows.iter().enumerate() {
+    let tree = |index: usize| {
         let name = format!("f{index}");
         let at = (m.declarations.iter())
             .position(|declaration| declaration.name == name)
             .unwrap();
-        let tree = m.requires[at].as_ref().unwrap();
-        assert_eq!(shown(tree, &checked, &text), *expected, "{clause}");
-    }
+        shown(m.requires[at].as_ref().unwrap(), &checked, &text)
+    };
+    // Each row that differs, in one report.
+    let wrong: Vec<_> = (rows.iter().enumerate())
+        .map(|(index, (_, clause, expected))| (*clause, tree(index), *expected))
+        .filter(|(_, tree, expected)| tree != expected)
+        .collect();
+    assert!(wrong.is_empty(), "(clause, tree, expected): {wrong:#?}");
 }
 
 /// GEN-3, TYPE-7, TYPE-18: equalities, and memberships of what is listed.
@@ -97,6 +103,12 @@ fn comparisons_are_read_as_types_or_as_values() {
         ("T", "T != str", "not(T == str)"),
         ("T", "T in {i64, f64}", "T in {i64, f64}"),
         ("T", "T is Shape", "T is Shape"),
+        // GEN-13a: a use as a type settles the kind that `is` leaves open.
+        (
+            "T",
+            "T is Shape && T != Round",
+            "all(T is Shape, not(T == Round))",
+        ),
         ("const N: i64", "N == 3", "value N == 3"),
         ("const N: i64", "3 == N", "value 3 == N"),
         ("const N: i64", "N != LIMIT", "not(value N == 2)"),
