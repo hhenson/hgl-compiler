@@ -23,7 +23,6 @@ use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, Published, WithKey
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
-use crate::types::Value;
 use crate::views::Edited;
 
 /// A node of this file, for reports.
@@ -68,7 +67,7 @@ impl Wiring {
     }
 
     /// Adds the node that follows the leaf `nth` of the member's own entry, a `T`.
-    pub(crate) fn own_leaf<P: EntryParts, T: Stored + Default + Value>(
+    pub(crate) fn own_leaf<P: EntryParts, T: Stored + Default + Clone>(
         &mut self,
         entry: Wire<InPlace<P>>,
         nth: u32,
@@ -136,7 +135,7 @@ registered! {
     [P: EntryParts, T: Stored] OwnLeaf<P, T> { Self(of) }
 }
 
-impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
+impl<P: EntryParts, T: Stored + Default + Clone> Piece for OwnLeaf<P, T> {
     const DESC: &'static NodeDesc = &desc("entry part");
     type Consts = Nth;
     type In = (ByLeaf<P>,);

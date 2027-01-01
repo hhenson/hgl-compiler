@@ -317,11 +317,10 @@ impl Connections<'_, '_> {
             *place = plain[*place];
         }
         if plain.len() < certain.len() {
-            let groups = groups(&ends);
-            let group = |cycle: &[usize]| groups[ends[cycle[0]].0];
-            let told: HashSet<usize> = found.iter().map(|cycle| group(cycle)).collect();
-            let all = cycles(&ends, |_| true).into_iter();
-            found.extend(all.filter(|cycle| !told.contains(&group(cycle))));
+            let (all, groups) = grouped_cycles(&ends, |_| true);
+            let told: HashSet<usize> = found.iter().map(|cycle| groups[cycle[0]]).collect();
+            let untold = all.into_iter();
+            found.extend(untold.filter(|cycle| !told.contains(&groups[cycle[0]])));
             found.sort();
         }
         let report = |cycle: &Vec<usize>| {
@@ -396,24 +395,18 @@ impl Connections<'_, '_> {
     }
 }
 
-/// By the number of each vertex, the group it is in: two are in one where
-/// `edges` lead from each to the other.
-fn groups(edges: &[(usize, usize)]) -> Vec<usize> {
-    let edges = edges.iter().map(|&(from, to)| (from as u32, to as u32));
-    let graph = DiGraph::<(), ()>::from_edges(edges);
-    let mut group = vec![0; graph.node_count()];
-    for (number, members) in tarjan_scc(&graph).iter().enumerate() {
-        for member in members {
-            group[member.index()] = number;
-        }
-    }
-    group
-}
-
 /// Of each group of vertices that `edges` join in a cycle, a short cycle,
 /// as places in `edges` in order round it. Its first edge is one that
 /// `through` holds of; a group with none has no entry.
 pub(super) fn cycles(edges: &[(usize, usize)], through: impl Fn(usize) -> bool) -> Vec<Vec<usize>> {
+    grouped_cycles(edges, through).0
+}
+
+/// [`cycles`], and by the place of each edge the group that its tail is in.
+fn grouped_cycles(
+    edges: &[(usize, usize)],
+    through: impl Fn(usize) -> bool,
+) -> (Vec<Vec<usize>>, Vec<usize>) {
     let mut graph = DiGraph::<(), usize>::new();
     // A vertex that no edge meets is on no cycle, and has no node.
     let mut nodes: HashMap<usize, NodeIndex> = HashMap::new();
@@ -460,12 +453,14 @@ pub(super) fn cycles(edges: &[(usize, usize)], through: impl Fn(usize) -> bool) 
     }
     let mut found: Vec<Vec<usize>> = shortest.into_iter().flatten().collect();
     found.sort();
-    found
+    let tails = ends.iter().map(|(from, _)| group[from.index()]).collect();
+    (found, tails)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::cycles;
+    use super::{cycles, grouped_cycles};
+    use crate::work::{Work, counted};
 
     /// SVC-39: independent cycles are given in the order of their first edges,
     /// whatever the numbers of their vertices are.
@@ -476,5 +471,19 @@ mod tests {
         // Sparse vertices, and a step before either that is on no cycle.
         let sparse = [(40, 9), (9, 7), (7, 9), (90, 2), (2, 90)];
         assert_eq!(cycles(&sparse, |_| true), [[1, 2], [3, 4]]);
+    }
+
+    /// SVC-39: the group of each edge is told from the vertices that the
+    /// edges meet, however high their numbers are.
+    #[test]
+    fn sparse_vertices_are_grouped_by_the_edges_that_meet_them() {
+        let far = usize::MAX;
+        let edges = [(far, 7), (7, far), (7, 2), (2, 9), (9, 2)];
+        let ((found, groups), met) =
+            counted(Work::CycleVertex, || grouped_cycles(&edges, |_| true));
+        assert_eq!(found, [[0, 1], [3, 4]]);
+        assert_eq!(met, 4);
+        assert!(groups[0] == groups[1] && groups[1] == groups[2]);
+        assert!(groups[3] == groups[4] && groups[3] != groups[0]);
     }
 }
