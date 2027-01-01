@@ -115,7 +115,9 @@ hgl-rust: partial
 - A generated `ref` parameter is asked for its reference alone, and wakes its node by that alone. A branch, a
   member of a `map` and a step of a `reduce` keep the reference that a connection of the graph around follows
   (#5301). See `graph::refs::brought_in`.
-- Left: references to composites and to collections, and one that an argument of a `capture` carries. The
+- Left: references to composites and to collections, and one that an argument of a `capture` carries to a `ref`
+  parameter, also through a graph that the `capture` calls (ERR-8.3). The
   engine copies what leaves a branch, a member of a `map`, a step of a `reduce` or a `capture`, so the
   designation is lost there. A `ref` input that is given such a connection is refused, through graph calls
-  too (`hgl_rust::designations`, CTRL-13, MAP-10).
+  too, and where a function at a position of a fixed list captures it (`hgl_rust::designations`, CTRL-13,
+  MAP-7, MAP-10). So is an entry that a live key chose, once it left a `capture`.

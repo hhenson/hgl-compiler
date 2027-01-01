@@ -253,7 +253,6 @@ passing = [
     "conformance.runtime::a_capture_without_restart_ends_at_its_first_failure",
     "conformance.runtime::a_captured_error_ticks_again_then_stays_valid",
     "conformance.runtime::a_captured_failure_discards_the_attempt_count",
-    "conformance.runtime::a_captured_follower_observes_changes_and_loss",
     "conformance.runtime::a_change_between_empty_and_live_modifies_the_reference",
     "conformance.runtime::a_child_reads_the_live_store_at_each_start",
     "conformance.runtime::a_conditional_child_restarts_only_after_leaving_its_branch",

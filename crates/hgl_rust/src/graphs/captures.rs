@@ -36,6 +36,7 @@ use super::structs::{Projection, struct_of};
 use super::{STR, Writer, indent, scalar_type, single_type};
 use crate::collections::Keyed;
 use crate::composites::{Shape, failure_type, nullable_scalar, port_type};
+use crate::designations::REFERRED;
 use crate::names;
 use crate::nodes::{part_method, test_method};
 use crate::program::place;
@@ -217,7 +218,7 @@ impl Writer<'_> {
             !matches!(input.source, CaptureSource::Configuration(_)) && !input.restart_on_value
         };
         if capture.inputs.iter().any(follows) {
-            return Err("a `capture` that gives a connection to a `ref` parameter".into());
+            return Err(REFERRED.into());
         }
         let ty = match capture.child.gives.as_slice() {
             [] => return Ok(None),

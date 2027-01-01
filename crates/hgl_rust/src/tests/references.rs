@@ -222,3 +222,109 @@ fn ordinary(on: bool, a: i64, b: i64) -> i64 => same(quote(on, offer(on, a), b))
     ]);
     assert_eq!(said, expected);
 }
+
+/// RED-2, ERR-7, TYPE-14. The same of a `reduce`, of the value of a `capture`, and of a
+/// connection that a node of the engine gives on as another type.
+#[test]
+fn each_boundary_has_its_own_refusal() {
+    let (_, said) = module(
+        "module m
+fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }
+fn asked(ref x: i64?) -> bool { when modified(x) { return valid(x) } }
+fn same(x: i64) -> i64 => x
+fn folded(d: dict<str, i64>) -> bool => noticed(reduce(add_, d))
+fn listed(xs: list<i64, 3>) -> bool => noticed(reduce(add_, xs))
+fn captured(a: i64) -> bool {
+    let seen = capture(same, a)
+    return noticed(seen.value)
+}
+fn widened(a: i64) -> bool => asked(a)
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "5: a `ref` input that is given what a `reduce` gives, or a side of its step",
+            "6: a `ref` input that is given what a `reduce` gives, or a side of its step",
+            "9: a `ref` input that is given the value of a `capture`",
+            "11: a `ref` input that is given another form of a reference",
+        ]
+    );
+}
+
+/// MAP-7, RED-9, FN-14. What is done at a position of a fixed list is wired where the `map` or
+/// the `reduce` is, with what it captures there.
+#[test]
+fn a_captured_selection_is_refused_at_a_position() {
+    let (_, said) = module(
+        "module m
+fn live(ref q: i64, x: i64) -> bool { when modified(x) && valid(x) { return valid(q) } }
+fn weighed(ref q: i64, l: i64, r: i64) -> i64 { when { return if valid(q) { l + r } else { l } } }
+fn mapped(on: bool, a: i64, b: i64, xs: list<i64, 2>) -> list<bool, 2> {
+    let t = if on { a } else { b }
+    return map(fn(x: i64) => live(t, x), xs)
+}
+fn folded(on: bool, a: i64, b: i64, xs: list<i64, 2>) -> i64 {
+    let t = if on { a } else { b }
+    return reduce(fn(l: i64, r: i64) -> i64 => weighed(t, l, r), xs, 0)
+}
+fn direct(a: i64, xs: list<i64, 2>) -> list<bool, 2> => map(fn(x: i64) => live(a, x), xs)
+",
+    );
+    let selected = "a `ref` input that is given what an `if` or a `switch` gives";
+    assert_eq!(said, [format!("6: {selected}"), format!("10: {selected}")]);
+}
+
+/// ERR-7, TIME-10. A live key moves the designation, whatever dictionary it is in. The value of
+/// the `capture` is an ordinary connection, which an ordinary reader takes.
+#[test]
+fn an_entry_that_left_a_capture_is_no_reference() {
+    let (_, said) = module(
+        "module m
+fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }
+fn table(x: i64) -> dict<str, i64> { when { return {\"a\": x} } }
+fn entry(x: i64, key: str) -> i64 => table(x)[key]
+fn followed(x: i64, key: str) -> bool {
+    let seen = capture(entry, x, key)
+    return noticed(seen.value)
+}
+fn inside(x: i64, key: str) -> bool => noticed(entry(x, key))
+fn ordinary(x: i64, key: str) -> i64 {
+    let seen = capture(entry, x, key)
+    return seen.value
+}
+",
+    );
+    assert_eq!(
+        said,
+        ["7: a `ref` input that is given the value of a `capture`"]
+    );
+}
+
+/// ERR-8.3. A designation starts a new part where a `ref` parameter takes the argument, also
+/// through a graph. An ordinary input that a node in the part designates starts one by its value.
+#[test]
+fn a_capture_gives_no_argument_to_a_reference() {
+    let (_, said) = module(
+        "module m
+fn noticed(ref x: i64) -> bool { when modified(x) { return valid(x) } }
+fn offer(on: bool, price: i64) -> ref i64 { when modified(on) { return price } }
+fn passes(x: i64) -> bool => noticed(x)
+fn offers(on: bool, x: i64) -> bool => noticed(offer(on, x))
+fn through(on: bool, a: i64) -> bool {
+    let seen = capture(passes, offer(on, a))
+    return seen.value
+}
+fn plain(a: i64) -> bool {
+    let seen = capture(passes, a)
+    return seen.value
+}
+fn ordinary(on: bool, a: i64) -> bool {
+    let seen = capture(offers, on, a)
+    return seen.value
+}
+",
+    );
+    let referred = "a `capture` that gives a connection to a `ref` parameter";
+    assert_eq!(said, [format!("7: {referred}"), format!("11: {referred}")]);
+}

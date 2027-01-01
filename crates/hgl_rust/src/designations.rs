@@ -18,6 +18,15 @@
 //! given for what it holds, in whatever order, and a part for the whole. So it can refuse a
 //! use that the engine has right, and passes none that it has not. Only a use by a node with
 //! a `ref` input or a `ref` result is ever refused.
+//!
+//! An argument of a `capture` is asked of on the way in too. Where the part gives it to a
+//! `ref` input, a new part starts by its designation and not by its value (ERR-8.3), and the
+//! engine has no such start:
+//!
+//! ```text
+//! fn passes(x: i64) -> bool => noticed(x)
+//! capture(passes, offer(on, a))           refused, as `capture(noticed, offer(on, a))` is
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -30,7 +39,8 @@ use hgl_lower::services::BodyId;
 use hgl_lower::statement::{Inside, Statement};
 use hgl_lower::types::fixed_list_size;
 use hgl_lower::wire::{
-    Call, Follow, MapSource, Operand, Parts, ReadKind, Selector, StructOp, Unwritten, Wired,
+    Call, FixedFold, FixedMap, FixedSource, Follow, MapSource, Operand, Parts, ReadKind, Selector,
+    StructOp, Unwritten, Wired,
 };
 
 /// What the value of a selection is called in a refusal.
@@ -45,6 +55,8 @@ const CAPTURED: &str = "a `ref` input that is given the value of a `capture`";
 const COPIED: &str = "a `ref` input that is given another form of a reference";
 /// A `capture` whose result is a reference.
 const KEPT: &str = "a `capture` of a call that gives a reference";
+/// A `capture` that gives an argument to a `ref` input, itself or through graph calls.
+pub(crate) const REFERRED: &str = "a `capture` that gives a connection to a `ref` parameter";
 
 /// A use that is refused: where it is, and what it is.
 type Refused = (Location, &'static str);
@@ -56,6 +68,10 @@ struct Carried {
     parameters: BTreeSet<usize>,
     /// Whether it can be the `ref` result of a node.
     made: bool,
+    /// Whether it can be an entry of a dictionary, which leads elsewhere as the key changes.
+    chosen: bool,
+    /// Whether it can be an argument of the `capture` whose part this is in.
+    argument: bool,
     /// The boundary behind which its designation is lost, if it crossed one.
     lost: Option<&'static str>,
 }
@@ -64,14 +80,18 @@ impl Carried {
     fn join(&mut self, other: &Self) {
         self.parameters.extend(&other.parameters);
         self.made |= other.made;
+        self.chosen |= other.chosen;
+        self.argument |= other.argument;
         self.lost = self.lost.or(other.lost);
     }
 
     /// The same behind `boundary`. A connection that is no reference has none to lose.
     fn behind(mut self, boundary: &'static str) -> Self {
-        if self.made || !self.parameters.is_empty() {
+        if self.made || self.chosen || !self.parameters.is_empty() {
             self.lost = self.lost.or(Some(boundary));
         }
+        // What is given on is a connection of the boundary.
+        self.argument = false;
         self
     }
 }
@@ -81,6 +101,9 @@ impl Carried {
 struct Summary {
     /// The parameters that a `ref` input can be given.
     named: BTreeSet<usize>,
+    /// Those of them that a `ref` parameter is given, and not an ordinary input that the
+    /// result of its node can name.
+    referred: BTreeSet<usize>,
     /// Those that a `capture` can give as its value.
     kept: BTreeSet<usize>,
     result: Carried,
@@ -208,6 +231,14 @@ impl Pass<'_> {
         }
     }
 
+    /// A `ref` parameter takes `given`.
+    fn refer(&mut self, given: &Carried, at: Location) {
+        self.found.referred.extend(&given.parameters);
+        if given.argument {
+            self.refuse((at, REFERRED));
+        }
+    }
+
     /// A `capture` gives `given` as its value.
     fn keep(&mut self, given: &Carried, at: Location) {
         self.found.kept.extend(&given.parameters);
@@ -248,13 +279,11 @@ impl Pass<'_> {
                 if let Some(seed) = &fold.seed {
                     items.join(&taken(&seed.binding.from, inputs, temps, frame));
                 }
-                // RED-2. The sides of a step are other members as these come and go.
-                items.lost = items.lost.or(Some(REDUCED));
-                let mut given = vec![items.clone(), items.clone()];
                 let captures = fold.captures.iter();
-                given.extend(captures.map(|binding| taken(&binding.from, inputs, temps, frame)));
-                let mut made = self.child(&fold.child, &given);
-                made.join(&items);
+                let captures: Vec<_> = captures
+                    .map(|binding| taken(&binding.from, inputs, temps, frame))
+                    .collect();
+                let made = self.folded(&fold.child, items, captures);
                 give(Some(&fold.gives), &made, temps, frame);
             }
             Step::Selection(selection) => {
@@ -339,6 +368,55 @@ impl Pass<'_> {
         frame.returned
     }
 
+    /// RED-2. What a `reduce` gives that combines `items`, its seed among them, by `child`.
+    fn folded(&mut self, child: &Graph, mut items: Carried, captures: Vec<Carried>) -> Carried {
+        // The sides of a step are other members as these come and go.
+        items.lost = items.lost.or(Some(REDUCED));
+        let mut given = vec![items.clone(), items.clone()];
+        given.extend(captures);
+        let mut made = self.child(child, &given);
+        made.join(&items);
+        made
+    }
+
+    /// RED-9. The same of core's own fold over a list of a fixed size, which `call` is of.
+    fn fixed_fold(
+        &mut self,
+        (fold, call): (&FixedFold, &Call),
+        inputs: &[Carried],
+        temps: &Temps,
+        frame: &Frame,
+    ) -> Carried {
+        let mut items = argument(call, fold.items, inputs, temps, frame);
+        if let Some(zero) = fold.zero {
+            items.join(&argument(call, zero, inputs, temps, frame));
+        }
+        let captures = fold.captures.iter();
+        let captures = captures.map(|binding| taken(&binding.from, inputs, temps, frame));
+        let captures = captures.collect();
+        self.folded(&fold.child, items, captures)
+    }
+
+    /// MAP-7. What core's own map over lists of a fixed size gives, which `call` is of. Its
+    /// positions are wired in the graph around, so this is no boundary.
+    fn fixed_map(
+        &mut self,
+        (map, call): (&FixedMap, &Call),
+        inputs: &[Carried],
+        temps: &Temps,
+        frame: &Frame,
+    ) -> Carried {
+        let given = map.inputs.iter().map(|input| match &input.source {
+            FixedSource::Key => Carried::default(),
+            FixedSource::Split(from) | FixedSource::Whole(from) | FixedSource::Configured(from) => {
+                argument(call, *from, inputs, temps, frame)
+            }
+            FixedSource::Captured(binding) => taken(&binding.from, inputs, temps, frame),
+        });
+        let given: Vec<_> = given.collect();
+        self.child(&map.child, &given)
+    }
+
     fn wired(
         &mut self,
         what: &Wired,
@@ -353,12 +431,25 @@ impl Pass<'_> {
                 let given: Vec<_> = given
                     .map(|input| taken(&input.from, inputs, temps, frame))
                     .collect();
-                self.call(call, &given, at)
+                // The writer wires the child of such a call, and does not call core's body.
+                if let Some(map) = &call.positions {
+                    return self.fixed_map((map, call), inputs, temps, frame);
+                }
+                let fold = call.fold.as_deref();
+                let mut made = fold.map_or_else(Carried::default, |fold| {
+                    self.fixed_fold((fold, call), inputs, temps, frame)
+                });
+                // Core's body is called where the writer has no form of the fold.
+                made.join(&self.call(call, &given, at));
+                made
             }
             Wired::Capture { capture, .. } => {
                 let given = capture.inputs.iter();
                 let given: Vec<_> = given
-                    .map(|input| taken(&input.from, inputs, temps, frame))
+                    .map(|input| Carried {
+                        argument: true,
+                        ..taken(&input.from, inputs, temps, frame)
+                    })
                     .collect();
                 let made = self.child(&capture.child, &given);
                 self.keep(&made, at);
@@ -385,12 +476,11 @@ impl Pass<'_> {
             Wired::Child { of, by, .. } => {
                 let of = taken(of, inputs, temps, frame);
                 match &**by {
-                    Selector::Member { .. }
-                    | Selector::At { .. }
-                    | Selector::Payload
-                    | Selector::Followed {
+                    Selector::Member { .. } | Selector::At { .. } | Selector::Payload => of,
+                    // EXPR-7, TIME-10. The dictionary can be any, also one of a node here.
+                    Selector::Followed {
                         by: Follow::Key(_), ..
-                    } => of,
+                    } => Carried { chosen: true, ..of },
                     Selector::Followed { .. } | Selector::Entry { .. } => of.behind(COPIED),
                 }
             }
@@ -450,6 +540,9 @@ impl Pass<'_> {
                     && let Some(given) = given.get(input.local)
                 {
                     self.name(given, at);
+                    if input.reference {
+                        self.refer(given, at);
+                    }
                 }
             }
             return Carried {
@@ -464,6 +557,11 @@ impl Pass<'_> {
         for parameter in &graph.named {
             if let Some(given) = given.get(*parameter) {
                 self.name(given, at);
+            }
+        }
+        for parameter in &graph.referred {
+            if let Some(given) = given.get(*parameter) {
+                self.refer(given, at);
             }
         }
         for parameter in &graph.kept {
@@ -513,6 +611,21 @@ fn taken(
         |_| Carried::default(),
         |from| operand(from, inputs, temps, frame),
     )
+}
+
+/// The same for the argument of `call` at the source position `written`.
+fn argument(
+    call: &Call,
+    written: usize,
+    inputs: &[Carried],
+    temps: &Temps,
+    frame: &Frame,
+) -> Carried {
+    let mut given = call.inputs.iter();
+    let given = given.find(|input| input.written == Some(written));
+    given.map_or_else(Carried::default, |input| {
+        taken(&input.from, inputs, temps, frame)
+    })
 }
 
 /// The connection `made` goes where `gives` says.
