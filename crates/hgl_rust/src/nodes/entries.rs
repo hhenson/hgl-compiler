@@ -225,7 +225,7 @@ impl Writer<'_> {
             if self.shape(of).as_ref() != Some(shape) {
                 return self.unheld_entry(value);
             }
-            return match (&value.make, value.collection.as_deref()) {
+            return match (value.make(), value.collection()) {
                 (Some(make), _) => self.make_change(make, shape, depth),
                 (None, Some(Collection::Moves(moves))) => {
                     let written = if written {
@@ -410,7 +410,7 @@ impl Writer<'_> {
         for (property, from) in properties {
             let (nth, name, ty, from) = match property {
                 Changes::Given => {
-                    let Some(Collection::Dict(updated)) = from.collection.as_deref() else {
+                    let Some(Collection::Dict(updated)) = from.collection() else {
                         return self.unheld_entry(from);
                     };
                     let updated = updated.iter().map(|(key, change)| {

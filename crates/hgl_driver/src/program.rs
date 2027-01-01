@@ -6,7 +6,7 @@ use crate::outln;
 use std::process::ExitCode;
 
 use hgl_analyser::denied::{self, Denied};
-use hgl_analyser::{ParsedFile, Program};
+use hgl_analyser::{Kept, ParsedFile, Program};
 use hgl_diagnostics::Diagnostics;
 use hgl_parser::Limits;
 use hgl_runner::{Analysis, surviving_program};
@@ -59,6 +59,8 @@ pub struct PreparedProgram {
     pub sources: SourceMap,
     /// The parsed files of that program.
     pub parsed: Vec<ParsedFile>,
+    /// The resolved core its analyses shared (UNIT-11).
+    pub kept: Kept,
     /// Lexer and parser diagnostics for the parsed files.
     pub front_end: Diagnostics,
     /// Diagnostics from the final successful check.
@@ -91,6 +93,7 @@ pub fn prepare_program(
     let Parsed {
         mut sources,
         files: mut parsed,
+        kept,
         diagnostics: mut front_end,
         example_diagnostics,
         ..
@@ -114,6 +117,7 @@ pub fn prepare_program(
     } = checked::check(
         &sources,
         &parsed,
+        &kept,
         &front_end,
         &example_diagnostics,
         analysis,
@@ -191,8 +195,14 @@ pub fn prepare_program(
                 return false;
             };
             let mut found = Diagnostics::new();
-            let read =
-                surviving_program(&read_sources, &files, &read_front_end, analysis, &mut found);
+            let read = surviving_program(
+                &read_sources,
+                &files,
+                &kept,
+                &read_front_end,
+                analysis,
+                &mut found,
+            );
             !found.has_errors()
                 && replace::EntryCall::of(application_view(&read, chosen), chosen) == written
         });
@@ -230,6 +240,7 @@ pub fn prepare_program(
         program = surviving_program(
             &read_again,
             &read_files,
+            &kept,
             &read_diagnostics,
             analysis,
             &mut found,
@@ -283,6 +294,7 @@ pub fn prepare_program(
     Ok(PreparedProgram {
         sources,
         parsed,
+        kept,
         front_end,
         diagnostics,
         program,
