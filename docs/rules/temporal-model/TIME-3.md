@@ -33,6 +33,8 @@ hgraph: partial
   a scheduled handler. A held input sampled on branch entry or on a whole
   list switch counts against `modified([])` outside its selected body (#4864).
   Tests include `demo.wake_sources`, `demo.branch_samples` and `probe.list_whole_selection`.
+- A `when valid([])` reader sees the loss when an outer `if` selects an empty
+  inner `if` (CTRL-13, #5358). Test: `demo.branch_samples`.
 - hgraph also evaluates a node for what is no wake: a list with no valid
   position given another size, a branch's input that holds nothing at entry, a
   switch between entries with no value. A node with an `expect` line that reads

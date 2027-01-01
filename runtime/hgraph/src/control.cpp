@@ -80,6 +80,20 @@ void note_link_held(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::Date
     });
 }
 
+/// CTRL-13, TIME-3: a branch can give a forwarding endpoint with no producer.
+/// If the old branch has already cleared its output, hgraph can leave the
+/// move unstamped. Wake active readers of the old value without making a tick.
+void wake_withdrawn_readers(hgraph::detail::TSInputTargetLinkStorage& link, hgraph::DateTime now) {
+    const auto* root = link.state()->active_root();
+    if (root != nullptr && root->has_any_active() && link.structural_transition_time() == now &&
+        !link.structural_transition_active() && link.tracking.last_modified_time != hgraph::MIN_DT) {
+        link.state_.scheduling_notifier.notify(now);
+    }
+    link.structural_ops().followers_list(link).for_each([now](hgraph::SlotObserver* follower) {
+        wake_withdrawn_readers(static_cast<hgraph::detail::TSInputTargetLinkFollower*>(follower)->owner, now);
+    });
+}
+
 /// Sample every endpoint `output` forwards to that holds a value. The sample is
 /// whole, also where the endpoint publishes a part of itself in this cycle.
 ///
@@ -96,8 +110,16 @@ void sample(const hgraph::TSOutputView& output, const hgraph::NodePtr& selection
         return;
     }
     if (output.forwarding()) {
-        if (output.forwarding_bound() && output.forwarding_target().view(output.evaluation_time()).valid() &&
-            !is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
+        if (!output.forwarding_bound()) {
+            return;
+        }
+        const auto target = output.forwarding_target().view(output.evaluation_time());
+        if (!target.valid()) {
+            auto* link = hgraph::detail::mutable_target_link_storage(output.data_view());
+            if (link != nullptr && !link->producer_output().bound()) {
+                wake_withdrawn_readers(*link, output.evaluation_time());
+            }
+        } else if (!is_made_in(hgraph::resolve_forwarding_source(output.borrowed_ref()).owner_node(), selection)) {
             note_held(output);
             static_cast<void>(output.resample_forwarding_target());
         }

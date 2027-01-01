@@ -162,6 +162,19 @@ test a_sample_passes_through_an_outer_if_once {
     assert eval beside([true, false, _], [true, _, false], [7]) == [7, 7, _]
 }
 
+# CTRL-13, TIME-3 (#5358): entering the empty inner branch wakes the reader
+# without a tick. Starting empty and staying empty give no wake.
+fn copy_value(x: i64) -> i64 { when { return x } }
+fn seen(x: i64) -> i64 { when valid([]) { return if valid(x) { x } else { -1 } } }
+fn none(x: i64, c: bool) -> i64 => if x > 3 { copy_value(x) } else { if c { copy_value(x) } }
+fn a(x: i64, c: bool) -> i64 => seen(none(x, c))
+fn visits_none(x: i64, c: bool) -> bool => visit(none(x, c))
+
+test none {
+    assert eval a([6, 2, 6], [false, _, _]) == [6, -1, 6]
+    assert eval visits_none([2, 6, 2, 1, 6], [false, _, _, _, _]) == [_, true, false, _, true]
+}
+
 # A branch with ordinary work of its own gives the inner result on alike (FN-3).
 const fn checked(n: i64) -> result<i64, error> {
     if n < 0 { return err(error(message: "below zero", code: "convert.invalid")) }
@@ -405,7 +418,7 @@ test a_part_of_an_inner_result_takes_the_other_routes {
     assert eval bids([true, _, _, false], [true, false, false], [Quote(bid: 7, ask: 9)], [{"a": 1}])
         == [{"a": 7}, {"a": 7}, _, {"a": 1}]
 }
-# eval-run: compiler, 20 tests: how hgraph selections sample through references and nested children, and restart when a lost condition or selector returns (#2276, #3524, #3834)
+# eval-run: compiler, 21 tests: how hgraph selections sample through references and nested children, wake readers on loss and restart when a lost condition or selector returns (#2276, #3524, #3834, #5358)
 
 # CTRL-2, CTRL-13 (#3524): losing the condition stops the counter. When the
 # same condition returns, the fresh counter sees the held x as modified.
