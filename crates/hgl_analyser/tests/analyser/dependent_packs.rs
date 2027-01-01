@@ -1133,6 +1133,75 @@ export const fn probe{parameters} -> bool {{
     }
 }
 
+/// FN-8b, GEN-17 (#5830): the pack has the order of the callback's inputs in the
+/// result, for a function and for an operator, in whatever order the call
+/// writes the names.
+#[test]
+fn a_forwarded_pack_has_the_callbacks_order_in_the_result() {
+    let signature =
+        "rows_of<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> list<tuple<...Ps>>";
+    for declarations in [
+        format!("const fn {signature} => []"),
+        format!("operator {signature}\nimpl const fn {signature} => []"),
+    ] {
+        for (width, arguments) in [
+            (1, "a: 1.0, tail: xs[0]"),
+            (1, "tail: xs[0], a: 1.0"),
+            (1, "tail: xs[0], a: 1"),
+            (2, "a: 1.0, next: xs[0], last: xs[1]"),
+            (2, "next: xs[0], a: 1.0, last: xs[1]"),
+            (2, "next: xs[0], last: xs[1], a: 1.0"),
+        ] {
+            let checked = module(&format!(
+                "{declarations}
+const fn starts_with_a<...Vs>(rows: list<tuple<f64, ...Vs>>) -> bool => true
+export const fn probe<...Us{{{width}}}>(g: const fn(a: f64, ...{{Us}}) -> bool, xs: tuple<...Us>) -> bool {{
+    let rows = rows_of(g, {arguments})
+    return starts_with_a(rows)
+}}"
+            ));
+            assert!(
+                checked.findings.is_empty(),
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// FN-8b, EXPR-5, GEN-10b.5 (#5830): an `any` binds from the first match in the
+/// order of the callback's inputs, so `.buy` is a `Side` in whatever order the
+/// call writes the names.
+#[test]
+fn a_requirement_binds_from_a_pack_in_the_callbacks_order() {
+    let signature = "check_it<U, ...Ps>(f: const fn(...{Ps}) -> bool, tag: U, xs: ...{Ps}) -> bool";
+    let condition = "requires any T in types(Ps) { T == U }";
+    for declarations in [
+        format!("const fn {signature} {condition} => true"),
+        format!("operator {signature}\nimpl const fn {signature} {condition} => true"),
+    ] {
+        for (arguments, admitted) in [
+            (".buy, a: Side.sell, b: 1", true),
+            (".buy, b: 1, a: Side.sell", true),
+            (".other, a: Side.sell, b: 1", false),
+            (".other, b: 1, a: Side.sell", false),
+        ] {
+            let checked = module(&format!(
+                "enum Side {{ buy, sell }}
+const fn cb(a: Side, b: i64) -> bool => true
+{declarations}
+const fn probe() -> bool => check_it(cb, {arguments})"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
 #[test]
 fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {

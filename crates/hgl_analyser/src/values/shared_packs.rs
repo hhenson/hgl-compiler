@@ -2499,6 +2499,19 @@ impl Typer<'_> {
                             *ty = expected.clone();
                         }
                     }
+                    // FN-8b, GEN-17: the first callback gives the pack the
+                    // order of its inputs, as it does in a function call. Keys
+                    // beside a splice do not count its types one by one.
+                    if values.keys.len() == values.types.len()
+                        && !seen.iter().any(|(earlier, _)| *earlier == index)
+                    {
+                        let names = values.keys.iter().map(key_name);
+                        let order = entries_by_name(&pack.keys, names);
+                        let keys = std::mem::take(&mut values.keys);
+                        let types = std::mem::take(&mut values.types);
+                        values.keys = in_entry_order(order.clone(), keys);
+                        values.types = in_entry_order(order, types);
+                    }
                 }
             }
             // GEN-17a: keep the symbolic tuple that carries the caller's keys.
