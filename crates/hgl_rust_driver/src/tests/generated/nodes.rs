@@ -13,11 +13,9 @@ const SOURCE: &str =
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn written_nodes_match_the_hgraph_record() {
     let directory = scratch();
-    let made = record(directory.path(), &[("nodes.hgl", SOURCE)]);
-    let expected = hgl_test_paths::fixture!(
-        "crates/hgl_rust_driver/tests/goldens/nodes/hgraph.txt"
-    )
-    .replacen("target hgraph\n", "target hgl-rust\n", 1);
+    let fixture = inventory::of("nodes/hgraph.txt");
+    let made = record(directory.path(), &[("nodes.hgl", &fixture.source())]);
+    let expected = fixture.expected();
     assert!(made.starts_with(&expected), "{made}");
 }
 
