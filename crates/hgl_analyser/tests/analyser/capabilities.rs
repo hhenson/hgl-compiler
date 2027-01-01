@@ -923,26 +923,7 @@ fn a_direct_anonymous_store_write_uses_the_instance_type() {
         let conflict = format!("m.hgl:{line}:5 injectable/store.key_type TIME-12");
         let checked = check(&[("m.hgl", &source)]);
         if checked.summary() != [conflict] {
-            let program = &checked.program;
-            let module = program.module("m").expect("the module");
-            // The instances whose bodies hold the key.
-            let instances: Vec<String> = program
-                .instances()
-                .instances()
-                .iter()
-                .map(|instance| format!("{:?}", instance.checked.body))
-                .filter(|body| body.contains("Str(\"k\")"))
-                .collect();
-            wrong += &format!(
-                "{form}: {:?}\n{}\npayload bodies {:?}\nsaves {:?}\nselecting {:?}\n\
-                 kept {:?}\ninstances {instances:?}\n",
-                checked.summary(),
-                checked.report,
-                program.generic_payload_bodies,
-                module.bodies[1],
-                module.selecting[1],
-                module.direct_anonymous,
-            );
+            wrong += &format!("{form}: {:?}\n{}\n", checked.summary(), checked.report);
         }
         let same = check(&[("m.hgl", &source.replace("saves(\"a\")", "saves(2)"))]);
         if !same.findings.is_empty() {

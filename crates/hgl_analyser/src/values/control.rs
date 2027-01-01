@@ -286,7 +286,8 @@ impl<'a> Typer<'a> {
                 } else if value_use == ValueUse::Inferred
                     && value.ty == Type::Unknown
                     && let ExprKind::Call { callee, .. } = &value.kind
-                    && typer.call_has_no_result(callee)
+                    && (typer.call_has_no_result(callee)
+                        || typer.deferred_without_result(callee, value.at))
                 {
                     Outcome::Nothing
                 } else {

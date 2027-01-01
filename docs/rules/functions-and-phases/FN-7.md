@@ -16,7 +16,7 @@ analyser: partial
 - Left: the constant reader follows no direct call, so one in a generic value argument is `generic.argument_constant` (#5339).
 - Composition returns remain pending. Accepting an anonymous function as an argument is tracked in [#362](https://github.com/hhenson/hgl-compiler/issues/362).
 - A node's construct in an anonymous function of kind `fn`, a graph's direct call or one given where `fn(...)` is expected, is `node.in_composition` at its keyword (FN-17a). It is `node.in_value_function` in one of kind `const fn`.
-- A direct call whose body gives no result is no value, in a graph too: its use as one is `type.mismatch` (`Callee::UnreadWithoutResult`).
+- A direct call whose body gives no result is no value, in a graph too: its use as one is `type.mismatch` (`Callee::UnreadWithoutResult`). An inferred body that ends in a call each instance selects gives none where the operator declares none (GEN-6d), so a generic graph's direct call keeps a store write for the instance. Tested in `capabilities.rs`.
 - The returns that settle an unwritten result agree in any order: an integer literal is an `f64` beside one, and an `i64` is not (FN-17c, EXPR-5).
 - An `assert` outside a test gives no value, so a body that ends in one is still `return.missing` (TST-3).
 

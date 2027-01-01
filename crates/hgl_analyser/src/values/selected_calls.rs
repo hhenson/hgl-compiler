@@ -876,6 +876,21 @@ impl<'a> Typer<'a> {
         }
     }
 
+    /// GEN-6d: whether the call at `at`, whose candidate each instance
+    /// selects (GEN-7), gives no result: a candidate gives "none where the
+    /// operator declares none", whichever is selected.
+    pub(super) fn deferred_without_result(&self, callee: &Callee, at: Location) -> bool {
+        matches!(callee, Callee::Unread | Callee::DeferredValue)
+            && self
+                .results
+                .selections()
+                .iter()
+                .rev()
+                .find(|call| call.at == at)
+                .and_then(|call| program_callable(self.env.program, call.operator))
+                .is_some_and(|public| public.result.is_none())
+    }
+
     /// GEN-7: the call that each instance selects a candidate for, as
     /// `selecting` keeps it. It is recorded where nothing was reported since
     /// `reported`. `kind` is the call of the provisional candidate.
