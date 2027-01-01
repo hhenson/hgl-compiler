@@ -624,7 +624,7 @@ fn may_take(program: &Program, taken: &Type, given: &Type) -> bool {
 fn undecided(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
     )
 }
 

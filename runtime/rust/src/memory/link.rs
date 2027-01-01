@@ -121,10 +121,10 @@ impl<T> Spot<T> {
         Spot(Link { at, ..self.0 }, PhantomData)
     }
 
-    /// Whether that offset of the frame lies in it.
-    pub(crate) fn holds(self, at: u32) -> bool {
-        let inside = at.checked_sub(self.0.at);
-        inside.is_some_and(|inside| (inside as usize) < size_of::<T>())
+    /// How far into it that offset of the frame lies. `None` if it lies outside.
+    pub(crate) fn within(self, at: u32) -> Option<usize> {
+        let inside = at.checked_sub(self.0.at)? as usize;
+        (inside < size_of::<T>()).then_some(inside)
     }
 }
 
@@ -140,22 +140,7 @@ impl<W> Spot<Rolled<W>> {
     }
 }
 
-/// The side of a [`Both`] in which an offset of the frame lies.
-pub(crate) enum Side<A, B> {
-    First(Spot<A>),
-    Rest(Spot<B>),
-}
-
 impl<A, B> Spot<Both<A, B>> {
-    /// The side in which that offset lies, for a caller who knows that one has it.
-    pub(crate) fn side(self, at: u32) -> Side<A, B> {
-        if self.first().holds(at) {
-            Side::First(self.first())
-        } else {
-            Side::Rest(self.rest())
-        }
-    }
-
     pub(crate) fn first(self) -> Spot<A> {
         self.field(offset_of!(Both<A, B>, first))
     }
@@ -169,13 +154,6 @@ impl<T, const N: usize> Spot<Row<T, N>> {
     pub(crate) fn nth(self, nth: usize) -> Spot<T> {
         assert!(nth < N, "a row has no such element");
         self.field(offset_of!(Row<T, N>, 0) + nth * size_of::<T>())
-    }
-
-    /// The element in which that offset of the frame lies: its number and its place.
-    pub(crate) fn element(self, at: u32) -> Option<(usize, Spot<T>)> {
-        let inside = at.checked_sub(self.0.at + offset_of!(Row<T, N>, 0) as u32)?;
-        let nth = (inside as usize).checked_div(size_of::<T>())?;
-        (nth < N).then(|| (nth, self.nth(nth)))
     }
 }
 
