@@ -55,7 +55,7 @@ use std::sync::Arc;
 
 use hgl_engine::{
     Bounds, ClockSource, Driver, FOREVER, Failure, Failures, Given, Level, LogRecord, NEVER, Next,
-    Place, Plan, Run, RunConfig, Said, Stored, Time, Wiring,
+    Place, Plan, Run, RunConfig, Said, Settings, Stored, Time, Wiring,
 };
 
 /// When a simulation starts: the earliest start there is (CRUN-3).
@@ -323,7 +323,7 @@ pub fn main(tests: &[Test]) -> ExitCode {
     // A scoped thread can borrow the test table until it joins.
     let result = std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
-            .stack_size(Wiring::HOST_STACK_BYTES)
+            .stack_size(Settings::default().host_stack_bytes)
             .spawn_scoped(scope, || run(std::env::args_os().skip(1), tests))
             .map_err(|error| format!("cannot start the test thread: {error}"))?;
         worker.join().unwrap_or_else(|panic| resume_unwind(panic))
@@ -490,7 +490,8 @@ impl Running<'_> {
         self.statement = statement;
         self.record("eval", &statement.to_string());
         let simulate = |bounds: Bounds| {
-            let mut wiring = Wiring::new();
+            // FN-3, RUN-4. `main` gives its thread the stack that these say.
+            let mut wiring = Wiring::with(Settings::default());
             wire(&mut wiring, bounds.start);
             // TIME-9a.2: a graph whose construction failed has no cycle.
             if let Some(failure) = wiring.failure() {
