@@ -9,7 +9,8 @@
 //! A struct is therefore read once for the constants it is given, and the
 //! answer is the places its fields show ([`Places`]), for every number of
 //! arguments at once: no argument stands in for another, and none is counted
-//! up to a limit.
+//! up to a limit. An `atomic` that the declaration writes itself is not
+//! noted here, also not where a key selects it.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -18,7 +19,7 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 
 use super::places::{ALL, Area, END, Line, Places, Run, Runs, common, solved};
-use super::{Id, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, may_be_own_atomic, structure};
+use super::{Id, KeyTrial, RED_ZONE, STACK_GROWTH, Shape, structure};
 use crate::instance_set::bounded_instance_key;
 use crate::program::Program;
 use crate::substitution::{Specialization, substitute_within};
@@ -28,16 +29,15 @@ use crate::types::{Argument, ConstantValue, NamedKind, Type};
 /// struct's arguments.
 #[derive(Clone, Default)]
 pub(super) struct Shown {
-    /// The numbers of arguments with which a window, a `signal`, or an
-    /// atomic passed through a keyed field makes the type nonordinary.
+    /// The numbers of arguments with which a window or a `signal` that a
+    /// declaration writes makes the type nonordinary. An `atomic` written
+    /// there does not (TYPE-12).
     pub(super) found: Runs,
     /// Those with which it is no type: an application in it does not fit
     /// (GEN-10c), or a pack has no member with a key it asks for (GEN-17).
     pub(super) lost: Runs,
     /// The places whose argument it shows outside any `delta`.
     pub(super) places: Places,
-    /// Places reached by a concrete trial of a symbolic key.
-    keyed: Places,
     /// What the symbolic keys in it ask, each by itself.
     pub(super) selections: Vec<Selection>,
 }
@@ -146,7 +146,7 @@ impl Selection {
         // One that is no ordinary type itself never is the member, whatever
         // the outer arguments are.
         let mut ordinary = Runs::of(run);
-        for none in all.atomic.iter().chain(all.shown.found.iter()) {
+        for none in all.shown.found.iter() {
             ordinary.remove(none);
         }
         // One that shows no outer argument, and has no symbolic key of its
@@ -209,8 +209,6 @@ struct Part {
     /// The numbers of arguments with which it shows the one type that the
     /// pack's lone name is in a pattern (GEN-30).
     each: Runs,
-    /// Counts with a remaining atomic wrapper written in this argument.
-    atomic: Runs,
 }
 
 impl Shown {
@@ -222,9 +220,6 @@ impl Shown {
         }
         for run in other.lost.iter() {
             new |= self.lost.add(run);
-        }
-        for area in other.keyed.iter() {
-            new |= self.keyed.add(area);
         }
         for selection in &other.selections {
             new |= self.select(selection);
@@ -252,9 +247,6 @@ impl Part {
     /// Adds what `other` shows.
     fn add(&mut self, other: &Part) {
         self.shown.add(&other.shown);
-        for run in other.atomic.iter() {
-            self.atomic.add(run);
-        }
         for run in other.each.iter() {
             self.each.add(run);
         }
@@ -265,28 +257,23 @@ impl Part {
         if run == ALL {
             return self.clone();
         }
-        let restrict = |places: &Places| {
-            let mut restricted = Places::default();
-            for area in places.iter() {
-                for left in solved(area, &[Line::count(run)]) {
-                    restricted.add(left);
-                }
+        let mut places = Places::default();
+        for area in self.shown.places.iter() {
+            for left in solved(area, &[Line::count(run)]) {
+                places.add(left);
             }
-            restricted
-        };
+        }
         Part {
             shown: Shown {
                 found: self.shown.found.within(run),
                 lost: self.shown.lost.within(run),
-                places: restrict(&self.shown.places),
-                keyed: restrict(&self.shown.keyed),
+                places,
                 selections: (self.shown.selections.iter())
                     .map(|selection| selection.within(run))
                     .filter(|selection| !selection.counts.is_empty())
                     .collect(),
             },
             each: self.each.within(run),
-            atomic: self.atomic.within(run),
         }
     }
 }
@@ -608,9 +595,6 @@ impl<'p> Fields<'p> {
                         )
                     };
                     part.shown.places.add(area);
-                    if matches!(key.value, ConstantValue::Parameter { .. }) {
-                        part.shown.keyed.add(area);
-                    }
                     part.shown.lost = Runs::of((fixed, fixed.saturating_add(offset)));
                 }
             }
@@ -620,13 +604,10 @@ impl<'p> Fields<'p> {
                     part.add(&shown.everywhere(scope));
                 }
             }
-            Type::Atomic(inner) => {
-                part = self.part(scope, inner, alone);
-                if !may_be_own_atomic(inner) {
-                    part.atomic = Runs::of(scope.counts());
-                }
-            }
-            Type::List { element: inner, .. }
+            // TYPE-12: an `atomic` that a declaration writes leaves the struct
+            // ordinary, so only what its payload shows counts.
+            Type::Atomic(inner)
+            | Type::List { element: inner, .. }
             | Type::Set(inner)
             | Type::Keyed(inner, _)
             | Type::Nullable(inner) => {
@@ -838,20 +819,7 @@ impl<'p> Fields<'p> {
                 continue;
             }
             for area in shown.places.iter() {
-                // Keep atomics exposed by ordinary fields available to a
-                // surrounding keyed projection.
                 part.add(&projection(given, sides, area));
-            }
-            for area in shown.keyed.iter() {
-                let projected = projection(given, sides, area);
-                // TYPE-12: this atomic is passed to the nested field through
-                // its parameter. A declaration's own atomic remains ordinary.
-                for run in projected.atomic.iter() {
-                    part.shown.found.add(run);
-                }
-                for area in projected.shown.places.iter() {
-                    part.shown.keyed.add(area);
-                }
             }
         }
         part
@@ -875,7 +843,6 @@ impl Given {
             && part.shown.found.iter().next().is_none()
             && part.shown.selections.is_empty()
             && part.each.iter().next().is_none()
-            && part.atomic.iter().next().is_none()
     }
 
     /// What it shows where each type it is written for is seen, as those of
