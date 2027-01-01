@@ -23,6 +23,7 @@ use std::any::Any;
 use std::marker::PhantomData;
 
 use crate::beyond::{self, Beyond, Endpoint};
+use crate::composite::Seen;
 use crate::flow::{Flow, Job};
 use crate::keep::Kept;
 use crate::memory::{Called, FrameMut, In, Link, Lower, Node, Off, Out, Stamped, Stored, Time};
@@ -214,6 +215,33 @@ pub struct Named<T> {
     modified: bool,
     lost: bool,
     of: PhantomData<fn(T) -> T>,
+}
+
+// By hand: `derive` would ask that `T` has them.
+impl<T> Clone for Named<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T> Copy for Named<T> {}
+
+/// TIME-9, TIME-10. Every question is of the reference, and none of what it names.
+impl<T> Seen for Named<T> {
+    fn valid(&self) -> bool {
+        Named::valid(self)
+    }
+
+    fn modified(&self) -> bool {
+        Named::modified(self)
+    }
+
+    fn changed(&self) -> bool {
+        Named::modified(self) || self.lost()
+    }
+
+    fn all_valid(&self) -> bool {
+        Named::valid(self)
+    }
 }
 
 impl<T> Named<T> {

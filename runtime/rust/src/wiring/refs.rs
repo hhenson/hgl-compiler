@@ -99,12 +99,17 @@ type ByNode<T> = ByNumber<u32, T>;
 /// as it is of another type: nobody further on may take it for an endpoint.
 pub(super) type Leads = ByNode<Vec<Option<Candidate>>>;
 
+/// The port for a designation, by the port for the value of what it designates.
+pub(super) type Names = ByNode<u32>;
+
 /// What a graph knows of its references.
 #[derive(Default)]
 pub(super) struct References {
     /// What the result of a node may name, for each that has candidates.
     results: ByNode<Vec<Option<Candidate>>>,
     pub(super) leads: Leads,
+    /// Of a port for what a reference around leads to, the port for its designation.
+    pub(super) names: Names,
     /// The resolver of each result that is followed.
     pub(super) follows: ByNode<u32>,
     /// The dictionaries around that are read by key, rising. The place in this
@@ -207,6 +212,8 @@ impl Edges<'_> {
     /// Adds what a `ref` parameter is given.
     pub(crate) fn add_named<T: Stored>(&mut self, wire: Wire<T>) {
         let node = wire.node.of(self.wiring);
+        // In a graph inside another, the designation comes by a port of its own.
+        let node = self.graph.refs.names.get(&node).copied().unwrap_or(node);
         if let Some(leads) = self.graph.refs.leads.get(&node) {
             self.candidates.extend(leads);
             self.add_marked(node, Edge::NAMES);
