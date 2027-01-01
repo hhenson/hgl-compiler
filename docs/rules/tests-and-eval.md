@@ -332,7 +332,8 @@ runner: done
 
 - The runner reports each case’s identity, kind and outcome in text and optionally in JSON (`--results-json FILE`).
   It publishes the completed report at a new path. Core suite and documentation
-  checks compare the reported locations with the selected source cases.
+  checks compare the reported locations and names with the selected source
+  cases, so a result under another name is none of the case at its place.
 - A test is run by the executor the run is given, and is not run with none
 - The driver preserves complete case outcomes from an interrupted host and
   explains each failure or skipped case in a mixed report.

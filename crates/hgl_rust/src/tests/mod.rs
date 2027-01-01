@@ -10,6 +10,7 @@ mod composites;
 mod core_examples;
 mod format;
 mod graph_code;
+mod homes;
 mod hooks;
 mod limits;
 mod maps;
@@ -143,6 +144,26 @@ pub(crate) fn module(source: &str) -> (String, Vec<String>) {
     let (output, said) = written(&[("m.hgl", source)]);
     let text = output.files.first().map(|file| file.text.clone());
     (text.unwrap_or_default(), said)
+}
+
+/// The text of the crate `name`.
+pub(crate) fn crate_text<'a>(output: &'a Output, name: &str) -> &'a str {
+    let path = format!("crates/{name}/src/lib.rs");
+    let file = output.files.iter().find(|file| file.path == path);
+    &file.unwrap_or_else(|| panic!("no {path}")).text
+}
+
+/// `text` has each of `parts`.
+pub(crate) fn holds(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
+}
+
+/// Whether the crate `name`, one of `made`, uses the crate `used`.
+pub(crate) fn uses(made: &[crate::Crate], name: &str, used: &str) -> bool {
+    let made = made.iter().find(|made| made.name == name);
+    made.unwrap().uses.iter().any(|name| name == used)
 }
 
 pub(crate) fn golden(path: &str) -> String {
@@ -686,10 +707,9 @@ test unbound { eval client(1) }
     assert!(main.contains("::m::tests::runs"), "{main}");
 }
 
-/// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
-/// parameter, argument or graph construct at the location it was written. A refusal of
-/// `graphs.rs` or `graphs/loops.rs` carries its name in the catalogue, and one in free text
-/// has none.
+/// TYPE-14, UNIT-8, CTRL-12 and EXPR-17: label the unsupported argument or graph construct
+/// at the location it was written, by its name in the catalogue. FN-8, FN-17: `apply` and
+/// `collect`, which nothing calls, have no function of their own and are not refused.
 #[test]
 fn graph_refusals_name_the_construct() {
     let source = "module m
@@ -712,14 +732,10 @@ fn implicit(x: i64, const opt: i64?) -> i64 => x
     let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
-        [
-            (None, "2: the callable parameter `callback` of `apply`"),
-            (None, "3: the pack parameter `items` of `collect`"),
-            (
-                Some("COMPREHENSION_COLLECTION"),
-                "7: a list comprehension over a collection in a graph"
-            ),
-        ]
+        [(
+            Some("COMPREHENSION_COLLECTION"),
+            "7: a list comprehension over a collection in a graph"
+        ),]
     );
 }
 

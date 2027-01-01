@@ -74,6 +74,9 @@ changed. And it compares quotes by price, and trades of one kind by size.
 - An operator whose type pack only its result names, `opening_rows`. Its
   candidate's result gives the cells of an audit row their types
   ([GEN-6][generics], [GEN-31][generics]).
+- A function written in place, `fn(minor) => minor + fee`, that captures a
+  fee and is given to a value function ([FN-14][functions],
+  [FN-17][functions]).
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
@@ -429,6 +432,18 @@ test opening_batch_keeps_the_amount {
     assert opening_batch<OPENING>()[0].minor == 100
     assert opening_batch{X: [Money(currency: "GBP", minor: 250)]}()[0].minor == 250
 }
+```
+
+A fee that is known only when the amount is booked is captured instead.
+`adjusted` takes the adjustment as a function, and `with_fee` writes it in
+place ([FN-14][functions], [FN-17][functions]).
+
+```hgl
+# FN-14, FN-17. The adjustment is written in place and captures the fee.
+const fn adjusted(amount: Money, adjust: const fn(i64) -> i64) -> Money =>
+    Money(currency: amount.currency, minor: adjust(amount.minor))
+
+const fn with_fee(amount: Money, fee: i64) -> Money => adjusted(amount, fn(minor) => minor + fee)
 ```
 
 The sterling report reads minor units from either a `Money` value or an

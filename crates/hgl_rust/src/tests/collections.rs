@@ -2,7 +2,7 @@
 //! `nodes::keyed`). The driver's `generated::keyed` compiles and runs a program of
 //! them.
 
-use crate::tests::{module, written};
+use crate::tests::{module, refusals, written};
 
 /// Asserts that `text` has each of `parts`.
 fn holds(text: &str, parts: &[&str]) {
@@ -457,6 +457,25 @@ const fn grown(x: i64) -> i64 {
             "15: this place in a call of `append`",
         ]
     );
+}
+
+/// TYPE-9, TIME-7: a node has no part of an output that can hold a null yet. The refusal has
+/// the name in the catalogue that one of any other output has.
+#[test]
+fn a_part_of_a_nullable_output_is_named() {
+    let said = refusals(
+        "module m
+fn again(step: i64) -> list<i64>? {
+    inject out
+    when {
+        if valid(out[0]) { return null }
+        return [step]
+    }
+}
+",
+    );
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
+    assert_eq!(said, [(Some("OUTPUT_PART"), "5: a part of this output")]);
 }
 
 /// TYPE-16c, END-3: a property is taken from the change that an input received, and of a

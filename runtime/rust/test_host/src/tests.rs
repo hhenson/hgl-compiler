@@ -620,27 +620,35 @@ fn a_kept_run_has_what_its_comparison_reads() {
     }
 }
 
+/// A type `$name` with the names that a record has for a fixed list: of the HGL type `$ty`,
+/// whose elements are scalars of the type `$element`.
+macro_rules! described_list {
+    ($name:ident, $ty:literal, $element:literal) => {
+        struct $name;
+        impl Described for $name {
+            const NAMES: &'static hgl_engine::composite::Names = &hgl_engine::composite::Names {
+                ty: $ty,
+                kind: hgl_engine::composite::Kind::List,
+                parts: &[(
+                    "",
+                    hgl_engine::composite::Names {
+                        ty: $element,
+                        kind: hgl_engine::composite::Kind::Scalar,
+                        parts: &[],
+                    },
+                )],
+            };
+        }
+    };
+}
+
 /// TST-5, TST-8, TYPE-14, TYPE-16. One publication for a null and one for
 /// each change of a list, including before the list has a whole value.
 #[test]
 fn nullable_and_fixed_results_keep_their_publications() {
-    use hgl_engine::composite::{Kind, Leaf, Moved, Names, Row};
+    use hgl_engine::composite::{Leaf, Moved, Row};
 
-    struct Pair;
-    impl Described for Pair {
-        const NAMES: &'static Names = &Names {
-            ty: "list<i64, 2>",
-            kind: Kind::List,
-            parts: &[(
-                "",
-                Names {
-                    ty: "i64",
-                    kind: Kind::Scalar,
-                    parts: &[],
-                },
-            )],
-        };
-    }
+    described_list!(Pair, "list<i64, 2>", "i64");
     type List = PartsRecord<Row<Leaf<i64>, 2>, Pair>;
     let tests = [Test {
         name: "parts",
@@ -685,23 +693,9 @@ fn nullable_and_fixed_results_keep_their_publications() {
 #[test]
 fn a_tolerance_holds_the_numbers_of_a_nullable_composite() {
     use hgl_engine::Dict;
-    use hgl_engine::composite::{Kind, Leaf, Names, Row};
+    use hgl_engine::composite::{Leaf, Row};
 
-    struct Single;
-    impl Described for Single {
-        const NAMES: &'static Names = &Names {
-            ty: "list<f64, 1>",
-            kind: Kind::List,
-            parts: &[(
-                "",
-                Names {
-                    ty: "f64",
-                    kind: Kind::Scalar,
-                    parts: &[],
-                },
-            )],
-        };
-    }
+    described_list!(Single, "list<f64, 1>", "f64");
     type Parts = Row<Leaf<f64>, 1>;
     type Rows = NullRecord<ListRecord<f64>>;
     fn cell(element: f64) -> NullEdit<ListEdit<f64>> {

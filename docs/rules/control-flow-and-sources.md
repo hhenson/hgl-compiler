@@ -809,7 +809,7 @@ hgraph: done
 hgl-rust: partial
 
 - A source is a piece of the engine, with its `state`, `cache`, `start` and `stop`. Stop sees the state before the first yield, during suspension and after completion. It ends with its branch or its member of a `map`. Its body and its hooks can use `clock`, `logger` and `global_state`.
-- Left: a capability in the first value of a `state` or a `cache`, a store key that a setting gives, a setting that is no scalar, a result that is a nullable composite, and one that is a window of a duration over lists, sets or dictionaries.
+- Left: a capability in the first value of a `state` or a `cache`, a store key that a setting gives, a setting that is no scalar, no enum and no list of these, a result that is a nullable composite, and one that is a window of a duration over lists, sets or dictionaries.
 
 ## SOURCE-2
 

@@ -920,7 +920,7 @@ impl Writer<'_> {
         }
         if let Some(keyed) = nullable_keyed(&replayed.ty) {
             let Trace::Cells(cells) = &replayed.trace else {
-                self.decline(replayed.at, "a trace that is not written out");
+                self.decline_for(replayed.at, &reasons::TRACE_UNWRITTEN, None);
                 return String::new();
             };
             let cells = self.nullable_cells(cells, (&replayed.ty, keyed), start);

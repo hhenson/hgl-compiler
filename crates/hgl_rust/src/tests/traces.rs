@@ -467,6 +467,11 @@ test replayed {{
     let seen = eval kept(ids: [{{1,}}])
     eval kept(ids: seen)
 }}
+fn kept_null(ids: set<i64>?) -> set<i64>? {{ when {{ return ids }} }}
+test replayed_null {{
+    let seen = eval kept_null(ids: [{{1,}}, null])
+    eval kept_null(ids: seen)
+}}
 "
     ));
     let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
@@ -480,6 +485,10 @@ test replayed {{
             (
                 Some("TRACE_UNWRITTEN"),
                 "14: a trace that is not written out"
+            ),
+            (
+                Some("TRACE_UNWRITTEN"),
+                "19: a trace that is not written out"
             ),
         ]
     );

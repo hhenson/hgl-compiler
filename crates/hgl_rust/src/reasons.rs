@@ -3,18 +3,20 @@
 //! A site refuses with one of them through `Writer::decline_for`, and the report carries the
 //! name with the text ([`hgl_lower::reasons::Reason::report`]). `graphs.rs`,
 //! `graphs/loops.rs`, `graphs/test_body.rs`, `nodes/capabilities.rs`, `nodes/parts.rs` and
-//! `nodes/values.rs` refuse so. The other files still give free text.
+//! `nodes/values.rs` refuse so, and `program.rs` what no crate can hold. The other files still
+//! give free text.
 
 // A text has one `{}` at most, which the site's detail fills (`Reason::form`).
 hgl_lower::refusal_catalogue! {
     pub(crate) ALL:
-    ANONYMOUS_CALL = "a `Target::Anonymous` call", Some("FN-14"), None;
+    ANONYMOUS_WIRES = "a call in value code of an anonymous function that wires", Some("FN-17"), None;
     ARGUMENT_PARAMETER = "an argument of no parameter", Some("FN-6"), None;
     ARGUMENT_TYPE = "the argument type {}", Some("NATIVE-7"), None;
     ATOMIC_PART = "this part of an `atomic`", Some("TYPE-9"), None;
     ATOMIC_QUESTION = "a question of a part of an `atomic`", Some("TYPE-9"), None;
     ATOMIC_TYPE = "a part of an `atomic<{}>`", Some("TYPE-9"), None;
     BOXED_NULLABLE = "a boxed nullable", Some("TYPE-8"), None;
+    CALLS_BACK = "a specialization that calls back into a crate that uses its own", Some("GEN-16"), None;
     CALL_READ = "a call that reads what its connections hold", Some("FN-3"), None;
     CAPABILITY = "the capability `{}`", Some("CAP-1"), None;
     CAPABILITY_ALIAS = "a capability under another name", Some("CAP-1"), None;
@@ -31,7 +33,6 @@ hgl_lower::refusal_catalogue! {
     COMPREHENSION_COLLECTION = "a list comprehension over a collection in a graph", Some("EXPR-17"), None;
     COMPUTED_CONSTANT = "a computed named constant", Some("UNIT-13"), None;
     CONVERSION = "a conversion to the type `{}`", Some("EXPR-5"), None;
-    CORE_CALLS_BACK = "a core specialization that calls back into the program", Some("GEN-16"), None;
     ENDPOINT_QUESTION = "the `{}` endpoint question", Some("TIME-9"), None;
     ENUM_ARGUMENT = "an enum argument without a native representation", Some("NATIVE-7"), None;
     EVAL_ARGUMENT = "an unrecognized `eval` argument form", Some("CEVAL-1"), None;

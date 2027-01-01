@@ -215,7 +215,7 @@ impl Writer<'_> {
         let at = value.at;
         let root = self.part_root(of);
         if of.nullable && self.bindings[of.root].role == Role::Out {
-            return self.missing(at, "a part of this output");
+            return self.missing_for(at, &reasons::OUTPUT_PART, None);
         }
         if of.asks == Some(EndpointOperation::Invalidate) {
             let Some(shape) = self.edited() else {

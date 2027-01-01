@@ -333,22 +333,32 @@ impl Writer<'_> {
                 self.missing(part.at, "this change of a window of nullable values")
             }
             Shape::Nullable(_) => {
-                // TYPE-16g. The change of a nullable is the `T?` that it publishes. Only that
-                // and a value that is no null are told apart here, and a null that is written
-                // out: any other is evaluated, which can fail (EXPR-2).
+                // TYPE-16g. The change of a nullable is the `T?` that it publishes. A `T?` that
+                // is given for one is that change where it holds a value, and its null is no
+                // update. It is evaluated also where it can only be null (EXPR-2).
                 let mut given = part;
                 while let ValueKind::Convert(of) = &given.kind {
                     given = of;
                 }
-                let published = match self.repr(&given.ty) {
+                let held = Repr::part(shape);
+                let repr = self.repr(&given.ty);
+                let published = match &repr {
                     Some(Repr::Scalar(_)) => !given.null_only,
-                    Some(Repr::Published(of)) => Repr::Optional(of) == Repr::part(shape),
+                    Some(Repr::Published(of)) => Repr::Optional(of.clone()) == held,
                     _ => false,
+                };
+                let optional = match &repr {
+                    Some(repr) => matches!(repr, Repr::Optional(_)),
+                    None => given.null_only,
                 };
                 if published {
                     self.entry_change(shape, given, false, depth)
                 } else if null(given) {
                     "::std::default::Default::default()".to_owned()
+                } else if optional {
+                    let ty = held.text();
+                    let given = self.fitted(given, Some(&Repr::Optional(Box::new(held))), depth);
+                    format!("{PATH}::Moved::<{ty}>::from({given})")
                 } else {
                     self.missing(part.at, "this change of a nullable field")
                 }
