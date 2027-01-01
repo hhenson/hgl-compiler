@@ -77,6 +77,8 @@ hgraph: partial
   sets the position does (TYPE-16). Left: a compound assignment to a part of `out`.
   A removal-only delta on a never-published or wholly invalidated dictionary
   establishes a valid empty value; later ignored removals are silent (TYPE-16).
+  An entry's delta that sets no part, as `delta<Quote>()`, adds no absent key in a dictionary's delta, and makes an
+  unset dictionary valid and empty (TIME-7g, #4380). Tests: `structs_nullable_tests.cpp`.
   Whole-output invalidation notifies readers of supported collections. A source
   yields whole values or deltas. A window result exposes its latest
   staged arrival to reads in the handler body, and publishes the last arrival once.

@@ -1369,10 +1369,11 @@ impl<'a> Typer<'a> {
                                 );
                                 if read.evaluation_failed() {
                                     faulty = true;
-                                    let place = format!("`{}`", generic.name);
-                                    self.results
-                                        .diagnostics
-                                        .emit(crate::constant::Refused::Fails.report(*at, &place));
+                                    if self.fails_unreported(&constant.value, *at) {
+                                        let place = format!("`{}`", generic.name);
+                                        let why = crate::constant::Refused::Fails;
+                                        self.results.diagnostics.emit(why.report(*at, &place));
+                                    }
                                 }
                                 // GEN-8c, OPS-12: core's answer would be a guess.
                                 // Every `compare_` that can be evaluated here is
@@ -1451,6 +1452,19 @@ impl<'a> Typer<'a> {
                 constant.value = fields;
             }
         }
+    }
+
+    /// ERR-9, EXPR-9: whether `value`, a constant written at `at` whose
+    /// evaluation fails, has a failure with no report: any but that of a set
+    /// or a dictionary whose repeated member or key is reported there.
+    fn fails_unreported(&self, value: &ConstantValue, at: Location) -> bool {
+        let reports = self.results.diagnostics.as_slice();
+        crate::constant::fails_beside_repeats(
+            value,
+            (self.env.program, &self.constants),
+            Some(super::part_equalities::compare_constants),
+            &|repeated| repeated.reported_in(reports, at),
+        )
     }
 
     /// GEN-8: "The value a call gives a generic value parameter is a

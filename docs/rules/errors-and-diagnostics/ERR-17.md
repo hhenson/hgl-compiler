@@ -49,4 +49,5 @@ hgl-rust: partial
   `expect` too (item 3, #5191). So is one of a `convert` that gives the text of a part (#5268),
   and one of a node or a source, at the first of its equal calls (item 5, #5304).
 - Left: locations for other native nodes and adaptors.
-- A hand-written source passes the yield site to the writer even after suspension. Source emission and cross-target checks of failure locations are left.
+- A source passes the yield site to the writer even after suspension. A late write that fails is at its `yield`, also where the position stands on a later line (#5732). Both targets are held to the lines of a failing payload, time and late write by `source_failures.hgl`.
+- Left: cross-target checks of a computed field and of a write that fails at once, in a source or a hook, where either is on several lines.
