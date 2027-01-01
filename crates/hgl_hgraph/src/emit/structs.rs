@@ -387,32 +387,34 @@ fn bundle_generics(generics: &[GenericParameter]) -> bool {
         && has(|kind| matches!(kind, GenericKind::Value(_))))
 }
 
-/// TYPE-3, GEN-10: an ordinary C++ parent can lack a nominal schema (a
-/// value beside a pack). Keep the nearest representable parents on each
-/// path, with the arguments given to them. Held and ordinary forms must
-/// name the same origins in the same order.
-fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
+/// TYPE-3: the nearest types that `kept` takes on each path up from `from`,
+/// with the arguments given to them, in the order declared. `kept` is given a
+/// type, its module and declaration, and its generic parameters. The parents of
+/// a type that it takes are not visited.
+fn nearest_parents(
+    program: &Program,
+    from: &[Type],
+    mut kept: impl FnMut(&Type, (usize, usize), &[GenericParameter]) -> bool,
+) -> Option<Vec<Type>> {
     let mut result = Vec::new();
-    let mut pending = parents.iter().rev().cloned().collect::<Vec<_>>();
-    while let Some(parent) = pending.pop() {
+    let mut pending = from.iter().rev().cloned().collect::<Vec<_>>();
+    while let Some(ty) = pending.pop() {
         let Type::Named {
             widths,
             module,
             declaration,
             arguments,
             ..
-        } = &parent
+        } = &ty
         else {
             return None;
         };
         let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
             return None;
         };
-        if bundle_generics(&read.generics)
-            && super::composites::nominal_layout(program, (*module, *declaration))
-        {
-            if !result.contains(&parent) {
-                result.push(parent);
+        if kept(&ty, (*module, *declaration), &read.generics) {
+            if !result.contains(&ty) {
+                result.push(ty);
             }
         } else {
             for above in read.parents.iter().rev() {
@@ -426,6 +428,16 @@ fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
         }
     }
     Some(result)
+}
+
+/// TYPE-3, GEN-10: an ordinary C++ parent can lack a nominal schema (a
+/// value beside a pack). Keep the nearest representable parents on each
+/// path, with the arguments given to them. Held and ordinary forms must
+/// name the same origins in the same order.
+fn nominal_parents(program: &Program, parents: &[Type]) -> Option<Vec<Type>> {
+    nearest_parents(program, parents, |_, declared, generics| {
+        bundle_generics(generics) && super::composites::nominal_layout(program, declared)
+    })
 }
 
 /// TYPE-9: HGraph checks each held parent against its ordinary origin.
@@ -474,36 +486,15 @@ fn held_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
 /// [`held_parents`], which no connection of a parent has.
 fn connected_parents(emitter: &mut Emitter, ty: &Type) -> Option<String> {
     let program = emitter.program;
-    let mut forms = Vec::new();
-    let mut seen = Vec::new();
-    let mut pending = vec![ty.clone()];
-    while let Some(child) = pending.pop() {
-        let Type::Named {
-            widths,
-            module,
-            declaration,
-            arguments,
-            ..
-        } = &child
-        else {
-            return None;
-        };
-        let Detail::Struct(read) = program.modules[*module].details.get(*declaration)? else {
-            return None;
-        };
-        for parent in &read.parents {
-            let parent =
-                program.checked_struct_type_in(read, arguments, widths.as_deref(), parent)?;
-            if seen.contains(&parent) {
-                continue;
-            }
-            seen.push(parent.clone());
-            match emitter.temporal_schema_of(&parent) {
-                Some(form) => forms.push(form),
-                None => pending.push(parent),
-            }
-        }
-    }
+    // `from_ref` lends the one type as a slice. The walk starts at `ty` itself,
+    // which is no parent of its own.
+    let parents = nearest_parents(program, std::slice::from_ref(ty), |parent, _, _| {
+        parent != ty && emitter.temporal_schema_of(parent).is_some()
+    })?;
+    let forms = parents
+        .iter()
+        .map(|parent| emitter.temporal_schema_of(parent))
+        .collect::<Option<Vec<_>>>()?;
     Some(format!("::hgraph::BundleParents<{}>", forms.join(", ")))
 }
 
