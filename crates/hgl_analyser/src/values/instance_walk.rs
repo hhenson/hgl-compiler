@@ -1557,11 +1557,12 @@ impl InstanceWalk<'_> {
                         for &root in from {
                             let mut report = report.clone();
                             report.primary = root;
-                            let reported = diagnostics.as_slice().iter().any(|earlier| {
-                                earlier.code == report.code
-                                    && earlier.primary == report.primary
-                                    && earlier.message == report.message
-                            });
+                            let reported =
+                                diagnostics.as_slice().iter().any(|earlier| {
+                                    earlier.code == report.code
+                                        && earlier.primary == report.primary
+                                        && earlier.message == report.message
+                                }) || crate::constant::repeat_told(diagnostics, &report, root);
                             if !reported {
                                 diagnostics.emit(report);
                             }

@@ -1481,3 +1481,34 @@ fn a_tests_compare_does_not_change_a_struct_default() {
         );
     }
 }
+
+/// TST-1, EXPR-9, ERR-9 (#5543): a generic function's argument has distinct
+/// keys where it is declared, and repeats one with the test's candidate. The
+/// instance that the test makes tells it once, whether or not the argument
+/// names a parameter of the function.
+#[test]
+fn a_tests_compare_repeats_a_key_in_a_called_function() {
+    for entry in ["1", "N"] {
+        for (compare, findings) in [
+            ("", &[][..]),
+            (
+                "impl const fn compare_(a: T, b: T) -> CmpResult => .equivalent",
+                &["type/dict.duplicate_key"][..],
+            ),
+        ] {
+            let checked = module(&format!(
+                "struct T {{ x: i64 }}\n\
+                 const A: T = T(x: 1)\n\
+                 const B: T = T(x: 2)\n\
+                 const fn flags<const D: dict<bool, i64>>() -> i64 => len(D)\n\
+                 const fn relay<const N: i64>() -> i64 => \
+                 N + flags<{{(A == B): {entry}, true: 2}}>()\n\
+                 test t {{\n    {compare}\n    assert relay<1>() == 3\n}}\n"
+            ));
+            let codes: Vec<_> = (checked.findings.iter())
+                .map(|finding| finding.code.as_str())
+                .collect();
+            assert_eq!(codes, findings, "{entry} {compare}\n{}", checked.report);
+        }
+    }
+}

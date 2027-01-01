@@ -7,7 +7,7 @@
 //! repeats a member or a key (EXPR-9). The types here hold that reason
 //! until the place that needs the constant reports it.
 
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
 
 use super::{Constants, Fault, Keyed, LEFT_OUT};
 use crate::body::{OwnerId, Use};
@@ -155,9 +155,30 @@ impl Repeated {
     pub(crate) fn placed_in(&self, report: Diagnostic) -> Diagnostic {
         let (first, again) = self.places;
         report
-            .with_related(again, "this is the same constant as an earlier one")
+            .with_related(again, REPEATED_HERE)
             .with_related(first, "first written here")
     }
+}
+
+/// What the report of a repeat says of the second place ([`Repeated::placed_in`]).
+const REPEATED_HERE: &str = "this is the same constant as an earlier one";
+
+/// ERR-9: whether `diagnostics` tells at `at` the repeated member or key that
+/// `report` tells. The call that makes an instance and the instance's own
+/// body can both find it, each with its own words: it is the same one where
+/// the same place repeats another.
+pub(crate) fn repeat_told(diagnostics: &Diagnostics, report: &Diagnostic, at: Location) -> bool {
+    let repeats = |report: &Diagnostic| {
+        (report.related.iter())
+            .find(|label| label.message == REPEATED_HERE)
+            .map(|label| label.location)
+    };
+    let Some(again) = repeats(report) else {
+        return false;
+    };
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.code == report.code && earlier.primary == at && repeats(earlier) == Some(again)
+    })
 }
 
 /// Why the default of a generic value parameter gives what takes it no

@@ -122,6 +122,13 @@ impl Run {
         failures
     }
 
+    /// How much work the run did since it was made, its end included. Only with the
+    /// feature `work-counts`.
+    #[cfg(any(test, feature = "work-counts"))]
+    pub fn work(&self) -> crate::Work {
+        self.sched.given().state.work.get()
+    }
+
     /// The graph, to read its result.
     pub fn root(&self) -> &Instance {
         &self.root

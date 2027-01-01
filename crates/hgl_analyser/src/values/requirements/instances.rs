@@ -691,6 +691,10 @@ pub(crate) fn emit_labeled_instance_report(
     let mut groups: Vec<_> = groups.into_iter().collect();
     groups.sort_by_key(|(at, _)| (at.file, at.span.start, at.span.end));
     for (at, paths) in groups {
+        // The call that makes the instance can have told it (`argument_fails`).
+        if crate::constant::repeat_told(diagnostics, &report, at) {
+            continue;
+        }
         let mut here = report.clone().with_related(report.primary, source);
         here.primary = at;
         diagnostics.emit(naming_instances(here, paths.into_iter().flatten()));

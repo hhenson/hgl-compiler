@@ -1423,8 +1423,9 @@ impl<'a> Typer<'a> {
 
     /// GEN-8, ERR-9: reports that evaluating `constant`, which a call gives its
     /// generic value parameter `name` at `at`, fails. One that repeats a member
-    /// or a key is reported as that (EXPR-9), and once: in an instance, the call
-    /// that makes it says so (`argument_fails`).
+    /// or a key is reported as that (EXPR-9). In an instance, the call that
+    /// makes it can find the same one (`argument_fails`): what puts both at that
+    /// call tells it once ([`repeat_told`](crate::constant::repeat_told)).
     fn report_failed_argument(&mut self, constant: &Constant, name: &str, at: Location) {
         let unvalued = crate::constant::unvalued_when_given(
             &constant.value,
@@ -1435,9 +1436,6 @@ impl<'a> Typer<'a> {
         let place = format!("`{name}`");
         let report = match unvalued {
             Some(repeats @ Unvalued::Repeats(_)) => {
-                if !self.env.instance().is_empty() {
-                    return;
-                }
                 let (code, why) = repeats.for_a_call();
                 let message = format!(
                     "{place} is a generic value parameter, and what it is given, `{}`, {why}",
