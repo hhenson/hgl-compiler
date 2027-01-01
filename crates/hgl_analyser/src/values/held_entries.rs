@@ -19,6 +19,7 @@ use crate::hir::{
     Expr, ExprKind, Held, Local, LocalId, PackKey, Stmt, ValueCategory, walk_statements_mut,
 };
 use crate::types::Type;
+use crate::values::operands::SourceOperands;
 
 /// A read of a held entry, as its admission is asked.
 pub(super) struct EntryRead {
