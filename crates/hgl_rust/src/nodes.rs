@@ -239,7 +239,7 @@ pub(crate) fn write(
     let mut cells = writer.cells();
     writer.run_fields(node, &mut cells);
     let marks = writer.run_marks(node);
-    let entry = writer.run_entry(node, edited.is_some());
+    let entry = writer.run_entry(node, "temp2", edited.is_some());
     let mut wakes = "";
     let mut expire = String::new();
     if inline_time {

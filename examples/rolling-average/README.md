@@ -480,7 +480,9 @@ a step: the last one written ([TIME-7][time], [TYPE-11][types]). The wrong
 ```hgl
 /** A reading and its correction in one step are one reading, the correction (TIME-7, TYPE-11). */
 fn corrected_by_sensor(
-    name: str, reading: f64, correction: f64,
+    name: str,
+    reading: f64,
+    correction: f64,
 ) -> dict<str, rolling_window<f64, 3, 2>> {
     inject out
     when modified(reading) && valid(name) && valid(reading) { out[name] = reading }
@@ -493,8 +495,10 @@ fn corrected_average(name: str, reading: f64, correction: f64) -> f64 =>
 
 test a_correction_takes_the_place_of_its_reading {
     assert eval corrected_average(
-        name: ["hall", "hall", "hall"], reading: [2.0, 30.0, 6.0], correction: [_, 4.0, _],
-    ) == [_, 3.0, 4.0]
+        name:       ["hall", "hall", "hall"],
+        reading:    [   2.0,   30.0,    6.0],
+        correction: [     _,    4.0,      _],
+    ) ==            [     _,    3.0,    4.0]
 }
 ```
 

@@ -90,6 +90,16 @@ export fn closing_note(status: Status, filled: i64) -> str {
     }
 }
 
+/** The number of an order's support case, once the order is cancelled. */
+export fn case_to_review(const case: i64, event: atomic<Event>) -> i64 {
+    when {
+        switch event.action {
+            case .cancel: return (case)
+            default: return
+        }
+    }
+}
+
 /** One order's events, each `after` the one before it, the first after the start. */
 export fn script(const events: list<tuple<duration, Event>>) -> atomic<Event> {
     for entry in events {
@@ -157,6 +167,13 @@ test a_closing_note_waits_for_the_order_to_close {
         status: [Status.open, Status.part_filled, Status.filled],
         filled: [          0,                 40,           100],
     ) ==        [          _,                  _,      "filled"]
+}
+
+test a_cancelled_order_has_a_case_to_review {
+    assert eval case_to_review(case: 7, event: [
+        Event(action: .fill, quantity: 40),
+        Event(action: .cancel),
+    ]) == [_, 7]
 }
 
 test each_event_plays_after_the_one_before {

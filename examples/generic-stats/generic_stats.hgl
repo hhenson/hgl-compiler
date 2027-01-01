@@ -106,7 +106,10 @@ test totals_start_at_zero {
 operator absorb<T>(var total: T, next: T)
 impl const fn absorb(var total: i64, next: i64) { total += next }
 impl const fn absorb(var total: Money, next: Money) { total = total + next }
-const fn total_of<T>(entries: list<T>, opening: T) -> T requires absorb(var T, T) {
+
+const fn total_of<T>(entries: list<T>, opening: T) -> T
+    requires absorb(var T, T)
+{
     var total = opening
     for entry in entries { absorb(total, entry) }
     return total

@@ -483,8 +483,10 @@ order is good for one second:
 ```hgl
 test an_instrument_takes_fixed_settings_by_name {
     fn orders(mid: i64, order: atomic<Order>) -> str =>
-        orders_text((fn(spread: i64, lot: i64, good_for: duration) -> atomic<Row> =>
-            instrument(mid, spread, lot, 500, 150000, 25, good_for, order))(5, 100, 1s))
+        orders_text((
+            fn(spread: i64, lot: i64, good_for: duration) -> atomic<Row> =>
+                instrument(mid, spread, lot, 500, 150000, 25, good_for, order)
+        )(5, 100, 1s))
     assert eval orders(
         mid: [1s: 10000],
         order: [1s: Order(id: 1, instrument: "X", quantity: 100, limit: 9990)],
