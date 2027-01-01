@@ -220,6 +220,14 @@ fn guarded(x: i64) -> i64 {
     inject clock
     when { return checked(clock, x) }
 }
+fn stamped() -> datetime {
+    inject clock
+    { yield 1us: clock.evaluation_time }
+}
+fn sampled() -> i64 {
+    inject clock
+    { yield 1us: checked(clock, 1) }
+}
 ";
     let output = Checked::from_source(directory.path(), source).output;
     let text = &output.files[0].text;
@@ -239,5 +247,8 @@ fn guarded(x: i64) -> i64 {
     // FN-20: the check of a helper reads the clock, and its body does not.
     let clocked = [false, true, false, false, false];
     assert_eq!(marks("guarded"), clocked, "{text}");
+    // SOURCE-1: and so for a source.
+    assert_eq!(marks("stamped"), [false; 5], "{text}");
+    assert_eq!(marks("sampled"), clocked, "{text}");
     assert_eq!(marks("once"), [false, false, true, false, true], "{text}");
 }

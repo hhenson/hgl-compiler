@@ -180,6 +180,8 @@ pub enum Source {
 pub struct Scoped {
     /// The locals its expression binds.
     pub body: Body,
+    /// UNIT-7. The same lowered, indexed independently of the caller.
+    pub locals: Vec<crate::nodes::Local>,
     /// Whose default it is, so that a target can end a default that calls
     /// its own function ([`Pending::expanding`]).
     pub of: Expanding,
@@ -223,13 +225,6 @@ impl DefaultRead {
     /// two gives a `result`, `caller` for the first, these can disagree (ERR-5).
     pub fn unsettled(self, caller: bool) -> bool {
         caller || self.returns
-    }
-}
-
-impl Scoped {
-    /// UNIT-7. Bindings of this default, indexed independently of the caller.
-    pub fn locals(&self) -> Vec<crate::nodes::Local> {
-        super::locals(&self.body)
     }
 }
 
@@ -493,7 +488,7 @@ pub(crate) fn isolated(
         &copies,
         &pending,
     );
-    (super::locals(body), values.value(expr))
+    (super::locals(lowered.program, body), values.value(expr))
 }
 
 /// TYPE-10: where `parameter` is an unsized list, or a nullable of one
@@ -942,7 +937,12 @@ impl Values<'_> {
                         Pass::Value
                     };
                     let raises = DefaultRead::of(&default);
-                    let source = Source::Default(Box::new(Scoped { body, of, raises }));
+                    let source = Source::Default(Box::new(Scoped {
+                        locals: super::locals(program, &body),
+                        body,
+                        of,
+                        raises,
+                    }));
                     argument(
                         value,
                         crate::simple::fitted_literal(&default),

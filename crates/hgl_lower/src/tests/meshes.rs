@@ -313,6 +313,29 @@ fn plain(id: str) -> str => id
     });
 }
 
+/// ERR-10, MESH-3.5, FN-3: a dropped call whose argument asks a mesh, through
+/// a graph, has an effect (#4168). `lowered` takes no report.
+#[test]
+fn a_dropped_call_of_an_ask_has_no_warning() {
+    let text = r#"module m
+mesh price(id: i64) -> result<i64, error>
+impl fn price(id: i64) -> i64 => id + 1
+fn charge(r: result<i64, error>) -> i64 { when valid(r) { return 1 } }
+fn hop(id: i64) -> result<i64, error> => price(id)
+fn warm(id: i64) -> i64 {
+    price(id)
+    charge(hop(id))
+    return id
+}
+"#;
+    lowered(text, |lowered| {
+        for name in ["hop", "warm"] {
+            let body = BodyId::Declared(id(lowered.program, name));
+            assert!(lowered.graphs.holds_sink(body), "{name}");
+        }
+    });
+}
+
 /// MESH-9, condition 3: an ask has each option, the default of one left out
 /// among them, and apart from these the path that it writes.
 #[test]

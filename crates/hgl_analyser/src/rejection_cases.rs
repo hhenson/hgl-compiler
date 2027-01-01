@@ -25,6 +25,10 @@
 //! the structs of every module it leads to, named or not (GEN-39d.1). A case
 //! that this page does not answer for is read whole.
 //!
+//! The same holds where the body of one function or test is replaced, as the
+//! warning of `return_labels` asks (CTRL-6): that owner is the item. A test has
+//! its own functions with it, and one of those has its test.
+//!
 //! The names of a program answer one more question of `pipeline`: what the
 //! modules' own tests reach ([`ModuleTests`], UNIT-14).
 
@@ -86,9 +90,14 @@ impl Surviving {
 
     /// The functions and tests of the case `program` whose bodies are left
     /// unread: none where the whole case is to be read. Asked once the names
-    /// are bound and the signatures read.
-    pub(crate) fn left_out(&self, program: &Program) -> HashSet<OwnerId> {
-        self.unread(program).unwrap_or_default()
+    /// are bound and the signatures read. `replaced` is a place in a function
+    /// or test that the surviving source has with another body.
+    pub(crate) fn left_out(
+        &self,
+        program: &Program,
+        replaced: Option<Location>,
+    ) -> HashSet<OwnerId> {
+        self.unread(program, replaced).unwrap_or_default()
     }
 
     /// TIME-12: whether the key uses of a case that left bodies unread say
@@ -106,11 +115,14 @@ impl Surviving {
     }
 
     /// [`Self::left_out`], or `None` where the whole case is to be read.
-    fn unread(&self, program: &Program) -> Option<HashSet<OwnerId>> {
+    fn unread(&self, program: &Program, replaced: Option<Location>) -> Option<HashSet<OwnerId>> {
         if !self.without_errors {
             return None;
         }
-        let Restored { owners, changed } = self.restored(program)?;
+        let Restored { owners, changed } = self.restored(program, replaced)?;
+        if replaced.is_some() && owners.is_empty() {
+            return None;
+        }
         let names = Names::of(program);
         // What reads a changed thing is changed by it, at any depth: a call
         // is judged by its callee's signature, requirements and constants.
@@ -141,13 +153,13 @@ impl Surviving {
 
     /// What the case puts back, and what that changes for the rest. `None`
     /// for an item whose effect is not in names and candidates alone.
-    fn restored(&self, program: &Program) -> Option<Restored> {
+    fn restored(&self, program: &Program, replaced: Option<Location>) -> Option<Restored> {
         let mut restored = Restored {
             owners: HashSet::new(),
             changed: HashSet::new(),
         };
         for index in 0..program.modules.len() {
-            self.restored_in(program, index, &mut restored)?;
+            self.restored_in(program, index, replaced, &mut restored)?;
         }
         // A name of another module is bound to the item by an import.
         for (reader, binding) in bindings(program) {
@@ -161,10 +173,27 @@ impl Surviving {
     }
 
     /// Adds what the case puts back in the module at `index` to `restored`.
-    fn restored_in(&self, program: &Program, index: usize, restored: &mut Restored) -> Option<()> {
+    fn restored_in(
+        &self,
+        program: &Program,
+        index: usize,
+        replaced: Option<Location>,
+        restored: &mut Restored,
+    ) -> Option<()> {
         let module = &program.modules[index];
-        let is_new = |owner: OwnerId| !self.owners.contains(&written_at(program, owner));
-        let new: HashSet<OwnerId> = owners(module).filter(|&owner| is_new(owner)).collect();
+        let is_new = |owner: OwnerId| {
+            let at = written_at(program, owner);
+            !self.owners.contains(&at) || replaced.is_some_and(|place| holds(at, place))
+        };
+        let mut new: HashSet<OwnerId> = owners(module).filter(|&owner| is_new(owner)).collect();
+        // TST-1: a test's own declarations come with it.
+        for declaration in &module.declarations {
+            if let Some(test) = declaration.test_owner
+                && new.contains(&module.tests[test].owner)
+            {
+                new.extend(declaration.owner);
+            }
+        }
         // UNIT-14: another application is another view of the whole program.
         let new_file = module
             .files
@@ -563,7 +592,7 @@ fn declared<'a>(program: &'a Program, binding: &'a Binding) -> impl Iterator<Ite
 }
 
 /// The owners of what `module` declares and states.
-fn owners(module: &Module) -> impl Iterator<Item = OwnerId> + '_ {
+pub(crate) fn owners(module: &Module) -> impl Iterator<Item = OwnerId> + '_ {
     let listed = |list: &'_ [(usize, OwnerId)]| -> Vec<OwnerId> {
         list.iter().map(|&(_, owner)| owner).collect()
     };
@@ -582,6 +611,11 @@ fn written_at(program: &Program, owner: OwnerId) -> Location {
     let store = &program.body_tree;
     let body = store.owner(owner);
     Location::new(store.files[body.key.file as usize].file, body.span())
+}
+
+/// Whether `place` is in what is written at `at`.
+fn holds(at: Location, place: Location) -> bool {
+    at.file == place.file && at.span.start <= place.span.start && place.span.end <= at.span.end
 }
 
 #[cfg(test)]
