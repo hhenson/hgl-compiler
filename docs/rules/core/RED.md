@@ -2,7 +2,7 @@
 
 hgraph: partial
 
-- Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Exact-member growing-list trees, set and dictionary reduction await #370.
+- Fixed-size list reduction runs both HGL candidates. The native growing-list ordered fold also accepts distinct member and accumulator types. Scalar sets take lifted value callbacks. Exact-member growing-list trees, temporal set callbacks and dictionary reduction await #370.
 
 hgl-rust: partial
 
@@ -16,8 +16,9 @@ hgraph: partial
 
 - The fixed-size HGL folds skip invalid members and recompute after withdrawal. A step runs while both its accumulator and member are valid. A step that stops starts again with fresh callback state. A tree without any valid member gives its identity if supplied and otherwise has no valid output.
 - A nullable combiner over a fixed list of nonnullable members gets null for each invalid position. A held null in a list whose members are nullable is passed as a valid member. The nullable tree starts on the first list publication and takes no part of its zero.
-- The pinned Core examples cover partial members and forwarding composite zero updates. Their traces that need nullable collections remain `no-run` (#1605, #2587).
-- For the native growing-list candidates of hgl_core#871, the target publishes a null for each gap before applying the step guard (#3672). Exact member types still skip gaps, including a gap in a list of nullable elements. The pin lacks these two native declarations, so the emission tests supply them. The bundled lifted value candidate still reads the list whole. Partly valid composite members need a nullable representation that retains their parts (#1605, #2587).
+- The SDK case `fixtures::nullable_fixed_list_reductions` runs the #2351 trace with the ordered and tree folds in the pinned Core `mapping.hgl`. The pinned traces in `reduction_members` remain `no-run`.
+- Left: Core's `nullable_reduction_member` gives null for a partly valid fixed list (hgl_core#748). RED-2 passes that member as it is. A lifted value callback waits until the list is whole (FN-12). The #2351 trace checks the pin's current behaviour.
+- For the native growing-list candidates of hgl_core#871, the target publishes a null for each gap before applying the step guard (#3672). Exact member types still skip gaps, including a gap in a list of nullable elements. The pin lacks these two native declarations, so the emission tests supply them. The bundled lifted value candidate still reads the list whole.
 
 hgl-rust: partial
 
@@ -32,7 +33,8 @@ hgraph: partial
 
 - A fixed-size tree fold starts from the first valid member and visits the remaining positions in order. It forwards the only valid side of a pair. A list of size zero follows its `zero`, and without one has no value (RED-2).
 - The pinned nullable tree forwards an invalid intermediate result even when the next member is valid (#4879). When the core pin fixes this, move [the standalone reproducer](../../../crates/hgl_cli/tests/fixtures/demo.nullable_tree.hgl) into the hgraph `fixtures/collections` suite.
-- The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871). Other native trees await #370.
+- The nullable growing-list tree groups from the left, starting at position zero, even when it holds a gap. Only an empty list uses the supplied identity. The candidate must preserve the actual collection type through selection to exclude fixed lists (hgl_core#871).
+- Scalar set trees with lifted value callbacks group from the left in set iteration order (RED-4). Exact-member growing-list and dictionary trees await #370.
 
 hgl-rust: partial
 
@@ -46,9 +48,10 @@ analyser: done
 
 - A set or dictionary candidate requires both laws. An ordered function does not admit a dictionary reduction.
 
-hgraph: planned
+hgraph: partial
 
-- #370.
+- `set_reduce` groups scalar set members from the left for a lifted value callback. The first member starts the tree. An empty set gives the supplied identity or has no valid result if none is supplied. See `reductions` in `docs/cheat-sheet/options.hgl`.
+- Temporal callbacks, composite members and dictionary trees remain open (#370).
 
 hgl-rust: partial
 
@@ -85,7 +88,8 @@ hgl-rust: partial
 hgraph: partial
 
 - The fixed-size tree fold uses the supplied identity when no valid members remain. It combines valid members without applying the identity.
-- The native nullable growing-list tree for hgl_core#871 uses a non-null identity only when the list is empty. A gap counts as a position, including after the list switches sources (TIME-10). Other native trees await #370.
+- The native nullable growing-list tree for hgl_core#871 uses a non-null identity only when the list is empty. A gap counts as a position, including after the list switches sources (TIME-10).
+- Scalar set trees with lifted value callbacks use a non-null identity only for an empty set. Without one the empty result is invalid. See `reductions` in `docs/cheat-sheet/options.hgl`. Exact-member growing-list and dictionary trees await #370.
 
 hgl-rust: partial
 
@@ -94,9 +98,9 @@ hgl-rust: partial
 
 ## RED-7
 
-hgraph: planned
+hgraph: partial
 
-- #367.
+- `reductions` in `docs/cheat-sheet/options.hgl` uses the declared laws of `add_` and `mul_` on `set<i64>`. Coverage of the other native trees remains open (#367).
 
 hgl-rust: partial
 

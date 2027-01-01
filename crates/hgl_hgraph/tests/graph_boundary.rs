@@ -72,6 +72,8 @@ const TYPE_FORMS: &[(&str, usize, usize)] = &[
     // does a set `out` (#4702).
     ("endpoints.rs", 32, 13),
     // TYPE-3, TYPE-6 and TYPE-16 start at d28f65e7a, after #3264 (#3286).
+    // TYPE-16a: list and dictionary members need their element delta checked
+    // when an atomic argument changes how the member is read whole.
     // TYPE-25: a pack can stand in the struct of a key with parts.
     ("composites/layouts.rs", 113, 67),
     // TYPE-16 starts at 9105421ef (#3585).

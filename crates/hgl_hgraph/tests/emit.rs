@@ -107,6 +107,8 @@ mod meshes;
 mod negative_indices;
 #[path = "emit/no_result_maps.rs"]
 mod no_result_maps;
+#[path = "emit/nullable_collections.rs"]
+mod nullable_collections;
 #[path = "emit/nullable_empty_tuples.rs"]
 mod nullable_empty_tuples;
 #[path = "emit/nullable_guards.rs"]

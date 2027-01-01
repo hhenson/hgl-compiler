@@ -130,10 +130,15 @@ one with one use remains: `values/requirements` on `const_inputs`.
 `modes_writers` and `results_writers` stay 1 (#2718). Other files change them by
 methods named for what the caller does; none gives out `&mut` to a field, which
 the counts would not see. A mode held for a time is a `Position` of
-`values/modes`, which `Typer::with_position` puts back. The count of `Results`
-does not see a write through a parameter: inside `values`, a function given a
-read's `diagnostics` may add and look, not take out. The field's comment names
-the one exception, and the reviewer checks it.
+`values/modes`. The guard in `values/typer` uses `Position::swap` to restore
+the previous value when `Typer::with_position` exits. Likewise, `values/written`
+inspects operands without a reader. Lookups that need the reader's locals or
+capture context live in `values/operands`.
+
+The count of `Results` misses writes through a parameter. Within `values`,
+a function given a read's `diagnostics` may inspect them and add to them.
+The field's comment names the one exception that may remove diagnostics,
+and the reviewer checks it.
 
 ## Lowering a row
 

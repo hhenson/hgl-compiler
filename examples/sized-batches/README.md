@@ -13,6 +13,10 @@ missing or of any length, and are totalled too.
 
 ## Features
 
+- `opening_reading` follows the first position of a nullable pair. A missing
+  pair clears that position until another reading arrives ([TYPE-9][types],
+  [TIME-9][temporal]).
+
 - `batch_close` calls `is_closing` for each named reading. With no closing
   reading, `close_or_zero` uses its default of zero ([FN-19a][functions],
   [CTRL-16][control]).
@@ -51,6 +55,8 @@ missing or of any length, and are totalled too.
 - `fill_total` sums a fixed-size batch of fills. Its `requires N != 0`
   lets it call `reduce(add_, fills)` without a start value. The example
   supplies the batch size with `fill_total<3>` ([GEN-7b][generics]).
+- `offered_total` sums the distinct batch sizes in a set in any order
+  ([RED-4](https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md)).
 - An `observations` candidate counts a Boolean flag. Its requirement
   `T == delta<strip_null(bool?)>` accepts `bool`, the delta type of the
   non-null flag ([GEN-3d][generics], [TYPE-16a][types]).
@@ -59,6 +65,9 @@ missing or of any length, and are totalled too.
 - `primary_update` publishes the primary reading's change from a pack of
   live readings. It uses `modified(readings[0])` to admit that entry's
   delta ([FN-19][functions], [TIME-4][temporal]).
+- `route_primary_pair` relays the selected readings pack entry. Switching
+  to a quiet backup publishes its held readings and removes positions it
+  does not hold ([FN-19][functions], [TIME-7][temporal], [TIME-10][temporal]).
 - A graph, `weighted`, whose loop over a constant range gives each position
   as a generic argument and to a constant `if` ([CTRL-16][control],
   [EXPR-17][expressions]).

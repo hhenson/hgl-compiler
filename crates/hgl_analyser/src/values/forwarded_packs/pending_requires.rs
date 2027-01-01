@@ -769,8 +769,12 @@ impl Typer<'_> {
         }
         let parameter = self.parameter_pack(local)?;
         let own = &self.env.signature.generics;
-        let types = type_pack(parameter, own).map(|slot| {
-            let generic = &own[slot];
+        // GEN-7c, FN-19b: a reread without pack inputs still needs the
+        // declared width to determine which entries reach the callee's pack.
+        let source = type_pack(parameter, own)
+            .map(|slot| &own[slot])
+            .or_else(|| self.declared_type_pack(local));
+        let types = source.map(|generic| {
             (
                 generic.at,
                 Type::Parameter {

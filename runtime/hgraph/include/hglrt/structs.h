@@ -988,14 +988,17 @@ void publish_bundle(const E& out, const V& value, std::source_location where = s
 
 } // namespace detail
 
-/// `return shape` in a node, of an endpoint whose type has a plain abstract
-/// struct in it (TIME-9a.3): what it published in the cycle, "the delta of the
-/// declared fields" (TIME-7), and nothing where it has none.
+/// TIME-7: forward the endpoint's delta from this cycle, if it has one.
+/// For an abstract struct this is the delta of its declared fields (TIME-9a.3).
 template <class O, class E>
 void pass_on(const O& out, const E& endpoint, std::source_location where = std::source_location::current(),
-             const Invalidation* invalidated = nullptr) {
-    if (detail::has_update(endpoint)) {
-        const auto& delta = endpoint_read<schema_of<E>>::delta(endpoint);
+             const Invalidation* invalidated = nullptr, detail::taking mode = detail::taking::kept) {
+    using S = schema_of<E>;
+    // TIME-10: a new designation is sampled even if its producer is quiet.
+    const bool changed = mode == detail::taking::kept ? detail::has_update(endpoint)
+                                                      : detail::has_delta_taking<S>(endpoint, mode);
+    if (changed) {
+        const auto& delta = detail::delta_taken<S>(endpoint, mode);
         // TIME-7, END-4, END-11: only the parts supplied by this delta are writes.
         if (invalidated) {
             invalidated->admit(out, delta, where);

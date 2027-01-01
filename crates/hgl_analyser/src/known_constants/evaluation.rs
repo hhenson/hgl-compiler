@@ -303,6 +303,23 @@ impl<'a> Reader<'a> {
         self.resolved_call_value(expression, depth, generics)
     }
 
+    /// FN-14, FN-17: run a closed lambda with its own frame and lexical functions.
+    fn lambda_value(
+        &mut self,
+        body: &Body,
+        frame: Frame,
+        functions: Functions,
+        depth: usize,
+        generics: &[(Location, &GenericArgument)],
+    ) -> Result<Expr, ConstInputFault> {
+        let caller = self.frame.replace(frame);
+        let outer = std::mem::replace(&mut self.functions, functions);
+        let result = self.body_value(&[], body, depth, generics);
+        self.functions = outer;
+        self.frame = caller;
+        result
+    }
+
     /// FN-17, FN-20: evaluate a non-builtin call with its GEN-2d defaults in place.
     fn resolved_call_value(
         &mut self,
@@ -332,12 +349,7 @@ impl<'a> Reader<'a> {
             && function.captures.is_empty()
         {
             let (frame, functions) = self.argument_values(arguments, depth, generics)?;
-            let caller = self.frame.replace(frame);
-            let outer = std::mem::replace(&mut self.functions, Rc::new(functions));
-            let result = self.body_value(&[], &function.body, depth, generics);
-            self.functions = outer;
-            self.frame = caller;
-            return result;
+            return self.lambda_value(&function.body, frame, Rc::new(functions), depth, generics);
         }
         // FN-17, FN-20: evaluate the outer condition with the function
         // given, keeping the arguments written at the parameter call.
@@ -355,13 +367,8 @@ impl<'a> Reader<'a> {
                     return Err(Unread);
                 }
                 let (frame, _) = self.argument_values(arguments, depth, generics)?;
-                let caller = self.frame.replace(frame);
                 let lexical = Rc::clone(&supplied.lexical);
-                let outer = std::mem::replace(&mut self.functions, lexical);
-                let result = self.body_value(&[], &function.body, depth, &[]);
-                self.functions = outer;
-                self.frame = caller;
-                return result;
+                return self.lambda_value(&function.body, frame, lexical, depth, &[]);
             }
             placed_arguments = callback_arguments(self.program, target, arguments);
             (

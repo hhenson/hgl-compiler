@@ -339,7 +339,7 @@ test sizes {
         .filter(|(module, _)| module != "core")
         .map(|(_, source)| source.as_str())
         .collect::<String>();
-    for candidate in ["::c_::i_::compare", "::c_::len_list_i64"] {
+    for candidate in ["::c_::i_::compare", "::c_::len_1list_1i64_1_1hgl_d"] {
         assert!(calls.contains(candidate), "missing {candidate}");
     }
 }
