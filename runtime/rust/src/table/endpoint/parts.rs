@@ -26,6 +26,13 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
         entries.collect()
     }
 
+    /// Whether the last walk that edited this entry edited the leaf `nth` of it, as far as
+    /// a stamp does not say so.
+    pub(crate) fn edited_leaf(&self, entry: EntryId, nth: u32) -> bool {
+        let leaves = self.edited(entry.slot);
+        leaves.is_none_or(|leaves| leaves.get(nth as usize).is_some_and(Option::is_some))
+    }
+
     /// Whether each of its entries can be read whole (TIME-1). It copies no value.
     fn all_whole<'c, V>(&'c self, view: In<'c, V>) -> bool {
         (0..self.slots().count()).all(|at| {

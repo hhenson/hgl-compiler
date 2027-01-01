@@ -260,6 +260,13 @@ fn select_comparison(
     } else {
         &answer
     };
+    // OPS-12: core's own order of two scalars, which the reader has.
+    if operator != BinaryOperator::Compare
+        && matches!(ty, Type::Scalar(_))
+        && matches!(compare, Answer::Candidate { module, .. } if Some(*module) == program.core())
+    {
+        return Some(ComparisonSelection::Structural);
+    }
     // No candidate yet: a later reading can still find one, so this is no
     // selection to keep.
     if !matches!(compare, Answer::Candidate { .. }) {

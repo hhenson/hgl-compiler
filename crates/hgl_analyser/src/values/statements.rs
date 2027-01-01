@@ -324,7 +324,7 @@ impl<'a> Typer<'a> {
         // (`Typer::graph`), any other as the instance reads its body
         // again (GEN-7, I3).
         let expected = match result {
-            Some(Type::Unknown) => given.as_ref(),
+            Some(Type::Unknown | Type::Hole) => given.as_ref(),
             _ => result,
         };
         if let Some(result) = expected

@@ -175,7 +175,7 @@ pub fn held_value(
         Type::Atomic(payload) => payload.as_ref().clone(),
         Type::RollingWindow { .. } => window(ty),
         Type::Nullable(inner) => match value(inner) {
-            held @ (Type::Unknown | Type::Nullable(_)) => held,
+            held @ (Type::Unknown | Type::Hole | Type::Nullable(_)) => held,
             held => Type::Nullable(Box::new(held)),
         },
         Type::Tuple(elements) => Type::Tuple(elements.iter().map(value).collect()),
@@ -261,6 +261,7 @@ fn contains_leaf(
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
         ConstantValue::Octets { .. } if !follow_octets => false,
         ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Compared(operand)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -479,6 +480,7 @@ impl ConstantValue {
             (V::BoxRead(a, left), V::BoxRead(b, right)) if a == b => {
                 alike(left.compared(right, floats))
             }
+            (V::Compared(operand), V::Compared(other)) => alike(operand.compared(other, floats)),
             (V::Unary(operator, operand), V::Unary(other_operator, other_operand))
                 if operator == other_operator =>
             {
@@ -613,6 +615,7 @@ impl ConstantValue {
                 | V::Named { .. }
                 | V::Constructed { .. }
                 | V::BoxRead(..)
+                | V::Compared(..)
                 | V::Unary(..)
                 | V::Binary(..)
                 | V::Choice(..)
@@ -687,6 +690,7 @@ pub fn symbolic(value: &ConstantValue) -> bool {
         ConstantValue::Boxed(_, value, _) => symbolic(value),
         ConstantValue::Parameter { .. } | ConstantValue::PackKeyMembership { .. } => true,
         ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Compared(operand)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -978,6 +982,7 @@ impl ConstantValue {
             | V::Named { .. }
             | V::Constructed { .. }
             | V::BoxRead(..)
+            | V::Compared(..)
             | V::Unary(..)
             | V::Binary(..)
             | V::Choice(..)
@@ -1162,6 +1167,7 @@ impl ConstantValue {
                 })
             }
             ConstantValue::BoxRead(_, operand)
+            | ConstantValue::Compared(operand)
             | ConstantValue::Unary(_, operand)
             | ConstantValue::Field(operand, _, _)
             | ConstantValue::Octets { read: operand, .. }
@@ -1646,7 +1652,8 @@ impl Type {
             | Type::PackMember { .. }
             | Type::StripNull(_)
             | Type::Expansion { .. }
-            | Type::Unknown => return None,
+            | Type::Unknown
+            | Type::Hole => return None,
         })
     }
 }
