@@ -4,7 +4,7 @@ use hgl_analyser::Type;
 use hgl_analyser::hir::Callee;
 use hgl_diagnostics::Diagnostics;
 
-use super::{PASSES, body, declaration, program};
+use super::{PASSES, body, declaration, program, two_applications};
 use crate::Lowered;
 use crate::body::Lowering;
 use crate::instances::CallableLimits;
@@ -416,14 +416,7 @@ fn pick(a: bool, b: bool, x: i64) -> i64 {{
 /// must follow q's path into the view that contains it.
 #[test]
 fn graph_filter_uses_the_source_module_index() {
-    let lib = "module lib\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n";
-    let app = |name: &str, by: i64| {
-        format!(
-            "application {name}\nuse lib::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => base\neval g()\n"
-        )
-    };
-    let (p, q) = (app("p", 1), app("q", 7));
-    let source = program(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    let source = two_applications();
     let lowered = crate::lower(&source, LIMITS, PASSES, &mut Diagnostics::new());
     assert_eq!(lowered.other_applications.len(), 1);
     let printed = crate::print::graphs(&lowered, source.module_index("q"));

@@ -8,6 +8,7 @@ use crate::{
     names::{self, ProgramNames},
     program::place,
 };
+use hgl_analyser::Type;
 use hgl_lower::{
     Lowered,
     code::{Anonymous, Block, Function, Propagation, Raises, Value},
@@ -191,7 +192,7 @@ pub(crate) fn constant(lowered: &Lowered, names: &ProgramNames, constant: &Funct
     );
     let body = writer.block(&constant.body, 2);
     // UNIT-13, EXPR-7. Only a whole-value read needs its own list.
-    let (result, read) = if matches!(ty, hgl_analyser::Type::List { .. }) {
+    let (result, read) = if matches!(ty, Type::List { .. }) {
         (
             format!(
                 "::std::result::Result<&'static {}, ::hgl_engine::Fault>",
@@ -233,7 +234,7 @@ pub(crate) fn fitted(
     names: &ProgramNames,
     (module, locals): (usize, &[Local]),
     value: &Value,
-    ty: &hgl_analyser::Type,
+    ty: &Type,
 ) -> Piece {
     let mut writer = Writer::ordinary(lowered, names, module, locals);
     let Some(repr) = Repr::of(lowered.program, ty) else {

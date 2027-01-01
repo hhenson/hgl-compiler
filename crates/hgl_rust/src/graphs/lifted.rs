@@ -2,6 +2,7 @@
 use super::{STR, Writer, natives, place};
 use crate::composites::{OUTCOME, failure_type};
 use crate::nodes::{self, Cycle};
+use crate::roles::{MOST_INPUTS, MOST_SETTINGS};
 use crate::windows::Window;
 use hgl_analyser::{Argument, Scalar, Type};
 use hgl_lower::code::FormatPart;
@@ -469,11 +470,11 @@ impl Writer<'_> {
                     });
             }
         }
-        if ports.shape.matches('c').count() > 12 {
+        if ports.shape.matches('c').count() > MOST_SETTINGS {
             self.decline(at, "a lifted function with more than twelve settings");
             return None;
         }
-        if !(1..=12).contains(&ports.shape.matches('w').count()) {
+        if !(1..=MOST_INPUTS).contains(&ports.shape.matches('w').count()) {
             self.decline(at, "a lifted function outside the supported input count");
             return None;
         }
