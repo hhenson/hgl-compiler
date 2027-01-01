@@ -662,6 +662,43 @@ fn a_shared_member_finds_the_entries_of_a_map_in_linear_work() {
     }
 }
 
+// MESH-5. Each entry of a map asks a member of its own, and one of these ticks in a
+// turn. Only the first of these turns goes through the map's blocks.
+#[test]
+fn members_that_tick_one_at_a_time_find_their_entries_at_once() {
+    use crate::{common::keys::play, trial};
+    let (n, turns) = if cfg!(miri) { (80, 4) } else { (4_000, 40) };
+    let step = n / turns;
+    let mut host = Graphs::new(move |_, key: &i64| match *key {
+        0 => 0,
+        key if key % step == 0 => (key / step) as usize,
+        _ => turns as usize + 1,
+    });
+    host.wire(
+        |w, key| {
+            let all = (1..=n).map(|k| (k, Some(k))).collect();
+            let entries = play(w, vec![(0, all)]);
+            let legs = w.map(MAP, Join::Inner, (entries,), |inner, (k,)| ask(inner, k));
+            w.node::<Size>((), (key, legs))
+        },
+        error,
+    );
+    for turn in 1..=turns {
+        host.wire(|w, _| w.replay(vec![(0, 1_i64), (turn, 2)]), error);
+    }
+    host.wire(|_, key| key, error);
+    host.request(id(), 0);
+    host.cycle(1).unwrap();
+    trial::counts();
+    for turn in 1..=turns {
+        assert_eq!(host.cycle(1 + turn).unwrap().completed, 2);
+        let probes = trial::counts().probes;
+        let most = if turn == 1 { n as usize / 64 + 16 } else { 1 };
+        assert!((1..=most).contains(&probes), "{probes} in turn {turn}");
+    }
+    host.end().unwrap();
+}
+
 // MESH-5. One ticking leg, then remove it and tick the leg that
 // swapped into its position. The other edges stay in their lists.
 #[test]
@@ -858,6 +895,32 @@ fn moving_from_a_resolver_uses_the_old_entry() {
             w.select(d, key)
         },
         (2, Some(30)),
+    );
+}
+
+// CTRL-13, RED-2. The result of a `reduce` by a graph: that of its one member, and
+// that of a step.
+#[test]
+fn moving_from_a_reduction_by_a_graph_uses_its_old_result() {
+    use crate::common::keys::play;
+
+    let reduce = |w: &mut Wiring, script| {
+        let items = play::<i64>(w, script);
+        w.reduce_graph(MAP, items, None, |w, left, right| {
+            w.node::<Pair>((), (left, right))
+        })
+    };
+    let one = |time, value| (time, vec![(1, Some(value))]);
+    moves_from(
+        3,
+        |w, _| reduce(w, vec![one(0, 3), one(1, 30), one(2, 31)]),
+        (2, Some(30)),
+    );
+    let two = (0, vec![(1, Some(3)), (2, Some(4))]);
+    moves_from(
+        304,
+        |w, _| reduce(w, vec![two, one(1, 5), one(2, 6)]),
+        (2, Some(504)),
     );
 }
 

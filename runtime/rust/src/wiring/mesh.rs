@@ -9,6 +9,7 @@
 use std::any::TypeId;
 use std::cell::Cell;
 use std::marker::PhantomData;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::{Edge, Heard, HostPlace, Hosts, PendingHost, Sources, Uses, Wire, Wiring};
@@ -370,8 +371,9 @@ impl Wiring {
 // A stop releases the hold even when a map retains the slot's values
 // until the next cycle. Each new branch entry gets its own identity.
 
-/// The number that its first ask gave it, while it holds a member.
-struct SelectionState(Option<usize>);
+/// The number that its first ask gave it, while it holds a member. It is never 0, so
+/// that each selection in a frame takes one word for it and not two (G5).
+struct SelectionState(Option<NonZeroUsize>);
 crate::stored::registered! { [] SelectionState { Self(place) } }
 
 type Projection<V, T> = Arc<dyn Fn(&V, Option<&V>, u32) -> T + Send + Sync>;

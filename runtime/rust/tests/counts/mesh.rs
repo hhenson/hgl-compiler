@@ -10,31 +10,29 @@ use super::common::Check;
 use super::common::mesh::{Book, book, book_of};
 use super::{MEMBER, counted, holding, one_key};
 
-/// 1 where a `Mutex` of the standard library puts the system's lock in a block
-/// of its own when it is first locked, as on macOS. Elsewhere the lock lies in
-/// the `Mutex`. A member has one, and a walk in which a member asks another.
-const BOXED: u64 = cfg!(target_vendor = "apple") as u64;
-/// What that takes for the one of a member: a block of 64 bytes, and 8 more in
-/// the `Mutex`.
-const LOCK: i64 = 72 * BOXED as i64;
 /// An ask has a `HashMap` of the standard library, whose table ends in a copy
 /// of its first control bytes: 16 with SSE2, and otherwise 8.
 const CONTROL: i64 = if cfg!(target_feature = "sse2") { 8 } else { 0 };
 
-/// Allocations of a cycle in which a leaf ticks, and the two above it. `map`: 0.
-const TICK: u64 = 4 + 2 * BOXED;
+/// Allocations of a cycle in which a leaf ticks, and the two above it: for each of
+/// those the way to its ask. `map`: 0. No member and no walk has a lock of its own, so
+/// these are the same on macOS, where a `Mutex` puts the system's lock in a block.
+const TICK: u64 = 2;
 /// Of a cycle in which a chain of three members stops. `map`: 0.
-const STOP: u64 = 10;
+const STOP: u64 = 5;
 /// Of a cycle in which such a chain starts, into slabs with room. The upper two
 /// walk twice, as each waits for the one that it asks. `map`: 0.
-const START: u64 = 25 + 7 * BOXED;
+const START: u64 = 16;
 
 /// The bytes that the host holds for an ask, without [`CONTROL`], at every size.
 /// A `map` has no asks.
 const ASK: i64 = 756;
+/// What it holds once, however many asks there are: room to note four of one walk,
+/// at 80 bytes each.
+const NOTES: i64 = 4 * 80;
 
 /// The chains, and the most bytes that the host holds for a member beside its
-/// key and frame, without [`LOCK`]. `map`: 96.
+/// key and frame. `map`: 96.
 const HELD: [(i64, i64); 4] = [
     (20_000, 487),
     // The lists are full, or have just doubled.
@@ -190,15 +188,14 @@ fn a_member_of_a_mesh_takes_no_more_than_it_did() {
             alone as f64 / members as f64,
         );
         println!("{took}");
-        if alone > (member + LOCK) * members {
+        if alone > member * members {
             over.push(took);
         }
     }
     assert!(over.is_empty(), "over the limits: {over:#?}");
 }
 
-/// All the bytes that the asks of a host keep, not a mean: there is none for the
-/// host as a whole.
+/// All the bytes that the asks of a host keep, not a mean.
 #[test]
 fn an_ask_of_a_mesh_takes_what_it_did_at_every_size() {
     if cfg!(miri) {
@@ -206,6 +203,6 @@ fn an_ask_of_a_mesh_takes_what_it_did_at_every_size() {
         return;
     }
     let took = HELD.map(|(chains, _)| held_by_asks(chains));
-    let limits = HELD.map(|(chains, _)| 2 * chains * (ASK + CONTROL));
+    let limits = HELD.map(|(chains, _)| 2 * chains * (ASK + CONTROL) + NOTES);
     assert_eq!(took, limits, "bytes of all asks, for each number of chains");
 }

@@ -35,6 +35,11 @@ impl Slab {
         self.layout.size.next_multiple_of(super::BLOCK_ALIGN as u64)
     }
 
+    /// How many blocks there are, and the slots of them all.
+    pub(crate) fn extent(&self) -> (u32, u32) {
+        (self.blocks.len() as u32, self.made.len() as u32)
+    }
+
     /// How many slots the block of that number has, or would have.
     pub(crate) fn slots_in_block(&self, block: u32) -> u32 {
         self.layout.slots.of(block)

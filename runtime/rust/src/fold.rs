@@ -28,6 +28,7 @@ use crate::failure::{Failure, Step};
 use crate::flow::{Flow, Job};
 use crate::graph::{self, Walked};
 use crate::hints::{Hint, Hints};
+use crate::keep::After;
 use crate::memory::{Called, FrameMut, Link, Lower, Node, Off, Out, Slab, Stamped, Stored, Wakes};
 use crate::outer::{Divided, GONE, MOST_SPLITS, Splits, Tell, Up};
 use crate::piece::{Cx, NodeDesc};
@@ -599,12 +600,18 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
     }
 
     /// One evaluation in the graph around.
-    fn run<'p>(&self, frame: FrameMut<'_>, readers: &'p [u32], cx: &mut Cx<'_>) -> Flow<'p> {
-        // A member of a mesh can be walked again at one time (MESH-5), and the steps do
-        // not know yet what an earlier walk told them.
+    fn run<'p>(
+        &self,
+        frame: FrameMut<'_>,
+        readers: &'p [u32],
+        cx: &mut Cx<'_>,
+        after: Option<&After<'_, V>>,
+    ) -> Flow<'p> {
+        // The graph around a mesh can be walked again at one time (TIME-2), and the
+        // steps do not know yet what an earlier walk told them.
         assert!(
             cx.walk == 0,
-            "a `reduce` by a graph stands in no member of a mesh yet"
+            "a `reduce` by a graph is not walked twice at one time yet"
         );
         let now = cx.now();
         let (host, Node { out, own }) = frame.split(self.at);
@@ -633,7 +640,7 @@ impl<K: Key, V: Stored + Clone + Default> Host<K, V> {
         let asked =
             items.news() == News::Value || zero.is_some_and(|zero| zero.news() == News::Value);
         let changed = std::mem::take(&mut own.changed);
-        let mut out = Out::new(out, now);
+        let mut out = Out::with(out, now, after);
         match side(&turn, own.levels.last(), 0) {
             // RED-2, RED-6. Only without a valid member.
             (Mark::Empty, _) if changed || asked => match zero.and_then(In::value) {
@@ -682,9 +689,11 @@ impl<K: Key, V: Stored + Clone + Default> Called for Host<K, V> {
             }
             // The steps start in its evaluations.
             Job::Start(..) => {}
-            // It keeps no value: it stands in no member of a mesh yet.
-            Job::Run(frame, cx) | Job::Keep(frame, cx, _) => {
-                return self.run(frame, readers, cx);
+            Job::Run(frame, cx) => return self.run(frame, readers, cx, None),
+            // CTRL-13. The result is its whole output, and is replaced whole.
+            Job::Keep(frame, cx, kept) => {
+                let after = kept.after(self.at.link());
+                return self.run(frame, readers, cx, after.as_ref());
             }
             Job::Stop(frame, cx) => {
                 let (host, node) = frame.split(self.at);
