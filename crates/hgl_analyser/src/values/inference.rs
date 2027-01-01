@@ -841,7 +841,7 @@ impl<'a> Typer<'a> {
         // `i64`, and `.medium` where it resolves it to a `Mode` with no
         // such member. Where the declared type names a parameter, it is
         // the call's to tell; otherwise it is reported where declared.
-        let no_member = |fault: &Fault| matches!(fault, Fault::NoEnum | Fault::NoMember(_));
+        let no_member = |fault: &Fault| matches!(fault, Fault::NoEnum | Fault::NoMember(..));
         let as_written = || -> Option<Result<ConstantValue, Misfit>> {
             let read = self.typed_default(default, None, scope).ok()?;
             Some(Err(Misfit::Type(crate::constant::described(&read))))
