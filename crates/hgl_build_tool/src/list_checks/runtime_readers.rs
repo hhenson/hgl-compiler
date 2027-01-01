@@ -88,6 +88,8 @@ pub(super) const READERS: &[(&str, &[&str])] = &[
             "runtime/hgraph/tests/text_cases.inc",
         ],
     ),
+    ("rust-test-graph", &["runtime/rust/tests/baseline/keys.hgl"]),
+    ("rust-test-types", &["runtime/hgraph/tests/value_cases.inc"]),
 ];
 
 /// Whether `path` is the file that `pattern` names, or is in its folder.

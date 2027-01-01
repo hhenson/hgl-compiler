@@ -513,8 +513,9 @@ impl File<'_, '_> {
         for word in words {
             let word = word.replacen("runtime/engine/tests", "runtime/rust/tests", 1);
             for root in ["", self.walk.krate] {
-                // A word alone, such as `runtime`, is more often no path.
-                if word.contains('/')
+                // A word alone, such as `runtime` or the prefix `runtime/`, is
+                // more often no path.
+                if word.trim_end_matches('/').contains('/')
                     && let Some(place) = resolve(root, &word)
                     && (Path::new(&place).starts_with(folder)
                         || (command && Path::new(folder).starts_with(&place)))
