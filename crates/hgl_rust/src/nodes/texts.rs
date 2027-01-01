@@ -193,7 +193,10 @@ impl Writer<'_> {
             function.parameters == 1 && held.is_some() && taken == Some(held)
         });
         match selected {
-            Ok((path, _)) => format!("temp2.push_str(&{path}({}.clone())?); ", value.text),
+            Ok((path, function)) => {
+                let placed = self.placed_call(function, at);
+                format!("temp2.push_str(&{path}({}.clone()){placed}?); ", value.text)
+            }
             Err(Uncalled::Declined) => String::new(),
             Err(Uncalled::Unlowered | Uncalled::Unfit) => self.no_text(&of.ty, at),
         }
