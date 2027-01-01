@@ -3,7 +3,8 @@
 analyser: partial
 
 - A direct fixed-list pack entry returned to its matching result uses the entry's delta admission, with the instance supplying the entry type (FN-19, TIME-1, #5176).
-- Left for #2417: remaining compound inputs returned directly still need delta admission under TIME-1 and TIME-7. The pinned Core case `quote_without_admission` still expects a whole-read diagnostic and moves with the coordinated Core change (hgl_core#726). The nodes cheat sheet uses explicit `delta_value` for those inputs.
+- A direct `return q` or `out.quote = q` passes a non-`ref` composite input on to a matching place, including a nullable one. Like `delta_value(q)`, it needs ordinary admission (TIME-1, TIME-4).
+- The shared rejection list excludes only `quote_without_admission` for hgl_core#726. Pinned Core expects a whole read for this direct return.
 
 - After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
   A later dynamic key can replace an update (EXPR-9). The write still rejects if every possible replacement supplies the invalidated place. Otherwise the run checks it, as it does whole dictionary replacements.

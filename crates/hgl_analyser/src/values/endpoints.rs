@@ -54,7 +54,10 @@ impl<'a> Typer<'a> {
     /// ERR-12: a comparison with null reads no whole value, and needs the
     /// input's validity alone (`tested_for_null`).
     pub(super) fn payload_read(&mut self, local: LocalId, node: Written<'_>) {
-        let whole = self.requires_whole_admission(&self.flow.locals()[local].ty)
+        // TIME-1, TIME-4: passing on an input still requires its admission.
+        let input = &self.flow.locals()[local].ty;
+        let whole = self.requires_whole_admission(input)
+            && !self.modes.relays(node.at(), input)
             && !self.tested_for_null(node);
         self.input_read(local, node.at(), whole);
     }

@@ -94,7 +94,10 @@ mod left_out;
 mod operator_calls;
 mod parts;
 mod scalars;
-pub(crate) use computed::{computed, computed_default, computed_dictionary, fails_in_part};
+pub(crate) use computed::{
+    computed, computed_default, computed_dictionary, contains_braces, fails_in_part,
+    skipped_in_argument,
+};
 pub(crate) use left_out::LEFT_OUT;
 use left_out::{Followed, reads_left_out_offset};
 use operator_calls::declared_result;
@@ -930,6 +933,19 @@ pub(crate) fn typed(
     placed_value(at(scope.program, used)?, expected, scope)
 }
 
+/// EXPR-9: find literals by their aggregate term, including inside call arguments.
+fn contains_aggregate(body: &OwnerBody, root: Use, wanted: Aggregate) -> bool {
+    walk::reached(body, [root]).into_iter().any(|part| {
+        matches!(
+            body.term(part.term),
+            Term::Apply {
+                head: Head::Primitive(Primitive::Aggregate(kind)),
+                ..
+            } if *kind == wanted
+        )
+    })
+}
+
 /// EXPR-9: the warning for each set and dictionary that the constant `used`
 /// writes in brackets, read as a value of `expected`, the type its place
 /// expects. What a constant that it names writes is that one's own. They are
@@ -942,16 +958,7 @@ pub(crate) fn bracket_warnings(
     let mut found = Vec::new();
     let store = &scope.program.body_tree;
     let body = store.owner(used.0);
-    let written = walk::reached(body, [used.1]).into_iter().any(|part| {
-        matches!(
-            body.term(part.term),
-            Term::Apply {
-                head: Head::Primitive(Primitive::Aggregate(Aggregate::Sequence)),
-                ..
-            }
-        )
-    });
-    if !written {
+    if !contains_aggregate(body, used.1, Aggregate::Sequence) {
         return found;
     }
     let constants = Constants {
@@ -2560,10 +2567,7 @@ fn constant_expression(
             // Two fields sharing a prior constant must not double its tree.
             // This also preserves its declared parent or nullable type.
             // A box or collection can hide the same shared struct.
-            Ok(value)
-                if computed::copied_parts(&value)
-                    .any(|part| matches!(part, ConstantValue::Struct(..))) =>
-            {
+            Ok(value) if contains_record(&value) => {
                 // LEX-12, EXPR-6: a folded field knows which operands ran.
                 // Scan the source only if evaluation was incomplete.
                 let mut read = named(ty, worked_out(&value).then_some(needs_offset));
@@ -2625,6 +2629,11 @@ fn constant_expression(
         }
         Err(_) => Err(Fault::Reported),
     }
+}
+
+/// TYPE-25: a record in a folded default still needs field projection.
+pub(crate) fn contains_record(value: &ConstantValue) -> bool {
+    computed::copied_parts(value).any(|part| matches!(part, ConstantValue::Struct(..)))
 }
 
 /// The type a constant's declaration, or a generic value parameter's,
@@ -2900,6 +2909,15 @@ fn qualified_member(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .filter(|base| !base.missing())
         .ok_or(Fault::Reported)?;
     let Some(of) = names_enum(base, scope) else {
+        // TYPE-2, LEX-12: a valid property of a zoned literal still
+        // has a type when its offset is known only at runtime. EXPR-6
+        // can then skip this read in a Boolean field initializer.
+        if let Some(scalar) = computed::temporal_argument(at) {
+            return Ok(Typed {
+                needs_offset: true,
+                ..Typed::unevaluated(Some(Type::Scalar(scalar)))
+            });
+        }
         // FN-1: "a field of ... a constant".
         return parts::part(at, scope);
     };
@@ -3756,19 +3774,20 @@ fn joined(at: At, left: Typed, hints: [NumericHint; 2], scope: &Scope) -> Result
     // EXPR-6: only the left operand decides whether to skip the right.
     let skip = skipping(operator);
     let skipped = matches!(left.value, ConstantValue::Bool(value) if skip == Some(value));
-    // EXPR-6, GEN-13: an invalid skipped comparison must not prevent a
-    // default from supplying a value to an equality before operator checks.
+    // GEN-13, GEN-8c: the typer checks skipped operands separately.
     if skipped
-        && scope
-            .constants
-            .followed
-            .as_ref()
-            .is_some_and(|calls| calls.default_owner == Some(at.owner))
+        && let Some(calls) = &scope.constants.followed
+        && calls.checked_owner == Some(at.owner)
     {
+        calls.skip(right_node, scope.file);
         return Ok(left);
     }
     let may_skip = skipped || skip.is_some() && awaits_left(&left.value);
     let mut right = match value(right_node, right_hint.as_ref(), scope) {
+        // EXPR-6, EXPR-9: a skipped literal contributes no evaluation fault.
+        Err(Fault::Duplicate { .. }) if skipped && scope.constants.followed.is_some() => {
+            return Ok(left);
+        }
         // EXPR-6, GEN-2d: the call's type can be known without running it.
         // Keep the guard for substitution in a dependent default.
         Err(Fault::NotConstant) if may_skip && computed::boolean_call(right_node, scope) => {
