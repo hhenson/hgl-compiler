@@ -2749,13 +2749,27 @@ impl<'a> Typer<'a> {
         let mut untold = untold;
         {
             let provisional = (selected.len() == 1).then(|| &mut selected[0]);
+            let asked = (&wanted, None, &operator_generics[..]);
+            let sets = (&result_sets[..], &[][..]);
+            let places = (symbol.form, written, symbol.at);
             let settled = self.select_per_instance(
                 operator,
                 &given,
-                (&wanted, None, &operator_generics),
-                (&result_sets, &[]),
-                (symbol.form, written, symbol.at),
+                asked,
+                sets,
+                places,
                 (untold, provisional),
+            );
+            // GEN-7b, condition 2: each side of an `||` can prove the use.
+            let known = selected.len() == 1 && !untold;
+            let uses = (operator, &candidates[..], &given[..]);
+            let settled = self.select_by_sides(
+                uses,
+                asked,
+                sets,
+                places,
+                None,
+                (settled, known, past_requiring),
             );
             match settled {
                 Settled::Deferred(ty) => {
