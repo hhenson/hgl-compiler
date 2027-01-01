@@ -33,6 +33,7 @@ pub use value::{
 };
 
 use crate::copies::Copies;
+use crate::graphs::always_returns;
 use crate::instances::Concrete;
 use crate::nodes::{is_input, is_out};
 use crate::wire::Reading;
@@ -58,10 +59,12 @@ pub struct Block {
 
 impl Block {
     /// CTRL-5. A tail following a leave on every path is a discarded expression.
+    /// A typed statement of a hook leaves where its plan does. One without a plan,
+    /// as the `return` of a designation (FN-16), leaves where it always returns.
     pub fn leaves(&self) -> bool {
         self.statements
             .iter()
-            .any(|statement| match &statement.kind {
+            .any(|statement| match statement.action() {
                 StatementKind::Leave | StatementKind::Give(_) => true,
                 StatementKind::Let { value, .. }
                 | StatementKind::Var {
@@ -98,7 +101,10 @@ impl Block {
                 }
                 StatementKind::Append { parts, .. } => parts.iter().any(Value::leaves),
                 StatementKind::SetPart { value, .. } => value.leaves(),
-                StatementKind::Var { value: None, .. } | StatementKind::Typed(_) => false,
+                StatementKind::Typed(statement) => {
+                    always_returns(std::slice::from_ref(statement.as_ref()))
+                }
+                StatementKind::Var { value: None, .. } => false,
             })
     }
 }
@@ -127,6 +133,14 @@ impl Statement {
             at,
             kind,
             plan: None,
+        }
+    }
+
+    /// What it does: the plan of one that stays typed, where it has one.
+    fn action(&self) -> &StatementKind {
+        match (&self.kind, &self.plan) {
+            (StatementKind::Typed(_), Some(plan)) => plan,
+            (kind, _) => kind,
         }
     }
 }
