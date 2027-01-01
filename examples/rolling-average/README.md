@@ -266,6 +266,21 @@ test a_skipped_reading_stays_out_of_the_average {
 }
 ```
 
+A window by itself is passed on in the same way. This one has a minimum of
+two, so the average waits for the second reading that is taken:
+
+```hgl
+# TIME-7, TYPE-11. The same for a window by itself.
+fn accepted(readings: rolling_window<f64, 3, 2>, take: bool) -> rolling_window<f64, 3, 2> {
+    when { if take { return readings } }
+}
+fn accepted_average(reading: f64, take: bool) -> f64 => mean_of(accepted(last_three(reading), take))
+
+test a_skipped_reading_stays_out_of_its_window {
+    assert eval accepted_average([2.0, 30.0, 6.0], [true, false, true]) == [_, _, 4.0]
+}
+```
+
 A batch counts once, however many pairs it has. `mean_gap` averages the
 pairs of the batches held, and the fourth batch pushes out the first:
 

@@ -50,8 +50,10 @@
   tests with clippy, and runs the tests and fixtures that the change adds or
   edits. Review goes on beside it. So add or edit the test that shows your
   change. The build of a landing group only checks the format and runs clippy.
-  Ask for no other test run. In the Ready name tests outside the change that
-  it can break: the full set runs on main afterwards. This takes the place of
+  Those tests run only at a Ready. A build of your own has no comparison with
+  main, so a test run on it is refused ("no matching test plan"): hand in the
+  Ready and read its answer. Ask for no other test run. In the Ready name tests
+  outside the change that it can break: the full set runs on main afterwards. This takes the place of
   the test rules below for that time.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
   and `cargo test --workspace` pass before a push.
