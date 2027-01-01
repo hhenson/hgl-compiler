@@ -21,6 +21,10 @@ checks on. The default is `none`. See the
 
 [Options in braces](cheat-sheet/spelling-and-options.md#options-in-braces).
 
+## Limits of lowering
+
+[Limits of lowering](cheat-sheet/spelling-and-options.md#limits-of-lowering).
+
 ## Services
 
 [Services](cheat-sheet/services.md).
