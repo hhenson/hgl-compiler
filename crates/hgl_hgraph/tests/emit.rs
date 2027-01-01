@@ -422,6 +422,7 @@ fn choose(gate: bool, const setting: i64, value: i64) -> i64 {
             && diagnostic
                 .message
                 .contains("a `Clock` read as configuration of a selected branch")
+            && diagnostic.unsupported_reason == Some("CHILD_CAPABILITY")
     }));
 }
 
