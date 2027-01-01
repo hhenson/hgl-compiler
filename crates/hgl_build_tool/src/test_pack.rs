@@ -103,12 +103,14 @@ impl Kind {
             | PackCommand::CheckFixtures
             | PackCommand::SdkFixtures { landing: false, .. } => true,
             PackCommand::Run { command } => {
-                command
-                    .first()
-                    .is_some_and(|exe| exe == "target/debug/hgl_build_tool")
-                    && command
-                        .get(1)
-                        .is_some_and(|arg| arg == "check-lists" || arg == "check-analyser-layers")
+                let word = |index: usize| command.get(index).and_then(|word| word.to_str());
+                matches!(
+                    (word(0), word(1)),
+                    (
+                        Some("target/debug/hgl_build_tool"),
+                        Some("check-lists" | "check-analyser-layers")
+                    ) | (Some("target/debug/hgl"), Some("format"))
+                )
             }
             _ => false,
         };

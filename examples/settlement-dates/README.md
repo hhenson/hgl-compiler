@@ -58,7 +58,10 @@ the October 31 anchor, giving November 30.
 
 ```hgl
 export const fn coupon_dates(
-    first: date, interval: tenor, count: i64, calendar: MarketCalendar,
+    first: date,
+    interval: tenor,
+    count: i64,
+    calendar: MarketCalendar,
 ) -> list<date> =>
     [for i in 0..<count: first +{calendar: calendar, rolling_rule: Rolling.modified_following} i * interval]
 ```

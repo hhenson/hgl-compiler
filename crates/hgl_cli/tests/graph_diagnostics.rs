@@ -274,15 +274,16 @@ fn bounded(n: result<i64, error>, k: i64) -> i64 => capture(twice, k, n).value
     let output = hgl(&["emit", &source, "--out", &argument(&out)]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     let code = std::fs::read_to_string(out.join("modules/mod-m.cpp")).unwrap();
-    assert_eq!(code.matches("::hgraph::wire<read_").count(), 1);
-    let (_, after_read) = code
-        .split_once("const auto port_03_ = ::hgraph::wire<read_02_>(wiring_, input_01_);")
-        .expect("captured reader");
-    assert!(
-        after_read
-            .contains("return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, input_00_, port_03_, [] {"),
-        "{after_read}"
-    );
+    // ERR-15: the held result is read as its nullable, in a node of its own.
+    let reader = " = ::hglrt::result_nullable<read_";
+    assert_eq!(code.matches(reader).count(), 1, "{code}");
+    let (before, after_read) = code.split_once(reader).expect("captured reader");
+    let (_, port) = before.rsplit_once("const auto ").expect("the port read");
+    let (_, called) = after_read
+        .split_once("return ::hgl::m_hgl::m_::w_::twice_hgl(wiring_, ")
+        .expect("the child call after the read");
+    let (given, _) = called.split_once(", [] {").expect("the call's options");
+    assert!(given.ends_with(&format!(", {port}")), "{given} in\n{code}");
 }
 
 /// OPS-2, ERR-7, NATIVE-7: report both unavailable captures in source order.

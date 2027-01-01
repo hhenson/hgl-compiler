@@ -1,0 +1,4 @@
+# Commits that `git blame` looks past: each one formats and does nothing else.
+# A commit that also changes code never goes in (#5491). To use the list:
+#
+#     git config blame.ignoreRevsFile .git-blame-ignore-revs

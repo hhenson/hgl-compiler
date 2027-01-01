@@ -45,6 +45,12 @@ fn a_false_line_is_reported_with_its_condition_on_the_sdk() {
     );
     let output = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
     let stdout = text(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{stdout}{}",
+        text(&output.stderr)
+    );
     let rows: Vec<&str> = stdout.lines().collect();
     assert_eq!(
         rows[..3],
