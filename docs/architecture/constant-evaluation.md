@@ -11,10 +11,11 @@ failure belongs. No optimiser, target or provider is needed.
 Consider `const N: i64 = total(4)` and a parameter of type `list<i64, N>`.
 Finishing the signature needs N. Computing N needs the typed body of
 `total`. Typing a body today assumes finished signatures.
-`pipeline::prepare_signatures` runs `read::read` and `declared::check`
-before `values::check` types initializers and installs bodies module by
-module. A retry inside the first comparison still lacks the selected
-call. A retry as bodies arrive leaves earlier comparisons and keys stale.
+`pipeline::prepare_signatures` runs `read::index`, `read::complete` and
+`declared::check` before `values::check` types initializers and installs
+bodies module by module. A retry inside the first comparison still lacks
+the selected call. A retry as bodies arrive leaves earlier comparisons and
+keys stale.
 
 Cut the circle by typing on demand across the whole program.
 
@@ -23,8 +24,9 @@ Cut the circle by typing on demand across the whole program.
   written form independently of its value (UNIT-13, GEN-2a, GEN-8c,
   FN-1). A call can initialise N or supply a call's generic value argument.
   Writing that call directly as a size or switch label remains illegal.
-* Split `read::read` into indexing and completion. Index all declarations,
-  operator candidates and parameter kinds before completing any. Give each
+* Index all declarations, operator candidates and parameter kinds before
+  completing any. `read::index` and `read::complete` are split so (#5551).
+  The import pass has bound the candidates by then. Still to do: give each
   pending expression an owner, use, expected type and environment.
   Before ordinary bodies, demand enum numbers (TYPE-7), list and window
   sizes (TYPE-10/11), applied type arguments, generic defaults and
@@ -120,7 +122,7 @@ implementation, then add cases the old readers miss.
 
 | Today | Destination | Tests to keep |
 | --- | --- | --- |
-| `constant.rs`, `parts`, `left_out`, `operator_calls` | Keep written admission and value operations. Project typed values. Follow selected calls and defaults for missing offsets, then delete source candidate filtering. | `analyser_values` modules `constants`, `constant_values`, `constant_identity`, `left_out_offsets` (especially `a_candidate_the_call_cannot_select_leaves_the_constant_known`) |
+| `constant.rs`, `parts`, `left_out`, `operator_calls`, `refusals` | Keep written admission and value operations. Project typed values. Follow selected calls and defaults for missing offsets, then delete source candidate filtering. | `analyser_values` modules `constants`, `constant_values`, `constant_identity`, `left_out_offsets` (especially `a_candidate_the_call_cannot_select_leaves_the_constant_known`) |
 | `constant/computed.rs` | Replace the restricted call interpreter and deferred choices with typed bodies and instance replay. | `analyser_values` module `constant_parts` including `a_computed_constant_is_its_value`, `a_conditional_waits_for_its_instance`, `following_a_call_ends` |
 | `known_constants.rs` | Generalise the frame runner. Route formatting, store keys, configured labels and const inputs through it. Retain each caller's eligibility checks. | Library tests `module_helper_read_budgets_do_not_depend_on_previous_checks`, `const_keys_compare_normalized_parts`, `core_comparison_defaults_require_core_answers` |
 | `expected_calls.rs` | Shares argument, default and condition execution. Keeps call discovery, provider and parameter reads, line order and blame. | `analyser_declarations` module `expected_calls` including `a_condition_runs_the_functions_it_calls`, `the_first_false_line_rejects`, `a_generic_value_is_judged_in_each_instance`, `a_provider_is_found_in_the_defaults_left_out` |

@@ -871,13 +871,11 @@ fn a_condition_whose_instances_never_end_is_left_to_the_run() {
         "=> n\n",
         "const fn f() -> i64 => lot(0)\n",
     );
-    let started = std::time::Instant::now();
     let found = found(source);
     assert!(
         !found.iter().any(|told| told.contains("order.lot")),
         "{found:?}"
     );
-    eprintln!("{found:?} in {:?}", started.elapsed());
 }
 
 /// TYPE-8, FN-20 compare the type in each box before comparing values.

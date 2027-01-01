@@ -575,6 +575,18 @@ fn collection_changes_on_the_sdk() {
     }
 }
 
+/// END-3, ERR-14, TYPE-16, TST-5. Same record as the generated Rust runner's
+/// `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn composite_deltas_on_the_sdk() {
+    if sdk_named() {
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/deltas");
+        let [source, record] = ["deltas.hgl", "deltas.txt"].map(|name| root.join(name));
+        same_record_on_the_sdk("deltas", (&source, &record), "", 0);
+    }
+}
+
 /// FN-15, LIST-1, COLL-4, TYPE-16c. Same record as the generated Rust runner's
 /// `record_fixtures_match_hgraph`.
 #[test]
@@ -614,5 +626,17 @@ fn ordinary_values_on_the_sdk() {
 fn entry_parts_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("entries", "", 0);
+    }
+}
+
+/// TST-4, TYPE-2, LEX-11, LEX-12. Same record as the generated Rust runner's
+/// `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn temporal_records_on_the_sdk() {
+    if sdk_named() {
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/temporal_records");
+        let [source, record] = ["temporal_records.hgl", "hgraph.txt"].map(|file| root.join(file));
+        same_record_on_the_sdk("temporal_records", (&source, &record), "", 0);
     }
 }

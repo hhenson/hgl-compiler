@@ -131,8 +131,7 @@ impl<K: Key, P: EntryParts, D: Described> EntriesRecord<K, P, D> {
 
 /// `"VOD": Quote(..)`
 fn entry_text<K: Value>(key: &K, entry: &str) -> String {
-    let mut text = String::new();
-    key.write_text(&mut text, true);
+    let mut text = key.literal();
     text.push_str(": ");
     text.push_str(entry);
     text
@@ -275,6 +274,10 @@ mod tests {
             kind: Kind::Tuple,
             parts: &[("", NUMBER), ("", NUMBER)],
         };
+        // TYPE-16d, TYPE-16i. A change takes a part away by its place.
+        let mut taken = change(Moved::Given(1), Moved::Kept);
+        <Quote as EntryParts>::take_part(&mut taken, 1);
+        assert_eq!(taken, change(Moved::Given(1), Moved::Lost));
         // FMT-5. An empty tuple expectation omits the all-null update.
         assert_eq!(
             <Quote as EntryParts>::describe_change(
