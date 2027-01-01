@@ -44,6 +44,7 @@ mod debugger;
 mod dict_runtime_keys;
 #[path = "hgraph/direct_calls.rs"]
 mod direct_calls;
+#[cfg(unix)]
 #[path = "hgraph/document_results.rs"]
 mod document_results;
 #[path = "hgraph/documents.rs"]

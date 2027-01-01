@@ -59,7 +59,7 @@ use serde::{Deserialize, Serialize};
 pub use annotation::Expectation;
 use annotation::{MatchRegion, match_line};
 pub use checked::{Analysis, Checked, check_program, open_calls, surviving_program};
-use discovery::Discovery;
+use discovery::{Discovery, Places};
 use owner::file_owner;
 pub use owner::unit_path;
 
@@ -527,7 +527,14 @@ fn prepare_cases(
         }
     }
     // The surviving source has no error for a case to be judged by here.
-    let found = discovery.check_cases(sources, files, &chosen, &checks, &surviving);
+    let found = discovery.check_cases(
+        sources,
+        files,
+        &chosen,
+        &checks,
+        &surviving,
+        &Places::default(),
+    );
     let mut rejection_warnings = Diagnostics::new();
     for warning in found.warnings {
         rejection_warnings.emit(warning);

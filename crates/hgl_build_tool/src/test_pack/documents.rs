@@ -47,45 +47,53 @@ pub(super) fn harness_test(document: &Path) -> Option<String> {
     Some(format!("documents::the_{example}_example_runs_as_shown"))
 }
 
-/// The cases in `file` that the change `hunks` adds or edits. In an edited one a
-/// line is written, or one between its first and its last is deleted. An added
-/// one can have only old lines: the change took away the `# expect-error` of its
-/// test or of the whole file (TST-12, TST-18, TST-19), or made a fence runnable
-/// (SDOC-9). The runner says for both texts which cases they have and which
-/// lines are theirs. `shown` is the file's path in the cases' places.
+/// The cases in `file` that the change `hunks` adds or edits: each one that the
+/// old text did not have at the same place with the same lines. The runner says
+/// for both texts which cases they have and which lines are theirs. So an
+/// edited one can have only old lines, as where one of its annotations went
+/// (TST-12), and so can an added one, where the annotation of the whole file
+/// went (TST-18, TST-19) or a fence became runnable (SDOC-9). `shown` is the
+/// file's path in the cases' places.
 fn cases_on(file: &Path, shown: &str, hunks: &[Hunk]) -> Result<Vec<WrittenCase>> {
     let unread = |_| format!("cannot read {}", file.display());
     let sources = ProgramSources::read(&[SourcePath::given(file.to_owned())]).map_err(unread)?;
     let parsed = parse_sources_as_written(&sources, Default::default(), true).map_err(unread)?;
-    let source = parsed.files.first().ok_or("no source was parsed")?.file;
-    // The parsed text, which ends before a byte that is not UTF-8 (LEX-16).
-    let (old, kept) = changed::before(parsed.sources.file(source).text(), hunks);
-    let old = ProgramSources {
-        files: vec![(shown.to_owned(), old.into_bytes())],
-        trees: Default::default(),
-    };
-    let old = parse_sources_as_written(&old, Default::default(), true).map_err(unread)?;
-    let old = written(&old);
-    let was_there = |case: &WrittenCase| {
-        let line = usize::try_from(case.place.line).ok();
-        let line = line.and_then(|line| kept.get(&line));
-        line.is_some_and(|&line| {
-            old.iter().any(|old| {
-                old.kind == case.kind
-                    && old.place.line == line as u64
-                    && old.place.column == case.place.column
-            })
-        })
-    };
     let mut cases = written(&parsed);
-    cases.retain(|case| {
-        let (first, last) = (*case.lines.start(), *case.lines.end());
-        hunks.iter().any(|hunk| hunk.changes(first, last)) || !was_there(case)
-    });
+    let (_, text) = sources.files.first().ok_or("no source was read")?;
+    // Where the patch does not fit the file, each case is taken.
+    if let Some((before, kept)) = changed::before(text, hunks) {
+        let (now, then) = (lines(text), lines(&before));
+        // The bytes, as the parser says what is not UTF-8 (LEX-16).
+        let old = ProgramSources {
+            files: vec![(shown.to_owned(), before.clone())],
+            trees: Default::default(),
+        };
+        let old = parse_sources_as_written(&old, Default::default(), true).map_err(unread)?;
+        let old = written(&old);
+        cases.retain(|case| {
+            let line = usize::try_from(case.place.line).ok();
+            let line = line.and_then(|line| kept.get(&line));
+            !old.iter().any(|old| {
+                old.kind == case.kind
+                    && line.is_some_and(|&line| old.place.line == line as u64)
+                    && old.place.column == case.place.column
+                    && lines_of(&then, old) == lines_of(&now, case)
+            })
+        });
+    }
     for case in &mut cases {
         case.place.file = shown.to_owned();
     }
     Ok(cases)
+}
+
+fn lines(text: &[u8]) -> Vec<&[u8]> {
+    text.split(|&byte| byte == b'\n').collect()
+}
+
+/// The lines among those of a file that are `case`'s own.
+fn lines_of<'a>(lines: &'a [&'a [u8]], case: &WrittenCase) -> Option<&'a [&'a [u8]]> {
+    lines.get(case.lines.start().checked_sub(1)?..*case.lines.end())
 }
 
 fn written(parsed: &Parsed) -> Vec<WrittenCase> {
@@ -198,11 +206,11 @@ test added { assert true }
     }
 
     /// The line of the place of each case of `source` that `patch` changes.
-    fn lines_on(source: &str, patch: &str) -> Result<Vec<u64>> {
+    fn lines_on(source: &str, patch: impl AsRef<[u8]>) -> Result<Vec<u64>> {
         let root = tempfile::tempdir()?;
         let file = root.path().join("m.hgl");
         fs::write(&file, source)?;
-        let cases = cases_on(&file, "m.hgl", &changed::hunks(patch.as_bytes())?)?;
+        let cases = cases_on(&file, "m.hgl", &changed::hunks(patch.as_ref())?)?;
         Ok(cases.iter().map(|case| case.place.line).collect())
     }
 
@@ -221,10 +229,17 @@ test added { assert true }
     /// and not one that it stood before or after.
     #[test]
     fn a_deleted_line_selects_the_test_that_it_was_in() -> Result<()> {
-        for patch in ["@@ -7 +6,0 @@\n", "@@ -8,2 +7,0 @@\n"] {
+        for patch in [
+            "@@ -7 +6,0 @@\n-    assert 1 == 1\n",
+            "@@ -8,2 +7,0 @@\n-    assert 1 == 1\n-    assert 2 == 2\n",
+        ] {
             assert_eq!(lines_on(SOURCE, patch)?, [6], "{patch}");
         }
-        for patch in ["@@ -6 +5,0 @@\n", "@@ -9 +8,0 @@\n", "@@ -4 +3,0 @@\n"] {
+        for patch in [
+            "@@ -6 +5,0 @@\n-# A comment.\n",
+            "@@ -9 +8,0 @@\n-# A comment.\n",
+            "@@ -4 +3,0 @@\n-# A comment.\n",
+        ] {
             assert!(lines_on(SOURCE, patch)?.is_empty(), "{patch}");
         }
         Ok(())
@@ -286,6 +301,12 @@ test beside { assert true }
         let annotation = "# expect-error(type, \"type.mismatch\")";
         assert_eq!(lines_on(source, &removal(7, annotation))?, [7]);
         assert!(lines_on(source, &removal(7, "# Another comment."))?.is_empty());
+        // One of two annotations went, the first or the second. The case is
+        // still there, and expects another set of errors.
+        for (line, owner) in [(2, 3), (3, 3), (5, 6), (6, 6)] {
+            let patch = removal(line, annotation);
+            assert_eq!(lines_on(source, &patch)?, [owner], "{patch}");
+        }
         Ok(())
     }
 
@@ -309,6 +330,17 @@ test beside { assert true }
             assert_eq!(lines, [3, 5], "{header}");
             assert!(lines_on(&source, &removal(1, "# A comment."))?.is_empty());
         }
+        Ok(())
+    }
+
+    /// LEX-16: the old text ended for the parser at a byte that the change took
+    /// away, so that each case after it is new.
+    #[test]
+    fn a_case_after_a_repaired_byte_is_packed() -> Result<()> {
+        let source = "module m\n# A comment.\ntest after { assert true }\n";
+        let repaired = b"@@ -2 +2 @@\n-# \xff\n+# A comment.\n";
+        assert_eq!(lines_on(source, repaired)?, [3]);
+        assert!(lines_on(source, edit(source, 2))?.is_empty());
         Ok(())
     }
 
