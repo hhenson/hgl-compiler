@@ -105,7 +105,8 @@ pub(super) fn equal_operands(
 
 /// EXPR-7: a known index in the `requires` `condition` that is outside the
 /// tuple written before it, with `given` in place of the declaration's generic
-/// parameters.
+/// parameters. A quantifier's key among `given` has the type of its value
+/// (GEN-17).
 pub(super) fn requirement_tuple_index(
     condition: &SourceUse,
     generics: &[GenericParameter],
@@ -115,7 +116,10 @@ pub(super) fn requirement_tuple_index(
     let scope = Scope {
         program,
         file: condition.at().file,
-        parameter: &|at| given_value_type(generics, given, at),
+        parameter: &|at| {
+            given_value_type(generics, given, at)
+                .or_else(|| bound_constant_type(program, at, given.iter().copied()))
+        },
         arguments: given,
         type_packs: &[],
         present: &[],

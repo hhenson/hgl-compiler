@@ -8,10 +8,14 @@ use super::{ConstraintKey, PackScope, conjoined_terms, guaranteed_member, pack_v
 use crate::body::operators::{BinaryOperator, UnaryOperator};
 use crate::body::terms::{CollectionMode, CoreName, Head, Operand, Predicate, Term};
 use crate::body::walk;
+use crate::constant::{Constants, OutsideTuple};
 use crate::declared::{mentions, same_type};
 use crate::hir::{PackKey, PendingPackKeys, TypePackArgument};
 use crate::program::{Binding, Module, Program};
-use crate::types::{ConstantValue, Detail, Pack, Signature, Type};
+use crate::types::{
+    Argument, Constant, ConstantValue, Detail, GenericParameter, Pack, Signature, Type,
+};
+use crate::values::constants::requirement_tuple_index;
 use crate::values::dependent_packs::{names_pack, reads_names};
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
@@ -291,6 +295,77 @@ pub(super) fn reflected_prefix(pack: &TypePackArgument) -> &[PackKey] {
     } else {
         &[]
     }
+}
+
+/// EXPR-7: the first index in the `requires` `condition` that is outside the
+/// tuple written before it, with `given` for the generic parameters, and with
+/// each key of `packs` that a quantifier over `arg_keys` binds (GEN-10a,
+/// GEN-17a). A tuple's index selects a type, so a key counts also where an
+/// earlier one settles the quantifier, or another operand settles its pass.
+pub(super) fn outside_tuple_index(
+    condition: &SourceUse,
+    generics: &[GenericParameter],
+    (given, packs): (&[(Location, &Argument)], &[TypePackArgument]),
+    constants: (&Program, &Constants),
+) -> Option<OutsideTuple> {
+    let mut outside = requirement_tuple_index(condition, generics, given, constants);
+    condition.visit(|node| {
+        if outside.is_some() {
+            return false;
+        }
+        if node.quantifier().is_none() {
+            return true;
+        }
+        // The body is read with the key in place, quantifiers in it included.
+        outside = outside_on_a_pass(node, generics, (given, packs), constants);
+        false
+    });
+    outside
+}
+
+/// [`outside_tuple_index`] of the body of the quantifier `node`, on each of its
+/// passes. One over types binds no index, so its body is read once.
+fn outside_on_a_pass(
+    node: &SourceUse,
+    generics: &[GenericParameter],
+    (given, packs): (&[(Location, &Argument)], &[TypePackArgument]),
+    constants: (&Program, &Constants),
+) -> Option<OutsideTuple> {
+    let program = constants.0;
+    let body = node.iteration_body()?;
+    // A program's own `arg_keys` is no pack view.
+    let keyed = pack_view(node.iteration_domain()?).filter(|(view, _)| {
+        view.bare_name() == Some("arg_keys") && program.binding_of(view.owner, view.used).is_none()
+    });
+    let Some((_, pack)) = keyed else {
+        return outside_tuple_index(&body, generics, (given, packs), constants);
+    };
+    let Binding::Local { at, .. } = program.binding_of(pack.owner, pack.used)? else {
+        return None;
+    };
+    let slot = generics.iter().position(|generic| generic.at == *at)?;
+    let pack = packs.iter().find(|pack| pack.parameter == slot)?;
+    // A key that only an instance settles is judged there (GEN-7).
+    let keys: &[PackKey] = if exact(pack) {
+        &pack.keys
+    } else {
+        reflected_prefix(pack)
+    };
+    let bound = Location::new(node.at().file, node.quantifier_name()?.span);
+    keys.iter().find_map(|key| {
+        let value = match key {
+            PackKey::Name(name) => ConstantValue::Str(name.clone()),
+            PackKey::Position(position) => ConstantValue::Int(i64::try_from(*position).ok()?),
+        };
+        // The text is for reports of a constant, and none is made of this one.
+        let key = Argument::Constant(Constant {
+            text: String::new(),
+            value,
+        });
+        let mut nested = given.to_vec();
+        nested.push((bound, &key));
+        outside_tuple_index(&body, generics, (&nested, packs), constants)
+    })
 }
 
 /// GEN-17c: whether `pack` has `key`. An entry that is the marker of a pack

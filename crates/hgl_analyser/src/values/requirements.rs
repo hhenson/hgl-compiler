@@ -922,38 +922,39 @@ impl<'a> Typer<'a> {
         given: (&[Argument], &[hir::TypePackArgument]),
     ) -> Option<Option<Diagnostic>> {
         let program = self.env.program;
-        let (slots, _) = arguments_by_slot(program, callee, given);
+        let (slots, packs) = arguments_by_slot(program, callee, given);
         let parameters = holds::condition_parameters(program, callee)
             .filter(|parameters| parameters.len() == slots.len())?;
         let given: Vec<_> = slots
             .iter()
             .map(|slot| (!matches!(slot, Argument::Type(Type::Unknown))).then(|| slot.clone()))
             .collect();
-        self.outside_written_tuple(at, callee, parameters, &given)
+        self.outside_written_tuple(at, callee, parameters, (&given, &packs))
     }
 
     /// EXPR-7: whether an index in the `requires` of `callee` is outside the
     /// tuple written before it, with what the call or application at `at` has
-    /// `found`. It holds the rejection, or `None` where the index names no
-    /// parameter and is rejected where it is written (ERR-9).
+    /// `found` and the types it gives each pack. It holds the rejection, or
+    /// `None` where the index names no parameter and is rejected where it is
+    /// written (ERR-9).
     pub(super) fn outside_written_tuple(
         &self,
         at: Location,
         callee: (usize, usize),
         generics: &[GenericParameter],
-        found: &[Option<Argument>],
+        (found, packs): (&[Option<Argument>], &[hir::TypePackArgument]),
     ) -> Option<Option<Diagnostic>> {
         let program = self.env.program;
         let condition =
             program.modules[callee.0].declarations[callee.1].written_condition(program)?;
-        let outside = |given: &[(Location, &Argument)]| {
-            requirement_tuple_index(&condition, generics, given, (program, &self.constants))
-        };
+        let constants = (program, &self.constants);
         let arguments = solving::trial_arguments(generics, found);
         let own = generics.iter().map(|generic| generic.at);
         let given: Vec<_> = own.zip(&arguments).collect();
-        let found = outside(&given)?;
-        Some(outside(&[]).is_none().then(|| {
+        let found =
+            pack_keys::outside_tuple_index(&condition, generics, (&given, packs), constants)?;
+        let as_written = requirement_tuple_index(&condition, generics, &[], constants);
+        Some(as_written.is_none().then(|| {
             // The value tells two applications at one place apart.
             outside_tuple(at, Some(found.length)).with_related(
                 found.at,

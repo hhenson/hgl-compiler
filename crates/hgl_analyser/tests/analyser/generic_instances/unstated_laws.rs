@@ -412,6 +412,84 @@ fn a_positional_pack_key_reads_an_entry_of_a_written_literal() {
     }
 }
 
+/// EXPR-7, GEN-10a, GEN-17a: each key that a quantifier binds is held to the
+/// tuple it indexes, also where `||` passes the read over or an earlier key
+/// settles the quantifier. Inside the tuple the condition decides (#5777).
+#[test]
+fn a_pack_key_outside_a_written_tuple_is_reported() {
+    let (index, unmet) = ("type/tuple.index", "constraint/requires.unmet");
+    for (condition, by_count) in [
+        (
+            "any p in arg_keys(Ts) { p == 2 || (7, 9)[p] == 8 }",
+            [Some(unmet), Some(unmet), Some(index)],
+        ),
+        (
+            "any p in arg_keys(Ts) { (7, 9)[p] == 7 }",
+            [None, None, Some(index)],
+        ),
+        (
+            "any p in arg_keys(Ts) { p == 2 || (7, 9, 5)[p] == 8 }",
+            [Some(unmet), Some(unmet), None],
+        ),
+        (
+            "each p in arg_keys(Ts) { p == 2 || (7, 9)[p] != 8 }",
+            [None, None, Some(index)],
+        ),
+        (
+            "each p in arg_keys(Ts) { (7, 9)[p] == 7 }",
+            [None, Some(unmet), Some(index)],
+        ),
+        (
+            "any p in arg_keys(Ts) { each q in arg_keys(Ts) { p == q || (7, 9)[q] != 8 } }",
+            [None, None, Some(index)],
+        ),
+    ] {
+        for (arguments, expected) in ["1", "1, 2", "1, 2, 3"].into_iter().zip(by_count) {
+            let source = format!(
+                "const fn f<...Ts>(xs: ...Ts) -> i64 requires {condition} => 1\n\
+                 const fn e() -> i64 => f({arguments})\n"
+            );
+            let (codes, report) = reported(&source);
+            assert_eq!(codes, Vec::from_iter(expected), "{source}: {report}");
+            if expected == Some(index) {
+                for part in ["one of -2 to 1", "the index is 2 with"] {
+                    assert!(report.contains(part), "{source}: {report}");
+                }
+            }
+        }
+    }
+}
+
+/// EXPR-7, GEN-10b, GEN-10d, GEN-17a: the same where the equality binds a
+/// generic parameter, for a struct's pack, and for the positions that a
+/// callback's own pack has in a named pack (#5777).
+#[test]
+fn each_kind_of_pack_reports_a_key_outside_a_written_tuple() {
+    let declared = "const fn bind<const k: i64, ...Ts>(xs: ...Ts) -> i64 requires any p in arg_keys(Ts) { k == (7, 9)[p] } => k\n\
+        struct Row<...Ps> requires any p in arg_keys(Ps) { p == 2 || (7, 9)[p] == 9 } { cells: tuple<...Ps> }\n\
+        const fn total(scale: f64, values: ...f64) -> f64 => scale\n\
+        const fn named<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64 requires each p in arg_keys(Ps) { p == \"scale\" || p == 2 || (7, 9)[p] != 8 } => 1\n";
+    for (inside, outside) in [
+        (
+            "const fn e() -> i64 => bind(1, 2)",
+            "const fn e() -> i64 => bind(1, 2, 3)",
+        ),
+        (
+            "const fn e(x: Row<i64, bool>) -> i64 => 1",
+            "const fn e(x: Row<i64, bool, str>) -> i64 => 1",
+        ),
+        (
+            "const fn e() -> i64 => named(total, 1.0, 2.0, 3.0)",
+            "const fn e() -> i64 => named(total, 1.0, 2.0, 3.0, 4.0)",
+        ),
+    ] {
+        let (codes, report) = reported(&format!("{declared}{inside}\n"));
+        assert!(codes.is_empty(), "{inside}: {report}");
+        let (codes, report) = reported(&format!("{declared}{outside}\n"));
+        assert_eq!(codes, ["type/tuple.index"], "{outside}: {report}");
+    }
+}
+
 /// EXPR-7, GEN-7p: a struct that a field applies with its own struct's
 /// parameter reports an index outside the tuple, with the tuple's bounds, at
 /// the application that gives it, also behind a true alternative (#5578).

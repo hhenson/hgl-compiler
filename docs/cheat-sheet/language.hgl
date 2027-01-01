@@ -351,6 +351,13 @@ const fn keyed_entry<...Ts>(xs: ...Ts) -> i64
     requires any p in arg_keys(Ts) { [7, 9][p] == 9 }
     => 9
 
+# EXPR-7. Each key has to be inside a tuple, here 0 or 1.
+const fn paired_entry<...Ts>(xs: ...Ts) -> i64
+    requires any p in arg_keys(Ts) { (7, 9)[p] == 9 }
+    => 9
+# expect-error(type, "tuple.index")
+const fn past_pair() -> i64 => paired_entry("a", "b", "c")
+
 # GEN-13b, GEN-5d, TYPE-8, TYPE-18. Only the default boxes U.
 # expect-error(type, "generic.kind_conflict")
 const fn conflicting<U>() -> i64 requires type(U) == any && U in {i64, f64} => 1
@@ -562,6 +569,7 @@ test operators_and_packs {
     assert chosen_entry<1>() == 9
     assert tuple_entry() == 5
     assert keyed_entry("a", "b") == 9
+    assert paired_entry("a", "b") == 9
     assert first_data_key("header", 7, 8) == 1
     assert first_key(7) == 0
     assert forward_after("header", 7) == 0
