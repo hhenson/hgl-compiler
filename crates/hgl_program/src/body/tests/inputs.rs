@@ -4,9 +4,8 @@
 use std::sync::Arc;
 
 use hgl_diagnostics::Diagnostics;
-use hgl_lexer::{lex, literal};
 use hgl_parser::documentation::parse_examples;
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 use crate::ParsedFile;
@@ -17,12 +16,9 @@ use crate::body::{BodyStore, build, verify};
 pub(crate) fn parsed(sources: &mut SourceMap, name: &str, text: &str) -> ParsedFile {
     let file = sources.add(name, text).expect("a source file");
     let mut diagnostics = Diagnostics::new();
-    let tokens = lex(sources, file, &mut diagnostics);
-    literal::validate_literals(sources, file, &tokens, &mut diagnostics);
-    let tree = parse(
+    let tree = parse_file(
         sources,
         file,
-        &tokens,
         Entry::SourceFile,
         Limits::default(),
         &mut diagnostics,

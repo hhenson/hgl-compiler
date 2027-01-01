@@ -214,16 +214,39 @@ fn a_generic_value_that_the_call_leaves_is_a_candidate() {
     );
 }
 
-/// FN-19: what a call writes binds before the entries of a positional pack.
+/// FN-19: what a call writes binds before the entries of a pack, and a name
+/// that the pack gives is none to write. An instance reads the calls, as it has
+/// the entries.
 #[test]
 fn a_name_beside_a_spread() {
-    notes(
-        "const fn less(first: i64, second: i64 = 1) -> i64 => first - second\n\
+    let checked = check(&[(
+        "m.hgl",
+        "module m\n\
+         const fn less(first: i64, second: i64 = 1) -> i64 => first - second\n\
          const fn through<...Ts>(rest: ...Ts) -> i64 => less(...rest, secnod: 2)\n\
-         const fn indexed<...Ts>(values: ...Ts) -> i64 => less(vlaues[0])\n",
+         const fn named<...Ks>(rest: ...{Ks}) -> i64 => less(...rest, secodn: 2)\n\
+         const fn used() -> i64 => through(1) + named(first: 1, second: 2)\n",
+    )]);
+    let notes = |written: &str| {
+        let word = format!("`{written}`");
+        let mut reports = checked.findings.iter();
+        let found = reports.find(|finding| finding.message.contains(&word));
+        &found.unwrap_or_else(|| panic!("{}", checked.report)).notes
+    };
+    let near = "`less` has a parameter `second`".to_string();
+    assert!(notes("secnod").contains(&near), "{}", checked.report);
+    assert!(!notes("secodn").contains(&near), "{}", checked.report);
+}
+
+/// FN-19: a pack is no value, and brackets read an entry of it.
+#[test]
+fn a_pack_is_a_candidate_where_it_is_indexed() {
+    notes(
+        "const fn indexed<...Ts>(values: ...Ts) -> i64 => vlaues[0]\n\
+         const fn plain<...Ts>(values: ...Ts) -> i64 => vaules + 1\n",
         &[
-            ("secnod", Some("`less` has a parameter `second`")),
-            ("vlaues", Some("`values` is a parameter, at line 4")),
+            ("vlaues", Some("`values` is a parameter, at line 2")),
+            ("vaules", None),
         ],
     );
 }

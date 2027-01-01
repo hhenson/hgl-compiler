@@ -181,16 +181,18 @@ fn check_names_in_files(module: &Module, diagnostics: &mut Diagnostics) {
                 ));
             }
             match first.get(import.name.as_str()) {
-                Some(&earlier) => diagnostics.emit(
-                    error(
-                        Category::Name,
-                        codes::NAME_DUPLICATE,
-                        import.at,
-                        format!("`{}` is imported twice in this file", import.name),
-                        "UNIT-12",
-                    )
-                    .with_related(earlier, "first imported here"),
-                ),
+                Some(&earlier) => {
+                    diagnostics.emit(
+                        error(
+                            Category::Name,
+                            codes::NAME_DUPLICATE,
+                            import.at,
+                            format!("`{}` is imported twice in this file", import.name),
+                            "UNIT-12",
+                        )
+                        .with_related(earlier, "first imported here"),
+                    );
+                }
                 None => {
                     first.insert(&import.name, import.at);
                 }

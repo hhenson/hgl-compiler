@@ -1338,7 +1338,8 @@ impl<'a> Typer<'a> {
             // FN-17: a parameter whose type was rejected may take a function.
             Some((
                 Slot {
-                    ty: Type::Unknown, ..
+                    ty: Type::Unknown | Type::Hole,
+                    ..
                 },
                 _,
             )) if self.deferred_function(node) => self.unknown_operand(node),

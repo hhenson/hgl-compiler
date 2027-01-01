@@ -222,16 +222,16 @@ impl<'a> Callee<'a> {
     /// GEN-8: the generic value parameters that the call's `<...>` gives. A
     /// type pack takes what the parameters after it leave, and how many that
     /// are only its types say: those after it count as given.
-    fn generics(&self, written: &[bool]) -> impl Iterator<Item = Target<'a>> {
+    fn generics(&self, given: &[bool]) -> impl Iterator<Item = Target<'a>> {
         let generics = &self.signature.generics;
         let pack = |one: &GenericParameter| matches!(one.kind, GenericKind::Pack { .. });
         let fixed = generics.iter().position(pack).unwrap_or(generics.len());
-        let given = (generics.iter().enumerate()).filter(move |(index, _)| {
+        let taken = (generics.iter().enumerate()).filter(move |(index, _)| {
             let index = *index;
-            written.get(index).copied().unwrap_or(false) && index < fixed
-                || index >= fixed && written.len() > fixed
+            given.get(index).copied().unwrap_or(false) && index < fixed
+                || index >= fixed && given.len() > fixed
         });
-        given
+        taken
             .filter(|(_, one)| matches!(one.kind, GenericKind::Value(_)))
             .map(|(_, one)| Target::Generic(one.name.as_str()))
     }

@@ -557,7 +557,7 @@ impl<'a> Typer<'a> {
         let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)
             && not_null(Some(&base.ty)).is_some_and(|ty| match ty {
-                Type::Unknown => true,
+                Type::Unknown | Type::Hole => true,
                 // ERR-3: a lexical guard proves a variant only when the
                 // result settles to an ordinary value.
                 Type::Result { .. } if matches!(name, "value" | "error") => {
@@ -1056,7 +1056,7 @@ impl<'a> Typer<'a> {
             // TYPE-9: an inferred field may become a scalar. Where
             // even its shape is open, wait to decide whether it is atomic.
             match &ty {
-                Type::Unknown => Type::Unknown,
+                Type::Unknown | Type::Hole => Type::Unknown,
                 Type::Nullable(payload) | Type::Delta(payload) if **payload == Type::Unknown => {
                     Type::Unknown
                 }
@@ -2409,9 +2409,9 @@ fn written_name(name: &str, at: Location) -> Expr {
 fn named_key(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Named { .. } => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Field(operand, _, _) => {
-            named_key(operand)
-        }
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
+        | ConstantValue::Compared(operand) => named_key(operand),
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             named_key(left) || named_key(right)
         }

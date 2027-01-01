@@ -86,6 +86,18 @@ export const fn running_position(quantities: list<i64>) -> list<i64> {
     return held
 }
 
+/** No entries of any kind. */
+const fn nothing<T>() -> list<T> => []
+
+/** The fills of several batches as one list, in order. */
+export const fn joined(batches: list<list<Fill>>) -> list<Fill> {
+    var fills: list<Fill> = []
+    for batch in batches {
+        for fill in batch { append(fills, fill) }
+    }
+    return fills
+}
+
 /** Each of `fills` in turn, `every` apart. */
 export fn fill_feed(const fills: list<Fill>, const every: duration = 1s) -> atomic<Fill> {
     for fill in fills {
@@ -166,6 +178,12 @@ test a_running_position_adds_each_fill_to_the_last {
         Fill(instrument: "AAPL", quantity: -40),
     ])
     assert running_position(fills["AAPL"]) == [0, 100, 60]
+}
+
+# EXPR-9, GEN-8: the other batch says what the empty one holds.
+test a_quiet_venue_sends_an_empty_batch {
+    let batches = [nothing(), [Fill(instrument: "AAPL", quantity: 100)]]
+    assert by_instrument(joined(batches)) == {"AAPL": [100]}
 }
 
 test a_change_says_what_moved_and_what_left {

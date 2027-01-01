@@ -1845,7 +1845,8 @@ fn parts(ty: &Type) -> Vec<&Type> {
         | Type::Signal
         | Type::Error
         | Type::ErrorContext
-        | Type::Unknown => Vec::new(),
+        | Type::Unknown
+        | Type::Hole => Vec::new(),
     }
 }
 

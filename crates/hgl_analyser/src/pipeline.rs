@@ -551,7 +551,9 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     let structs = declared::prepare_members(program, diagnostics);
     // TYPE-18, GEN-13: resolve deferred declaration-level type arguments
     // after initial members are in place and before later checks use them.
-    if values::resolve_declared_type_queries(program, diagnostics) {
+    let resolved = values::resolve_declared_type_queries(program, diagnostics);
+    // UNIT-13: a struct constant named in a type is its fields, as at a call.
+    if read::normalize_struct_arguments(program) || resolved {
         declared::refresh_members(program);
     }
     // OPS-2, UNIT-13: a type whose argument compares two struct constants.
@@ -735,13 +737,7 @@ impl Apart<'_> {
             let mut local = Diagnostics::new();
             let (typed, its_keys) = (self.analyse)(single, self.asked, &mut local);
             keys.extend(its_keys.into_iter().map(|(_, types)| (Some(file), types)));
-            for report in local.as_slice() {
-                // Each reading has looked for its unknown names itself.
-                let mut known = diagnostics.as_slice().iter();
-                if !known.any(|known| known.same_report(report)) {
-                    diagnostics.emit(report.clone());
-                }
-            }
+            diagnostics.extend(local.as_slice().iter().cloned());
             program.application_views.push(typed);
         }
         if let Some(tests) = tests {
@@ -810,9 +806,7 @@ impl Apart<'_> {
             }
             for report in local.as_slice() {
                 if report.severity != Severity::Error {
-                    if !diagnostics.as_slice().contains(report) {
-                        diagnostics.emit(report.clone());
-                    }
+                    diagnostics.emit(report.clone());
                 } else if !values::told(report, diagnostics)
                     // An import of what is left out names nothing here.
                     && (tests.holds(report, &needed)

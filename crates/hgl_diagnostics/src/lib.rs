@@ -17,7 +17,7 @@ pub mod catalogue;
 pub mod nearest;
 pub mod render;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use hgl_source::{FileId, Span};
@@ -299,6 +299,9 @@ pub struct Diagnostic {
     /// The unwritten form for a local target.unsupported diagnostic, before
     /// it is formatted for display.
     pub unsupported_form: Option<Box<str>>,
+    /// The name of that refusal in its catalogue, for example `MESH_ASK`.
+    /// `None` where the writer still refuses in free text.
+    pub unsupported_reason: Option<&'static str>,
     /// Whether the manifest that lacks an entry for a library is the project's
     /// own (LIB-12). Advice for the project then applies. It is false where a
     /// library's manifest lacks one.
@@ -332,6 +335,7 @@ impl Diagnostic {
             primary,
             message: message.into(),
             unsupported_form: None,
+            unsupported_reason: None,
             project_lacks_entry: false,
             rule: None,
             notes: Vec::new(),
@@ -444,10 +448,14 @@ impl Diagnostic {
 /// The sink compiler stages report into: an ordered list of diagnostics.
 ///
 /// A stage receives `&mut Diagnostics` (a mutable reference, like a non-const
-/// `Diagnostics&` in C++) and calls [`Diagnostics::emit`].
+/// `Diagnostics&` in C++) and calls [`Diagnostics::emit`]. The sink holds
+/// no report twice, so a stage need not ask whether it has said one (ERR-9).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Diagnostics {
     items: Vec<Diagnostic>,
+    // How many of `items` have this place and code. Only where there is one
+    // can an equal report be there, so `emit` seldom looks through them.
+    said: HashMap<(Location, Code), usize>,
     pending_warnings: Vec<Diagnostic>,
     // GEN-16i can defer a whole module's warnings together. Keep the
     // vector for publication order and index only unpublished warnings.
@@ -494,13 +502,55 @@ impl Diagnostics {
 
     /// Publish warnings belonging to committed readings.
     pub fn publish_warnings(&mut self) {
-        self.items.append(&mut self.pending_warnings);
-        self.pending_keys.clear();
+        let warnings = self.take_warnings();
+        self.extend(warnings);
     }
 
-    /// Appends a diagnostic.
-    pub fn emit(&mut self, diagnostic: Diagnostic) {
+    /// Appends a diagnostic, unless an equal one is there: equal in every
+    /// field, its message and related places too (ERR-9). False where one
+    /// is, and then [`Diagnostics::len`] stays as it was.
+    pub fn emit(&mut self, diagnostic: Diagnostic) -> bool {
+        let count = self
+            .said
+            .entry((diagnostic.primary, diagnostic.code.clone()))
+            .or_default();
+        // A reading apart can have settled another suggestion, or none.
+        let same = |known: &Diagnostic| known.same_report(&diagnostic);
+        if *count > 0 && self.items.iter().any(same) {
+            return false;
+        }
+        *count += 1;
         self.items.push(diagnostic);
+        true
+    }
+
+    /// Appends each of `reports` as [`Diagnostics::emit`] does.
+    pub fn extend(&mut self, reports: impl IntoIterator<Item = Diagnostic>) {
+        for report in reports {
+            self.emit(report);
+        }
+    }
+
+    /// True where an error is reported inside `at`, so another rule need not
+    /// reject the same text in its own words (ERR-9). A warning is none.
+    pub fn rejected_within(&self, at: Location) -> bool {
+        self.items.iter().any(|report| {
+            report.severity == Severity::Error
+                && report.primary.file == at.file
+                && at.span.start <= report.primary.span.start
+                && report.primary.span.end <= at.span.end
+        })
+    }
+
+    /// Takes a diagnostic that has left `items` out of the index.
+    fn forget(&mut self, diagnostic: &Diagnostic) {
+        let key = (diagnostic.primary, diagnostic.code.clone());
+        if let Some(count) = self.said.get_mut(&key) {
+            *count -= 1;
+            if *count == 0 {
+                self.said.remove(&key);
+            }
+        }
     }
 
     /// True when at least one diagnostic is an error, so the source is
@@ -525,7 +575,10 @@ impl Diagnostics {
     /// a reading, to see whether it holds, takes back what the reading
     /// reported.
     pub fn truncate(&mut self, len: usize) {
-        self.items.truncate(len);
+        while self.items.len() > len {
+            let dropped = self.items.pop().expect("longer than `len`");
+            self.forget(&dropped);
+        }
     }
 
     /// Removes and returns the diagnostic at `index`, shifting every
@@ -533,7 +586,9 @@ impl Diagnostics {
     /// and hands its report to a caller that re-reports it after a
     /// rollback, takes the reported one out this way.
     pub fn remove(&mut self, index: usize) -> Diagnostic {
-        self.items.remove(index)
+        let removed = self.items.remove(index);
+        self.forget(&removed);
+        removed
     }
 
     /// Says that the unknown names of `call`, among the diagnostics after the
@@ -684,10 +739,66 @@ mod tests {
         diagnostics.defer_warning(unused(0));
         assert_eq!(diagnostics.take_warnings(), [unused(0)]);
         assert_eq!(diagnostics.warning_mark(), 0);
+        // Publication clears the keys, and the sink still refuses an equal one.
         diagnostics.defer_warning(unused(0));
+        assert_eq!(diagnostics.warning_mark(), 1);
+        diagnostics.publish_warnings();
+        assert_eq!(diagnostics.len(), mark + 1);
+        let noted = unused(0).with_note("another");
+        diagnostics.defer_warning(noted.clone());
         diagnostics.publish_warnings();
         assert_eq!(diagnostics.len(), mark + 2);
-        assert_eq!(diagnostics.as_slice()[mark + 1], unused(0));
+        assert_eq!(diagnostics.as_slice()[mark + 1], noted);
+    }
+
+    /// ERR-9: an equal report is refused while the first is there, and one
+    /// that differs in any field is another report.
+    #[test]
+    fn an_equal_report_is_refused_while_the_first_is_there() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "abcdef").unwrap();
+        let report = |start| sample(file, start, Severity::Error);
+        let mut diagnostics = Diagnostics::new();
+        assert!(diagnostics.emit(report(0)));
+        assert!(!diagnostics.emit(report(0)));
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics.emit(report(0).with_note("another")));
+        assert!(diagnostics.emit(report(1)));
+
+        // Cut back, then told again. The first of the place is still there.
+        diagnostics.truncate(1);
+        assert!(diagnostics.emit(report(1)));
+        assert!(!diagnostics.emit(report(0)));
+        assert!(diagnostics.emit(report(0).with_note("another")));
+
+        assert_eq!(diagnostics.remove(0), report(0));
+        assert!(!diagnostics.emit(report(1)));
+        assert!(diagnostics.emit(report(0)));
+        diagnostics.sort_by_location();
+        assert!(!diagnostics.emit(report(0)));
+
+        let before = diagnostics.len();
+        diagnostics.extend([report(1), report(2), report(2)]);
+        assert_eq!(diagnostics.len(), before + 1);
+        assert_eq!(diagnostics.as_slice()[before], report(2));
+    }
+
+    /// ERR-9: only an error whose whole place is inside rejects a place.
+    #[test]
+    fn a_place_is_rejected_by_an_error_inside_it() {
+        let mut sources = SourceMap::new();
+        let file = sources.add("t.hgl", "abcdef").unwrap();
+        let other = sources.add("u.hgl", "abcdef").unwrap();
+        let at = |file, start, end| Location::new(file, Span::new(start, end));
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.emit(sample(file, 2, Severity::Warning));
+        assert!(!diagnostics.rejected_within(at(file, 0, 6)));
+        diagnostics.emit(sample(file, 2, Severity::Error));
+        assert!(diagnostics.rejected_within(at(file, 0, 6)));
+        assert!(diagnostics.rejected_within(at(file, 2, 3)));
+        assert!(!diagnostics.rejected_within(at(file, 3, 6)));
+        assert!(!diagnostics.rejected_within(at(file, 0, 2)));
+        assert!(!diagnostics.rejected_within(at(other, 0, 6)));
     }
 
     /// A suggestion is a note of its report, and two readings that differ in
@@ -696,13 +807,14 @@ mod tests {
     fn a_suggestion_settles_to_a_note_and_makes_no_other_report() {
         let mut sources = SourceMap::new();
         let file = sources.add("a.hgl", "abc").unwrap();
-        let plain = sample(file, 0, Severity::Error).with_note("help");
+        let at = |start| sample(file, start, Severity::Error).with_note("help");
+        let plain = at(0);
         let mut diagnostics = Diagnostics::new();
-        diagnostics.emit(plain.clone().seeking("totl", Among::Scope));
-        diagnostics.emit(plain.clone().seeking("x", Among::Modules));
-        diagnostics.emit(plain.clone().seeking("x", None));
+        diagnostics.emit(at(0).seeking("totl", Among::Scope));
+        diagnostics.emit(at(1).seeking("x", Among::Modules));
+        diagnostics.emit(at(2).seeking("x", None));
         diagnostics.settle_suggestions(|at, sought| {
-            assert_eq!(at, plain.primary);
+            assert_eq!(at.span.start == 0, sought.among == Among::Scope);
             (sought.among == Among::Scope).then(|| format!("not `{}`", sought.name))
         });
         let [found, unfound, unsought] = diagnostics.as_slice() else {
@@ -711,12 +823,15 @@ mod tests {
         assert_eq!(found.notes, ["help", "not `totl`"]);
         assert!(found.sought().is_none());
         assert!(*found != plain && found.same_report(&plain) && plain.same_report(found));
-        assert_eq!((unfound, unsought), (&plain, &plain));
+        assert_eq!((unfound, unsought), (&at(1), &at(2)));
         assert!(!found.same_report(&plain.clone().with_note("more")));
         // Before it is settled it does not count either.
         let pending = plain.clone().seeking("totl", Among::Scope);
         assert_eq!(pending, plain);
-        assert_eq!(pending, plain.seeking("totl", Among::Modules));
+        assert_eq!(pending, plain.clone().seeking("totl", Among::Modules));
+        // A reading that found no name adds no second report.
+        assert!(!diagnostics.emit(plain.clone()));
+        assert!(diagnostics.emit(plain.with_note("more")));
     }
 
     #[test]
