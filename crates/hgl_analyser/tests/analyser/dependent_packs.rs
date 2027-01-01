@@ -1031,6 +1031,36 @@ impl const fn shared<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64 => 
     }
 }
 
+/// FN-8b, GEN-17, EXPR-5 (#5320): a callback with a known input `a` and a tail
+/// of a stated type. `1` is an `f64` only at `a`, and the tail takes an `i64`,
+/// in whatever order the call writes them.
+#[test]
+fn a_forwarded_tail_keeps_its_type_before_a_named_input() {
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        for (arguments, admitted) in [
+            ("a: 1, tail: 2", true),
+            ("tail: 2, a: 1", true),
+            ("a: 1, tail: \"x\"", false),
+            ("tail: \"x\", a: 1", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool requires tuple<...Us> == tuple<i64> => sample(g, {arguments})"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
 #[test]
 fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {

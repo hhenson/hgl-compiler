@@ -2402,6 +2402,7 @@ pub(super) fn key_name(key: &PackKey) -> Option<&str> {
 /// its name, whatever its position, and one with no name keeps its position.
 /// A name that no key has takes the next free entry whose key is not a name:
 /// one that is not known yet, or one past the last, which the pack has not.
+/// So `names` are those of all the arguments the pack takes.
 pub(super) fn entries_by_name<'n>(
     keys: &[PackKey],
     names: impl Iterator<Item = Option<&'n str>>,
@@ -2422,50 +2423,83 @@ pub(super) fn entries_by_name<'n>(
         .collect()
 }
 
-/// FN-8b: the type in `pack` of the entry that an argument with the key `key`
-/// takes. `position` is its place among the pack's arguments as written, which
-/// is another than its entry's where a callback gives the pack its order.
-pub(super) fn entry_type<'p>(
-    pack: &'p TypePackArgument,
-    key: Option<&PackKey>,
-    position: usize,
-) -> Option<&'p Type> {
-    pack.types
-        .get(entry_of(pack, key.and_then(key_name), position)?)
-}
-
-/// FN-8b: the entry of `pack` that an argument takes which is given by `name`,
-/// or with none at `position`. `None` where another name has that position.
-pub(super) fn entry_of(
-    pack: &TypePackArgument,
-    name: Option<&str>,
-    position: usize,
-) -> Option<usize> {
-    let Some(name) = name else {
-        return Some(position);
-    };
-    let named = pack.keys.iter().position(|key| key_name(key) == Some(name));
-    named.or_else(|| {
-        let other = pack.keys.get(position).and_then(key_name);
-        other.is_none().then_some(position)
+/// FN-8b: as [`entries_by_name`], for arguments that a call has bound, each
+/// with its key. An operator call gives them the keys of the pack's entries:
+/// where all are such keys, each key is that of its entry, a position too.
+fn entries_by_key(keys: &[PackKey], given: &[Option<&PackKey>]) -> Vec<usize> {
+    let exact: Option<Vec<usize>> = given
+        .iter()
+        .map(|key| keys.iter().position(|entry| Some(entry) == *key))
+        .collect();
+    exact.unwrap_or_else(|| {
+        let names = given.iter().map(|key| key.and_then(key_name));
+        entries_by_name(keys, names)
     })
 }
 
-/// GEN-2, GEN-17: the first forwarding callback to fix this position
-/// decides its type. Values supply only the remaining positions. A value
-/// given by `name` has the type of the input it names (FN-8b).
-pub(super) fn fixed_input<'p>(
+/// Each of `packs` that a value pack of `signature` names, with the arguments
+/// given to that value pack, as written. `slots` has each argument's parameter.
+pub(super) fn pack_arguments<'p>(
+    signature: &Signature,
+    packs: &'p [TypePackArgument],
+    slots: &[Option<usize>],
+) -> Vec<(&'p TypePackArgument, Vec<usize>)> {
+    let parameters = signature.parameters.iter().enumerate();
+    parameters
+        .filter_map(|(slot, parameter)| {
+            let generic = type_pack(parameter, &signature.generics)?;
+            let pack = packs.iter().find(|pack| pack.parameter == generic)?;
+            let given = (0..slots.len()).filter(|&argument| slots[argument] == Some(slot));
+            Some((pack, given.collect()))
+        })
+        .collect()
+}
+
+/// FN-8b: the type that `packs` has for each of the `arguments` of a call: that
+/// of its own entry, which is not at its written position where a callback gives
+/// the pack its order. `None` for one that no pack takes, or with no entry.
+pub(super) fn entry_types<'p>(
+    signature: &Signature,
+    packs: &'p [TypePackArgument],
+    arguments: &[hir::Argument],
+) -> Vec<Option<&'p Type>> {
+    let slots: Vec<_> = arguments
+        .iter()
+        .map(|argument| argument.parameter)
+        .collect();
+    let mut types = vec![None; arguments.len()];
+    for (pack, given) in pack_arguments(signature, packs, &slots) {
+        let keys: Vec<_> = given
+            .iter()
+            .map(|&at| arguments[at].pack.as_ref())
+            .collect();
+        for (&at, entry) in given.iter().zip(entries_by_key(&pack.keys, &keys)) {
+            types[at] = pack.types.get(entry);
+        }
+    }
+    types
+}
+
+/// GEN-2, GEN-17: the type of each value given to a pack, by `names` in the
+/// order written. The first forwarding callback to fix an entry decides its
+/// type. Values supply only the remaining entries. A value given by name has
+/// the type of the input it names (FN-8b).
+pub(super) fn fixed_inputs<'p>(
     prefixes: &'p [TypePackArgument],
     parameter: usize,
-    (name, position): (Option<&str>, usize),
-) -> Option<&'p Type> {
-    prefixes
+    names: &[Option<&str>],
+) -> Vec<Option<&'p Type>> {
+    let mut types = vec![None; names.len()];
+    for pack in prefixes
         .iter()
         .filter(|pack| pack.parameter == parameter && pack.forwarded_from.is_some())
-        .find_map(|pack| {
-            let entry = entry_of(pack, name, position)?;
-            pack.types.get(entry).filter(|ty| whole(ty))
-        })
+    {
+        let entries = entries_by_name(&pack.keys, names.iter().copied());
+        for (ty, entry) in types.iter_mut().zip(entries) {
+            *ty = ty.or_else(|| pack.types.get(entry).filter(|ty| whole(ty)));
+        }
+    }
+    types
 }
 
 /// The declared tuple slot and the corresponding written argument that
@@ -4888,4 +4922,49 @@ pub(super) fn forwards_caller_pack(
             generic.at == *at && matches!(generic.kind, GenericKind::Pack { .. })
         }))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Scalar;
+
+    fn name(text: &str) -> PackKey {
+        PackKey::Name(text.to_string())
+    }
+
+    /// FN-8b (#5320): `tail` has the entry that `a` leaves, in each lookup.
+    #[test]
+    fn a_name_before_a_known_prefix_takes_the_unnamed_tail() {
+        let (a, tail, second) = (name("a"), name("tail"), PackKey::Position(1));
+        let keys = [a.clone(), second.clone()];
+        let names = [Some("tail"), Some("a")];
+        assert_eq!(entries_by_name(&keys, names.into_iter()), [1, 0]);
+        let bound = [Some(&tail), Some(&a)];
+        assert_eq!(entries_by_key(&keys, &bound), [1, 0]);
+        let bound = [Some(&second), Some(&a)];
+        assert_eq!(entries_by_key(&keys, &bound), [1, 0]);
+
+        let (float, integer) = (Type::Scalar(Scalar::F64), Type::Scalar(Scalar::I64));
+        let types = [float.clone(), integer.clone()];
+        let mut pack = TypePackArgument::keyed(0, keys.into_iter().zip(types).collect());
+        let file = hgl_source::SourceMap::new().add("m.hgl", "").unwrap();
+        pack.forwarded_from = Some(Location::new(file, hgl_source::Span::new(0, 0)));
+        assert_eq!(
+            fixed_inputs(&[pack], 0, &names),
+            [Some(&integer), Some(&float)]
+        );
+    }
+
+    /// FN-8 (#5320): positions may count the unnamed entries alone. Arguments
+    /// that are all given by position keep the order written.
+    #[test]
+    fn a_position_is_a_key_only_where_every_argument_has_one() {
+        let (a, first, second) = (name("a"), PackKey::Position(0), PackKey::Position(1));
+        let keys = [a.clone(), first.clone()];
+        let bound = [Some(&first), Some(&a)];
+        assert_eq!(entries_by_key(&keys, &bound), [1, 0]);
+        let bound = [Some(&first), Some(&second)];
+        assert_eq!(entries_by_key(&keys, &bound), [0, 1]);
+    }
 }

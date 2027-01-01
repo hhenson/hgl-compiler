@@ -20,7 +20,7 @@ pub(super) fn forwarded<'a>(
 }
 
 /// FN-8b, EXPR-2: gives each of the arguments `given` that a pack takes the
-/// entry of `packs` that is its own. [`bound`] counts them as they are
+/// entry of `packs` that is its own. `bound` counts them as they are
 /// written, and a callback that names the pack orders it as the callback's
 /// parameters are. An argument given by its name is found by that name.
 pub(super) fn keyed_places(

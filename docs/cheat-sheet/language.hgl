@@ -145,8 +145,19 @@ fn oldest(w: rolling_window<i64, 2>) -> i64 {
     when all_valid(w) { return w[0] }
 }
 fn first_price(what: atomic<Contract>, price: i64) -> i64 => oldest(recent(what, price))
+# A window inside a larger result keeps its samples too.
+struct PriceHistory {
+    last: i64
+    prices: rolling_window<i64, 2>
+}
+dispatch history(what: atomic<Contract>, price: i64) -> PriceHistory {
+    when { return delta<PriceHistory>(last: price, prices: price) }
+}
+impl fn history(what: atomic<Warrant>, price: i64) -> PriceHistory => history(not_null(what.on), price)
+fn first_in_history(what: atomic<Contract>, price: i64) -> i64 => oldest(history(what, price).prices)
 test contract_prices {
     assert eval first_price([Warrant(id: "b", on: Future(id: "a"))], [3, 4]) == [_, 3]
+    assert eval first_in_history([Warrant(id: "b", on: Future(id: "a"))], [3, 4]) == [_, 3]
 }
 
 # TYPE-12. Such a call can give a `signal` on.
@@ -313,6 +324,11 @@ const fn one_more(x: i64) -> i64 => x + 1
 const fn apply_to(f: const fn(i64) -> i64, x: i64) -> i64 => f(x)
 const fn passed_on<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> R =>
     apply_packed(f, ...args)
+
+# FN-8b. A name gives an argument to the callback's parameter of that name.
+const fn price_gap(bid: f64, ask: f64) -> f64 => ask - bid
+operator apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64
+impl const fn apply_named<...Ps>(f: const fn(...{Ps}) -> f64, args: ...{Ps for f}) -> f64 => f(...args)
 
 # GEN-13a. Both positions count from the end.
 const fn from_end<N>(values: list<f64, 2>) -> f64
@@ -538,6 +554,7 @@ test operators_and_packs {
     assert combined(1, 2) == 3 && combined("a", "b") == "ab"
     assert regrouped(combined, 1, 2) == 3
     assert passed_on(apply_to, one_more, 2) == 3
+    assert apply_named(price_gap, ask: 10.5, bid: 10.0) == 0.5
     assert grouped(combined, 1, 2, 3) == 6
     assert same(3) == 3
     assert numbered(3) == (1, 3)
