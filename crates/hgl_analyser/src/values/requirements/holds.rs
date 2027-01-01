@@ -718,7 +718,7 @@ pub(super) struct PackScope<'a> {
 }
 
 /// GEN-13: the specialized type of a marked slot in a trial.
-pub(super) fn declared_value_type(
+pub(in crate::values) fn declared_value_type(
     program: &Program,
     parameter: &GenericParameter,
     given: &[(Location, &Argument)],

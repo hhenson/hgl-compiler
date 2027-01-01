@@ -11,6 +11,7 @@
 
 use super::pending_requires::{Pending, WrittenInput, explicit_slots};
 use crate::body::TokenSite;
+use crate::declared::names_parameter;
 use crate::hir::TypePackArgument;
 use crate::program::OperatorRef;
 use crate::substitution::{incomplete, placed, substitute_within};
@@ -18,12 +19,12 @@ use crate::types::{Argument, CallArguments, Detail, GenericKind, Signature, Type
 use crate::values::candidates::written_bindings;
 use crate::values::dependent_packs::{WrittenEntries, dependent_slot, given_generic};
 use crate::values::fit::placed as known_type;
-use crate::values::inference::mentions;
+use crate::values::inference::{mentions, unsaid};
 use crate::values::law_calls::unstated_note;
 use crate::values::operands::{DeclarationOperands, SourceOperands, generic_default};
 use crate::values::operators::non_literal_type;
 use crate::values::requests::from_place;
-use crate::values::requirements::LawAnswer;
+use crate::values::requirements::{LawAnswer, declared_value_type, queried_option};
 use crate::values::selection::Candidate;
 use crate::values::{SourceUse, Typer};
 use crate::{codes, error};
@@ -485,7 +486,12 @@ impl<'a> Typer<'a> {
                 ..
             } = guard
             {
-                let read: Vec<_> = condition.generic_reads(program).collect();
+                // GEN-13b: `type(n)` of a `const n: T` turns on T too.
+                let read = self.related_parameters(
+                    condition,
+                    &signature.generics,
+                    condition.generic_reads(program),
+                );
                 let reads = |slot: usize| read.contains(&signature.generics[slot].at);
                 arguments.extend(
                     (generics.iter().enumerate())
@@ -542,12 +548,40 @@ impl<'a> Typer<'a> {
         Some(refused)
     }
 
+    /// GEN-13b, EXPR-5: the type of a value given for `const n: T` is T, which a
+    /// literal does not say. So where `condition` asks for `type(n)` while T is
+    /// not known, the value in `generics` is left open.
+    fn leave_types_open(
+        &self,
+        signature: &Signature,
+        condition: &SourceUse,
+        generics: &mut [Argument],
+    ) {
+        let queried: Vec<_> = (condition.operations())
+            .filter_map(|node| queried_option(&node))
+            .collect();
+        let map: Vec<_> = (signature.generics.iter().zip(&*generics))
+            .map(|(generic, argument)| (generic.at, argument))
+            .collect();
+        let open: Vec<_> = (signature.generics.iter().enumerate())
+            .filter(|(_, generic)| {
+                matches!(&generic.kind, GenericKind::Value(ty) if names_parameter(ty))
+                    && queried.contains(&generic.name)
+                    && declared_value_type(self.env.program, generic, &map).is_none()
+            })
+            .map(|(slot, _)| slot)
+            .collect();
+        for slot in open {
+            generics[slot] = Argument::Constant(unsaid());
+        }
+    }
+
     /// Whether `guard`, of a declaration, takes the call for `choice`, whatever
     /// the entries are. GEN-3: a type of the body that the condition turns on, and
     /// that `choice` does not give, leaves it untold.
     fn guard_verdict(
         &mut self,
-        (module, declaration, _): Candidate<'a>,
+        (module, declaration, signature): Candidate<'a>,
         guard: &Guard,
         choice: &Choice,
     ) -> Option<bool> {
@@ -562,7 +596,8 @@ impl<'a> Typer<'a> {
             return Some(false);
         };
         let callee = (module, declaration);
-        let (generics, packs) = with_choice((generics, packs), choice);
+        let (mut generics, packs) = with_choice((generics, packs), choice);
+        self.leave_types_open(signature, condition, &mut generics);
         self.consistent_laws(
             callee,
             laws,
