@@ -354,6 +354,23 @@ fn a_candidate_that_needs_more_than_two_operands_decides_no_plain_comparison() {
              requires forced == other",
             true,
         ),
+        // GEN-3c.3: what one equality gives, another can read.
+        (
+            "eq_<const a: i64, const b: i64, const c: i64 = 3>(lhs: i64, rhs: i64) \
+             requires a == b + c && b == c",
+            true,
+        ),
+        (
+            "eq_<const a: i64, const b: i64, const c: i64 = 3>(lhs: i64, rhs: i64) \
+             requires a == b + c",
+            false,
+        ),
+        // GEN-3c: an equality of tuples binds no name inside them.
+        (
+            "eq_<const a: bool, const b: bool, const c: bool = true>(lhs: i64, rhs: i64) \
+             requires (a, b) == (c, c)",
+            false,
+        ),
     ] {
         let (head, requires) = match candidate.split_once(" requires ") {
             Some((head, condition)) => (head, format!(" requires {condition}")),
@@ -934,6 +951,16 @@ fn a_test_candidate_changes_only_a_body_that_gives_what_it_needs() {
         ),
         (packs, "(lhs: i64, rhs: i64, a: bool)", unknown),
         (packs, "(lhs: i64, rhs: i64, a: bool, b: bool)", none),
+        // FN-8, FN-19: a pack takes entries of its type, as many as it asks for,
+        // and a named one takes none that has no name.
+        (packs, "(lhs: i64, rhs: i64, more: ...bool{1})", unknown),
+        (packs, "(lhs: i64, rhs: i64, more: ...bool{2})", none),
+        (packs, "(lhs: i64, rhs: i64, more: ...str{1:*})", none),
+        (
+            packs,
+            "<...Ts>(lhs: i64, rhs: i64, more: ...{Ts}{1:*})",
+            none,
+        ),
         // FN-18: an argument with no braces gives no brace parameter.
         (gives, "{forced: bool}(lhs: i64, rhs: i64)", none),
     ] {
@@ -1141,4 +1168,222 @@ const fn number() -> W<i64, 3> => any_of<i64, 3>()
             "{bad}"
         );
     }
+}
+
+/// UNIT-8, OPS-12, GEN-8c: an option that the comparison leaves out has the
+/// default that is written, or null where none is (#5750). One that needs its
+/// typed body, here for the `expect` line, has no value before the module's
+/// defaults are read.
+#[test]
+fn a_comparison_takes_the_default_of_an_omitted_option() {
+    let declared = |option: &str, line: &str| {
+        format!(
+            r#"
+struct Ranked {{ rank: i64 }}
+impl const fn compare_(lhs: Ranked, rhs: Ranked, bias: {option}) -> CmpResult{line} =>
+    if bias == null {{ .less }} else {{ .equivalent }}
+const ONE: Ranked = Ranked(rank: 1)
+"#
+        )
+    };
+    compare(&declared("i64? = 1", ""), &["ONE == ONE"], &["ONE != ONE"]);
+    compare(
+        &declared("i64? = null", ""),
+        &["ONE != ONE"],
+        &["ONE == ONE"],
+    );
+    let line = "\n    expect lhs.rank > 0 raises \"numeric.out_of_range\"\n";
+    let text = format!(
+        "{SHARED}{}const fn bad() -> i64 => flag<(ONE == ONE)>().value\n",
+        declared("i64? = 1", line)
+    );
+    assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+}
+
+/// GEN-4c, GEN-6g, UNIT-8: a parameter in the parentheses inherits its
+/// operator's default as an option does. A comparison whose body leaves it out
+/// has the value that the default gives, and none where an `expect` line needs
+/// the typed body before that is read. It never has the one that null gives.
+#[test]
+fn a_comparison_reads_a_default_that_its_operator_gives() {
+    for (operator, candidate) in [
+        ("(rank: i64, bias: i64? = 1)", "(rank: i64, bias: i64?)"),
+        ("{bias: i64? = 1}(rank: i64)", "{bias: i64?}(rank: i64)"),
+    ] {
+        let declared = |line: &str| {
+            format!(
+                r#"
+struct Ranked {{ rank: i64 }}
+operator biased{operator} -> bool
+impl const fn biased{candidate} -> bool => bias != null
+impl const fn compare_(lhs: Ranked, rhs: Ranked) -> CmpResult{line} =>
+    if biased(lhs.rank) {{ .equivalent }} else {{ .less }}
+const ONE: Ranked = Ranked(rank: 1)
+"#
+            )
+        };
+        compare(&declared(""), &["ONE == ONE"], &["ONE != ONE"]);
+        let line = "\n    expect lhs.rank > 0 raises \"numeric.out_of_range\"\n";
+        let text = format!(
+            "{SHARED}{}const fn bad() -> i64 => flag<(ONE == ONE)>().value\n",
+            declared(line)
+        );
+        assert_eq!(codes(&text), ["type/generic.argument_constant"], "{text}");
+    }
+}
+
+/// GEN-3, OPS-12: a `requires` compares two structs, and the structs in a
+/// list, a tuple or another struct, by the candidate that `==` selects, and by
+/// their fields where the program declares none (#5750).
+#[test]
+fn a_requirement_compares_structs_by_the_declared_candidate() {
+    let declarations = r#"
+struct Quote {
+    venue: str
+    price: i64
+}
+struct Held { quote: Quote }
+const NORTH: Quote = Quote(venue: "north", price: 150)
+const SOUTH: Quote = Quote(venue: "south", price: 150)
+const DEAR: Quote = Quote(venue: "north", price: 151)
+const fn apart<const a: Quote, const b: Quote>() -> bool requires a != b => true
+const fn same<const a: Quote, const b: Quote>() -> bool requires a == b => true
+const fn south<const a: Quote>() -> bool requires a == SOUTH => true
+const fn lists<const a: list<Quote>, const b: list<Quote>>() -> bool requires a == b => true
+const fn pairs<const a: tuple<Quote, i64>, const b: tuple<Quote, i64>>() -> bool requires a == b => true
+const fn holders<const a: Held, const b: Held>() -> bool requires a == b => true
+"#;
+    let by_price = "impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => \
+                    lhs.price <=> rhs.price\n";
+    let alike = [
+        "same<NORTH, SOUTH>()",
+        "south<NORTH>()",
+        "lists<[NORTH], [SOUTH]>()",
+        "pairs<(NORTH, 1), (SOUTH, 1)>()",
+        "holders<Held(quote: NORTH), Held(quote: SOUTH)>()",
+    ];
+    let cases = (alike.iter().map(|call| (*call, true))).chain([
+        ("apart<NORTH, SOUTH>()", false),
+        ("apart<NORTH, DEAR>()", true),
+        ("same<NORTH, DEAR>()", false),
+        ("same<NORTH, NORTH>()", true),
+    ]);
+    for (call, scoped) in cases {
+        // By the fields, only `NORTH` beside itself is equal.
+        let fields = call.starts_with("apart") || call == "same<NORTH, NORTH>()";
+        for (declared, held) in [(by_price, scoped), ("", fields)] {
+            let text = format!("{declarations}{declared}const fn calls() -> bool => {call}\n");
+            let expected = match held {
+                true => &NONE[..],
+                false => &["constraint/requires.unmet"][..],
+            };
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}
+
+/// GEN-3, OPS-12: a collection held by its name, and one that is a field of a
+/// constant, is compared by the candidate for its parts, and is not equal to
+/// itself where that says so (#5750).
+#[test]
+fn a_requirement_compares_a_named_collection_by_its_parts() {
+    let declarations = r#"
+struct Item { n: i64 }
+struct Book { items: list<Item> }
+const ITEMS: list<Item> = [Item(n: 1)]
+const PAIR: tuple<Item, i64> = (Item(n: 1), 2)
+const BOOK: Book = Book(items: [Item(n: 1)])
+const fn lists<const a: list<Item>, const b: list<Item>>() -> bool requires a == b => true
+const fn pairs<const a: tuple<Item, i64>, const b: tuple<Item, i64>>() -> bool requires a == b => true
+"#;
+    let never = "impl const fn compare_(lhs: Item, rhs: Item) -> CmpResult => .less\n";
+    let by_number =
+        "impl const fn compare_(lhs: Item, rhs: Item) -> CmpResult => lhs.n <=> rhs.n\n";
+    for call in [
+        "lists<ITEMS, ITEMS>()",
+        "lists<BOOK.items, BOOK.items>()",
+        "lists<ITEMS, BOOK.items>()",
+        "pairs<PAIR, PAIR>()",
+    ] {
+        for (declared, expected) in [
+            (never, &["constraint/requires.unmet"][..]),
+            (by_number, &NONE[..]),
+            ("", &NONE[..]),
+        ] {
+            let text = format!("{declarations}{declared}const fn calls() -> bool => {call}\n");
+            assert_eq!(codes(&text), expected, "{text}");
+        }
+    }
+}
+
+/// GEN-3, TST-1: a `requires` of a module sees a test's `compare_` in a call
+/// that a test makes, and not in one that the module makes. One that the test
+/// itself declares sees it too (#5750).
+#[test]
+fn a_requirement_sees_a_tests_candidate_in_a_tests_call_alone() {
+    let unmet = &["constraint/requires.unmet"][..];
+    let declarations = r#"
+struct Quote {
+    venue: str
+    price: i64
+}
+const NORTH: Quote = Quote(venue: "north", price: 150)
+const SOUTH: Quote = Quote(venue: "south", price: 150)
+const fn same<const a: Quote, const b: Quote>() -> bool requires a == b => true
+const fn lists<const a: list<Quote>, const b: list<Quote>>() -> bool requires a == b => true
+"#;
+    let own = "    const fn own<const a: list<Quote>, const b: list<Quote>>() -> bool \
+               requires a == b => true\n";
+    for (outcome, other, in_module, in_test) in [
+        (".equivalent", "SOUTH", unmet, &NONE[..]),
+        (".less", "NORTH", &NONE[..], unmet),
+    ] {
+        let candidate = format!(
+            "    impl const fn compare_(lhs: Quote, rhs: Quote) -> CmpResult => {outcome}\n"
+        );
+        let same = format!("same<NORTH, {other}>()");
+        let lists = format!("lists<[NORTH], [{other}]>()");
+        for call in [&same, &lists] {
+            let text = format!(
+                "{declarations}const fn calls() -> bool => {call}\n\
+                 test scoped {{\n{candidate}    assert true\n}}\n"
+            );
+            assert_eq!(codes(&text), in_module, "{text}");
+        }
+        for call in [same, lists, format!("own<[NORTH], [{other}]>()")] {
+            let text =
+                format!("{declarations}test scoped {{\n{candidate}{own}    assert {call}\n}}\n");
+            assert_eq!(codes(&text), in_test, "{text}");
+        }
+    }
+}
+
+/// GEN-3, OPS-2: a collection of scalars written out in a `requires` is
+/// compared by the candidate for its parts (#5769).
+#[test]
+fn a_requirement_compares_a_written_collection_by_its_parts() {
+    let declarations = "const fn only<const N: str>() -> bool requires [N] == [\"a\"] => true\n\
+                        const fn calls() -> bool => only<\"b\">()\n";
+    let alike = "impl const fn compare_(lhs: str, rhs: str) -> CmpResult => .equivalent\n";
+    for (declared, expected) in [(alike, &NONE[..]), ("", &["constraint/requires.unmet"][..])] {
+        let text = format!("{declarations}{declared}");
+        assert_eq!(codes(&text), expected, "{text}");
+    }
+}
+
+/// GEN-3, GEN-5: a candidate whose own `requires` compares two structs of its
+/// type does not select itself without end.
+#[test]
+fn a_struct_candidate_that_compares_its_own_type_in_a_requirement_ends() {
+    let checked = module(&format!(
+        "{SHARED}{}",
+        r#"
+struct Key { n: i64 }
+const KEY: Key = Key(n: 1)
+impl const fn compare_<const K: Key = KEY>(lhs: Key, rhs: Key) -> CmpResult
+    requires K == KEY => .equivalent
+const fn calls() -> i64 => flag<(KEY == KEY)>().value
+"#
+    ));
+    assert!(!checked.report.contains("panicked"), "{}", checked.report);
 }

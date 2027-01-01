@@ -780,13 +780,20 @@ impl<'a> Reader<'a> {
                 ExprKind::Literal(Value::Int(parts.property(*property).ok_or_else(unread)?))
             }
             ExprKind::Field { base, member } => {
-                let ExprKind::Construct { arguments, .. } = self.read(base, next, generics)?.kind
+                let ExprKind::Construct {
+                    module,
+                    declaration,
+                    arguments,
+                    ..
+                } = self.read(base, next, generics)?.kind
                 else {
                     return Err(unread());
                 };
+                let slot = held_member(self.program, &base.ty, (module, declaration), *member)
+                    .ok_or_else(unread)?;
                 arguments
                     .into_iter()
-                    .find(|argument| argument.parameter == Some(*member))
+                    .find(|argument| argument.parameter == Some(slot))
                     .ok_or_else(unread)?
                     .value
                     .kind
@@ -834,6 +841,10 @@ impl<'a> Reader<'a> {
                 let mut payload = self.read(inner, next, generics)?;
                 payload.ty = inner.ty.clone();
                 ExprKind::Widen(Box::new(payload))
+            }
+            // TYPE-3: a child in the place of its parent is still itself.
+            ExprKind::Widen(inner) if matches!(expression.ty, Type::Named { .. }) => {
+                return self.read(inner, next, generics);
             }
             ExprKind::Widen(inner) => match self.scalar(inner, next, generics)? {
                 ConstantValue::Int(value) => ExprKind::Literal(Value::Float(value as f64)),
@@ -1566,6 +1577,30 @@ impl<'a> Reader<'a> {
             }
         }
         Ok(text)
+    }
+}
+
+/// TYPE-3: the position, in the struct `held` that a value of type `ty` holds,
+/// of the field that is `member` of `ty`. A child of several parents may have
+/// it at another.
+fn held_member(program: &Program, ty: &Type, held: (usize, usize), member: usize) -> Option<usize> {
+    let members = |(module, declaration): (usize, usize)| match program.modules[module]
+        .details
+        .get(declaration)?
+    {
+        Detail::Struct(read) => Some(&read.members),
+        _ => None,
+    };
+    match ty {
+        Type::Named {
+            module,
+            declaration,
+            ..
+        } if (*module, *declaration) != held => {
+            let name = &members((*module, *declaration))?.get(member)?.name;
+            members(held)?.iter().position(|field| field.name == *name)
+        }
+        _ => Some(member),
     }
 }
 

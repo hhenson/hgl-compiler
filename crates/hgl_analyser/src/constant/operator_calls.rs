@@ -15,15 +15,16 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
-use hgl_source::FileId;
+use hgl_source::{FileId, Span};
 
 use super::generic_reads;
 use crate::TestCandidateScope;
 use crate::body::operators::BinaryOperator;
 use crate::body::terms::{
-    Binder, CoreName, Head, Literal, Match, NameKey, Operand, Passing, Policy, Predicate,
-    Primitive, Role, TypeConstructor,
+    Aggregate, Binder, CoreName, Head, Literal, Match, NameKey, Operand, Passing, Policy,
+    Predicate, Primitive, Role, TypeConstructor,
 };
 use crate::body::walk;
 use crate::body::{OwnerBody, OwnerId, Slot, Term, Use};
@@ -389,23 +390,98 @@ fn may_resolve_all(
     if open.is_empty() {
         return true;
     }
-    let equated: Vec<Vec<_>> = binding_conjuncts(body)
-        .map(|used| {
-            let read = generic_reads(program, (of, used));
-            read.map(|at| at.span).collect()
-        })
-        .collect();
+    let conjuncts: Vec<Use> = binding_conjuncts(body).collect();
     // What one conjunct gives, another can read (GEN-3c.3).
     loop {
         let before = open.clone();
         open.retain(|own| {
-            !(equated.iter())
-                .any(|read| read.contains(own) && read.iter().any(|other| !before.contains(other)))
+            !(conjuncts.iter()).any(|used| may_bind(program, (of, body), *used, *own, &before))
         });
         if open.is_empty() || open.len() == before.len() {
             return open.is_empty();
         }
     }
+}
+
+/// GEN-3c: whether the conjunct `used` of a `requires` may give the generic value
+/// parameter `own` its value while the ones of `open` have none. An equality binds
+/// a parameter that is one side of it, or that a type there names, from the other
+/// side: `(a, b) == (c, c)` binds neither `a` nor `b`. Any other conjunct may bind
+/// what it names once it names a parameter that has a value.
+fn may_bind(
+    program: &Program,
+    (of, body): (OwnerId, &OwnerBody),
+    used: Use,
+    own: Span,
+    open: &[Span],
+) -> bool {
+    let reads = |used: Use| -> Vec<Span> {
+        generic_reads(program, (of, used))
+            .map(|at| at.span)
+            .collect()
+    };
+    let relation = body.term(used.term);
+    let sides = [Operand::Left, Operand::Right].map(|side| relation.operand(side));
+    let (
+        Term::Apply {
+            head: Head::Primitive(Primitive::Predicate(Predicate::Equal)),
+            ..
+        },
+        [Some(left), Some(right)],
+    ) = (relation, sides)
+    else {
+        let read = reads(used);
+        return read.contains(&own) && read.iter().any(|other| !open.contains(other));
+    };
+    let binds = |target: Use, source: Use| {
+        let (named, given) = (reads(target), reads(source));
+        let has_value = |other: &Span| !open.contains(other);
+        if !named.contains(&own) || given.contains(&own) {
+            return false;
+        }
+        match body.term(walk::ungrouped(body, target).term) {
+            // GEN-6f.3: a constant alone is tested.
+            Term::Ref(_) => match reads_each_part(body, source) {
+                true => !given.is_empty() && given.iter().all(has_value),
+                false => given.iter().any(has_value),
+            },
+            // GEN-3: a type is solved for one parameter.
+            Term::Apply {
+                head: Head::Primitive(Primitive::Type(_) | Primitive::Specialize),
+                ..
+            } => {
+                named.iter().all(|other| *other == own || has_value(other))
+                    && given.iter().all(has_value)
+            }
+            _ => false,
+        }
+    };
+    binds(left.value, right.value) || binds(right.value, left.value)
+}
+
+/// Whether the value written at `used` needs that of each name in it: one of
+/// names, literals, tuples, lists and arithmetic. A call, an index or a condition
+/// may leave one out (EXPR-6).
+fn reads_each_part(body: &OwnerBody, used: Use) -> bool {
+    walk::reached(body, [used])
+        .iter()
+        .all(|reached| match body.term(reached.term) {
+            Term::Atom(_) | Term::Ref(_) => true,
+            Term::Apply { head, .. } => matches!(
+                head,
+                Head::Primitive(Primitive::Aggregate(
+                    Aggregate::Product | Aggregate::Sequence
+                )) | Head::Identity(CoreName::Binary(
+                    BinaryOperator::Add
+                        | BinaryOperator::Subtract
+                        | BinaryOperator::Multiply
+                        | BinaryOperator::Divide
+                        | BinaryOperator::FloorDivide
+                        | BinaryOperator::Modulo
+                ))
+            ),
+            _ => false,
+        })
 }
 
 /// GEN-2b: whether the type of one of the `inputs` that a call gives, or of the
@@ -593,18 +669,31 @@ pub(super) fn may_select(program: &Program, equality: bool, ty: Option<&Type>) -
     };
     let order = compare_operator(program).filter(|_| !(equality && numbers));
     order.into_iter().chain(equalities).any(|operator| {
-        let (module, declaration) = operator;
-        let declared = program.comparisons.outside_core(operator, || {
-            let operator = OperatorRef {
-                module,
-                declaration,
-            };
-            operator_candidates(program, operator, false)
-                .map(|(module, declaration, _)| (module, declaration))
-                .filter(|id| id.0 != module)
-                .collect()
-        });
+        let declared = outside_core(program, operator);
         (declared.iter()).any(|&id| takes_two(program, operator, id, compared))
+    })
+}
+
+/// OPS-12: whether the program declares a `compare_`, an `eq_` or a `ne_`
+/// outside core, in any view.
+pub(super) fn declares_equality(program: &Program) -> bool {
+    comparison_operators(program, BinaryOperator::NotEqual, true)
+        .any(|operator| !outside_core(program, operator).is_empty())
+}
+
+/// The candidates of core's comparison `operator` that are declared outside
+/// core, in every view.
+fn outside_core(program: &Program, operator: Id) -> Arc<[Id]> {
+    program.comparisons.outside_core(operator, || {
+        let (module, declaration) = operator;
+        let operator = OperatorRef {
+            module,
+            declaration,
+        };
+        operator_candidates(program, operator, false)
+            .map(|(module, declaration, _)| (module, declaration))
+            .filter(|id| id.0 != module)
+            .collect()
     })
 }
 

@@ -27,13 +27,15 @@ use crate::hir::{
 };
 use crate::instance_set::{TypeKey, called_or_referenced, walk_body_calls};
 use crate::layout_queries::LayoutChecks;
+use crate::pack_types::type_pack_bounds;
 use easy_ext::ext;
 use hgl_diagnostics::{Category, Diagnostic, Location};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::program::{CollectionComparison, Equality, OperatorRef};
 use crate::test_candidates::operator_candidates;
-use crate::types::{Argument, Detail, Pack, Signature, Type};
+use crate::types::{Argument, Detail, Pack, Parameter, Signature, Type};
 use crate::{DeclarationKind, PartEquality, Program, Role, TestCandidateScope, codes, error};
 
 use super::fit::whole;
@@ -708,20 +710,44 @@ fn may_take_call(
         }
         // GEN-6f.2: each argument has a parameter of its own, or stands in a pack.
         let mut names = names.clone();
-        let mut filled = Vec::new();
+        // The types of the arguments that each slot takes.
+        let mut filled: BTreeMap<usize, Vec<&Type>> = BTreeMap::new();
         for (to, argument) in bound {
             let Some(to) = to else { return false };
+            if !may_take(program, &taking.parameters[to].ty, &argument.value.ty) {
+                return false;
+            }
+            filled.entry(to).or_default().push(&argument.value.ty);
+        }
+        for (to, given) in filled {
             let parameter = &taking.parameters[to];
-            if parameter.pack.is_none() {
-                if filled.contains(&to) || !may_take(program, &parameter.ty, &argument.value.ty) {
-                    return false;
-                }
-                filled.push(to);
+            if !may_hold(program, parameter, &given) {
+                return false;
             }
             names.push(&parameter.name);
         }
         takes_with(&names)
     })
+}
+
+/// FN-8, FN-19: whether `parameter` takes as many arguments as those of the types
+/// `given`: one, or for a pack a number within its own bounds and those of the type
+/// pack it takes its types from.
+fn may_hold(program: &Program, parameter: &Parameter, given: &[&Type]) -> bool {
+    if parameter.pack.is_none() {
+        return given.len() == 1;
+    }
+    // One with no type yet may be a spread, of any number of entries.
+    if given.iter().any(|ty| undecided(ty)) {
+        return true;
+    }
+    let of_types = match &parameter.ty {
+        Type::Parameter { at, .. } => type_pack_bounds(program, *at),
+        _ => None,
+    };
+    let count = given.len() as u64;
+    (of_types.into_iter().chain([parameter.pack_bounds]))
+        .all(|(least, most)| least <= count && most.is_none_or(|most| count <= most))
 }
 
 /// Where a candidate takes the arguments that a call gives beyond the operands of
@@ -737,12 +763,13 @@ struct Places<'p> {
 
 impl Places<'_> {
     /// FN-8: the parameter of the argument without a name at `position`, counted
-    /// after the operands. A pack takes those that the other parameters leave.
+    /// after the operands. A positional pack takes those that the other parameters
+    /// leave, and a named one takes none.
     fn at(&self, position: usize) -> Option<usize> {
         let mut further = self.taking.positional_parameters().skip(self.fixed);
         let parameters = &self.taking.parameters;
         (further.nth(position).map(|(slot, _)| slot))
-            .or_else(|| parameters.iter().position(|own| own.pack.is_some()))
+            .or_else(|| (parameters.iter()).position(|own| own.pack == Some(Pack::Positional)))
     }
 
     /// FN-18, EXPR-10: the parameter of the argument `name`. Only one written in
