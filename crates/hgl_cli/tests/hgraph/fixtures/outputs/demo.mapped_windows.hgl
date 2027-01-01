@@ -94,6 +94,15 @@ test fresh_child_in_first_cycle {
     assert eval fresh(ticks: [{1: 4}, {1: 5}]) == [4, 5]
 }
 
+# CTRL-13.5, CTRL-13.6: a fresh map child publishes an arrival even when
+# the switch reuses the key of the window it lost before the gap.
+fn restarted_map(c: bool, ticks: dict<i64, i64>) -> i64? =>
+    record_update(if c { map(collect, ticks) })
+
+test mapped_window_arrival_after_a_gap {
+    assert eval restarted_map(c: [true, false, true], ticks: [{1: 1}, _, {1: 3}]) == [1, _, 3]
+}
+
 # A reader that selects that entry as it appears: a sample.
 test fresh_child_read_by_key {
     assert eval fresh_direct(ticks: [{:}, _, {1: 4}, {1: 5}]) == [_, _, null, 5]
@@ -106,6 +115,37 @@ test fresh_child_read_by_key_in_first_cycle {
 # TYPE-16, END-3. The inner dictionary carries the child's own arrival.
 fn book(x: i64) -> dict<i64, rolling_window<i64, 3, 1>> {
     when { return delta<dict<i64, rolling_window<i64, 3, 1>>>(updated: {2: x}) }
+}
+
+# CTRL-13.5, CTRL-13.6: a restarted branch publishes its own arrival.
+# The reader held no dictionary immediately before the restart.
+fn changes(d: dict<i64, rolling_window<i64, 3, 1>>) -> str {
+    when modified(d) {
+        let change = delta_value(d)
+        for key, value in change.updated {
+            return format("{} {} {}", key, value, len(change.removed))
+        }
+        return "no arrival"
+    }
+}
+
+fn restarted(c: bool, x: i64) -> str =>
+    changes(if c { book(x) })
+
+fn moving_book(x: i64) -> dict<i64, rolling_window<i64, 3, 1>> {
+    when { return delta<dict<i64, rolling_window<i64, 3, 1>>>(updated: {x: x}) }
+}
+
+fn restarted_at_new_key(c: bool, x: i64) -> str =>
+    changes(if c { moving_book(x) })
+
+test window_arrival_after_a_gap {
+    assert eval restarted(c: [true, false, true], x: [1, _, 3]) == ["2 1 0", _, "2 3 0"]
+    assert eval restarted(c: [true, false, true, _], x: [1, _, 3, 4]) == ["2 1 0", _, "2 3 0", "2 4 0"]
+}
+
+test window_arrival_at_a_new_key_after_a_gap {
+    assert eval restarted_at_new_key(c: [true, false, true], x: [1, _, 3]) == ["1 1 0", _, "3 3 0"]
 }
 
 fn nested(d: dict<i64, dict<i64, rolling_window<i64, 3, 1>>>) -> dict<i64, i64> {
@@ -540,4 +580,4 @@ test switched_outputs_keep_separate_histories {
     assert eval second([{1: false}, {1: true}, {1: false}], [6, 7, 8], [6, 7, 8]) ==
         [[6], [6, 7], [8]]
 }
-# eval-run: compiler, 37 tests: Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177
+# eval-run: compiler, 40 tests: Hgraph map slot publication, window rebinds, list removals and expiry after keyed child invalidation or producer switches #2035 #2161 #2177 #5357

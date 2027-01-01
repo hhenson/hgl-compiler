@@ -11,7 +11,7 @@
 //! only what the branch published or lost is copied.
 
 use super::*;
-use crate::composite::{Both, EntryParts, InPlace, Placed, Row};
+use crate::composite::{Both, EntryParts, InPlace, Placed, Row, Touched};
 use crate::memory::Spot;
 use crate::table::endpoint::Key;
 use crate::table::set::Set;
@@ -30,6 +30,11 @@ pub struct Told {
     /// (TIME-3). Without `lists` nobody asks.
     pub(crate) parts: Vec<u32>,
     lists: bool,
+    /// Which leaves changed, by number. Only the host of a `capture` asks: see
+    /// [`touching`](Self::touching).
+    pub(crate) touched: Option<Touched>,
+    /// The number of the leaf that comes next, in the order of [`Placed`].
+    next: usize,
     /// Whether a part was published, and not only lost.
     ticked: bool,
 }
@@ -40,11 +45,30 @@ impl Told {
             news: News::None,
             parts: Vec::new(),
             lists,
+            touched: None,
+            next: 0,
             ticked: false,
         }
     }
 
-    fn part(&mut self, offset: u32, ticked: bool) {
+    /// The same, and it collects the leaves that change.
+    pub(crate) fn touching(lists: bool) -> Self {
+        Told {
+            touched: Some(Touched::default()),
+            ..Told::new(lists)
+        }
+    }
+
+    /// The number of the leaf that is visited now. Each is visited once, in order.
+    fn leaf(&mut self) -> usize {
+        self.next += 1;
+        self.next - 1
+    }
+
+    fn part(&mut self, leaf: usize, offset: u32, ticked: bool) {
+        if let Some(touched) = &mut self.touched {
+            touched.set(leaf, true);
+        }
         self.news = News::Value;
         self.ticked |= ticked;
         if self.lists {
@@ -245,12 +269,14 @@ impl<P: Retained> BranchResult for InPlace<P> {
         out: &mut Out<'_, Self>,
         told: &mut Told,
     ) {
+        told.next = 0;
         let parts = out.editing_parts();
         parts.retain(links, gave, at.inside().parts(), told);
         settle(out, told);
     }
 
     fn vacate(at: Link<Self>, out: &mut Out<'_, Self>, told: &mut Told) {
+        told.next = 0;
         let now = out.now();
         out.editing_parts().vacate(now, at.inside().parts(), told);
         settle(out, told);
@@ -288,6 +314,20 @@ fn either(one: (bool, bool), other: (bool, bool)) -> (bool, bool) {
     (one.0 || other.0, one.1 || other.1)
 }
 
+/// Takes the value of the leaf `number` away. END-5: one that had none has lost nothing.
+fn lose<T: Stored + Default + Clone>(
+    leaf: &mut Stamped<T>,
+    now: Time,
+    at: Spot<Stamped<T>>,
+    number: usize,
+    told: &mut Told,
+) {
+    if leaf.stamp() > NEVER {
+        *leaf.history_mut() = leaf.history().changed(-now);
+        told.part(number, at.link().offset(), false);
+    }
+}
+
 impl<T: Stored + Default + Clone> Retained for Stamped<T> {
     fn told(link: &Link<T>, gave: &Gave<'_>) -> (bool, bool) {
         let (input, news) = gave.of(*link);
@@ -295,24 +335,22 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
     }
 
     fn retain(&mut self, link: &Link<T>, gave: &Gave<'_>, at: Spot<Self>, told: &mut Told) {
+        let leaf = told.leaf();
         let (input, news) = gave.of(*link);
         if !gave.first && news != News::Value {
             return;
         }
         let Some(value) = input.value() else {
-            return self.vacate(gave.now, at, told);
+            return lose(self, gave.now, at, leaf, told);
         };
         self.inside_mut().clone_from(value);
         *self.history_mut() = self.history().changed(gave.now);
-        told.part(at.link().offset(), true);
+        told.part(leaf, at.link().offset(), true);
     }
 
     fn vacate(&mut self, now: Time, at: Spot<Self>, told: &mut Told) {
-        // END-5. One that had none has lost nothing.
-        if self.stamp() > NEVER {
-            *self.history_mut() = self.history().changed(-now);
-            told.part(at.link().offset(), false);
-        }
+        let leaf = told.leaf();
+        lose(self, now, at, leaf, told);
     }
 
     fn holds(&self) -> bool {

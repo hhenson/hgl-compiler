@@ -1,0 +1,56 @@
+module demo.recordings
+
+# Values that a test works out for a trace, and recordings that it keeps.
+
+const fn twice(n: i64) -> i64 => n + n
+const fn per_lot(lots: i64) -> i64 => 14 // lots
+const fn listed(ticks: list<tuple<datetime, i64>>) -> list<tuple<datetime, i64>> => ticks
+
+fn passed(x: i64) -> i64 => x
+fn maybe(x: i64?) -> i64? => x
+fn shared(x: i64) -> i64 => 12 // x
+
+test computed_cells {
+    let price = 3
+    assert eval passed(x: [twice(price), _, price]) == [6, _, twice(1) + 1]
+    assert [_, twice(2)] == eval maybe(x: [_, twice(2)])
+}
+
+# EXPR-2, RUN-4: cells of an input are worked out in the run, those to its left before it
+# and those to its right after it.
+test failing_cells {
+    assert raises("numeric.division_by_zero") {
+        eval shared(x: [per_lot(0)])
+    }
+    assert raises("numeric.division_by_zero") {
+        assert [per_lot(0)] == eval shared(x: [2])
+    }
+    assert raises("numeric.division_by_zero") {
+        assert eval shared(x: [2]) == [per_lot(0)]
+    }
+}
+
+test computed_times {
+    let opening = @2026-01-05T09:30:00Z
+    assert eval{start: opening} passed(x: [opening: 1, opening + 2us: 2]) == [0us: 1, 2us: 2]
+    assert eval{start: opening} passed(x: [2us + 1us: 3]) == [opening + 3us: 3]
+    assert raises("trace.before_start") {
+        eval{start: opening} passed(x: [opening - 1us: 1])
+    }
+}
+
+test kept_recordings {
+    let monday = @2026-01-05T09:30:00Z
+    let first = eval{start: monday} passed(x: [0us: 7, 2us: 8])
+    assert first == [0us: 7, 2us: 8]
+    assert first == [monday: 7, monday + 2us: 8]
+    assert listed(first) == [(monday, 7), (monday + 2us, 8)]
+    assert eval{start: monday - 1us} passed(x: first) == [1us: 7, 3us: 8]
+    assert eval{start: monday} maybe(x: first) == [0us: 7, 2us: 8]
+    let second = eval passed(x: [7, _, 8])
+    assert first != second
+    assert second == eval passed(x: [7, _, 8])
+    assert raises("trace.before_start") {
+        eval{start: monday + 1us} passed(x: first)
+    }
+}
