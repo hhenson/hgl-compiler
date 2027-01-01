@@ -15,7 +15,7 @@ use std::num::NonZeroU32;
 
 use super::{Edge, NodeId, Wire, Wired, Wiring};
 use crate::activity::Activity;
-use crate::beyond::{Beyond, EntryPart};
+use crate::beyond::{self, Endpoint, EntryPart};
 use crate::composite::{EntryParts, InPlace, Placed};
 use crate::memory::{In, LayoutId, Link, NEVER, Out, Stamped, Stored};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
@@ -111,7 +111,6 @@ impl Wiring {
         // later inside the rank.
         let rank = self.graph.nodes[part.node.index as usize].rank;
         self.graph.nodes[leaf.node.index as usize].rank = rank;
-        self.graph.passes.push(leaf.node.index);
         leaf
     }
 
@@ -203,11 +202,9 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, 
         (dict, _): &(Link<Dict<K, InPlace<P>>>, Link<K>),
         into: &mut dyn Any,
     ) {
-        if let Some(entry) = self.had
-            && let Some(into) = into.downcast_mut::<Beyond<T>>()
-        {
+        if let Some(entry) = self.had {
             let (dict, nth) = (*dict, nth.0);
-            *into = Some(Box::new(EntryPart { dict, entry, nth }));
+            beyond::tell::<T>(Some(Box::new(EntryPart { dict, entry, nth })), into);
         }
     }
 }
@@ -260,5 +257,9 @@ impl<T: Stored + Default + Clone> Piece for PartLeaf<T> {
 
     fn activity(&mut self) -> Option<&mut Activity> {
         Some(&mut self.activity)
+    }
+
+    fn beyond(&self, (): &(), (part,): &(Link<T>,), into: &mut dyn Any) {
+        beyond::tell(part.again(), into);
     }
 }

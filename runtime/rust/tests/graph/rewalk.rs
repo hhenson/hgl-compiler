@@ -568,6 +568,70 @@ fn a_part_of_an_entry_is_told_once_for_each_edit() {
     check_part_readers(0, steps);
 }
 
+node! {
+    /// Fails at its first value.
+    Fails, 8, {}, (x: i64) -> (),
+    |_own, _out, _cx| {
+        if x.valid() {
+            return Err(Fault::new("test.fails", Self::DESC.at));
+        }
+    }
+    const SINK: bool = true;
+}
+
+/// ERR-8.5, TIME-3. The value of an ended part goes on with one part of an entry outside it
+/// on the walks that edit that, and not where another walk at the time edits its sibling.
+#[test]
+fn an_ended_capture_is_told_once_for_each_edit() {
+    use crate::common::members::value;
+
+    let steps = [
+        (10, 3, Some("3"), None),
+        (10, 2, Some("2"), Some("3")),
+        (10, -1, Some("-1"), Some("-")),
+        (10, 5, Some("5"), None),
+        (10, 4, Some("4"), Some("5")),
+        (11, 7, Some("7"), None),
+        (11, 9, Some("9"), None),
+        (11, 6, Some("6"), Some("7")),
+        (11, 9, Some("9"), None),
+    ];
+    let ways = [By::Node, By::Map, By::Gathered, By::Copy];
+    for (by, ask) in ways.into_iter().flat_map(|by| [(by, false), (by, true)]) {
+        let mut graph = Wiring::new();
+        let xs: Vec<_> = [2].into_iter().chain(steps.map(|(_, x, ..)| x)).collect();
+        let (source, quotes) = quotes(&mut graph, by, &xs);
+        // Their own time is after all of the steps: only the wakes below play them.
+        let key = value(&mut graph, vec![(100, 1)]);
+        let fails = value(&mut graph, vec![(100, 1)]);
+        let c = graph.capture_with_restart(MAP, false, |part| {
+            let fails = part.outer(fails);
+            part.node::<Fails>((), (fails,));
+            let (quotes, key) = (part.outer(quotes), part.outer(key));
+            let parts = part.select_parts(quotes, key);
+            if ask { parts.rest.first } else { parts.first }
+        });
+        let price = graph.node::<Price>((), (c.value,));
+        graph.result(price);
+        let mut run = Alone::start(&Arc::new(graph.plan()), 9).unwrap();
+        said();
+        run.wake(source);
+        run.wake(key.node());
+        run.cycle(10).unwrap();
+        assert_eq!(said(), [if ask { "3" } else { "2" }], "{by:?}, ask {ask}");
+        run.wake(fails.node());
+        run.cycle(10).unwrap();
+        assert!(said().is_empty(), "{by:?}, ask {ask}");
+        for (nth, (now, _, bid, asked)) in steps.into_iter().enumerate() {
+            run.wake(source);
+            run.cycle(now).unwrap();
+            let told: Vec<_> = if ask { asked } else { bid }.into_iter().collect();
+            assert_eq!(said(), told, "{by:?}, ask {ask}, step {nth}");
+        }
+        run.stop().unwrap();
+    }
+}
+
 /// CTRL-2, TIME-3. A member that starts on a later walk takes the part that an earlier cycle
 /// gave, once, though that walk edits only its sibling.
 #[test]

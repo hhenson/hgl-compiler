@@ -12,7 +12,9 @@
 //!
 //! A node answers for its own output with `Job::Beyond`. A resolver says what it
 //! designates, and a selection or an inner `capture` asks the graph that it holds.
-//! Any other node has an output of its own, which is gone with the part.
+//! Any other node has an output of its own, which is gone with the part. An answer may
+//! name another output of the same graph, as where a branch gives what was selected
+//! before it. Then [`Reach`] asks the node of that one.
 
 use std::any::Any;
 
@@ -38,6 +40,10 @@ pub trait Endpoint<T>: Send + Sync {
     fn again(&self) -> Beyond<T>;
     /// The same one as the graph around finds it, or `None` if it lies in this graph.
     fn outward(&self) -> Beyond<T>;
+    /// Where it lies in the frame, if it is an output of this graph.
+    fn here(&self) -> Option<u32> {
+        None
+    }
     /// What it holds, and what happened to it on this walk. An entry that has left
     /// holds nothing, whatever its key has later (END-10).
     fn look<'c>(&self, seen: &Seen<'_, 'c>) -> (In<'c, T>, News);
@@ -86,6 +92,10 @@ impl<T: Stored> Endpoint<T> for Link<T> {
         Some(Box::new(self.outer()?))
     }
 
+    fn here(&self) -> Option<u32> {
+        (self.levels() == 0).then(|| self.offset())
+    }
+
     fn look<'c>(&self, seen: &Seen<'_, 'c>) -> (In<'c, T>, News) {
         let input = seen.lower.input(*self, seen.now);
         let news = match seen.report {
@@ -123,11 +133,21 @@ impl<K: Key, V: Stored> Endpoint<V> for Entry<K, V> {
     }
 }
 
-/// The leaf `nth` of an entry whose parts change apart.
+/// The leaf `nth` of an entry whose parts change apart. It has news only on a walk that
+/// edited that leaf: its stamp does not say which walk of the cycle did (TIME-3).
 pub(crate) struct EntryPart<K, P> {
     pub(crate) dict: Link<Dict<K, InPlace<P>>>,
     pub(crate) entry: EntryId,
     pub(crate) nth: u32,
+}
+
+impl<K: Key, P: EntryParts> EntryPart<K, P> {
+    /// Whether this walk edited the leaf, if it edited the entry.
+    fn edited(&self, seen: &Seen<'_, '_>) -> bool {
+        let dict = seen.lower.input(self.dict, seen.now).place();
+        seen.report.is_none()
+            || dict.is_some_and(|dict| dict.inside().edited_leaf(self.entry, self.nth))
+    }
 }
 
 impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
@@ -147,7 +167,7 @@ impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
             let mut nth = self.nth;
             let parts = In::new(place, seen.now).value()?;
             let leaf: &Stamped<T> = parts.0.leaf(&mut nth)?.downcast_ref()?;
-            Some((In::new(leaf, seen.now), published))
+            Some((In::new(leaf, seen.now), published && self.edited(seen)))
         });
         match leaf {
             Some((input, true)) => (input, input.news()),
@@ -157,12 +177,10 @@ impl<K: Key, P: EntryParts, T: Stored> Endpoint<T> for EntryPart<K, P> {
     }
 }
 
-/// Asks a graph that is about to end for what its result observes outside it, one leaf
-/// after the other in the order of the result's links.
+/// Asks a graph that is about to end for what its result observes outside it.
 pub struct Reach<'a> {
     plan: &'a Plan,
     frame: FrameMut<'a>,
-    next: usize,
     /// Whether any leaf so far observes an endpoint outside.
     pub(crate) found: bool,
 }
@@ -172,35 +190,33 @@ impl<'a> Reach<'a> {
         Reach {
             plan,
             frame,
-            next: 0,
             found: false,
         }
     }
 
-    /// What the next leaf observes, which the graph has at `link`, as its host finds it.
+    /// What a leaf of the result observes, which the graph has at `link`, as its host
+    /// finds it. Each step leads to a node that lies before the last one, so they end.
     pub(crate) fn of<T: Stored>(&mut self, link: Link<T>) -> Beyond<T> {
-        let (node, leaf) = self.plan.outputs[self.next];
-        self.next += 1;
-        let inside = if link.levels() > 0 {
-            link.again()
-        } else {
-            let mut answer: Beyond<T> = None;
-            let job = Job::Beyond(self.frame.again(), leaf, &mut answer);
-            self.plan.records.call(node, job);
-            answer
-        };
-        let outside = inside?.outward();
-        self.found |= outside.is_some();
-        outside
+        #[cfg(test)]
+        crate::trial::count(|counts| counts.reached += 1);
+        let mut next = link.again();
+        loop {
+            let endpoint = next?;
+            if let Some(outside) = endpoint.outward() {
+                self.found = true;
+                return Some(outside);
+            }
+            let output = endpoint.here()?;
+            next = None;
+            let job = Job::Beyond(self.frame.again(), output, &mut next);
+            self.plan.ask(output, job);
+        }
     }
 }
 
-/// Gives `held` to who asks for the leaf `nth`, if this is that one, and counts on.
-pub(crate) fn give<T: 'static>(held: &Beyond<T>, nth: &mut Option<u32>, into: &mut dyn Any) {
-    if *nth == Some(0)
-        && let Some(into) = into.downcast_mut::<Beyond<T>>()
-    {
-        *into = held.as_ref().and_then(|held| held.again());
+/// Answers `Job::Beyond`, if who asks wants a `T`.
+pub(crate) fn tell<T: 'static>(found: Beyond<T>, into: &mut dyn Any) {
+    if let Some(into) = into.downcast_mut::<Beyond<T>>() {
+        *into = found;
     }
-    *nth = nth.and_then(|nth| nth.checked_sub(1));
 }

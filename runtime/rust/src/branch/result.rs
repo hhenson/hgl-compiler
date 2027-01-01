@@ -118,9 +118,20 @@ pub trait BranchResult: Stored + Default {
     /// Finds what each leaf observes outside the graph that is about to end.
     #[doc(hidden)]
     fn reach(links: &Self::Links, from: &mut Reach<'_>) -> Self::Held;
-    /// Tells who asks for the leaf `nth` what that observes.
+    /// Tells who asks for the leaf at the offset `output` what that observes. `at` is where
+    /// the output of the host lies.
     #[doc(hidden)]
-    fn give(held: &Self::Held, nth: &mut Option<u32>, into: &mut dyn Any);
+    fn give(held: &Self::Held, at: Link<Self>, output: u32, into: &mut dyn Any);
+    /// The same of a graph that lives: [`reach`](Self::reach) for that leaf alone, as each
+    /// of the graphs around asks for one after the other.
+    #[doc(hidden)]
+    fn seek(
+        links: &Self::Links,
+        from: &mut Reach<'_>,
+        at: Link<Self>,
+        output: u32,
+        into: &mut dyn Any,
+    );
     /// ERR-8.5. Copies what the endpoints in `held` published or lost on this walk, but
     /// for a leaf whose news [`retain`](Self::retain) gave already.
     #[doc(hidden)]
@@ -199,8 +210,22 @@ impl<V: Single> BranchResult for V {
         from.of(*link)
     }
 
-    fn give(held: &Beyond<Self>, nth: &mut Option<u32>, into: &mut dyn Any) {
-        beyond::give(held, nth, into);
+    fn give(held: &Beyond<Self>, at: Link<Self>, output: u32, into: &mut dyn Any) {
+        if at.offset() == output {
+            beyond::tell(held.as_ref().and_then(|held| held.again()), into);
+        }
+    }
+
+    fn seek(
+        link: &Link<Self>,
+        from: &mut Reach<'_>,
+        at: Link<Self>,
+        output: u32,
+        into: &mut dyn Any,
+    ) {
+        if at.offset() == output {
+            beyond::tell(from.of(*link), into);
+        }
     }
 
     fn follow(
@@ -336,8 +361,18 @@ impl<P: Retained> BranchResult for InPlace<P> {
         P::reach(links, from)
     }
 
-    fn give(held: &P::Held, nth: &mut Option<u32>, into: &mut dyn Any) {
-        P::give(held, nth, into);
+    fn give(held: &P::Held, at: Link<Self>, output: u32, into: &mut dyn Any) {
+        P::give(held, at.inside().parts(), output, into);
+    }
+
+    fn seek(
+        links: &P::Links,
+        from: &mut Reach<'_>,
+        at: Link<Self>,
+        output: u32,
+        into: &mut dyn Any,
+    ) {
+        P::seek(links, from, at.inside().parts(), output, into);
     }
 
     fn follow(
@@ -381,9 +416,18 @@ pub trait Retained: crate::composite::SnapshotParts {
     /// [`BranchResult::reach`] of the parts.
     #[doc(hidden)]
     fn reach(links: &Self::Links, from: &mut Reach<'_>) -> Self::Held;
-    /// [`BranchResult::give`] of the parts. It counts `nth` down by those that it has.
+    /// [`BranchResult::give`] for the parts at `at`.
     #[doc(hidden)]
-    fn give(held: &Self::Held, nth: &mut Option<u32>, into: &mut dyn Any);
+    fn give(held: &Self::Held, at: Spot<Self>, output: u32, into: &mut dyn Any);
+    /// [`BranchResult::seek`] for the parts at `at`.
+    #[doc(hidden)]
+    fn seek(
+        links: &Self::Links,
+        from: &mut Reach<'_>,
+        at: Spot<Self>,
+        output: u32,
+        into: &mut dyn Any,
+    );
     /// [`BranchResult::follow`] for the parts at `at`.
     #[doc(hidden)]
     fn follow(&mut self, held: &Self::Held, seen: &Seen<'_, '_>, at: Spot<Self>, told: &mut Told);
@@ -454,8 +498,16 @@ impl<T: Stored + Default + Clone> Retained for Stamped<T> {
         from.of(*link)
     }
 
-    fn give(held: &Beyond<T>, nth: &mut Option<u32>, into: &mut dyn Any) {
-        beyond::give(held, nth, into);
+    fn give(held: &Beyond<T>, at: Spot<Self>, output: u32, into: &mut dyn Any) {
+        if at.link().offset() == output {
+            beyond::tell(held.as_ref().and_then(|held| held.again()), into);
+        }
+    }
+
+    fn seek(link: &Link<T>, from: &mut Reach<'_>, at: Spot<Self>, output: u32, into: &mut dyn Any) {
+        if at.link().offset() == output {
+            beyond::tell(from.of(*link), into);
+        }
     }
 
     fn follow(&mut self, held: &Beyond<T>, seen: &Seen<'_, '_>, at: Spot<Self>, told: &mut Told) {
@@ -493,7 +545,9 @@ impl Retained for () {
 
     fn reach((): &(), _: &mut Reach<'_>) {}
 
-    fn give((): &(), _: &mut Option<u32>, _: &mut dyn Any) {}
+    fn give((): &(), _: Spot<Self>, _: u32, _: &mut dyn Any) {}
+
+    fn seek((): &(), _: &mut Reach<'_>, _: Spot<Self>, _: u32, _: &mut dyn Any) {}
 
     fn follow(&mut self, (): &(), _: &Seen<'_, '_>, _: Spot<Self>, _: &mut Told) {}
 
@@ -520,14 +574,29 @@ impl<A: Retained, B: Retained> Retained for Both<A, B> {
     }
 
     fn reach(links: &Self::Links, from: &mut Reach<'_>) -> Self::Held {
-        // In the order of the result's nodes.
-        let first = A::reach(&links.first, from);
-        (first, B::reach(&links.rest, from))
+        (A::reach(&links.first, from), B::reach(&links.rest, from))
     }
 
-    fn give((first, rest): &Self::Held, nth: &mut Option<u32>, into: &mut dyn Any) {
-        A::give(first, nth, into);
-        B::give(rest, nth, into);
+    fn give((first, rest): &Self::Held, at: Spot<Self>, output: u32, into: &mut dyn Any) {
+        if at.first().holds(output) {
+            A::give(first, at.first(), output, into);
+        } else {
+            B::give(rest, at.rest(), output, into);
+        }
+    }
+
+    fn seek(
+        links: &Self::Links,
+        from: &mut Reach<'_>,
+        at: Spot<Self>,
+        output: u32,
+        into: &mut dyn Any,
+    ) {
+        if at.first().holds(output) {
+            A::seek(&links.first, from, at.first(), output, into);
+        } else {
+            B::seek(&links.rest, from, at.rest(), output, into);
+        }
     }
 
     fn follow(&mut self, held: &Self::Held, seen: &Seen<'_, '_>, at: Spot<Self>, told: &mut Told) {
@@ -564,9 +633,21 @@ impl<P: Retained, const N: usize> Retained for Row<P, N> {
         links.iter().map(|links| P::reach(links, from)).collect()
     }
 
-    fn give(held: &Self::Held, nth: &mut Option<u32>, into: &mut dyn Any) {
-        for held in held.iter() {
-            P::give(held, nth, into);
+    fn give(held: &Self::Held, at: Spot<Self>, output: u32, into: &mut dyn Any) {
+        if let Some(nth) = at.element(output) {
+            P::give(&held[nth], at.nth(nth), output, into);
+        }
+    }
+
+    fn seek(
+        links: &Self::Links,
+        from: &mut Reach<'_>,
+        at: Spot<Self>,
+        output: u32,
+        into: &mut dyn Any,
+    ) {
+        if let Some(nth) = at.element(output) {
+            P::seek(&links[nth], from, at.nth(nth), output, into);
         }
     }
 

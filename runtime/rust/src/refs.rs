@@ -764,10 +764,8 @@ impl<T: Selected> Called for Resolver<T> {
             Job::Describe(node) => *node = Some(DESC),
             Job::Beyond(frame, _, into) => {
                 let name = &frame.split(self.at).1.own.out;
-                if let Some(into) = into.downcast_mut::<Beyond<T>>()
-                    && name.stamp() > crate::NEVER
-                {
-                    *into = self.beyond(name.inside().to);
+                if name.stamp() > crate::NEVER {
+                    beyond::tell(self.beyond(name.inside().to), into);
                 }
             }
             Job::Start(..) | Job::Mesh(..) | Job::Find(..) => {}

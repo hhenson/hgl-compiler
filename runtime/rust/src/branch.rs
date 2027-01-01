@@ -370,13 +370,13 @@ impl<K: Selector, V: BranchResult> Called for Host<K, V> {
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.wakes.find(hint);
             }
-            Job::Beyond(frame, leaf, into) => {
+            Job::Beyond(frame, output, into) => {
                 let own = &mut frame.split(self.at).1.own;
                 if let Some((_, index)) = &own.active {
                     let Branch { plan, result, .. } = &self.branches[*index];
                     let region = own.storage.frame.as_mut().expect("the branch is live");
-                    let held = V::reach(result, &mut Reach::new(plan, region.write()));
-                    V::give(&held, &mut Some(leaf), into);
+                    let mut from = Reach::new(plan, region.write());
+                    V::seek(result, &mut from, self.at.link(), output, into);
                 }
             }
             Job::Describe(node) => *node = Some(self.desc),

@@ -121,6 +121,12 @@ impl<T> Spot<T> {
         let at = self.0.at + offset as u32;
         Spot(Link { at, ..self.0 }, PhantomData)
     }
+
+    /// Whether that offset of the frame lies in it.
+    pub(crate) fn holds(self, at: u32) -> bool {
+        let inside = at.checked_sub(self.0.at);
+        inside.is_some_and(|inside| (inside as usize) < size_of::<T>())
+    }
 }
 
 impl<P> Spot<InPlace<P>> {
@@ -149,6 +155,13 @@ impl<T, const N: usize> Spot<Row<T, N>> {
     pub(crate) fn nth(self, nth: usize) -> Spot<T> {
         assert!(nth < N, "a row has no such element");
         self.field(offset_of!(Row<T, N>, 0) + nth * size_of::<T>())
+    }
+
+    /// The element in which that offset of the frame lies.
+    pub(crate) fn element(self, at: u32) -> Option<usize> {
+        let inside = at.checked_sub(self.0.at + offset_of!(Row<T, N>, 0) as u32)?;
+        let nth = (inside as usize).checked_div(size_of::<T>())?;
+        (nth < N).then_some(nth)
     }
 }
 

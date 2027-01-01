@@ -362,18 +362,19 @@ impl<V: BranchResult> Called for Host<V> {
             Job::Find(frame, hint, found) => {
                 *found = frame.split(self.at).1.own.own.wakes.find(hint)
             }
-            Job::Beyond(frame, leaf, into) => {
+            Job::Beyond(frame, output, into) => {
                 let State { live, held, .. } = &mut frame.split(self.at).1.own.own;
-                let reached;
-                let held = match live {
-                    Some(part) if !part.replacing => {
-                        reached = self.reach(part);
-                        reached.as_ref()
+                let at = self.at.link();
+                if let Some(part) = live.as_mut().filter(|part| !part.replacing) {
+                    if let Some(result) = &self.result {
+                        let mut from = Reach::new(&self.plan, part.frame.write());
+                        V::seek(result, &mut from, at, output, into);
                     }
-                    _ => held.as_ref(),
-                };
-                if let Some(held) = held.and_then(|held| held.downcast_ref::<V::Held>()) {
-                    V::give(held, &mut Some(leaf), into);
+                } else if let Some(held) = held
+                    .as_ref()
+                    .and_then(|held| held.downcast_ref::<V::Held>())
+                {
+                    V::give(held, at, output, into);
                 }
             }
             Job::Describe(desc) => *desc = Some(self.desc),

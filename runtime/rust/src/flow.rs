@@ -23,9 +23,9 @@ pub(crate) enum Job<'a, 'r> {
     Find(FrameMut<'a>, Time, &'a mut Found),
     /// Follow the remaining steps to a nested mesh selection (MESH-5).
     Mesh(FrameMut<'a>, &'a [(u32, u32)]),
-    /// Say what the leaf of its output with that number observes outside its graph, a
-    /// [`Beyond`](crate::beyond::Beyond) of the leaf's type (ERR-8.5). A node whose
-    /// output is its own says nothing.
+    /// Say what its output at that offset of the frame observes, or the leaf of it there: a
+    /// [`Beyond`](crate::beyond::Beyond) of the type that lies there (ERR-8.5). A node
+    /// whose output is its own says nothing.
     Beyond(FrameMut<'a>, u32, &'a mut dyn Any),
     /// Say which node it is.
     Describe(&'a mut Option<&'static NodeDesc>),

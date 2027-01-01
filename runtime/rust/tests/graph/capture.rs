@@ -798,7 +798,10 @@ fn held(w: Wiring) -> Vec<String> {
 enum Way {
     Selected,
     InABranch,
+    /// The branch gives what was selected in the part around it.
+    BeforeABranch,
     InAnotherPart,
+    BeforeAnotherPart,
     AfterAnotherPart,
 }
 
@@ -808,12 +811,19 @@ enum Way {
 /// before it has a value, which leaves that as it is.
 #[test]
 fn an_entry_outside_is_followed_after_the_part_has_ended() {
-    use Way::{AfterAnotherPart, InABranch, InAnotherPart, Selected};
+    use Way::{
+        AfterAnotherPart, BeforeABranch, BeforeAnotherPart, InABranch, InAnotherPart, Selected,
+    };
 
-    for (way, restart) in [Selected, InABranch, InAnotherPart, AfterAnotherPart]
-        .into_iter()
-        .flat_map(|way| [(way, false), (way, true)])
-    {
+    let ways = [
+        Selected,
+        InABranch,
+        BeforeABranch,
+        InAnotherPart,
+        BeforeAnotherPart,
+        AfterAnotherPart,
+    ];
+    for (way, restart) in ways.into_iter().flat_map(|way| [(way, false), (way, true)]) {
         let mut w = Wiring::new();
         let x = w.replay(vec![(0, 1), (1, -1)]);
         let late = w.replay(vec![(0, 1), (2, -1)]);
@@ -847,6 +857,14 @@ fn an_entry_outside_is_followed_after_the_part_has_ended() {
                         let (book, key) = (b.outer(book), b.outer(key));
                         b.select(book, key)
                     })
+                }
+                BeforeABranch => {
+                    let (on, entry) = (p.outer(on), p.select(book, key));
+                    p.if_then(CAP, on, |b| b.outer(entry))
+                }
+                BeforeAnotherPart => {
+                    let entry = p.select(book, key);
+                    p.capture_with_restart(CAP, false, |q| q.outer(entry)).value
                 }
                 InAnotherPart | AfterAnotherPart => {
                     let x = p.outer(x);
@@ -956,10 +974,11 @@ fn a_new_part_with_a_value_takes_over() {
 }
 
 /// ERR-8.5, TYPE-5. Each part of a composite follows or stays by where it lies, and wakes
-/// its own reader. It does so through a branch too, whose parts have nodes of their own.
+/// its own reader. It does so through a branch too, whose parts have nodes of their own,
+/// wherever the entry is selected.
 #[test]
 fn each_part_follows_its_own_endpoint() {
-    for branch in [false, true] {
+    for (branch, before) in [(false, false), (true, false), (true, true)] {
         let mut w = Wiring::new();
         let x = w.replay(vec![(0, 1), (1, -1)]);
         let y = w.replay(vec![(0, 5), (2, 6)]);
@@ -970,7 +989,13 @@ fn each_part_follows_its_own_endpoint() {
             let (x, y) = (p.outer(x), p.outer(y));
             let (book, key) = (p.outer(book), p.outer(key));
             p.node::<Guard>((), (x,));
-            if branch {
+            if before {
+                let (on, entry) = (p.outer(on), p.select(book, key));
+                p.if_then(CAP, on, |b| {
+                    let (entry, y) = (b.outer(entry), b.outer(y));
+                    [b.node::<Pass>(1, (y,)), entry, y]
+                })
+            } else if branch {
                 let on = p.outer(on);
                 p.if_then(CAP, on, |b| {
                     let (book, key, y) = (b.outer(book), b.outer(key), b.outer(y));
@@ -985,7 +1010,8 @@ fn each_part_follows_its_own_endpoint() {
         }
         w.result(x);
         let told = told(w);
-        assert_eq!(told, ["0 5", "1 10", "2 5", "2 6", "1 11"], "{branch}");
+        let expected = ["0 5", "1 10", "2 5", "2 6", "1 11"];
+        assert_eq!(told, expected, "branch {branch}, before {before}");
     }
 }
 

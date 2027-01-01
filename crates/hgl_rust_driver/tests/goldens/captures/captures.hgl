@@ -228,6 +228,11 @@ fn picked(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 {
     check(x)
     return if on { d[key] } else { x }
 }
+fn passed(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 {
+    check(x)
+    let price = d[key]
+    return if on { price } else { x }
+}
 fn same(x: i64) -> i64 { when valid(x) { return x } }
 fn own(d: dict<str, i64>, key: str, x: i64) -> i64 {
     check(x)
@@ -246,6 +251,8 @@ fn watched(d: dict<str, i64>, key: str, x: i64) -> i64 => capture{restart: false
 fn watched_again(d: dict<str, i64>, key: str, x: i64) -> i64 => capture(entry, d, key, x).value
 fn watched_branch(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 =>
     capture{restart: false}(picked, on, d, key, x).value
+fn watched_passed(on: bool, d: dict<str, i64>, key: str, x: i64) -> i64 =>
+    capture{restart: false}(passed, on, d, key, x).value
 fn watched_own(d: dict<str, i64>, key: str, x: i64) -> i64 => capture{restart: false}(own, d, key, x).value
 fn watched_inner(d: dict<str, i64>, key: str, x: i64, y: i64) -> i64 =>
     capture{restart: false}(inner, d, key, x, y).value
@@ -257,6 +264,7 @@ test an_entry_outside_the_part {
     assert eval watched([{"a": 1, "b": 2}, _, {"a": 3}, {"b": 4}, {"a": 5}], ["a"], [2, 0]) == [1, _, 3, _, 5]
     assert eval watched_again([{"a": 1}, _, {"a": 3}, _, {"a": 5}], ["a"], [2, 0, _, 3]) == [1, _, 3, 3, 5]
     assert eval watched_branch([true], [{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3]
+    assert eval watched_passed([true], [{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1, _, 3]
     assert eval watched_own([{"a": 1}, _, {"a": 3}], ["a"], [2, 0]) == [1]
     assert eval watched_inner([{"a": 1}, _, _, {"a": 3}], ["a"], [2, 0], [2, _, 0]) == [1, _, _, 3]
     assert eval watched_quote([{"a": Quote(bid: 1, ask: 2)}, _, {"a": Quote(bid: 3, ask: 4)}], ["a"], [2, 0]) == [102, _, 304]

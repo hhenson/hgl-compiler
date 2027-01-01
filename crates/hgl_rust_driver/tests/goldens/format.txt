@@ -74,7 +74,7 @@ ended
 passed
 test desk.text::a_graph_makes_a_text_of_a_value_of_parts
 eval 188
-cell 1 "2026-05-02 {\"a\",}"
+cell 1 "2026-05-02 {\\"a\\",}"
 ended
 eval 189
 cell 0 "1.0/2.0"
