@@ -896,7 +896,7 @@ fn constant(const n: i64) -> i64 => n
 fn above(value: i64) -> bool => value > 1
 fn selects(xs: rolling_window<i64, 3>, on: bool) -> rolling_window<i64, 3> => if on { xs }
 fn generic<T>(value: T) -> T => value
-struct Point { x: rolling_window<i64, 3> }
+struct Point<T> { x: T }
 fn counts(value: i64) -> i64 {
     let n = 1 + 1
     return value
@@ -915,7 +915,7 @@ fn instance(value: i64) -> i64 => generic(value)
         [
             "3: an `expect` line",
             "9: an `if` that gives a connection of `rolling_window<i64, 3>`",
-            "11: the field `x: rolling_window<i64, 3>` of the struct `Point`",
+            "11: the generic struct `Point`",
             "13: an ordinary statement in a graph",
             "18: an `if` in a graph",
             "21: a part of a connection",

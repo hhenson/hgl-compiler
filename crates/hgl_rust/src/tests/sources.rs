@@ -79,8 +79,10 @@ fn passes() -> bool {
 ",
     );
     assert_eq!(said, [""; 0]);
+    // A block can stand over several lines.
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(text.contains("self.last = (if "), "{text}");
-    assert!(text.contains("Some(7_i64)"), "{text}");
+    assert!(text.contains("Some({ 7_i64 })"), "{text}");
 }
 
 /// Each form that a source does not have yet is named where it stands.
