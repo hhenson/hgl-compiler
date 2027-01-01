@@ -12,6 +12,7 @@ use crate::emit::windows;
 use hgl_analyser::hir::{Expr, ExprKind};
 use hgl_lower::code::{Append, Bind, Effect, Otherwise, Over, Taken};
 use hgl_lower::code::{Block, Change, Choice, Statement, StatementKind, Value, ValueKind};
+use hgl_lower::endpoints::read_or_null;
 use std::borrow::Cow;
 
 impl Emitter<'_> {
@@ -248,6 +249,8 @@ fn named_endpoint(value: &Value) -> Option<Cow<'_, Expr>> {
         // ERR-12: a nullable proved present is still the endpoint it names.
         ValueKind::Proved(local) => Some(Cow::Owned(leaf(value, ExprKind::Narrowed(*local)))),
         ValueKind::Take(Taken::PresentChild, of) => named_endpoint(of),
+        // ERR-14: a nullable place takes a checked read as null where it fails.
+        ValueKind::OrNull(of) => read_or_null(of.expression()?).map(Cow::Borrowed),
         ValueKind::Typed(expr) => Some(Cow::Borrowed(expr)),
         _ => None,
     }
