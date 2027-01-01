@@ -377,6 +377,9 @@ impl Family for Endpoints {
                 match declared(emitter, scope, value) {
                     // TYPE-9: a field of an atomic entry belongs to its value.
                     Some(Declared::Payload) => None,
+                    // IDX-8, IDX-9, CAP-1: a property of the value, such as
+                    // a date's year, has no endpoint of its own.
+                    None if matches!(value.kind, ExprKind::Field { .. }) => None,
                     Some(Declared::Endpoint(_)) if keyed::holds_out_writes(emitter) => {
                         let view = emitter.read_endpoint_view(scope, value)?;
                         let at = emitter.source_location(value.at);

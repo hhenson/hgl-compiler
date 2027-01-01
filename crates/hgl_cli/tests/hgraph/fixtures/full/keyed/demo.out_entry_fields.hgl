@@ -1,6 +1,6 @@
 module demo.out_entry_fields
 
-# eval-run: compiler, 5 tests: guarded reads of fields of dictionary output entries #5360
+# eval-run: compiler, 6 tests: fields and properties of dictionary output entries #5360
 
 struct Quote {
     x: i64
@@ -89,5 +89,20 @@ test whole_entry {
     assert eval whole([1, 2]) == [
         {"c": Quote(x: 1, y: 2), "d": Quote(x: 1, y: 2)},
         {"c": Quote(x: 2, y: 3), "d": Quote(x: 2, y: 3)},
+    ]
+}
+
+# IDX-8, TIME-1, TIME-7: year is a property of the date read from the entry.
+fn dated(day: date) -> dict<str, date> {
+    inject out
+    when {
+        out["a"] = day
+        if valid(out["a"]) && out["a"].year == 2024 { out["leap"] = day }
+    }
+}
+test property_of_an_entry {
+    assert eval dated([@2024-02-29, @2025-03-01]) == [
+        {"a": @2024-02-29, "leap": @2024-02-29},
+        delta<dict<str, date>>(updated: {"a": @2025-03-01}),
     ]
 }
