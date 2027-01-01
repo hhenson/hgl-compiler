@@ -1,6 +1,6 @@
 module demo.missing_quote
 
-# eval-run: compiler, 4 tests: the reader of a whole entry with parts wakes when the key selects no entry (TIME-3, TIME-10, #5356)
+# eval-run: compiler, 5 tests: the reader of a whole entry with parts wakes when the key selects no entry (TIME-3, TIME-10, #5356)
 
 struct Quote {
     bid: i64
@@ -46,3 +46,15 @@ test whole_struct { assert eval e_quote([1], [5], [1, 2, 1, 2]) == ["has", "none
 test whole_tuple { assert eval e_pair([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
 test nested_struct { assert eval e_deal([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
 test fixed_list { assert eval e_row([1], [5], [1, 2, 1, 2]) == ["has", "none", "has", "none"] }
+
+# TIME-3, TIME-9: the loss is one wake. The alarm that comes due while the
+# key still selects nothing is no second one.
+fn alarmed(q: Quote) -> str {
+    inject alarm
+    start { schedule(alarm, 2us) }
+    when valid([]) { return if valid(q) { "has" } else { "none" } }
+    when scheduled() { return "alarm" }
+}
+fn e_alarm(k: i64, x: i64, y: i64) -> str => alarmed(quotes(k, x)[y])
+
+test lost_once { assert eval e_alarm([1], [5], [1, 2, _]) == ["has", "none", "alarm"] }

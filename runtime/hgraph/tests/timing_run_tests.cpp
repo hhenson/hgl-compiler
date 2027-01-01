@@ -190,64 +190,6 @@ TEST_CASE("a handled key read makes no loss of a value never seen (CAP-6, TIME-3
               {std::nullopt, std::nullopt, 8}) == false);
 }
 
-using Pair = hgraph::UnNamedTSB<hgraph::Field<"bid", Bid>, hgraph::Field<"ask", Bid>>;
-
-/// Publishes both fields at step 0.
-struct ProducePair {
-    static constexpr auto name = "test::produce_pair";
-
-    static void eval(hgraph::In<"step", Bid> step, hgraph::Out<Pair> out) {
-        if (step.value() == 0) {
-            hglrt::publish(hglrt::child<0>(out), i64{7});
-            hglrt::publish(hglrt::child<1>(out), i64{8});
-        }
-    }
-};
-
-/// Designates the pair at step 0, and nothing from step `at` on.
-struct WithdrawPair {
-    static constexpr auto name = "test::withdraw_pair";
-    static inline i64 at = 0;
-
-    static void eval(hgraph::In<"step", Bid> step,
-                     hgraph::In<"pair", Pair, hgraph::InputActivity::Passive, hgraph::InputValidity::Unchecked> pair,
-                     hgraph::Out<hgraph::REF<Pair>> out) {
-        if (step.value() == 0) {
-            out.set(pair.base().reference());
-        } else if (step.value() == at) {
-            out.set(hgraph::TimeSeriesReference::empty());
-        }
-    }
-};
-
-/// What a watch of a whole pair says at step 2, where its reference comes to
-/// designate nothing at step `at` and `step_one` stands for the evaluation at 1.
-std::optional<bool> lost_at_withdrawal(i64 at, void (*step_one)()) {
-    using Watch = WatchLossAfterStep<Pair>;
-    WithdrawPair::at = at;
-    Watch::record = {};
-    Watch::skip_step_one = step_one;
-    Watch::lost_at_step_two.reset();
-    Watch::check_step_two = [](const hgraph::TSInputView& input) { CHECK_FALSE(input.valid()); };
-    (void)hglrt::testing::run(
-        [](hgraph::Wiring& wiring, datetime) {
-            const auto step = replayed(wiring, hglrt::testing::Dense<i64>{0, 1, 2});
-            const auto pair = hgraph::wire<ProducePair>(wiring, step);
-            hgraph::wire<Watch>(wiring, hgraph::wire<WithdrawPair>(wiring, step, pair).as<Pair>(), step);
-        },
-        {});
-    return Watch::lost_at_step_two;
-}
-
-TEST_CASE("a withdrawn struct is lost in the cycle of the withdrawal alone (TIME-3, TIME-10, ERR-8)") {
-    const auto fails = [] { hglrt::count_failure({}); };
-    CHECK(lost_at_withdrawal(2, nullptr) == true);
-    CHECK(lost_at_withdrawal(1, nullptr) == false);
-    CHECK(lost_at_withdrawal(2, fails) == true);
-    // The failure kept the node from the loss at step 1, which is over at 2.
-    CHECK(lost_at_withdrawal(1, fails) == false);
-}
-
 using Growing = hgraph::TSL<hgraph::TS<i64>>;
 using WithList = hgraph::UnNamedTSB<hgraph::Field<"items", Growing>>;
 

@@ -12,7 +12,6 @@
 #include <hgraph/types/time_series/ts_delta.h>
 #include <hgraph/types/time_series/ts_input/detail.h>
 #include <hgraph/types/time_series/ts_input/target_link.h>
-#include <hgraph/types/time_series/ts_output.h>
 #include <hgraph/types/time_series/ts_output/forwarding.h>
 
 #include <algorithm>
@@ -245,6 +244,8 @@ bool lost_part(const View& child) {
 template <class View>
 bool changed(const View& view);
 
+bool part_held_before(const hgraph::TSDataView& part, hgraph::DateTime now);
+
 /// Whether the dictionary `data`, which held a value before the cycle `now` and
 /// lost none with an entry, holds none now. It was empty, or was cleared, so the
 /// cycle wrote each key that it has. With a key that the cycle did not write it
@@ -438,7 +439,11 @@ bool changed(const View& view) {
             }
             continue;
         }
-        if (lost_part(child)) {
+        // A fixed list that a selection forwards part by part has no record. A
+        // position that got a value and lost it in the cycle is no change.
+        if (lost_part(child) && (positions || schema->kind != hgraph::TSTypeKind::TSL ||
+                                 detail::child_before_cycle(view, index) == detail::Before::Held ||
+                                 part_held_before(part, now))) {
             return true;
         }
     }
@@ -534,8 +539,18 @@ detail::ListGrowth::Positions* detail::ListGrowth::positions(const hgraph::TSDat
         return &list_growth->positions_[&list.tracking()];
     }
     auto& entries = list_growth->positions_;
-    const auto found = entries.find(&list.tracking());
-    return list_growth->time_ == now && found != entries.end() ? &found->second : nullptr;
+    if (list_growth->time_ != now) {
+        return nullptr;
+    }
+    if (const auto found = entries.find(&list.tracking()); found != entries.end()) {
+        return &found->second;
+    }
+    // The writer's record is under the list that it owns. A growing list in the
+    // result of a selection is a link to that one.
+    const auto* link = hgraph::detail::target_link_storage(list);
+    return link != nullptr && link->structural_transition_time() != now
+               ? positions(link->producer_view(), now, false)
+               : nullptr;
 }
 
 void detail::ListGrowth::record(const hgraph::TSDataView& list, hgraph::DateTime now) {
@@ -988,8 +1003,7 @@ bool is_fixed_composite(const hgraph::TSValueTypeMetaData* schema) {
 
 /// Calls `visit` with each part, down to the ones with no parts of their own,
 /// that a struct, a tuple or a fixed list followed through a reference has a
-/// link for, and with the input that follows the reference to it. Stops where
-/// `visit` returns true, and returns whether one did.
+/// link for. Stops where `visit` returns true, and returns whether one did.
 template <class F>
 bool any_linked_part(const hgraph::TSInputView& input, F visit) {
     const auto& data = input.data_view();
@@ -1001,8 +1015,7 @@ bool any_linked_part(const hgraph::TSInputView& input, F visit) {
         auto part = input.indexed_child_at(index);
         // A part that is a composite too can follow a reference of its own.
         const bool found = is_fixed_composite(part.schema()) ? any_linked_part(part, visit)
-                                                             : part.is_bindable() &&
-                                                                   visit(part, input.is_bindable() ? input : part);
+                                                             : part.is_bindable() && visit(part);
         if (found) {
             return true;
         }
@@ -1013,7 +1026,7 @@ bool any_linked_part(const hgraph::TSInputView& input, F visit) {
 } // namespace
 
 void detail::watch_parts(const hgraph::TSInputView& input, bool watch) {
-    any_linked_part(input, [watch](hgraph::TSInputView& part, const hgraph::TSInputView&) {
+    any_linked_part(input, [watch](hgraph::TSInputView& part) {
         if (watch) {
             part.make_active();
         } else {
@@ -1023,30 +1036,11 @@ void detail::watch_parts(const hgraph::TSInputView& input, bool watch) {
     });
 }
 
-/// Whether `part` has no source now. hgraph gives the part's own link then.
-static bool is_unbound(const hgraph::TSInputView& part) {
-    const auto* link = hgraph::detail::target_link_storage(part.input_data_view());
-    return link != nullptr && !link->producer_view().valid();
-}
-
 bool detail::has_unbound_part(const hgraph::TSInputView& input) {
-    return any_linked_part(
-        input, [](const hgraph::TSInputView& part, const hgraph::TSInputView&) { return is_unbound(part); });
-}
-
-bool detail::unbound_in_cycle(const hgraph::TSInputView& input) {
-    return any_linked_part(input, [](const hgraph::TSInputView& part, const hgraph::TSInputView& follower) {
-        if (!is_unbound(part)) {
-            return false;
-        }
-        // The unbound link keeps no time. The output that holds the reference
-        // does: it was written in the cycle that took the source away.
-        const auto* holder = follower.bound_output().output();
-        if (holder == nullptr) {
-            return false;
-        }
-        const auto written = holder->data_view();
-        return written.valid() && written.last_modified_time() == part.evaluation_time();
+    return any_linked_part(input, [](const hgraph::TSInputView& part) {
+        // hgraph gives the part's own link here where it has no source.
+        const auto* link = hgraph::detail::target_link_storage(part.input_data_view());
+        return link != nullptr && !link->producer_view().valid();
     });
 }
 

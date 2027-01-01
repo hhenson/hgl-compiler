@@ -50,8 +50,7 @@ hgraph: partial
   holds a value, so moving a key to a missing entry wakes it (TIME-10, #5356,
   `demo.missing_quote`). A node keeps one of each input not required valid, if
   it has a timer, an `expect` line that reads an input, or a handler that does
-  not first ask for its wake. A loss in a cycle that a failure cut short is
-  over at a later evaluation (ERR-8, `runtime/hgraph/tests/timing_run_tests.cpp`).
+  not first ask for its wake. The loss is one wake: a later alarm is none.
 - Left: that wake in a node with no loss record, such as one whose only
   handler is `when modified(q) && valid([])`.
 - A struct, a tuple or a list of them with no valid part has no value (END-7),
