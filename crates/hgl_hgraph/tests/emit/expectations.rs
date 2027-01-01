@@ -357,7 +357,7 @@ fn an_instance_writes_its_lines() {
         ),
         (
             "applied",
-            "`function_0___",
+            "`function_0__demo_expects__inc_",
             format!("{greater}::of_i64_hgl(::hgl::demo_hgl::expects_hgl::m_::inc_hgl(x_hgl), 0)"),
             "expect f(x) > 0",
         ),
