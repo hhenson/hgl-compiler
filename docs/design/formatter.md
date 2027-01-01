@@ -318,7 +318,7 @@ hgl format [PATH...] [--check] [--width COLUMNS]
 hgl format --stdin [--name PATH]
 ```
 
-With no `PATH`, it formats the `source` and `tests` directories of `hgl.toml`, found as `hgl check` finds it. A directory is searched for `.hgl` files. A changed file is replaced as a whole, and its name is printed.
+With no `PATH`, it formats the `source` and `tests` directories of `hgl.toml`, found as `hgl check` finds it. The width is that of the nearest `hgl.toml` at or above each file. A directory is searched for `.hgl` files. A changed file is replaced as a whole, and its name is printed.
 
 | | Exit 0 | Exit 1 | Exit 2 |
 | --- | --- | --- | --- |
@@ -393,3 +393,5 @@ The four crates are enough: the prototype uses no other. These are the gaps it h
 6. **Command.** Exit codes, `--check` writes nothing, `--stdin` with a syntax error, the width from `hgl.toml`.
 
 Some fixtures test the layout itself (line breaks, the byte order mark), and many Rust tests name a line of a fixture. The fixtures are therefore not formatted in the repository. Core, std and the examples are, and CI runs `hgl format --check` on them.
+
+A change that formats a whole folder is a pull request of its own. Its commit goes into `.git-blame-ignore-revs`, which `git config blame.ignoreRevsFile .git-blame-ignore-revs` makes `git blame` look past. A commit that also changes code never goes in.
