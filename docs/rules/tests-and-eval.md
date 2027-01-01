@@ -296,6 +296,7 @@ parser: done
 runner: done
 
 - Rejection owners excluded (including whole-file owners), by `test` and by `check`, `doc`, `emit`, `build` and `run`, which report a met annotation's error as expected (#1940, hgl_spec#504); each case checked beside the whole surviving source, its tests and documentation examples among it, by every command; diagnostics and annotations matched one to one; an error inside a text block or block/documentation comment (including EOF inside an unclosed one) matches at the line it begins on, and an error in a declaration's documentation comment matches at the declaration's line where TST-12 redirects annotations there (hgl_spec#445); duplicate-file diagnostics for a file owner report once in the owner's file (hgl_spec#446)
+- A case leaves unread the surviving bodies that its item neither reaches nor changes; its errors are those of the whole check (#5260)
 
 ## TST-14
 

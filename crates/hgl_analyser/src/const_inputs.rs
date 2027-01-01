@@ -2269,7 +2269,7 @@ fn pack_inputs_of(
         .parameters
         .iter()
         .any(|parameter| parameter.pack.is_some())
-        .then(|| program.call_pack_inputs(callee, signature, arguments))
+        .then(|| program.call_pack_inputs(callee, callee.generics(), signature, arguments))
 }
 
 /// Use lexical bindings so a captured parameter keeps its original slot.
