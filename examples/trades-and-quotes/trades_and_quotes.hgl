@@ -113,6 +113,21 @@ test a_steady_quote_is_taken_as_an_optional_one {
     assert eval steady_bid(quote: [quote, moved]) == [99.5, _]
 }
 
+/** The quote of a venue with the desk's own bid in place of the venue's. */
+fn with_own_bid(own: f64, quote: VenueQuote?) -> VenueQuote? {
+    var next = quote
+    next.bid = own
+    return next
+}
+
+# GEN-21c, GEN-21g: the venue stops quoting, and the desk's bid stays.
+test an_own_bid_outlives_the_venue_quote {
+    let quote = VenueQuote(bid: 99.5, ask: 100.5)
+    assert eval with_own_bid(own: [99.75], quote: [quote, null]) ==
+        [VenueQuote(bid: 99.75, ask: 100.5), delta<VenueQuote>(removed: {"ask",})]
+    assert eval with_own_bid(own: [_, 99.75], quote: [null]) == [null, delta<VenueQuote>(bid: 99.75)]
+}
+
 # GEN-19: a constant member name selects the program's candidate.
 enum FillSide { buy, sell }
 

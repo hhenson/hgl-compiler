@@ -30,4 +30,6 @@ hgraph: partial
 - The node of a dictionary entry takes the key in the form it is given, K or `atomic<K>`, in a read and
   in the nested read of a write (GEN-21a.2, #5364). Tests: `demo.dictionary_selection`.
 - GEN-21g, IDX-7. A plain write through a dictionary or growing list follows the selection and restores what it leaves. Nested writes read intermediate children once (`demo.rebind_place`).
-- Live indices of fixed lists, compound writes through dynamic collections and atomic fields remain unsupported.
+- GEN-21c.7, GEN-21g.5. A place in a connection of a `T?` of a struct, a tuple, a list or a dictionary is written in its T, at any depth, with nothing read. A node keeps the null while the original holds one and nothing under it is valid (`hglrt::replaced_held`, `demo.nullable_rebind`, `examples.composition_through`). A nullable that the target has no temporal form for, such as one of a struct with a `Quote?` field, is refused as elsewhere (TYPE-14, #965, #1234).
+- A plain write at a live index of a fixed list follows the index (`demo.nullable_rebind`).
+- Live indices of fixed lists of abstract structs, compound writes through dynamic collections and atomic fields remain unsupported.
