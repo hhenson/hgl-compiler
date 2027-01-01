@@ -1402,9 +1402,9 @@ impl<'a> Typer<'a> {
             return (testing, Step::Done(None));
         }
         if matches!(requested, Some(Some(Type::Scalar(crate::Scalar::Bool))))
-            && self.positive_order_repeat(&testing)
+            && let Some(holds) = self.order_repeat(&testing)
         {
-            return (testing, Step::Done(Some(true)));
+            return (testing, Step::Done(Some(holds)));
         }
         // A mismatched arrow cannot hold through a cycle (GEN-16).
         if requested.is_some()
@@ -1435,9 +1435,9 @@ impl<'a> Typer<'a> {
         (testing, Step::Test)
     }
 
-    /// GEN-47.1: count a repeat through order conditions before GEN-16d
+    /// GEN-47: decide a repeat through plain order requirements before GEN-16d
     /// can exclude the ordering candidate that started the query.
-    fn positive_order_repeat(&self, testing: &Testing) -> bool {
+    fn order_repeat(&mut self, testing: &Testing) -> Option<bool> {
         let program = self.env.program;
         let plain_order = |step: &Testing| {
             !step.negated
@@ -1452,20 +1452,20 @@ impl<'a> Typer<'a> {
                 )
         };
         if !plain_order(testing) {
-            return false;
+            return None;
         }
         let active = &self.order_tests.active;
-        let Some(repeat) = active
+        let repeat = active
             .iter()
-            .position(|order| order.operands.as_slice() == testing.operands.as_slice())
-        else {
-            return false;
-        };
-        active[repeat..].iter().all(|order| order.guard.is_none())
-            && self
-                .solver
-                .requirements_since(active[repeat].requirement_mark)
-                .all(plain_order)
+            .position(|order| order.operands.as_slice() == testing.operands.as_slice())?;
+        if !self
+            .solver
+            .requirements_since(active[repeat].requirement_mark)
+            .all(plain_order)
+        {
+            return None;
+        }
+        Some(self.order_tests.repeat_refusal(repeat).is_none())
     }
 
     /// The step a call adds to the tests underway: its own test of its

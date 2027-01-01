@@ -77,6 +77,29 @@ impl OrderTests {
             .any(|test| test.requirement_mark == depth)
     }
 
+    /// GEN-47.1–2: a repeat through order conditions holds. A comparison
+    /// guard on the path leaves it out until the GEN-16f counted replay.
+    pub(super) fn repeat_refusal(&mut self, repeat: usize) -> Option<Location> {
+        let guard = self.active[repeat..].iter().find_map(|test| test.guard)?;
+        let test = &self.active[repeat];
+        if self.counted_repeat.as_ref() == Some(&test.operands) {
+            return None;
+        }
+        if self.counted_repeat.is_none()
+            && !self
+                .guard_repeats
+                .iter()
+                .any(|(seen, _, _)| seen == &test.operands)
+        {
+            self.guard_repeats.push((
+                test.operands.clone(),
+                guard,
+                test.requirement_mark.saturating_sub(self.requirement_base),
+            ));
+        }
+        Some(guard)
+    }
+
     /// Keep a definite requirement verdict before any enclosing negation.
     pub(in crate::values) fn record_requirement(
         &mut self,
