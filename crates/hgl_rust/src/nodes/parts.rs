@@ -726,8 +726,8 @@ impl Writer<'_> {
         self.assembled(make, &forms, assemble, depth)
     }
 
-    /// EXPR-2. The parts of `make`, each evaluated once in the order written and bound by
-    /// its place, and then put together by `assemble` in the order of the type. `forms` has
+    /// EXPR-2, TYPE-5. The parts of `make`, each evaluated once in the order written, with the
+    /// fields left out after them. Each is bound by its place, and all are then put together by `assemble` in the order of the type. `forms` has
     /// what is expected of each place and its Rust type.
     pub(super) fn assembled(
         &mut self,
@@ -742,6 +742,18 @@ impl Writer<'_> {
                 return self.missing_for(part.at, &reasons::MADE_PART, None);
             };
             let from = self.fitted(part, Some(repr), depth);
+            let _ = write!(text, "let temp{}: {ty} = {from}; ", place + 3);
+        }
+        // TYPE-5, UNIT-7. Then each field left out. A default has a scope of its own.
+        for field in &make.left_out {
+            let (place, at) = (field.place, field.value.at);
+            let Some((repr, ty)) = forms.get(place) else {
+                return self.missing_for(at, &reasons::MADE_PART, None);
+            };
+            if field.recursive {
+                return self.missing_for(at, &reasons::RECURSIVE_DEFAULT, None);
+            }
+            let from = self.sourced((&field.value, &field.source), repr, depth);
             let _ = write!(text, "let temp{}: {ty} = {from}; ", place + 3);
         }
         let parts = (0..forms.len()).map(|place| format!("temp{}", place + 3));

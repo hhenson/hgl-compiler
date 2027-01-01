@@ -18,7 +18,7 @@ pub use call::{
     Pending, Scoped, Source, Stop, Target, entries_list,
 };
 pub(crate) use call::{isolated, isolated_statements};
-pub use collection::{Changes, Collection, Move};
+pub use collection::{Changes, Collection, Comprehension, Move};
 pub use element::{Element, ElementHold};
 pub use format::{
     Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,
@@ -26,7 +26,7 @@ pub use format::{
 };
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
 pub(crate) use function::{locals, standing_alone, within_checks};
-pub use part::{Compare, Make, Member, Part, Step};
+pub use part::{Compare, Make, Member, Omitted, Part, Step};
 pub use value::{
     Constant, Flow, Propagation, ResultOp, Selection, Taken, Tested, Value, ValueKind, Values,
     Waking, null_only, question, struct_operand,

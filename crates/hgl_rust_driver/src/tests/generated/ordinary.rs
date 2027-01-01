@@ -463,3 +463,95 @@ passed
     let files = [("m.hgl", source), ("times.hgl", times)];
     assert_eq!(record(directory.path(), &files), expected);
 }
+
+/// TYPE-5, TYPE-7, TYPE-24, EXPR-2, EXPR-17, IDX-8 (#5306): fields left out, lists made by a
+/// loop, properties of scalars and members made from a value, in value functions, hooks and
+/// assertions, with the order of their failures.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn defaults_loops_and_properties_compile_and_run() {
+    let source = r#"module m
+enum Side { buy = 4, sell = 7 }
+const fn zero() -> i64 => 0
+const fn past(xs: list<i64>) -> i64 => xs[9]
+struct Quote {
+    bid: f64 = 1.5
+    note: str?
+    tags: list<i64> = [for i in 0..<3: i * i]
+}
+struct Slow { speed: i64 = 1 }
+struct Fast: Slow { speed = 3 }
+struct Box<T> {
+    value: T
+    more: list<T> = []
+}
+struct Checked {
+    first: i64
+    second: i64 = 1 // zero()
+}
+struct Pair {
+    a: i64
+    b: i64 = 2
+}
+const fn squares(n: i64) -> list<i64> => [for i in 0..<n: i * i]
+const fn fixed(by: i64) -> list<i64, 3> => [for i in 0..<3: i * by]
+const fn of_set(s: set<i64>) -> list<i64> => [for x in s: x + 1]
+const fn of_dict(d: dict<str, i64>) -> list<i64> => [for k, v in d: v]
+const fn nested(n: i64) -> list<list<i64>> => [for row in [for i in 0..<n: [i, i + 1]]: [for x in row: x * 2]]
+const fn shares(xs: list<i64>) -> list<i64> => [for x in xs: 6 // x]
+const fn cut(xs: list<i64>) -> list<i64> => xs[0:2]
+const fn year(d: datetime) -> i64 => d.year
+const fn micros(t: time) -> i64 => t.hour * 100 + t.minute + t.second + t.microsecond
+const fn side(n: i64) -> Side => Side(n)
+const fn named(n: str) -> Side => Side(n)
+fn quoted(x: f64) -> f64 {
+    when {
+        let q = Quote(note: "a")
+        return q.bid + x
+    }
+}
+fn made(x: i64) -> Pair { when { return Pair(a: x) } }
+fn total(p: Pair) -> i64 { when { return p.a + p.b } }
+fn both(x: i64) -> i64 => total(made(x))
+fn row(x: i64) -> list<i64, 2> { when { return [for i in 0..<2: x + i] } }
+fn second(xs: list<i64, 2>) -> i64 { when { return xs[1] } }
+fn walked(x: i64) -> i64 => second(row(x))
+fn day(d: date) -> i64 { when { return d.day } }
+test defaults {
+    let q = Quote()
+    assert q.bid == 1.5 && q.note == null && q.tags == [0, 1, 4]
+    assert Slow().speed == 1 && Fast().speed == 3
+    assert Box<i64>(value: 1).more == [] && Box<str>(value: "a").value == "a"
+    assert Checked(second: 5, first: 1).second == 5
+    assert raises("value.index_out_of_range") { Checked(first: past([1])) }
+    assert raises("numeric.division_by_zero") { Checked(first: 1) }
+}
+test loops {
+    assert squares(4) == [0, 1, 4, 9] && squares(0) == [] && squares(-1) == []
+    assert fixed(2) == [0, 2, 4]
+    assert of_set({4,}) == [5] && of_dict({"a": 2}) == [2]
+    assert nested(2) == [[0, 2], [2, 4]]
+    assert shares([1, 2]) == [6, 3] && cut([5, 6, 7]) == [5, 6]
+    assert raises("numeric.division_by_zero") { shares([1, 0]) }
+}
+test properties {
+    assert year(@2024-12-31T23:30Z) == 2024 && (@2024-02-29).month == 2
+    assert micros(@09:30:05.000012) == 947
+    assert convert<bytes>("ab").is_contiguous
+}
+test members {
+    assert side(7) == Side.sell && named("buy") == Side.buy
+    assert raises("enum.no_member") { side(5) }
+    assert raises("enum.no_member") { named("BUY") }
+}
+test hooks {
+    assert eval quoted([1.0]) == [2.5]
+    assert eval both([1, 2]) == [3, 4]
+    assert eval walked([1, 5]) == [2, 6]
+    assert eval day([@2024-02-29]) == [29]
+}
+"#;
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(made.matches("\npassed\n").count(), 5, "{made}");
+}

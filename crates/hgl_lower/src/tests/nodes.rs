@@ -7,7 +7,8 @@ use hgl_analyser::{Injectable, LocalKind};
 use hgl_diagnostics::Diagnostics;
 
 use crate::code::{
-    Block, Change, Changes, Collection, Effect, Statement, StatementKind, Step, Value, ValueKind,
+    Block, Change, Changes, Collection, Effect, Over, Source, Statement, StatementKind, Step,
+    Value, ValueKind,
 };
 use crate::nodes::{Timer, Work, is_input, is_out, is_reference};
 
@@ -233,8 +234,7 @@ const fn n(ys: list<S, 2>, i: i64) -> i64 {{
 
 /// TIME-1, TIME-9, TYPE-5, EXPR-2: a read and a question of a part of an input
 /// have the way to it beside the typed leaf, and a value put together its parts in
-/// the order written. A field left to its default has a scope of its own, so that
-/// construction has no plan.
+/// the order written. A field left to its default follows them, with the scope of that.
 #[test]
 fn a_part_and_a_construction_have_plans() {
     let program = program(&[(
@@ -281,7 +281,76 @@ fn short(x: f64) -> Quote { when { return Quote(bid: x) } }
     let make = returned("made").make.as_ref().unwrap();
     let places: Vec<_> = make.parts.iter().map(|(place, _)| *place).collect();
     assert_eq!(places, [1, 0]);
-    assert!(returned("short").make.is_none());
+    let make = returned("short").make.as_ref().unwrap();
+    assert!(matches!(make.parts.as_slice(), [(0, _)]));
+    let [field] = make.left_out.as_slice() else {
+        panic!("{make:?}");
+    };
+    assert_eq!((field.place, field.recursive), (1, false));
+    assert!(matches!(field.source, Source::Default(_)));
+}
+
+/// TYPE-5, TYPE-7, EXPR-17, IDX-8, UNIT-7: a construction that leaves fields out, a list made
+/// by a loop, a property of a scalar and a member made from a number or a name have plans
+/// beside the typed leaves.
+#[test]
+fn the_other_forms_of_value_code_have_plans() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+enum Side { buy, sell }
+struct Quote {
+    bid: i64
+    note: str?
+    tags: list<i64> = [for i in 0..<2: i]
+}
+const fn made() -> Quote => Quote(bid: 1)
+const fn listed(n: i64) -> list<i64> => [for i in 0..<n: i * n]
+const fn fixed(d: dict<str, i64>) -> list<list<i64, 2>> => [for k, v in d: [for i in 0..<2: v]]
+const fn year(d: date) -> i64 => d.year
+const fn numbered(n: i64) -> Side => Side(n)
+",
+    )]);
+    let mut diagnostics = Diagnostics::new();
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let module = program.module_index("m").unwrap();
+    let given = |name: &str| -> &Value {
+        let id = (module, declaration(&program.modules[module], name));
+        let function = lowered.functions.get(id, None).unwrap();
+        let StatementKind::Give(Some(value)) = &function.body.statements[0].kind else {
+            panic!("a value");
+        };
+        assert!(matches!(value.kind, ValueKind::Typed(_)), "{value:?}");
+        value
+    };
+    let make = given("made").make().unwrap();
+    let [note, tags] = make.left_out.as_slice() else {
+        panic!("{make:?}");
+    };
+    assert!(note.place == 1 && note.value.null_only && matches!(note.source, Source::Null));
+    // The name of the loop is a local of the default alone.
+    let Source::Default(scope) = &tags.source else {
+        panic!("{tags:?}");
+    };
+    assert_eq!((tags.place, scope.locals.len()), (2, 1));
+    assert!(matches!(tags.value.collection(), Some(Collection::Each(_))));
+
+    let each = |value: &Value| match value.collection() {
+        Some(Collection::Each(each)) => (**each).clone(),
+        other => panic!("{other:?}"),
+    };
+    let listed = each(given("listed"));
+    assert!(matches!(listed.over, Over::Range { .. }));
+    assert_eq!((listed.names.len(), listed.passes), (1, None));
+    let rows = each(given("fixed"));
+    assert!(matches!(rows.over, Over::Values { .. }));
+    assert_eq!((rows.names.len(), rows.passes), (2, None));
+    assert_eq!(each(&rows.entry).passes, Some(2));
+
+    let year = given("year").member().unwrap();
+    assert!(year.of.local() == Some(0) && matches!(year.step, Step::Member(0)));
+    assert_eq!(given("numbered").enum_from().unwrap().local(), Some(0));
 }
 
 /// TIME-8, TIME-9, END-5, CAP-4, CAP-8: what a hook asks of its run has a plan beside the

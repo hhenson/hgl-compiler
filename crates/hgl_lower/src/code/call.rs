@@ -10,7 +10,7 @@
 //! A call that cannot be bound is a [`Call`] too: [`Call::target`] or
 //! [`Call::stop`] says why, and the target reports it in its own words.
 
-use super::{Reads, Value, ValueKind, Values};
+use super::{Reads, Value, Values};
 use crate::calls::{DefaultValue, LeftOut, changes, left_out, runtime_arguments};
 use crate::copies::{Copies, place_of};
 use crate::graphs::returning;
@@ -440,12 +440,53 @@ impl Pending {
         let body = default.body();
         let copies = Copies::of(program, &body);
         let values = Values::settled(program, &body, instances, operations, &copies, self);
+        // The default can be made for this call alone. Its indexes are forgotten before it
+        // is dropped, as another expression can then have their addresses.
+        let before = self.selectors.open();
         let value = if recursive {
             values.typed(default)
         } else {
             values.value(default)
         };
+        self.selectors.close(before);
         (body, value)
+    }
+}
+
+impl Values<'_> {
+    /// UNIT-7. The value of `default`, which is that of the parameter or the field `of`,
+    /// with its scope. The flag is true where `of` is being lowered already: the default
+    /// then has no end, and its value stays typed.
+    pub(super) fn scoped(
+        &self,
+        default: &DefaultValue<'_>,
+        of: Expanding,
+    ) -> (Value, Scoped, bool) {
+        let program = self.program;
+        let expanding = &self.calls.pending.expanding;
+        let recursive = expanding.borrow().contains(&of);
+        if !recursive {
+            expanding.borrow_mut().push(of);
+        }
+        let (body, value) = self.aside(|| {
+            self.calls.pending.lower_default(
+                program,
+                self.calls.instances,
+                self.calls.operations,
+                default,
+                recursive,
+            )
+        });
+        if !recursive {
+            expanding.borrow_mut().pop();
+        }
+        let scope = Scoped {
+            locals: super::locals(program, &body),
+            body,
+            of,
+            raises: DefaultRead::of(default),
+        };
+        (value, scope, recursive)
     }
 }
 
@@ -908,22 +949,9 @@ impl Values<'_> {
                 Some(LeftOut::Default(default)) => {
                     let (module, declaration) = call.declaration.expect("a named default");
                     let of = (module, declaration, declared);
-                    let expanding = &self.calls.pending.expanding;
-                    let recursive = expanding.borrow().contains(&of);
+                    let (value, scope, recursive) = self.scoped(&default, of);
                     if recursive {
                         stop(Stop::Recursive, default.at);
-                    } else {
-                        expanding.borrow_mut().push(of);
-                    }
-                    let (body, value) = self.calls.pending.lower_default(
-                        program,
-                        self.calls.instances,
-                        self.calls.operations,
-                        &default,
-                        recursive,
-                    );
-                    if !recursive {
-                        expanding.borrow_mut().pop();
                     }
                     // EXPR-5, TYPE-14, UNIT-8: null takes the selected
                     // nullable parameter's type. Its generic source type
@@ -945,13 +973,7 @@ impl Values<'_> {
                     } else {
                         Pass::Value
                     };
-                    let raises = DefaultRead::of(&default);
-                    let source = Source::Default(Box::new(Scoped {
-                        locals: super::locals(program, &body),
-                        body,
-                        of,
-                        raises,
-                    }));
+                    let source = Source::Default(Box::new(scope));
                     argument(
                         value,
                         crate::simple::fitted_literal(&default),
@@ -965,21 +987,7 @@ impl Values<'_> {
                 // default to be omitted: it is taken to have a default of
                 // `null`".
                 Some(LeftOut::Null) => {
-                    let value = Value {
-                        at,
-                        ty: parameter.ty.clone(),
-                        fails: false,
-                        changes: false,
-                        null_only: true,
-                        kind: ValueKind::Literal(super::Constant::Written(Literal::Null)),
-                        part: None,
-                        member: None,
-                        compare: None,
-                        make: None,
-                        collection: None,
-                        result_op: None,
-                        waking: None,
-                    };
+                    let value = Value::null(at, parameter.ty.clone());
                     let held = parameter.ty.clone();
                     argument(
                         value,

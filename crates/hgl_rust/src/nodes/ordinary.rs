@@ -28,6 +28,7 @@ use super::values::Uncalled;
 use crate::collections::PATH as COLLECTIONS;
 use crate::composites::{Shape, member, together};
 use crate::graphs::CMP;
+use crate::natives;
 
 impl Writer<'_> {
     /// EXPR-8, EXPR-9. A struct, a tuple or a list put together as an ordinary value.
@@ -75,6 +76,19 @@ impl Writer<'_> {
                     self.held_value(&of.of, depth),
                     member(*place)
                 );
+            }
+            (Step::Member(place), Some(Repr::Scalar(_)))
+                if let Some(read) = natives::property(&of.of.ty, *place, "temp3") =>
+            {
+                // IDX-8, TYPE-24. `is_contiguous` needs no look at the octets, but what gives
+                // them is evaluated.
+                let held = self.held_value(&of.of, depth);
+                let name = if of.of.ty == Type::Scalar(Scalar::Bytes) {
+                    "_"
+                } else {
+                    "temp3"
+                };
+                return format!("{{ let {name} = &{held}; {read} }}");
             }
             (Step::Member(place), Some(Repr::Moved(Shape::Members(_)))) => {
                 return self.moved_field(&of.of, *place, depth);

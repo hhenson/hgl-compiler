@@ -201,8 +201,10 @@ hgl-rust: partial
   have a field that is an enum, a nullable of a scalar or an enum, a tuple or a fixed
   list. A tuple or a list can hold structs. An optional field that a trace leaves
   out is null. The change of such a field in a record is that of the nullable (#5302).
-- Left: a field that a node leaves out or to its default, and in a connection an abstract
-  struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
+- A construction in value code can leave a field out: it has its default, lowered in a scope
+  of its own, or null, after the written fields (`hgl_lower::code::Omitted`, #5306).
+- Left: a default that can raise a failure in a function that gives a `result` (ERR-5), and
+  in a connection an abstract struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
   a set, a dictionary or a window.
 
 ## TYPE-6
@@ -313,8 +315,10 @@ hgl-rust: partial
 - A member is a part of a struct, a tuple or a fixed list on a connection too (#5302).
 - A member converts from and to its number, and to its name, in value code and lifted
   (OPS-6, OPS-7). A lifted function takes a member as a setting.
+- A construction from a number or a name is written in value code, and fails with
+  `enum.no_member` (#5306).
 - Left: a member as a key, and as a `const` argument of a node or a
-  graph; and a construction from a number or a name.
+  graph.
 
 ## TYPE-8
 
@@ -1213,8 +1217,9 @@ hgraph: partial
 hgl-rust: partial
 
 - The flat byte value helper preserves both the octets and their allocation
-  through `contiguous`. The shared cases test both. Segmented byte storage,
-  constants and `is_contiguous` emission still wait.
+  through `contiguous`. The shared cases test both. `is_contiguous` of an
+  ordinary value is true, as the octets are in one block (#5306). Segmented byte
+  storage and constants still wait.
 
 ## TYPE-25
 

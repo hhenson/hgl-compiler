@@ -34,6 +34,7 @@ hgl_lower::refusal_catalogue! {
     CORE_CALLS_BACK = "a core specialization that calls back into the program", Some("GEN-16"), None;
     ENDPOINT_QUESTION = "the `{}` endpoint question", Some("TIME-9"), None;
     ENUM_ARGUMENT = "an enum argument without a native representation", Some("NATIVE-7"), None;
+    ENUM_FROM = "a member of `{}` made from a value", Some("TYPE-7"), None;
     EVAL_ARGUMENT = "an unrecognized `eval` argument form", Some("CEVAL-1"), None;
     EVAL_PLAN = "an `eval` without a run plan", Some("CEVAL-1"), None;
     EXPANDED_ARGUMENT = "an expanded native argument", Some("NATIVE-7"), None;
@@ -90,6 +91,7 @@ hgl_lower::refusal_catalogue! {
     RAISING_DEFAULT = "a default that can raise a failure, where a function that gives a `result` is called or calls", Some("ERR-5"), None;
     RANGE_BINDING = "a range `for` loop without a single binding", Some("CTRL-15"), None;
     RECORD_TYPE = "the record of a result of type `{}`", Some("CEVAL-1"), None;
+    RECURSIVE_DEFAULT = "a field default that makes a struct with the same default", Some("TYPE-5"), None;
     RESULT_INPUT_PART = "a part of an input as the result", Some("TIME-7"), None;
     // ERR-14, ERR-15, TYPE-14: the rule is that of the value that is read.
     RESULT_PAYLOAD = "a result or child payload", None, None;

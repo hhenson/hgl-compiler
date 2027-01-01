@@ -108,6 +108,9 @@ impl<'a> Writer<'a> {
         let intrinsic = self.repr(&value.ty);
         let intrinsic = intrinsic.as_ref();
         let composite = matches!(expected, Some(Repr::Composite));
+        if composite && let Some(made) = self.row_by_loop(value, depth) {
+            return made;
+        }
         if composite && !self.composes(value) {
             return self.missing_for(at, &reasons::VALUE_HERE, Some(&value.ty.to_string()));
         }
@@ -133,6 +136,7 @@ impl<'a> Writer<'a> {
                 self.part(of, value, composite, depth)
             }
             _ if let Some(of) = value.collection() => self.collection(of, value, depth),
+            _ if let Some(from) = value.enum_from() => self.member_from(from, value, depth),
             _ if let Some(of) = value.member() => self.member(of, value, depth),
             _ if let Some(of) = value.compare() => self.compare(of, value, depth),
             _ if let Some(make) = value.make() => {
@@ -426,14 +430,25 @@ impl<'a> Writer<'a> {
         self.operation(call, signature, native, at, depth)
     }
 
-    /// UNIT-7. A default has its own local IDs and can call other functions.
+    /// An argument of a call, as one of the form `repr`.
     pub(super) fn argument(
         &mut self,
         argument: &hgl_lower::code::Argument,
         repr: &Repr,
         depth: usize,
     ) -> String {
-        if let Source::Default(scope) = &argument.source {
+        self.sourced((&argument.value, &argument.source), repr, depth)
+    }
+
+    /// UNIT-7, TYPE-5. The value of an argument or of a field, which comes from `source`. A
+    /// default has its own local IDs and can call other functions.
+    pub(super) fn sourced(
+        &mut self,
+        (value, source): (&Value, &Source),
+        repr: &Repr,
+        depth: usize,
+    ) -> String {
+        if let Source::Default(scope) = source {
             let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &scope.locals);
             nested.testing = self.testing;
             nested.gives_result = self.gives_result;
@@ -445,10 +460,10 @@ impl<'a> Writer<'a> {
             {
                 return self.missing_for(read.at, &reasons::RAISING_DEFAULT, None);
             }
-            nested.piece.text = nested.fitted(&argument.value, Some(repr), depth);
+            nested.piece.text = nested.fitted(value, Some(repr), depth);
             self.piece.expression(nested.finish())
         } else {
-            self.fitted(&argument.value, Some(repr), depth)
+            self.fitted(value, Some(repr), depth)
         }
     }
 

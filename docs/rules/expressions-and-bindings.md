@@ -518,7 +518,10 @@ hgraph: partial
 hgl-rust: partial
 
 - A comprehension over a range in a graph wires a pass for each position, and gives a fixed list of scalars, tuples or fixed lists (`graphs::comprehensions`, #5192). Tests: `tests::maps`, the golden `map_lists`.
-- Left: one over a collection or a connection, and one whose count only wiring knows.
+- One in value code walks as a `for` does (`hgl_lower::code::Comprehension`), also in a graph
+  where no part of it is a connection (#5306).
+- Left: one in a graph over a collection or a connection that gives connections, and one of
+  connections whose count only wiring knows.
 
 ## EXPR-18
 
