@@ -389,20 +389,14 @@ pub(crate) fn dict_literal(entries: &[String]) -> String {
 }
 
 fn members_text<K: Value>(members: &[K]) -> String {
-    let text = |member: &K| {
-        let mut out = String::new();
-        member.write_text(&mut out, true);
-        out
-    };
-    set_literal(&sorted(members.iter().map(text).collect()))
+    set_literal(&sorted(members.iter().map(K::literal).collect()))
 }
 
 fn entries_text<K: Value, V: Value>(entries: &[(K, V)]) -> String {
     let text = |(key, value): &(K, V)| {
-        let mut out = String::new();
-        key.write_text(&mut out, true);
+        let mut out = key.literal();
         out.push_str(": ");
-        value.write_text(&mut out, true);
+        value.write_literal(&mut out);
         out
     };
     dict_literal(&sorted(entries.iter().map(text).collect()))
@@ -463,6 +457,26 @@ mod tests {
     const BARRED: &str = "value.write_after_invalidate";
 
     type Book = Dict<i64, i64>;
+
+    /// TST-4, LEX-12: members and entries are literals, in the order of the bytes of
+    /// those. `:` comes before `Z`, so a whole minute is after its first second.
+    #[test]
+    fn temporal_members_are_in_the_order_of_their_literals() {
+        use hgl_value_rules::temporal::DateTime;
+        let [minute, second] = [0, 1_000_000].map(|at| DateTime::from_micros(at).unwrap());
+        let members = "{@1970-01-01T00:00:01Z, @1970-01-01T00:00Z}";
+        assert_eq!(SetEdit::Whole(vec![minute, second]).to_text(), members);
+        let delta = DictDelta {
+            updated: vec![(1, minute)],
+            removed: vec![],
+        };
+        assert_eq!(
+            DictEdit::Delta(delta).to_text(),
+            "delta<dict<i64, datetime>>(updated: {1: @1970-01-01T00:00Z})"
+        );
+        let list = ListEdit::Whole(vec![minute]);
+        assert_eq!(list.to_text(), "[@1970-01-01T00:00Z]");
+    }
 
     /// What one evaluation does.
     type Acts<'a, T> = &'a dyn Fn(&mut Out<'_, T>) -> Result<(), Fault>;
