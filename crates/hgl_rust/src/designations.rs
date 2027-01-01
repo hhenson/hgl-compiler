@@ -267,7 +267,7 @@ impl Pass<'_> {
                         made.join(&operand(source, &[], &last, frame));
                     }
                 }
-                let returns = selection.gives.iter();
+                let mut returns = selection.gives.iter();
                 let returns = returns.any(|output| matches!(output, Output::Returned(_)));
                 if returns || frame.returned != Carried::default() {
                     frame.returned.lost = Some(SELECTED);
@@ -345,7 +345,7 @@ impl Pass<'_> {
         at: Location,
         inputs: &[Carried],
         temps: &Temps,
-        frame: &mut Frame,
+        frame: &Frame,
     ) -> Carried {
         match what {
             Wired::Call { call, .. } => {

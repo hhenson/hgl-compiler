@@ -11,6 +11,7 @@ use hgl_analyser::{Declaration, DeclarationKind, Role};
 use hgl_lower::Lowered;
 use hgl_lower::instances::Instance;
 
+use crate::designations::Designations;
 use crate::{PROGRAM, runtime};
 
 /// Rust's reserved words, those kept for later among them (edition 2024). HGL
