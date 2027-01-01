@@ -1007,19 +1007,36 @@ impl Workspace {
                 last_lines(&printed, 20)
             ));
         }
-        // What failed first and what the compiler said of it, without
-        // the command `ninja` prints on the line after.
-        let failure = match printed.find("FAILED:") {
-            Some(first) => {
-                let mut lines = printed[first..].lines();
-                let head = lines.next().unwrap_or_default().trim_end();
-                let said: Vec<&str> = lines.skip(1).take(20).collect();
-                format!("{head}\n{}", said.join("\n"))
-            }
-            None => last_lines(&printed, 20),
-        };
-        Err(format!("the build of its executable failed:\n{failure}"))
+        Err(format!(
+            "the build of its executable failed:\n{}",
+            first_failure(&printed)
+        ))
     }
+}
+
+/// What `printed`, the output of a failed build, says of the step that
+/// failed first: its name, the lines with the compiler's errors, and then the
+/// start of the rest, without the command `ninja` prints after the name. An
+/// error can stand far below the notes of the templates that led to it, so
+/// its line comes before them.
+fn first_failure(printed: &str) -> String {
+    let Some(first) = printed.find("FAILED:") else {
+        return last_lines(printed, 20);
+    };
+    let mut lines = printed[first..].lines();
+    let head = lines.next().unwrap_or_default().trim_end();
+    // The step's output ends where `ninja` names another step or stops.
+    let (errors, rest): (Vec<&str>, Vec<&str>) = lines
+        .skip(1)
+        .take_while(|line| {
+            !["FAILED:", "ninja: ", "["]
+                .iter()
+                .any(|next| line.starts_with(next))
+        })
+        .partition(|line| line.contains("error:"));
+    let said = errors.into_iter().take(10).chain(rest.into_iter().take(20));
+    let said: Vec<&str> = std::iter::once(head).chain(said).collect();
+    said.join("\n")
 }
 
 /// Use the SDK's include and link paths for every native build tool.
@@ -1371,10 +1388,39 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        Workspace, changed_object_outputs, ninja_path, object_prefixes, quoted,
+        Workspace, changed_object_outputs, first_failure, ninja_path, object_prefixes, quoted,
         snapshot_object_outputs,
     };
     use crate::hgraph::stamp::{PreviousBuild, Stamp};
+
+    /// #5645: an error below the notes of its templates is shown, before
+    /// them, and what another step printed is not.
+    #[test]
+    fn a_failed_build_shows_its_errors_first() {
+        let notes = "forwards.h:70:5: required from here\n".repeat(40);
+        let printed = format!(
+            "[1/3] compile a.cpp\nFAILED: [code=1] obj/a.o\ng++ -c a.cpp\n\
+             {notes}forwards.h:70:9: error: use of deleted function\n   70 | start(node);\n\
+             [2/3] compile b.cpp\nFAILED: [code=1] obj/b.o\ng++ -c b.cpp\n\
+             b.cpp:1:1: error: another\nninja: build stopped: subcommand failed.\n"
+        );
+        let said = first_failure(&printed);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(
+            lines[..3],
+            [
+                "FAILED: [code=1] obj/a.o",
+                "forwards.h:70:9: error: use of deleted function",
+                "forwards.h:70:5: required from here",
+            ]
+        );
+        assert_eq!(lines.len(), 22);
+        assert!(!said.contains("another") && !said.contains("g++"), "{said}");
+        assert_eq!(
+            first_failure("ninja: error: no input\n"),
+            "ninja: error: no input"
+        );
+    }
 
     /// #3789: the other inventory must not enter an unrelated directory
     /// or wait on a second name for the lock it already holds.
