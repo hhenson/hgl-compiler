@@ -784,8 +784,13 @@ fn record_cases(
         let mut ran = ended.state.is_ok();
         let code = ended.record(&report, &mut *out)?;
         if code == Some(0) && !complete {
-            ran = false;
-            writeln!(out, "error: {} did not report a test result", names[0])?;
+            // A result without the end of its suite is of a case that ran.
+            ran = codes[0].is_some();
+            writeln!(
+                out,
+                "error: {} did not report a complete test result",
+                names[0]
+            )?;
             codes[0] = Some(1);
         } else if let Some(code) = code {
             codes[0] = Some(code);
@@ -986,6 +991,18 @@ mod tests {
         assert_eq!(batch.codes, [Some(0), None]);
         let unknown = run(&[missing], &mut record)?;
         assert_eq!((unknown.codes, unknown.ran), (vec![Some(1)], false));
+        // A case with a result has run, also where the end of its suite is missing.
+        let passing = &names[..1];
+        let child = start_cases(tree, &program, passing, 1, group)?;
+        let mut ended = wait_cases(child, deadline);
+        ended.log = tempfile::tempfile()?;
+        writeln!(
+            ended.log,
+            r#"{{ "type": "test", "name": "{}", "event": "ok" }}"#,
+            names[0]
+        )?;
+        let cut = record_cases(ended, passing, group, &mut record)?;
+        assert_eq!((cut.codes, cut.ran, cut.retry), (vec![Some(1)], true, true));
         // A program that cannot start has run no case, with and without JSON.
         let absent = Program {
             crate_dir: PathBuf::new(),
