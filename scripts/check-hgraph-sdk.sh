@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run ignored SDK cases with fixed libtest threads and native jobs per case.
 set -euo pipefail
-jobs=${1:?expected JOBS CASES [--gate|--integration|--full-parallel|--full [--part I/N]] [--packed PROGRAM|Cargo options]}
+jobs=${1:?expected JOBS CASES [--gate|--integration|--full-parallel|--full [--part I/N]|--release-runtime] [--packed PROGRAM|Cargo options]}
 cases=${2:?expected CASES}
 shift 2
 if [[ ! $jobs =~ ^[1-9][0-9]*$ || ! $cases =~ ^[1-9][0-9]*$ || $cases -gt $jobs ]]; then
@@ -14,7 +14,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL=$jobs
 mode=--gate
 sanitized=false
 case "${HGL_CPP_FLAGS:-}" in *-fsanitize=*) sanitized=true; mode=--full ;; esac
-case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full-parallel|--full) mode=$1; shift ;; esac
+case "${1:-}" in --gate|--gate-runtime|--gate-rest|--integration|--full-parallel|--full|--release-runtime) mode=$1; shift ;; esac
 if [[ $mode = --full-parallel && $sanitized = true ]]; then
     echo 'SDK --full-parallel needs a plain build' >&2
     exit 2
@@ -39,6 +39,7 @@ fi
 gate=crates/hgl_cli/tests/hgraph/gate.txt
 integration=${gate%/*}/integration.txt
 optimisation=build_reuse::native_optimisation_levels_preserve_results_and_reuse
+release_runtime=build_reuse::native_build_ignores_inherited_header_search_paths
 results=$(mktemp -d "${TMPDIR:-/tmp}/hgl-sdk.XXXXXXXX")
 trap 'rm -rf "$results"' EXIT
 
@@ -134,7 +135,10 @@ check_run() {
     ' "$log" >> "$results/passed" || { echo 'SDK harness did not report a complete passing run' >&2; return 1; }
 }
 
-if [[ $mode = --case ]]; then
+if [[ $mode = --release-runtime ]]; then
+    printf '%s\n' "$release_runtime" > "$results/expected"
+    check_run "$results/log" 1 --exact -- "$release_runtime"
+elif [[ $mode = --case ]]; then
     printf '%s\n' "$selected" > "$results/expected"
     check_run "$results/log" 1 --exact -- "$selected"
 elif [[ $mode = --integration ]]; then
@@ -194,8 +198,7 @@ elif [[ $mode != --full && $mode != --full-parallel ]]; then
     done
     [[ $status -eq 0 ]] || exit "$status"
 else
-    # Libtest ORs its filters. An empty substring lists every ignored test,
-    # even if Cargo forwarded a positional filter.
+    # Libtest ORs its filters. An empty substring overrides positional filters.
     run_logged "$results/list" --list --ignored --format=terse --color=never ""
     sed -n 's/: test$//p' "$results/list" | LC_ALL=C sort > "$results/expected"
     [[ -s $results/expected ]] || { echo 'no SDK cases selected' >&2; exit 1; }
@@ -206,29 +209,30 @@ else
         echo "SDK optimisation case must belong to the full list and the gate: $optimisation" >&2
         exit 1
     fi
-    if [[ $mode = --full-parallel ]]; then
-        [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
-        LC_ALL=C sort "$integration" > "$results/excluded"
-        LC_ALL=C sort -cu "$results/excluded"
-        if grep -Fxq "$optimisation" "$results/excluded"; then
-            echo 'SDK optimisation case must belong to the parallel plain run' >&2
-            exit 1
+    # The ordinary poisoned-CPATH build has its own nightly and release step.
+    {
+        printf '%s\n' "$release_runtime"
+        if [[ $mode = --full-parallel ]]; then
+            [[ -s $integration ]] || { echo 'missing or empty SDK integration list' >&2; exit 1; }
+            cat "$integration"
+        elif [[ $sanitized = true ]]; then
+            printf '%s\n' "$optimisation"
         fi
-    elif [[ $sanitized = true ]]; then
-        printf '%s\n' "$optimisation" > "$results/excluded"
+    } > "$results/exclusions"
+    LC_ALL=C sort "$results/exclusions" > "$results/excluded"
+    LC_ALL=C sort -cu "$results/excluded"
+    if [[ $mode = --full-parallel ]] && grep -Fxq "$optimisation" "$results/excluded"; then
+        echo 'SDK optimisation case must belong to the parallel plain run' >&2
+        exit 1
     fi
-    if [[ -f $results/excluded ]]; then
-        # Reject stale names so the disjoint parallel and serial
-        # lists together cover every ignored case reported by --list.
-        LC_ALL=C comm -13 "$results/expected" "$results/excluded" > "$results/unknown"
-        if [[ -s $results/unknown ]]; then
-            echo 'SDK exclusions must belong to the full list' >&2
-            cat "$results/unknown" >&2
-            exit 1
-        fi
-        LC_ALL=C comm -23 "$results/expected" "$results/excluded" > "$results/parallel"
-        mv "$results/parallel" "$results/expected"
+    LC_ALL=C comm -13 "$results/expected" "$results/excluded" > "$results/unknown"
+    if [[ -s $results/unknown ]]; then
+        echo 'SDK exclusions must belong to the full list' >&2
+        cat "$results/unknown" >&2
+        exit 1
     fi
+    LC_ALL=C comm -23 "$results/expected" "$results/excluded" > "$results/parallel"
+    mv "$results/parallel" "$results/expected"
     if [[ -n $part ]]; then
         # Every N-th name: the parts together hold each case once.
         awk -v part="${part%/*}" -v parts="${part#*/}" 'NR % parts == part % parts' "$results/expected" > "$results/part"
@@ -240,13 +244,9 @@ else
         cp "$results/expected" "$inventory"
         exit 0
     fi
-    if [[ -n $part || -f $results/excluded ]]; then
-        names=()
-        while IFS= read -r name; do names+=("$name"); done < "$results/expected"
-        check_run "$results/log" "$cases" --exact -- "${names[@]}"
-    else
-        check_run "$results/log" "$cases"
-    fi
+    names=()
+    while IFS= read -r name; do names+=("$name"); done < "$results/expected"
+    check_run "$results/log" "$cases" --exact -- "${names[@]}"
 fi
 LC_ALL=C sort "$results/passed" > "$results/sorted"
 diff -u "$results/expected" "$results/sorted"
