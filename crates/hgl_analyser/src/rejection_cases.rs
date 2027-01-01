@@ -84,7 +84,7 @@ impl Surviving {
     }
 
     /// The types of each store key, without the rest.
-    pub(crate) fn into_keys(self) -> ProgramKeys {
+    pub(crate) fn into_program_keys(self) -> ProgramKeys {
         self.keys
     }
 

@@ -52,7 +52,7 @@ clean-up itself.
 | 5 | Constants | The value of a compile-time constant; the bounded reader of an expression whose value is known (`known_constants`); written constant operands, type inputs and generic defaults (`constant_terms`); the warning where brackets are read as a set or a dictionary, with the text to write (`brackets`); a written operand and its owner, as the readers of this layer and the typing pass share it (`written_use`); putting arguments in the place of parameters, the bound on what a type then weighs, and what the parameters of a pattern stand for in a given type (`substitution`) |
 | 6 | Declarations | Each written type, signature and field; generic kinds; graph or node; projecting declared types through packs (`pack_types`); inspecting type parts for size and key checks (`type_parts`); what an interface and an adaptor declare, and core's types for them (`services`); an operator's declared laws (`laws`) |
 | 7 | Typing: state | The state of one read: the reader `Typer`, its mark and taking back (`values/typer`), locals and what is proved of them, modes, results and their undo journal, solver and selection state; the data a read keeps for its readers (`values/read_state`) |
-| 8 | Typing: type relations | A body's written types and explicit arguments, checked as they are read (`values/sizes`); whether a value fits a place, a place inside a value (`values/places`), a temporal input or `ref` endpoint a hook names (`values/references`), the pack entry a `let` holds (`values/held_entries`), result forms, deltas, sizes, connections; which argument takes which parameter or field (`values/slots`), what a call or its place says of generic parameters (`values/unification`), the terms of a call (`values/call_terms`); null proofs (`values/null_tests`) and type-query captures (`values/type_queries`) using nullability and local types supplied by their callers |
+| 8 | Typing: type relations | A body's written types and explicit arguments, checked as they are read (`values/sizes`); whether a value fits a place, a place inside a value (`values/places`), a temporal input or `ref` endpoint a hook names (`values/references`), the pack entry a `let` holds (`values/held_entries`), result forms, deltas, sizes, connections; which argument takes which parameter or field (`values/slots`), what a call or its place says of generic parameters (`values/unification`), the terms of a call (`values/call_terms`), what a core `map` or `reduce` gives its callback (`values/callback_bindings`); null proofs (`values/null_tests`) and type-query captures (`values/type_queries`) using nullability and local types supplied by their callers |
 | 9 | Typing: generic selection | What a generic parameter stands for, whether `requires` holds, which candidate, packs; bound-aware omission (`values/requirements`); what a call asks of an operator (`values/requests`); the entries of a pack passed on (`values/pack_entries`); what a function given to a call is read with (`values/callback_evidence`); the readings kept to be used again (`values/readings`); the request for an instance, made once for its key (`values/instance_requests`) |
 | 10 | Typing: calls | A call: of one function (`values/calls`), by operator, by symbol; the call that comes out of a selection (`values/selected_calls`); the pattern of a formatting call (`formatting`); functions given by name (`values/function_arguments`); a service's options, and what an adaptor reads and assigns (`values/services`) |
 | 11 | Typing: expressions | The forms of an expression: literals, names, sequences (`values/expressions`), members, slices, the parts of a result (`values/results`); `getattr_` with a constant name and replay of deferred operators (`values/attribute_reads`); dense and timed traces (`values/traces`), values published whole or as a change (`values/publications`) |
@@ -88,7 +88,8 @@ reason = "R3: ..."
 
 A door's uses keep their row and stay in every total but one:
 `largest_cycle_without_doors` leaves them out, so it shows what moving code can
-still fix. A dependency is left out only when all its uses are doors' calls. The
+still fix. A dependency is left out only when all its uses are doors' calls. A function
+given by name is a use and no call, so no door covers it. The
 guard fails where a door's call is no longer made, is made more often, or does
 not go to a higher layer; the same call from another function is no door. A new
 door, or a new use of one, needs the architect. `check-analyser-layers` also
@@ -114,8 +115,7 @@ defined, and what a macro expands to is not read.
 
 ## Counts
 
-There are 11 upward dependencies with 12 uses. After excluding door calls,
-one with one use remains: `values/requirements` on `const_inputs`.
+There are 10 upward dependencies with 11 uses, and each use is a door's call.
 
 | Count | Meaning |
 | --- | --- |

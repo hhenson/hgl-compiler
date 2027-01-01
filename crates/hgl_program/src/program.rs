@@ -1643,7 +1643,7 @@ pub struct Declaration {
     /// The whole written range, recorded before analysis.
     pub(crate) span: Span,
     /// The declaration's owner in the body store (#1254), whose site
-    /// index `Typer::node_at` answers as (#1469). A stand-in has the
+    /// index finds what is written at a span (#1469). A stand-in has the
     /// owner of what it reads: a test's, a store or run statement's, an
     /// `instantiate` item's. `None` for a stand-in for a written query
     /// that no declaration or `instantiate` item holds.

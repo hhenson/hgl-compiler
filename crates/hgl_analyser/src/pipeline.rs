@@ -181,7 +181,7 @@ impl RejectionChecks<'_> {
     pub fn check_file_errors(&self, files: &[ParsedFile], diagnostics: &mut Diagnostics) -> bool {
         self.errors_in(View::TestErrors.into(), diagnostics, |asked, found| {
             let (program, checks) = analyse_in(files, found, asked);
-            (program, checks.surviving.into_keys())
+            (program, checks.surviving.into_program_keys())
         })
     }
 

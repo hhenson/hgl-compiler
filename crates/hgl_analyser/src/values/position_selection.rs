@@ -14,11 +14,10 @@
 //! (hgl_spec#406), which no candidate can do: a candidate would take the
 //! function as a value and return it. So the selection is built in. It is
 //! keyed to the resolved declaration, never to the spelling of the call:
-//! a program's own `at_position` is an ordinary operator. This module
-//! also binds mapped arguments to the callback parameters they supply.
+//! a program's own `at_position` is an ordinary operator.
 
 use crate::declared::substitute_within;
-use crate::hir::{Argument as CallArgument, Callee, Expr, ExprKind, PackKey};
+use crate::hir::ExprKind;
 use crate::program::{DeclarationKind, OperatorRef, Program};
 use crate::types::{Argument, Detail, Scalar, Signature, Type};
 use crate::values::call_terms::CallKeys;
@@ -194,124 +193,4 @@ impl Typer<'_> {
         let at = placed(substitute_within(&public.parameters[1].ty, &bindings), &own);
         whole(&at).then(|| fitted_input_pattern(&position.value, &at).unwrap_or(at))
     }
-}
-
-/// The checked static callback of a core `map` or `reduce` (CTRL-7).
-pub(crate) fn collection_callback<'p, 'a>(
-    program: &'p Program,
-    (module, declaration): (usize, usize),
-    arguments: &'a [CallArgument],
-    name: &str,
-) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
-    if Some(module) != program.core() {
-        return None;
-    }
-    let owner = &program.modules[module];
-    let declared = &owner.declarations[declaration];
-    if declared.name != name {
-        return None;
-    }
-    let Detail::Callable(signature) = &owner.details[declaration] else {
-        return None;
-    };
-    let slot = signature
-        .parameters
-        .iter()
-        .position(|item| item.name == "f")?;
-    let callback = &arguments
-        .iter()
-        .find(|arg| arg.parameter == Some(slot))?
-        .value;
-    let ExprKind::StaticCallable(target) = &callback.kind else {
-        return None;
-    };
-    Some((signature, callback, target))
-}
-
-/// One ordinary parameter of a `map`'s callback, and what the call gives it.
-pub(crate) struct MapBinding<'p, 'a> {
-    /// Its position among the callback type's parameters.
-    pub parameter: usize,
-    /// The parameter itself.
-    pub item: &'p crate::FunctionParameter,
-    /// The argument of its pack key, with its place in the written list.
-    pub given: Option<(usize, &'a CallArgument)>,
-}
-
-impl MapBinding<'_, '_> {
-    /// Whether the parameter is a `const` one (FN-1).
-    pub(crate) fn is_constant(&self) -> bool {
-        self.item
-            .declared()
-            .is_some_and(|declared| declared.constant)
-    }
-
-    /// The child's argument for a `const` parameter that is given one: the
-    /// written value whole, with its place in the written list.
-    pub(crate) fn configuration(&self) -> Option<(usize, CallArgument)> {
-        let (source, argument) = self.given.filter(|_| self.is_constant())?;
-        Some((
-            source,
-            CallArgument {
-                parameter: Some(self.parameter),
-                pack: None,
-                value: argument.value.clone(),
-            },
-        ))
-    }
-}
-
-/// MAP-2: bind the dependent pack of a call of `map` to its callback's
-/// ordinary `parameters`. The same keys select fixed and dynamic children.
-pub(crate) fn map_bindings<'p, 'a>(
-    map: &Signature,
-    parameters: &'p [crate::FunctionParameter],
-    arguments: &'a [CallArgument],
-) -> Option<Vec<MapBinding<'p, 'a>>> {
-    let pack = map.parameters.iter().position(|item| item.name == "args")?;
-    let ordinary = parameters.iter().enumerate().filter(|(_, item)| {
-        item.declared()
-            .is_none_or(|declared| !declared.configuration)
-    });
-    Some(
-        ordinary
-            .enumerate()
-            .map(|(ordinal, (parameter, item))| {
-                let key = item.name().map_or(PackKey::Position(ordinal), |name| {
-                    PackKey::Name(name.to_string())
-                });
-                let given = arguments.iter().enumerate().find(|(_, argument)| {
-                    argument.parameter == Some(pack) && argument.pack.as_ref() == Some(&key)
-                });
-                MapBinding {
-                    parameter,
-                    item,
-                    given,
-                }
-            })
-            .collect(),
-    )
-}
-
-/// MAP-7: the callback and its argument bindings for a fixed-size core map.
-pub(crate) fn fixed_map_bindings<'a>(
-    program: &Program,
-    callee: &Callee,
-    arguments: &'a [CallArgument],
-) -> Option<(&'a Callee, Vec<MapBinding<'a, 'a>>)> {
-    let (module, declaration) = callee.declaration()?;
-    if !matches!(
-        program.modules[module].declarations[declaration].kind,
-        DeclarationKind::Implementation(crate::Role::Temporal, _)
-    ) {
-        return None;
-    }
-    let (signature, callback, target) =
-        collection_callback(program, (module, declaration), arguments, "map")?;
-    let parameters = match (target, &callback.ty) {
-        (Callee::Anonymous(function), _) => &function.template.parameters,
-        (_, Type::Function(function)) => &function.parameters,
-        _ => return None,
-    };
-    Some((target, map_bindings(signature, parameters, arguments)?))
 }
