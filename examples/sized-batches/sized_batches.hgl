@@ -399,6 +399,7 @@ test a_batch_size_is_computed_from_the_venues {
 
 /** One slot's readings: by default, as many as the venues send (GEN-2d). */
 struct SlotReadings<const N: i64 = readings_for(VENUES)> { values: list<f64, N> }
+
 const fn slot_mean(slot: SlotReadings) -> f64 => mean(slot.values)
 
 test a_slot_holds_the_readings_of_every_venue {
