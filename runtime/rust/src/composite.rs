@@ -66,23 +66,6 @@ registered! {
     [A: Stored, B: Stored] Both<A, B> { Self { first, rest } }
 }
 
-/// The side of a [`Both`] in which an offset of the frame lies.
-pub(crate) enum Side<A, B> {
-    First(Spot<A>),
-    Rest(Spot<B>),
-}
-
-impl<A, B> Spot<Both<A, B>> {
-    /// The side in which that offset lies, for a caller who knows that one has it.
-    pub(crate) fn side(self, at: u32) -> Side<A, B> {
-        if self.first().holds(at) {
-            Side::First(self.first())
-        } else {
-            Side::Rest(self.rest())
-        }
-    }
-}
-
 /// The elements of a list of a fixed length.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Row<T, const N: usize>(pub [T; N]);

@@ -47,7 +47,7 @@ pub(crate) use slab::{Others, Slab};
 use crate::config::Settings;
 use crate::outer::Up;
 pub(crate) use crate::places::LayoutId;
-use crate::places::{BLOCK_ALIGN, Slots, copied, frame_place};
+use crate::places::{BLOCK_ALIGN, Slots, frame_place};
 pub use crate::wakes::Wakes;
 
 /// What a use of an offset on a frame of another layout reports.
@@ -132,6 +132,17 @@ pub unsafe trait Stored: 'static + Send + Sync {
     }
 }
 
+/// `Clone` and `Copy`, whatever `T` is: `derive` would ask that `T` has them.
+macro_rules! copied {
+    ($($name:ty),*) => {$(
+        impl<T> Clone for $name {
+            fn clone(&self) -> Self {
+                *self
+            }
+        }
+        impl<T> Copy for $name {}
+    )*};
+}
 copied!(Off<T>, Link<T>, Spot<T>);
 
 /// Offset in one layout. The invariant marker `fn(T) -> T` prevents coercions.

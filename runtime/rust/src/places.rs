@@ -1,7 +1,6 @@
 //! The arithmetic of blocks: where a value lies in one, and which block of a
 //! [`Slab`](crate::memory::Slab) a slot lies in. It touches no memory, so it
-//! stands outside `memory`. So do the number that tells layouts apart and the macro that
-//! makes an offset `Copy`.
+//! stands outside `memory`. So does the number that tells layouts apart.
 
 use std::any::type_name;
 use std::num::NonZeroU32;
@@ -21,19 +20,6 @@ impl LayoutId {
         LayoutId(next.expect("a process makes fewer than 2^32 layouts"))
     }
 }
-
-/// `Clone` and `Copy`, whatever `T` is: `derive` would ask that `T` has them.
-macro_rules! copied {
-    ($($name:ty),*) => {$(
-        impl<T> Clone for $name {
-            fn clone(&self) -> Self {
-                *self
-            }
-        }
-        impl<T> Copy for $name {}
-    )*};
-}
-pub(crate) use copied;
 
 /// The alignment of a block, the most that a value in it may need.
 pub(crate) const BLOCK_ALIGN: usize = 16;

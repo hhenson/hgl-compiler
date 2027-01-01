@@ -1278,6 +1278,17 @@ rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
 ```
 
+The annotation of `mixed_currencies` names the code `type.mismatch`. The
+compiler itself says what a code means and which rules are behind it,
+with no network:
+
+```console
+$ hgl explain type.mismatch
+type/type.mismatch: the source is rejected
+Category: type
+...
+```
+
 To try adding a library, work in a copy of this example. The first
 command adds std to `hgl.toml` and writes `hgl.lock`. Run the second after
 a new release to raise the requirement to the newest version your
