@@ -752,12 +752,14 @@ dependencies = [
  "hgl_runner",
  "hgl_rust",
  "hgl_source",
+ "hgl_test_host",
  "hgl_test_paths",
  "hgl_value_rules",
  "serde",
  "serde_json",
  "tempfile",
  "toml",
+ "walkdir",
 ]
 
 [[package]]
