@@ -2,6 +2,7 @@
 // selected (control.h; CTRL-13, CTRL-14, CTRL-15).
 
 #include <hglrt/control.h>
+#include <hglrt/timing.h>
 
 #include <hgraph/runtime/nested_bindings.h>
 #include <hgraph/types/graph_wiring.h>
@@ -36,6 +37,8 @@ struct Selected {
     /// The selector's value whose branch it sampled, none where no branch is
     /// selected.
     hgraph::Value key;
+    /// CTRL-13: the last cycle that selected a branch, even one with no value.
+    hgraph::DateTime selected_at = hgraph::MIN_DT;
     /// The last cycle in which a selection in the selected branch sampled the
     /// result it gives this one, and that selection.
     hgraph::DateTime sampled_within = hgraph::MIN_DT;
@@ -233,6 +236,7 @@ struct SelectedResult {
         if (selected.sampled_within != now) {
             selected.within = node.input(now).indexed_child_at(selection_input).bound_output().owner_node().pointer();
         }
+        selected.selected_at = now;
         sample(node.output(now), selected.within);
         // CTRL-13: "a tick of that value, its sample included, passes through
         // the outer `if` once". hgraph copies a branch's designation to the
@@ -293,6 +297,12 @@ bool is_selected_result(const hgraph::WiringPortRef& port) {
 }
 
 } // namespace
+
+bool selected_this_cycle(const hgraph::TSOutputView& source) {
+    const auto owner = source.owner_node();
+    return owner.valid() && is_named(owner.schema(), selected_result_name) &&
+           selected_of(owner).selected_at == source.evaluation_time();
+}
 
 void note_held(const hgraph::TSOutputView& output) {
     if (auto* link = hgraph::detail::mutable_target_link_storage(output.data_view())) {

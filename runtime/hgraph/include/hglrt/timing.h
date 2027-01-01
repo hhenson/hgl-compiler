@@ -60,6 +60,24 @@ bool ticked(const E& input) {
 /// supplies the fallback.
 [[nodiscard]] std::optional<bool> lost_in_cycle(const hgraph::TSInputView& input, bool empty);
 
+namespace detail {
+
+/// TIME-3, TIME-10: hgraph follows a struct, a tuple or a fixed list through a
+/// reference by a link for each part. When the reference comes to designate
+/// nothing it unbinds each link and tells the readers of that part, but not
+/// those of the whole. This makes the reader of the whole `input` observe each
+/// part too, or no longer. Does nothing for another input.
+void watch_parts(const hgraph::TSInputView& input, bool watch);
+
+/// Whether a part of such an `input` has no source now.
+[[nodiscard]] bool has_unbound_part(const hgraph::TSInputView& input);
+
+/// CTRL-13, TIME-3: whether this result sampled a branch in the current
+/// cycle, including an empty branch whose binding left no move record.
+[[nodiscard]] bool selected_this_cycle(const hgraph::TSOutputView& source);
+
+} // namespace detail
+
 /// What a node's state keeps of an input from one evaluation to the next,
 /// for `LossWatch`.
 struct InputRecord {
@@ -103,7 +121,15 @@ class [[nodiscard]] LossWatch {
           lost_(moved_ && !fn_valid(input) && loses(input, record, started)) {}
     ~LossWatch() {
         const bool active = fn_is_active(input_);
-        record_ = {.valid = active && (moved_ ? fn_valid(input_) : record_.valid),
+        const bool valid = active && (moved_ ? fn_valid(input_) : record_.valid);
+        // Only an input that holds a value can lose one. hgraph keeps the
+        // parts observed while the input follows the same reference.
+        if (valid && (!record_.valid || input_.base().delta_is_sampled_rebind())) {
+            detail::watch_parts(input_.base(), true);
+        } else if (!active && record_.active) {
+            detail::watch_parts(input_.base(), false);
+        }
+        record_ = {.valid = valid,
                    .active = active,
                    .failures = failures_interrupting_evaluation()};
     }
@@ -135,19 +161,25 @@ class [[nodiscard]] LossWatch {
         if (started == view.evaluation_time()) {
             return false;
         }
-        // Use the reader's previous observation when producer evidence is
-        // unavailable. After a failure that observation may be stale.
         const bool failed = record.failures != failures_interrupting_evaluation();
+        // TIME-10: hgraph leaves no record of a reference that came to
+        // designate nothing in the parts it unbinds. The reader held a value
+        // as its last evaluation ended and has missed no cycle since, so it
+        // lost it now. After a failure the record cannot tell when.
+        if (!failed && record.valid && detail::has_unbound_part(view)) {
+            return true;
+        }
         // CTRL-13, TIME-3: a forwarding result can lose its producer as
-        // the branch starts. The new storage cannot say what the reader
-        // held. With no interrupted evaluation, the active reader saw
-        // the old value and now sees none, even for a collection.
-        if (record.active && record.valid && !failed) {
+        // the branch starts. After a failure, require evidence of a
+        // selection in this cycle as well as the reader's old value.
+        if (record.active && record.valid) {
             const auto source = view.bound_output();
-            if (source.bound() && source.forwarding()) {
+            if (source.bound() && source.forwarding() && (!failed || detail::selected_this_cycle(source))) {
                 return true;
             }
         }
+        // Use the reader's previous observation when producer evidence is
+        // unavailable. After a failure that observation may be stale.
         const bool empty = failed ? view.modified() : record.valid;
         return lost_in_cycle(view, empty).value_or(record.valid || failed);
     }
