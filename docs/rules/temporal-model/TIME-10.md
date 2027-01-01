@@ -110,5 +110,6 @@ hgl-rust: partial
   struct, a tuple or a fixed list is followed alone (#4608).
 - A member of a `map` that follows one part of its entry does not hear of it again where
   another walk at the same time edits only a sibling (TIME-3, CTRL-13, #5261).
+  So too where the member that gives the entry puts it together from parts (#5267).
   Tested in `graph::rewalk`.
 - General composite references and other generated references remain open.
