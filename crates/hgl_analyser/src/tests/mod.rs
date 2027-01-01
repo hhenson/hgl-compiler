@@ -866,8 +866,7 @@ fn constant_selections(modules: usize, uses: usize) -> [usize; 2] {
     let ranked = |name: &str| {
         format!(
             "struct {name} {{ rank: i64 }}\n\
-             impl const fn compare_(lhs: {name}, rhs: {name}) -> CmpResult => \
-             compare_(lhs.rank, rhs.rank)\n"
+             impl const fn compare_(lhs: {name}, rhs: {name}) -> CmpResult => .less\n"
         )
     };
     let shared = format!(
@@ -879,18 +878,15 @@ fn constant_selections(modules: usize, uses: usize) -> [usize; 2] {
         let mut text = format!(
             "module m{module}\nuse shared as s\n{}\
              struct Flag<const B: bool> {{ value: i64 }}\n\
-             native const fn flag<const B: bool>() -> Flag<B>\n\
-             const low: Own = Own(rank: 1)\n\
-             const high: Own = Own(rank: 2)\n\
-             const less: s::Shared = s::Shared(rank: 1)\n\
-             const more: s::Shared = s::Shared(rank: 2)\n",
+             native const fn flag<const B: bool>() -> Flag<B>\n",
             ranked("Own")
         );
         for used in 0..uses {
             text += &format!(
-                "const fn own{used}() -> Flag<true> => flag<(low < high)>()\n\
-                 const fn same{used}() -> Flag<false> => flag<(low == high)>()\n\
-                 const fn both{used}() -> Flag<true> => flag<(less < more)>()\n"
+                "const fn own{used}() -> Flag<true> => flag<(Own(rank: 1) < Own(rank: 2))>()\n\
+                 const fn same{used}() -> Flag<false> => flag<(Own(rank: 1) == Own(rank: 2))>()\n\
+                 const fn both{used}() -> Flag<true> => \
+                 flag<(s::Shared(rank: 1) < s::Shared(rank: 2))>()\n"
             );
         }
         files.push((format!("m{module}.hgl"), text));

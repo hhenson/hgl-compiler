@@ -13,6 +13,7 @@ mod arithmetic;
 mod branches;
 mod composites;
 mod keyed;
+mod lines;
 mod maps;
 mod nodes;
 mod ordinary;
@@ -175,6 +176,29 @@ fn one_record_on_both_targets(source: &str, expected: &str) {
     assert_eq!(made, expected);
 }
 
+/// ERR-17. Holds the program `source` of the file `name`, with the test `uncaught` after
+/// it, to `expected`, hgraph's record of both. Of its `count` tests the last one alone
+/// fails, and says `fault`, with the line that failed.
+fn ends_uncaught(
+    (name, source): (&str, &str),
+    uncaught: &str,
+    (count, fault): (usize, &str),
+    expected: &str,
+) {
+    let directory = scratch();
+    let file = directory.path().join(name);
+    fs::write(&file, format!("{source}\n{uncaught}\n")).unwrap();
+    let (outcomes, record) = recorded(&file, directory.path());
+    assert_eq!(outcomes.len(), count);
+    let (last, others) = outcomes.split_last().unwrap();
+    for outcome in others {
+        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
+    }
+    assert!(said(last).contains(fault), "{last:?}");
+    let expected = expected.replacen("target hgraph\n", "target hgl-rust\n", 1);
+    assert_eq!(record, expected);
+}
+
 /// Builds the seven record fixtures in one workspace, with one crate per
 /// module. Each module's complete record is checked against its own golden.
 #[test]
@@ -219,8 +243,9 @@ fn record_fixtures_match_hgraph() {
             include_str!("../../tests/goldens/entries.hgl"),
             include_str!("../../tests/goldens/entries.txt"),
         ),
-        // FMT-2, FMT-4 to FMT-6, FN-6, EXPR-2: in a value function that a graph
-        // lifts, lifted itself, in a written node and beside a `null`. The test
+        // FMT-2, FMT-4 to FMT-9, FN-6, EXPR-2, OPS-4, OPS-6, OUT-1, DBG-1: in a value
+        // function that a graph lifts, lifted itself, in a written node and beside a
+        // `null`, of values of parts, and what a process writes. The test
         // `formatted_text_on_the_sdk` of `hgl_cli` holds hgraph to the same file.
         (
             "format.hgl",
@@ -667,30 +692,12 @@ test different { assert eval flag([false, _, true]) != [true, _, false] }
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn scalar_value_functions_and_assertions() {
-    let source = include_str!("../../tests/goldens/desk.hgl");
-    let directory = scratch();
-    let file = directory.path().join("desk.hgl");
-    fs::write(
-        &file,
-        format!("{source}\ntest uncaught {{ eval count([0]) }}\n"),
-    )
-    .unwrap();
-    let (outcomes, record) = recorded(&file, directory.path());
-    assert_eq!(outcomes.len(), 5);
-    for outcome in &outcomes[..4] {
-        assert!(matches!(outcome, CaseOutcome::Passed), "{outcome:?}");
-    }
-    assert!(
-        said(&outcomes[4]).contains("desk.hgl:27: numeric.division_by_zero"),
-        "{:?}",
-        outcomes[4]
+    ends_uncaught(
+        ("desk.hgl", include_str!("../../tests/goldens/desk.hgl")),
+        "test uncaught { eval count([0]) }",
+        (5, "desk.hgl:27: numeric.division_by_zero"),
+        include_str!("../../tests/goldens/desk.txt"),
     );
-    let expected = include_str!("../../tests/goldens/desk.txt").replacen(
-        "target hgraph",
-        "target hgl-rust",
-        1,
-    );
-    assert_eq!(record, expected);
 }
 
 /// TST-3, EXPR-3, CTRL-6, CTRL-10, CTRL-12, IDX-4: the ordinary statements of a test,

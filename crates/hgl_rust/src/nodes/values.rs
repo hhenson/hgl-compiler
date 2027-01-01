@@ -16,10 +16,11 @@ use hgl_lower::nodes::Role;
 
 use crate::collections::PATH;
 use crate::composites::Shape;
+use crate::graphs::MEMBER;
 use crate::natives::{self, Native};
 use crate::program::place;
 
-use super::repr::{MEMBER, Repr};
+use super::repr::Repr;
 use super::{Writer, indent};
 
 impl Writer<'_> {
@@ -187,6 +188,18 @@ impl Writer<'_> {
                         self.decline(statement.at, format_args!("a variable of the type `{ty}`"));
                         continue;
                     };
+                    // SOURCE-4. One that outlives a stage of a source is a field already.
+                    if self.is_field(*local) {
+                        // CTRL-11. In a loop it has what the pass before left. A nullable
+                        // starts each pass as null, and no other is read before it is given.
+                        let from = match value {
+                            Some(value) => self.fitted(value, repr.as_ref(), depth),
+                            None if matches!(repr, Some(Repr::Optional(_))) => "None".to_owned(),
+                            None => continue,
+                        };
+                        let _ = writeln!(text, "{tab}{} = {from};", self.locals[*local]);
+                        continue;
+                    }
                     // EXPR-18. Keep mutable text in one allocation across appends.
                     if ty == crate::graphs::STR && appended.contains(local) {
                         self.buffers.insert(*local);
@@ -364,9 +377,10 @@ impl Writer<'_> {
                     for (label, arm) in cases {
                         let label = self.value(label, depth);
                         let arm = self.statements(arm, depth + 2, appended);
+                        // `temp0` is the output of a node, which an arm can write.
                         let _ = writeln!(
                             text,
-                            "{tab}    temp0 if temp0 == {label} => {{\n{arm}{tab}    }}"
+                            "{tab}    temp1 if temp1 == {label} => {{\n{arm}{tab}    }}"
                         );
                     }
                     let other = match otherwise {
@@ -437,7 +451,10 @@ impl Writer<'_> {
             {
                 crate::graphs::comparison_member(*index)
             }
-            K::Literal(Constant::Member(_, _, member)) => format!("{member}_usize"),
+            K::Literal(Constant::Member(module, declaration, member)) => {
+                let of = (*module, *declaration);
+                crate::graphs::enum_member(self.lowered.program, of, *member)
+            }
             K::Literal(Constant::Named(module, declaration)) => {
                 match Constant::literal(self.lowered.program, *module, *declaration) {
                     None => self.constant((*module, *declaration), at, false),
@@ -546,9 +563,38 @@ impl Writer<'_> {
                     let read = format!("{}.{method}({at}).cloned()", self.view(*local));
                     if checked { read } else { format!("{read}?") }
                 }
+                // ERR-2, ERR-4. The payload of a result that is made here.
+                ResultOp::Success(_) | ResultOp::Failure { .. } => {
+                    let Some(&Repr::Checked(ty)) = intrinsic else {
+                        return self.missing(at, "a result of this type");
+                    };
+                    match op {
+                        ResultOp::Success(of) => {
+                            let held = self.fitted(of, Some(&Repr::Scalar(ty)), depth);
+                            format!("Ok::<{ty}, ::hgl_engine::Fault>({held})")
+                        }
+                        ResultOp::Failure { code, message } => {
+                            let at = place(self.lowered, self.module, at);
+                            format!(
+                                "Err::<{ty}, ::hgl_engine::Fault>(::hgl_engine::Fault::new({code:?}, {at}).with_message(&{message:?}))"
+                            )
+                        }
+                        _ => unreachable!("the two that are matched"),
+                    }
+                }
             },
             K::Take(Taken::Success, of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 format!("({})?", self.value(of, depth))
+            }
+            // ERR-3, ERR-5. Another function than one that gives a result itself fails
+            // where the result is read.
+            K::Take(Taken::Result, of)
+                if matches!(self.repr(&of.ty), Some(Repr::Checked(_)))
+                    && !matches!(self.result, Some(Type::Result { .. })) =>
+            {
+                let read = self.value(of, depth);
+                let at = place(self.lowered, self.module, at);
+                format!("({read}).map_err(|fault| ::hgl_engine::Fault {{ at: {at}, ..fault }})?")
             }
             K::OrNull(of) if matches!(self.repr(&of.ty), Some(Repr::Checked(_))) => {
                 format!("({}).ok()", self.value(of, depth))
@@ -697,6 +743,12 @@ impl Writer<'_> {
         if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_keys(*id)) {
             return self.key_set(call, value, depth);
         }
+        if let Some(text) = self.text_of(call, value, depth) {
+            return text;
+        }
+        if matches!(&call.target, Ok(Target::Operation(id)) if natives::is_write(*id)) {
+            return self.write_text(call, depth);
+        }
         if matches!(call.target, Ok(Target::Function(..)))
             && !natives::native_boolean_equality(
                 self.lowered,
@@ -722,7 +774,13 @@ impl Writer<'_> {
             },
             _ => &natives::BOOL_EQUAL,
         };
-        if !matches!(self.repr(&value.ty), Some(Repr::Scalar(_))) {
+        // ERR-15. A failure that is the value of the call stays in the result.
+        let held = match self.repr(&value.ty) {
+            Some(Repr::Scalar(_)) => true,
+            Some(Repr::Checked(_)) => native.gives_result(),
+            _ => false,
+        };
+        if !held {
             return self.missing(
                 at,
                 format_args!("the result type `{}` of `{name}`", value.ty),
@@ -933,8 +991,16 @@ impl Writer<'_> {
             let at = place(self.lowered, self.module, at);
             result = format!("{result}.map_err(|fault| crate::failed(fault, {at}))?");
         }
-        if native.result == "str" {
-            result = format!("::hgl_engine::types::Str::from({result})");
+        if native.gives_result() {
+            // OPS-7, NUM-10. The failure that is a value keeps the place of its operation.
+            self.piece.fails = true;
+            let at = place(self.lowered, self.module, at);
+            result = format!("{result}.map_err(|fault| crate::failed(fault, {at}))");
+        }
+        match native.result {
+            "str" => result = format!("::hgl_engine::types::Str::from({result})"),
+            "result<str, error>" => result.push_str(".map(::hgl_engine::types::Str::from)"),
+            _ => {}
         }
         format!("{{ {before}{result} }}")
     }
@@ -1070,7 +1136,7 @@ fn widens(from: &Repr, to: &Repr) -> bool {
 }
 
 /// EXPR-18. Read the compound assignment receiver after the right operand.
-fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Argument)> {
+pub(super) fn evaluation(call: &Call) -> impl Iterator<Item = (usize, &hgl_lower::code::Argument)> {
     let args = call.arguments.iter().enumerate();
     args.clone()
         .filter(|(_, a)| !a.last)

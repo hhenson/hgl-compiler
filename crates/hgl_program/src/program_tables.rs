@@ -790,6 +790,7 @@ pub struct ReadSources {
     /// The entries of dictionaries that the instance reads again in the
     /// place their column settles (EXPR-9), each with what is known there
     /// (ERR-3, ERR-12, TIME-4). Two readings of one keep what both know.
+    /// GEN-2e: also the block tails of a field that a later one can widen.
     pub entries: Option<Arc<KeptEntries>>,
 }
 
