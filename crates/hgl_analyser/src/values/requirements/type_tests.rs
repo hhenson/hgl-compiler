@@ -24,11 +24,7 @@ impl Typer<'_> {
     /// Forget the instances rejected since there were `kept` of them: a read
     /// whose reports do not stand made them.
     pub(in crate::values) fn keep_rejected(&self, kept: usize) {
-        self.env
-            .program
-            .rejected_instances
-            .borrow_mut()
-            .truncate(kept);
+        self.env.program.keep_rejected_instances(kept);
     }
 
     /// CTRL-16, EXPR-34: what an `if` on `condition` selects where that is "a
