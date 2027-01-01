@@ -901,12 +901,12 @@ mod tests {
     #[test]
     fn the_numbers_are_named_before_a_removed_key() {
         let seen = DictRecord {
-            change: change(&[("a", 3.0)], &["b"]),
+            change: change(&[(1, 3.0)], &[2]),
             held: None,
         };
         let apart = |expected: f64| {
             let mut half = Tolerance::new(0.5, 0.0);
-            let cell = DictEdit::Delta(change(&[("a", expected)], &[]));
+            let cell = DictEdit::Delta(change(&[(1, expected)], &[]));
             assert!(!seen.meets(&cell, &mut half));
             half.take_apart()
         };

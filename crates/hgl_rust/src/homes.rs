@@ -310,8 +310,8 @@ mod tests {
                 stand(2, false, &[]),
                 stand(2, false, &[0]),
             ];
-            let imports = [&[][..], &[0], &[0]].map(|of| of.iter().copied().collect());
-            let made = homes(imports.into(), None, &stands);
+            let imports = vec![BTreeSet::new(), BTreeSet::from([0]), BTreeSet::from([0])];
+            let made = homes(imports, None, &stands);
             assert_eq!(made.of, [2, 1, 2, 2]);
             assert_eq!(made.refused, []);
         }
