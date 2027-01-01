@@ -33,21 +33,21 @@ fn module(text: &str) -> Checked {
     check(&[("core.hgl", CORE), ("m.hgl", &format!("module m\n{text}"))])
 }
 
-/// TIME-1, TIME-7: a direct return forwards a compound input's delta.
-/// A local binding reads the full value and needs `all_valid`.
-/// TIME-9: `valid` of a collection admits no child's read.
+/// TIME-1, TIME-9: a whole struct, tuple or fixed list read needs
+/// `all_valid`. Direct input forwarding and the pinned Core rejection
+/// change together in hgl-compiler#2417 and hgl_core#726.
 #[test]
-fn a_struct_a_tuple_and_a_fixed_list_can_forward_without_a_whole_read() {
+fn a_struct_a_tuple_and_a_fixed_list_are_read_whole_where_all_valid() {
     let checked = module(concat!(
         "struct Quote { bid: i64\n ask: i64 }\n",
         "fn relayed(quote: Quote) -> Quote {\n",
         "    when { return quote }\n",
         "}\n",
         "fn selected(quote: Quote) -> Quote {\n",
-        "    when valid(quote) { let held = quote }\n",
+        "    when valid(quote) { var held = quote }\n",
         "}\n",
         "fn admitted(quote: Quote) -> Quote {\n",
-        "    when all_valid(quote) { let held = quote\n return held }\n",
+        "    when all_valid(quote) { return quote }\n",
         "}\n",
         "fn pair_of(pair: tuple<i64, i64>) -> tuple<i64, i64> {\n",
         "    when { return pair }\n",
@@ -64,7 +64,12 @@ fn a_struct_a_tuple_and_a_fixed_list_can_forward_without_a_whole_read() {
     ));
     assert_eq!(
         checked.summary(),
-        ["m.hgl:8:36 phase/payload.unguarded TIME-1"]
+        [
+            "m.hgl:5:19 phase/payload.unguarded TIME-1",
+            "m.hgl:8:36 phase/payload.unguarded TIME-1",
+            "m.hgl:14:19 phase/payload.unguarded TIME-1",
+            "m.hgl:17:19 phase/payload.unguarded TIME-1",
+        ]
     );
 }
 

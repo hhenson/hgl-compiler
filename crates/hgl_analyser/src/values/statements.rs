@@ -30,8 +30,8 @@ use super::lifting::{captured_binding, captured_output, fill_type};
 use super::modes::{CapturePlace, Modes};
 use super::operands::written_null;
 use crate::hir::{
-    BinaryOperator, Body, EndpointOperation, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut,
-    Stmt, ValueCategory, walk_statement_nodes, walk_statement_nodes_mut,
+    BinaryOperator, Body, Expr, ExprKind, Hook, Local, LocalId, Node, NodeMut, Stmt, ValueCategory,
+    walk_statement_nodes, walk_statement_nodes_mut,
 };
 use crate::program::{Binding, DeclarationKind, Injectable, LocalKind, Program};
 use crate::program_tables::Entry;
@@ -759,9 +759,6 @@ impl<'a> Typer<'a> {
             && self.env.anonymous.is_none()
             && (self.modes.hook().is_some() || self.modes.generating())
         {
-            if let Some(forwarded) = self.forwarded_input_return(node, result) {
-                return forwarded;
-            }
             return self.published(node, result, "the function's result").0;
         }
         if let Some(result) = &result {
@@ -774,38 +771,6 @@ impl<'a> Typer<'a> {
             // a function with no result (FN-7).
             self.expression_in_flow(node, None, ValueUse::Discarded)
         }
-    }
-
-    /// TIME-1, TIME-7: a direct return of a compound input to the same
-    /// result type forwards its delta without reading every child.
-    fn forwarded_input_return(&mut self, node: &SourceUse, result: &Type) -> Option<Expr> {
-        if self.modes.hook() != Some(Hook::When) || !self.requires_whole_admission(result) {
-            return None;
-        }
-        let source = node.ungrouped();
-        let local = self.source_local(&source)?;
-        if !self.is_temporal_input(local)
-            || self.designates(local)
-            || self.flow.locals()[local].ty != *result
-        {
-            return None;
-        }
-        let ty = Type::delta(result.clone());
-        if ty == *result {
-            return None;
-        }
-        let at = source.at();
-        self.delta_read(local, at);
-        Some(Expr {
-            ty,
-            kind: ExprKind::Endpoint {
-                operation: EndpointOperation::DeltaValue,
-                inputs: Some(vec![local]),
-            },
-            at,
-            category: ValueCategory::Value,
-            widened: false,
-        })
     }
 
     /// FN-17c, GEN-2b: an incomplete callback result supplies no type
