@@ -167,6 +167,14 @@ crate can name a struct of another. Lowering gives `Member`, `Compare`, the plan
 (`hgl_lower::equality`) and each computed constant as a function. Left: `append`, a write of a field, a
 result, a lifted call over such a value, and a connection of a nullable composite or of a list that grows.
 
+Of 2c.3, generated nodes have `scheduler`, `alarm`, `clock`, `logger` and the store, in every hook, in a value
+function that is lent one, in a branch and in a member of a `map`, and they switch their inputs. Lowering says what
+woke a node and what it uses (`hgl_lower::capabilities`), and the marks `DROPS`, `CLOCKED` and `SWITCHED` come from
+that. A graph puts values in the store and reads it as it is built. A bound of an `eval` is any ordinary value, and an
+integration test has its `run_config` and makes a `run` in real time. Reported with their place: a capability under another name, a store
+key that a setting gives, `buffer_pool`, a `let` of a trace, a switched `ref` input, a capability
+of a source, and `scheduled()` in the first value of a cell.
+
 Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,
 dates, times, durations, enums, and lists, sets, dictionaries and tuples of these (#5201). `format` also takes a
 struct, by its own `convert`. In a graph both take scalars, with `require_valid` and `sample`, and `format` also

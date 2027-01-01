@@ -785,7 +785,10 @@ impl Family for Tests {
                 text.push_str(&format!("{indent}}});\n"));
                 return true;
             }
-            TestStatement::Code(_) | TestStatement::Other(_) => return false,
+            // The typed statement is written as an application's is (`apps`).
+            TestStatement::Configure { .. } | TestStatement::Code(_) | TestStatement::Other(_) => {
+                return false;
+            }
         };
         let written_left = emitter.compared(scope, left, statement, Some(right));
         let written_right = emitter.compared(scope, right, statement, Some(left));
