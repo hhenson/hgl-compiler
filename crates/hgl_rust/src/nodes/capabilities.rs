@@ -343,10 +343,9 @@ impl Writer<'_> {
     pub(super) fn of_run(&mut self, value: &Value, depth: usize) -> Option<String> {
         use ValueKind as K;
         match &value.kind {
-            K::Typed(_) if let Some(waking) = &value.waking => Some(self.waking(waking, value.at)),
-            K::Typed(_)
-                if let Some(of) = &value.member
-                    && let Some(kind) = Capability::of(self.lowered.program, &of.of.ty) =>
+            _ if let Some(waking) = value.waking() => Some(self.waking(waking, value.at)),
+            _ if let Some(of) = value.member()
+                && let Some(kind) = Capability::of(self.lowered.program, &of.of.ty) =>
             {
                 Some(self.run_property(kind, of, &value.ty, value.at))
             }

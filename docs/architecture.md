@@ -323,9 +323,11 @@ Missing bases and uncertain selections keep the full pack. The manifest
 records the kind. Only pull-request checks accept a small pack. The builder
 does not see author-requested names, so a missing program fails its check.
 `test-changed` runs the edited tests, then the others of the changed files.
-A change of a crate's `src` adds that crate's own unit tests, those of the
-nearest modules first (#5287).
-`HGL_CHANGED_CRATE_TESTS` bounds them when the pack is built: 2,000 by
+A change of source in `crates/*/src` adds that crate's own unit tests, those of
+the nearest modules first (#5287).
+A change under `runtime/` can start the step too, but adds no such tests:
+editing `runtime/rust/src/capture.rs` does not select those in `capture/tests.rs`.
+`HGL_CHANGED_CRATE_TESTS` bounds the unit tests when the pack is built: 2,000 by
 default, and 0 for none. The step counts those left out. It fails without a
 base, where a program's tests were not listed in time, and where a planned
 test has no result at its limit of eight minutes (#5598).

@@ -88,7 +88,8 @@ time = "10m"
 parser = "lines"
 needs = ["tool:tar"]
 
-# Check only the changed Rust test sources before they join the landing stack.
+# Run the tests of the changed Rust files before they join the landing stack. An edit of
+# source in `crates/*/src` adds that crate's unit tests; one under `runtime/` adds none (#5545).
 # `run-changed-fixtures` runs changed SDK fixtures. The Ready probe for struct_connections
 # took 264.5 s with three jobs, including unpacking (#4405).
 # Before-and-after Ready times for one edited Rust test file await
@@ -162,7 +163,7 @@ memory_per_job_mib = 448
 job_budget_mib = 3072
 memcap_gb = 8
 # The launcher batches exact analyser cases by harness (#5143).
-# Unit tests of a crate whose source changed run last, up to a count (#5287).
+# Unit tests of a crate whose `crates/*/src` changed run last, up to a count (#5287).
 # The analyser's deadline checks run alone.
 # It fails without a comparison base, and where a planned test has no result
 # after eight minutes (#5598). Leave time to unpack and stop a case then.
@@ -171,8 +172,8 @@ parser = "cargo"
 needs = ["tool:tar"]
 
 # Hold the examples to the layout of `hgl format` (#4659). `test-changed` starts only for
-# a change under crates/; this one starts for a change of the examples alone, and for one of
-# the code that decides the layout.
+# a change under `crates/` or of the engine in `runtime/rust`; this one starts for a change of
+# the examples alone, and for one of the code that decides the layout.
 [[step]]
 name = "check-examples-layout"
 on = ["workflow-dispatch"]
@@ -931,7 +932,7 @@ memory_per_job_mib = 448
 job_budget_mib = 3072
 memcap_gb = 8
 # The launcher batches exact analyser cases by harness (#5143).
-# Unit tests of a crate whose source changed run last, up to a count (#5287).
+# Unit tests of a crate whose `crates/*/src` changed run last, up to a count (#5287).
 # The analyser's deadline checks run alone.
 # It fails without a comparison base, and where a planned test has no result
 # after eight minutes (#5598). Leave time to unpack and stop a case then.
