@@ -468,22 +468,36 @@ fn a_position_compares_where_the_type_of_the_tuple_is_open() {
     );
     // OPS-14: an empty list does not say whether the tuple has an order, whose
     // answer for a number is another. It is no guess.
-    let empty = "const fn calls() -> i64 {
-    let x = flag<((1, []) == (1, []))>()
-    return 1
-}
-";
+    let empty = "const fn c0() -> Truth<true> => flag<((1, []) == (1, []))>()\n";
     let checked = case(&format!("{GREATER}{empty}"));
-    assert!(checked.rejected, "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:6:38 type/generic.argument_constant GEN-8"],
+        "{}",
+        checked.report
+    );
+    // An enum has no order, so neither has a tuple or a list with a member.
+    holds(
+        GREATER,
+        &[
+            ("(1, Tone.dark, []) == (1, Tone.dark, [])", true),
+            ("(1, Tone.dark, []) == (2, Tone.dark, [])", false),
+            ("(1, Tone.dark, []) == (1, Tone.light, [])", false),
+            ("(1, [Tone.dark], []) != (1, [Tone.dark], [])", false),
+            ("(1, ([], Tone.dark)) == (1, ([], Tone.dark))", true),
+        ],
+    );
     // Two dictionaries with such a value have no answer of their own yet. They
     // are not told apart by their text.
-    let direct = "const fn calls() -> i64 {
-    let x = flag<({\"k\": (\"a\", null)} == {\"k\": (\"b\", null)})>()
-    return 1
-}
-";
+    let direct = "const fn c0() -> Truth<true> => \
+        flag<({\"k\": (\"a\", null)} == {\"k\": (\"b\", null)})>()\n";
     let checked = case(&format!("{SAME_TEXT}{direct}"));
-    assert!(checked.rejected, "{}", checked.report);
+    assert_eq!(
+        checked.summary(),
+        ["m.hgl:7:38 type/generic.argument_constant GEN-8"],
+        "{}",
+        checked.report
+    );
     let checked = case(&format!(
         "{SAME_TEXT}const fn only<const P: tuple<str, Marker>>() -> bool
     requires P == (\"b\", Marker.ready) => true

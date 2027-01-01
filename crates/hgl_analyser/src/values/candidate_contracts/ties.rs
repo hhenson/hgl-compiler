@@ -2304,6 +2304,13 @@ fn argument_type(generic: &GenericParameter, argument: &Argument) -> Option<Type
     }
 }
 
+/// The written type `ty` with the arguments `resolved` in place of their
+/// parameters. `None` where that is no known type.
+fn known_within(ty: &Type, resolved: &[(Location, &Argument)]) -> Option<Type> {
+    let ty = substitute_within(ty, resolved);
+    (!matches!(ty, Type::Unknown | Type::Hole)).then_some(ty)
+}
+
 fn argument_mentions(argument: &Argument, targets: &[Location]) -> bool {
     match argument {
         Argument::Type(ty) => mentions(ty, targets),
@@ -2656,8 +2663,7 @@ impl<'a> DomainContext<'a> {
             return argument_type(&self.public.generics[index], &self.arguments[index]);
         }
         let read = self.typer.env.program.written_of(node.owner, node.used)?;
-        let ty = substitute_within(&read.ty, &self.resolved_map);
-        (!matches!(ty, Type::Unknown | Type::Hole)).then_some(ty)
+        known_within(&read.ty, &self.resolved_map)
     }
 
     fn constant_value(&self, node: &SourceUse, expected: Option<&Type>) -> Option<Constant> {
@@ -3107,5 +3113,25 @@ mod tests {
         let known = Type::Scalar(Scalar::I64);
         let read = argument_type(&generic, &Argument::Type(known.clone()));
         assert_eq!(read, Some(known));
+    }
+
+    /// A written type that comes to one still to be inferred says nothing, as
+    /// one whose type was reported does not.
+    #[test]
+    fn a_written_type_that_is_unsolved_is_not_known() {
+        let file = SourceMap::new().add("m.hgl", "T").unwrap();
+        let at = Location::new(file, Span::new(0, 1));
+        let written = Type::Parameter {
+            name: "T".into(),
+            at,
+        };
+        for unsolved in [Type::Unknown, Type::Hole] {
+            assert_eq!(known_within(&unsolved, &[]), None);
+            let argument = Argument::Type(unsolved);
+            assert_eq!(known_within(&written, &[(at, &argument)]), None);
+        }
+        let known = Type::Scalar(Scalar::I64);
+        let argument = Argument::Type(known.clone());
+        assert_eq!(known_within(&written, &[(at, &argument)]), Some(known));
     }
 }

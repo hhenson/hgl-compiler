@@ -26,7 +26,7 @@
 
 use crate::constant::ConstantSubstitution;
 use easy_ext::ext;
-use std::cell::OnceCell;
+use std::cell::{LazyCell, OnceCell};
 use std::collections::{HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -1009,20 +1009,21 @@ fn equal_positions(
             && !super::ordinary_type(program, value)
                 .is_some_and(|ty| super::operator_calls::may_select(program, true, Some(&ty)))
     };
-    // A `T?` has no `compare_`, so two with a `null` have none. An empty list
-    // does not say, and a number's `compare_` is not its `==`.
-    let may_order = open
-        && operands.into_iter().all(|operand| match operand {
-            V::List(parts) | V::Tuple(parts) => !parts.iter().any(|part| matches!(part, V::Null)),
-            _ => false,
-        });
+    // Core's `compare_` of two dictionaries asks the `==` of their values, and
+    // a number's `compare_` is not its `==`.
+    let may_order = LazyCell::new(|| {
+        operands.into_iter().all(|operand| {
+            matches!(operand, V::List(_) | V::Tuple(_))
+                && may_order(operand, program, constants, select)
+        })
+    });
     let ordered_apart = |value: &V| {
         super::ordinary_type(program, value)
             .is_some_and(|ty| super::operator_calls::may_select(program, false, Some(&ty)))
     };
     let mut position = |pair: [&V; 2]| {
         if pair.into_iter().all(number) {
-            if may_order && pair.into_iter().any(ordered_apart) {
+            if open && pair.into_iter().any(ordered_apart) && *may_order {
                 return None;
             }
             return Some(super::combined(equality, pair[0], pair[1]));
@@ -1052,6 +1053,34 @@ fn equal_positions(
         _ => return None,
     };
     Some(answer(operator, equal))
+}
+
+/// OPS-14: whether two values of the type of `value` may have a `compare_` in
+/// the view of `constants`. A list or a tuple has one only where each part has,
+/// so one known part without an order rules it out, whatever a `null` or an
+/// empty list leaves open beside it. A `T?` has none.
+fn may_order(
+    value: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+    select: Option<super::CompareConstants>,
+) -> bool {
+    if let Some(ty) = super::given_type(program, value) {
+        let view = constants.left_out.borrow().view();
+        let selections = super::ComparisonSelections::default();
+        let compare = BinaryOperator::Compare;
+        return select.is_none_or(|select| {
+            let selected = select(program, &ty, view, compare, [value, value], &selections);
+            !matches!(selected, Comparison::NoOrder)
+        });
+    }
+    match value {
+        ConstantValue::Null => false,
+        ConstantValue::List(parts) | ConstantValue::Tuple(parts) => {
+            (parts.iter()).all(|part| may_order(part, program, constants, select))
+        }
+        _ => true,
+    }
 }
 
 /// UNIT-13, GEN-13: a named struct whose fields can all be read has the same
