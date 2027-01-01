@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use hgl_engine::{Failure, Failures, Fault, Phase, Time};
+use hgl_engine::{Failure, Failures, Fault, Time};
 use hgl_value_rules::{temporal::Duration, text::duration_text};
 
 use super::{Cell, Recorded, Running};
@@ -69,7 +69,9 @@ impl Running<'_> {
     }
 
     /// TST-10, TST-11, ERR-17.6: run the block once. Only its escaping
-    /// execution failure can match, and only after successful cleanup.
+    /// execution failure can match, and only after successful cleanup. A `stop` that
+    /// fails where nothing failed before is the run's own failure (CRUN-6, CEVAL-6), and
+    /// can match. One that fails after another failure cannot.
     pub fn raises(
         &mut self,
         statement: usize,
@@ -89,7 +91,7 @@ impl Running<'_> {
             ),
             Err(TestFailure::Run(failures)) => {
                 let first = &failures.first;
-                if first.phase == Phase::Stop || failures.stop.is_some() {
+                if failures.stop.is_some() {
                     return Err(TestFailure::Assertion(failures.to_string()));
                 }
                 if first.code == code && first.code != Failure::PANIC {
