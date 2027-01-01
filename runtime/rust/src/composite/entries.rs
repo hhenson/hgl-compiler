@@ -197,6 +197,11 @@ pub trait EntryParts: super::SnapshotParts<Value: Told + Stored> {
     fn given(value: Self::Value) -> Self::Change;
     /// END-11. Invalidate every leaf of this part.
     fn removed() -> Self::Change;
+    /// TYPE-16i. Makes `change` take away the field or the position at `place`, which there
+    /// is.
+    fn take_part(_change: &mut Self::Change, _place: usize) {
+        unreachable!("a scalar has no part")
+    }
     /// END-4. Visit the leaves a change would give or take away before
     /// applying any of it. The flag is true for a write.
     #[doc(hidden)]
@@ -204,6 +209,17 @@ pub trait EntryParts: super::SnapshotParts<Value: Told + Stored> {
     /// What a reader of the parts finds in this cycle: which were published, and
     /// which lost the value that they had before it.
     fn moved(views: &Self::Views<'_>) -> Self::Change;
+    /// TYPE-16i, END-3. The same of a part of something larger. One that lost its last value
+    /// is removed whole, with what it never held: who applies the change may hold that.
+    #[doc(hidden)]
+    fn moved_part(views: &Self::Views<'_>) -> Self::Change {
+        let change = Self::moved(views);
+        let mut lost = false;
+        if !views.valid() {
+            Self::visit(&change, 0, &mut |_, given| lost |= !given);
+        }
+        if lost { Self::removed() } else { change }
+    }
     /// TIME-3, END-4. The same for this walk alone: what each part of an input published or
     /// lost in it, or in the cycle where that has had no other walk.
     #[doc(hidden)]
@@ -551,6 +567,13 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
         }
     }
 
+    fn take_part(change: &mut Self::Change, place: usize) {
+        match place.checked_sub(1) {
+            None => change.first = A::removed(),
+            Some(after) => B::take_part(&mut change.rest, after),
+        }
+    }
+
     fn given(value: Self::Value) -> Self::Change {
         Both {
             first: A::given(value.first),
@@ -560,7 +583,7 @@ impl<A: EntryParts, B: EntryParts> EntryParts for Both<A, B> {
 
     fn moved(views: &Self::Views<'_>) -> Self::Change {
         Both {
-            first: A::moved(&views.first),
+            first: A::moved_part(&views.first),
             rest: B::moved(&views.rest),
         }
     }
@@ -720,12 +743,16 @@ impl<P: EntryParts, const N: usize> EntryParts for Row<P, N> {
         Row(std::array::from_fn(|_| P::removed()))
     }
 
+    fn take_part(change: &mut Self::Change, place: usize) {
+        change.0[place] = P::removed();
+    }
+
     fn given(value: Self::Value) -> Self::Change {
         Row(value.0.map(P::given))
     }
 
     fn moved(views: &Self::Views<'_>) -> Self::Change {
-        Row(std::array::from_fn(|nth| P::moved(&views[nth])))
+        Row(std::array::from_fn(|nth| P::moved_part(&views[nth])))
     }
 
     fn published(

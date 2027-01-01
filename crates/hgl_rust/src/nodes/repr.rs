@@ -5,6 +5,7 @@
 //! ```text
 //! enum Side                 Member
 //! i64?                      Option<i64>
+//! delta<i64?>               Option<i64>, `None` where a null was published
 //! list<T>, list<T, 3>       Vec<T>
 //! set<T>                    Members<T>
 //! dict<K, V>                Entries<K, V>
@@ -22,7 +23,7 @@ use hgl_lower::types::fields_of;
 use hgl_lower::wire::shape::abstract_type;
 
 use crate::collections::{Entries, Keyed};
-use crate::composites::{ERROR, OUTCOME, PATH, Shape};
+use crate::composites::{ERROR, OUTCOME, PATH, Shape, nullable_scalar};
 use crate::graphs::{STR, single_type};
 
 /// The Rust type of a `bytes`.
@@ -40,12 +41,15 @@ pub(super) enum Repr {
     /// A scalar, by its Rust type.
     Scalar(&'static str),
     /// ERR-2. A success with such a value, or a failure as data. A checked read is one
-    /// too (ERR-14).
+    /// too, also of the change of an input (ERR-14).
     Checked(Box<Repr>),
     /// ERR-4. An `error`, or the context of one.
     Error,
     /// A nullable.
     Optional(Box<Repr>),
+    /// TYPE-16g. The change of a nullable, by its payload. Rust has it as the nullable, but
+    /// its `None` is a null that was published, and that of a nullable is none at all.
+    Published(Box<Repr>),
     /// A list, of a fixed length too.
     Elements(Box<Repr>),
     /// The members of a set.
@@ -92,6 +96,12 @@ impl Repr {
             ),
             Type::Delta(of) => match Keyed::of(of) {
                 Some(keyed) => Self::Delta(keyed),
+                // TYPE-16g. What was published, a null among them. A place that can be
+                // without a change has a nullable around it.
+                None if nullable_scalar(of).is_some() => match Self::read(program, of, left)? {
+                    Self::Optional(payload) => Self::Published(payload),
+                    _ => return None,
+                },
                 None => Self::moved(program, of, left)?,
             },
             Type::Tuple(positions) => Self::Parts(
@@ -133,7 +143,7 @@ impl Repr {
             return false;
         };
         match &**of {
-            Self::Optional(of) => matches!(**of, Self::Scalar(_)),
+            Self::Optional(of) | Self::Published(of) => matches!(**of, Self::Scalar(_)),
             of => matches!(of, Self::Scalar(_)),
         }
     }
@@ -156,9 +166,11 @@ impl Repr {
         match self {
             Self::Moves(Entries { shape, .. }) | Self::Moved(shape) => 1 + shape.depth(),
             Self::Scalar(_) | Self::Error | Self::Delta(_) | Self::Composite => 1,
-            Self::Optional(of) | Self::Elements(of) | Self::Members(of) | Self::Checked(of) => {
-                1 + of.depth()
-            }
+            Self::Optional(of)
+            | Self::Published(of)
+            | Self::Elements(of)
+            | Self::Members(of)
+            | Self::Checked(of) => 1 + of.depth(),
             Self::Entries(key, value) => 1 + key.depth().max(value.depth()),
             // A part is one deeper than the part before it.
             Self::Parts(parts) => {
@@ -175,7 +187,9 @@ impl Repr {
             Self::Scalar(ty) => (*ty).into(),
             Self::Checked(of) => format!("{OUTCOME}<{}>", of.text()),
             Self::Error => ERROR.into(),
-            Self::Optional(of) => format!("::std::option::Option<{}>", of.text()),
+            Self::Optional(of) | Self::Published(of) => {
+                format!("::std::option::Option<{}>", of.text())
+            }
             Self::Elements(of) => format!("::std::vec::Vec<{}>", of.text()),
             Self::Members(of) => format!("{}::Members<{}>", crate::collections::PATH, of.text()),
             Self::Entries(key, value) => format!(
@@ -198,9 +212,46 @@ impl Repr {
     pub(super) fn copied(&self) -> bool {
         match self {
             Self::Scalar(ty) => !matches!(*ty, STR | BYTES),
-            Self::Optional(of) => of.copied(),
+            Self::Optional(of) | Self::Published(of) => of.copied(),
             _ => false,
         }
+    }
+
+    /// The Rust of `written`, a literal that is no null, in this form: in a `Some` for each
+    /// option around it.
+    pub(super) fn present(&self, written: String) -> String {
+        match self {
+            Self::Optional(of) | Self::Published(of) => format!("Some({})", of.present(written)),
+            _ => written,
+        }
+    }
+
+    /// The Rust of `rust`, a value of the form `given`, where one of this form is expected.
+    /// `None` where it is no such value.
+    pub(super) fn takes(&self, given: &Self, rust: String) -> Option<String> {
+        if self == given {
+            return Some(rust);
+        }
+        Some(match (self, given) {
+            // EXPR-5, NUM-1. The numeric conversion widens to f64.
+            (Self::Scalar("f64"), Self::Scalar("i64")) => format!("({rust} as f64)"),
+            // TYPE-14, TYPE-16g. A null stays a null: of a `T?` given where a change can be
+            // absent, it is no change.
+            (Self::Optional(wanted), Self::Optional(held)) => {
+                let held = wanted.takes(held, "temp3".to_owned())?;
+                format!("({rust}).map(|temp3| {held})")
+            }
+            // TIME-7. The change of a nullable, written where that is published.
+            (Self::Optional(wanted), Self::Published(held)) if wanted == held => rust,
+            // A `T?` is no change of one.
+            (Self::Published(_), Self::Optional(_)) => return None,
+            // TYPE-14. A T is a value where a `T?` is expected, and a `delta<V>` where a
+            // `delta<V?>` is (TYPE-16g).
+            (Self::Optional(wanted) | Self::Published(wanted), given) => {
+                format!("Some({})", wanted.takes(given, rust)?)
+            }
+            _ => return None,
+        })
     }
 }
 

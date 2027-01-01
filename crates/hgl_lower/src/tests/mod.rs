@@ -4,8 +4,7 @@ use hgl_analyser::core_base::{read_core, supply_core};
 use hgl_analyser::hir::{Body, Cell, Expr, Stmt};
 use hgl_analyser::{CORE_FILES, Detail, Module, ParsedFile, Program, Signature, Type, analyse};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 use crate::instances::CallableLimits;
@@ -18,11 +17,13 @@ mod conditions;
 mod copies;
 mod dispatch;
 mod equality;
+mod facts;
 mod flow;
 mod golden;
 mod graph_bodies;
 mod growth;
 mod instances;
+mod limits;
 mod meshes;
 mod nodes;
 mod reasons;
@@ -52,6 +53,19 @@ pub(super) fn program(files: &[(&str, &str)]) -> Program {
     analysed(files).1
 }
 
+/// UNIT-14: the applications `p` and `q`, which give one constant of the module
+/// `lib` two values. So each has a view of the program of its own, `p`'s first.
+fn two_applications() -> Program {
+    let lib = "module lib\nexport operator o(x: i64) -> i64\nexport const base: i64 = o(3)\n";
+    let app = |name: &str, by: i64| {
+        format!(
+            "application {name}\nuse lib::{{o, base}}\nimpl const fn o(x: i64) -> i64 => x * {by}\nfn g() -> i64 => base\neval g()\n"
+        )
+    };
+    let (p, q) = (app("p", 1), app("q", 7));
+    program(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)])
+}
+
 /// [`program`], with its sources.
 fn analysed(files: &[(&str, &str)]) -> (SourceMap, Program) {
     analysed_with(files, true)
@@ -69,12 +83,9 @@ fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, Program) {
     for &(name, text) in files {
         let text = text.replace("\r\n", "\n");
         let file = sources.add(name, text).expect("a distinct fixture path");
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,

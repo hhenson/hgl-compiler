@@ -103,9 +103,7 @@ pub(crate) fn part_orders(
     (scope, at): (Option<TestCandidateScope>, Location),
     structs: &[Type],
 ) -> PartOrders {
-    let single = |kind| matches!(kind, DeclarationKind::Implementation(Role::Value, _));
-    // Its one requirement is `compare_(T, T) -> CmpResult` (OPS-12).
-    let Some(below) = core_candidate(program, "lt_", single) else {
+    let Some(below) = ordered_by(program) else {
         return PartOrders::default();
     };
     let mut walk = Walk {
@@ -121,6 +119,41 @@ pub(crate) fn part_orders(
     };
     walk.held(parent);
     walk.found
+}
+
+/// Core's `lt_<T>`, whose one requirement is `compare_(T, T) -> CmpResult`
+/// (OPS-12).
+fn ordered_by(program: &Program) -> Option<(usize, usize)> {
+    core_candidate(program, "lt_", |kind| {
+        matches!(kind, DeclarationKind::Implementation(Role::Value, _))
+    })
+}
+
+/// OPS-14: whether a part of the type `ty` is compared by an order, its own or
+/// that of its parts, and not by its `==`. `None` where candidates take it, or
+/// a part of it, with no one of them selected (GEN-5).
+pub(super) fn has_order(
+    program: &Program,
+    ty: &Type,
+    scope: Option<TestCandidateScope>,
+) -> Option<bool> {
+    let _apart = program.read_apart();
+    let below = ordered_by(program)?;
+    let mut walk = Walk {
+        program,
+        parent: ty,
+        below,
+        scope,
+        at: program.modules[below.0].declarations[below.1].at,
+        structs: &[],
+        selected: Vec::new(),
+        seen: Vec::new(),
+        found: PartOrders::default(),
+    };
+    match walk.failed_order(ty, &mut Vec::new()) {
+        Some(failed) => failed.is_empty().then_some(true),
+        None => Some(false),
+    }
 }
 
 /// What an operator selects for two values of a type, with the most specific

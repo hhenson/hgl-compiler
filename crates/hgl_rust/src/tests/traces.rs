@@ -5,7 +5,7 @@
 use super::module;
 
 /// The `parts` stand in `text`, each after the one before it.
-fn in_order(text: &str, parts: &[&str]) {
+pub(super) fn in_order(text: &str, parts: &[&str]) {
     let mut rest = text;
     for part in parts {
         let Some(at) = rest.find(part) else {
@@ -305,6 +305,31 @@ test forms {
             "let cell2: ::std::option::Option<i64> = match",
             "(0, cell2)",
             "::hgl_engine::composite::Row([cell3.first[0].clone(), cell3.first[1].clone()])",
+        ],
+    );
+}
+
+/// TYPE-9, COLL-2: a dictionary of structs that is worked out is published, and compared,
+/// without the index that value code holds.
+#[test]
+fn a_computed_dictionary_of_structs_is_given_whole() {
+    let text = written(
+        "struct Quote {
+    bid: f64
+    ask: f64
+}
+fn booked(book: dict<str, Quote>) -> dict<str, Quote> { when { return book } }
+test wholes {
+    let book = {\"a\": Quote(bid: 1.0, ask: 3.0)}
+    assert eval booked(book: [book]) == [book]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "EntriesEdit::Whole(cell0.into_vec())",
+            "EntriesEdit::Whole(cell1.into_vec())",
         ],
     );
 }

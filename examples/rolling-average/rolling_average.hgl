@@ -303,6 +303,17 @@ fn hall_average(name: str, reading: f64) -> f64 => hall_mean(by_sensor(name, rea
 /** GEN-5c, FN-12. Give the hall window to the same helper by name. */
 fn recent_hall(reading: f64) -> f64 => hall_mean({"hall": recent(reading)})
 
+/** EXPR-33, FN-12. The last three readings under the name of the sensor now selected. */
+fn recent_by_sensor(name: str, reading: f64) -> dict<str, list<f64>> =>
+    {name: last_three(reading)}
+
+test the_latest_readings_go_by_the_sensors_name {
+    assert eval recent_by_sensor(
+        name:    ["hall",   _, "lab"],
+        reading: [   1.0, 2.0,   3.0],
+    ) == [_, {"hall": [1.0, 2.0]}, {"lab": [1.0, 2.0, 3.0]}]
+}
+
 test the_average_waits_for_two_readings {
     assert eval recent_hall(reading: [1.0, 2.0, 3.0, 4.0]) == [_, 1.5, 2.0, 3.0]
     assert eval moving_average(reading: [1.0, 2.0, 3.0, 4.0, 8.0]) == [_, 1.5, 2.0, 3.0, 5.0]

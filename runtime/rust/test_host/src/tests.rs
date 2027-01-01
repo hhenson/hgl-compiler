@@ -2,7 +2,13 @@
 //! a test ends the process is checked with a built program, in
 //! `crates/hgl_rust_driver`.
 
-use hgl_engine::{Cx, Fault, NodeDesc, Out, Piece, Place, Wakes, stored};
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use hgl_engine::types::{Member, Str};
+use hgl_engine::{Cx, Fault, HostClock, NodeDesc, Out, Piece, Place, Wakes, implements, stored};
+use hgl_value_rules::compare::CmpResult;
+use hgl_value_rules::temporal::{CivilDateTime, Date, DateTime, Duration, Time as ClockTime};
+use hgl_value_rules::tenors::Tenor;
 
 use super::*;
 
@@ -483,36 +489,95 @@ fn temporal_values_are_recorded_as_literals() {
         "@1970-01-02T09:30:00.000001Z"
     );
     assert_eq!(Recorded::text(&Some(at(morning))), "@1970-01-02T09:30Z");
+    assert_eq!(Recorded::text(&Some(date)), "@1970-01-02");
+    assert_eq!(Recorded::text(&Some(time(morning))), "@09:30");
     assert_eq!(Recorded::text(&None::<DateTime>), "null");
     assert_eq!(at(morning).cell_text(), "@1970-01-02T09:30Z");
 }
 
+/// The clock of a test, which only the test moves.
+struct Scripted(Arc<AtomicI64>);
+
+impl HostClock for Scripted {
+    fn utc(&self) -> Time {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn steady(&self) -> Time {
+        self.utc()
+    }
+}
+
 /// RUN-3, CRUN-2, CRUN-5: a run in real time waits for each wake, which then has its own
-/// time, and ends at its bound by the clock.
+/// time, and ends at its bound by the clock. Only its waits move the clock.
 #[test]
 fn a_run_in_real_time_waits() {
+    const PRESENT: Time = 1_000_000;
+    let clock = Arc::new(AtomicI64::new(PRESENT));
+    let given = Given::real_time().clock(Scripted(Arc::clone(&clock)));
+    let config = RunConfig {
+        length: Some(70_000),
+        ..RunConfig::default()
+    };
+    let bounds = config.bounds(&given).expect("the bounds are valid");
+    assert_eq!(bounds.start, PRESENT);
+    let mut wiring = Wiring::new();
+    let input = wiring.replay(vec![(0, 1_i64), (10_000, 2), (80_000, 3)]);
+    wiring.result(input);
+    let mut waits = Vec::new();
+    let mut cycles = Vec::new();
+    let wait = |left: std::time::Duration| {
+        waits.push(left.as_millis());
+        let passed = i64::try_from(left.as_micros()).expect("a short wait");
+        clock.fetch_add(passed, Ordering::Relaxed);
+    };
+    let source = (given, ClockSource::Run);
+    drive(
+        source,
+        wait,
+        &Arc::new(wiring.plan()),
+        bounds,
+        |time, run| {
+            let passed = clock.load(Ordering::Relaxed) - PRESENT;
+            cycles.push((time, passed, published::<i64>(run)));
+        },
+    )
+    .unwrap();
+    let cycle = |time: Time, value: &str| (time, time, Some(value.to_owned()));
+    assert_eq!(cycles, [cycle(0, "1"), cycle(10_000, "2")]);
+    // To the second wake, and then to the end, no nap longer than `NAP`.
+    assert_eq!(waits, [10, 50, 10]);
+}
+
+/// RUN-3, CRUN-1, CRUN-5: a `run` has the clock of the computer. It starts at the present,
+/// so an end in 1970 is before its first cycle, where a simulation has one. A wake that
+/// the clock has passed still runs at its own time.
+#[test]
+fn a_run_statement_is_in_real_time() {
     let tests = [Test {
-        name: "waits",
+        name: "real",
         body: |test| {
-            let config = RunConfig {
-                length: Some(30_000),
+            let ticks = |wiring: &mut Wiring| {
+                let input = wiring.replay(vec![(0, 1_i64), (1, 2), (3, 3)]);
+                wiring.result(input);
+            };
+            let past = RunConfig {
+                end: Some(START + 1),
                 ..RunConfig::default()
             };
-            let at = Place {
-                file: "waits.hgl",
-                line: 1,
+            test.run::<i64>(1, Some((past, at(1))), None, ticks)?;
+            test.evaluate::<i64>(2, Some((past, at(2))), None, ticks)?;
+            let short = RunConfig {
+                length: Some(2),
+                ..RunConfig::default()
             };
-            test.run::<i64>(1, Some((config, at)), None, |wiring| {
-                let input = wiring.replay(vec![(0, 1_i64), (10_000, 2), (40_000, 3)]);
-                wiring.result(input);
-            })
+            test.run::<i64>(3, Some((short, at(3))), None, ticks)
         },
     }];
-    let before = std::time::Instant::now();
-    let text = results_of("waits", Some("--record"), &["waits"], &tests);
-    assert!(before.elapsed() >= std::time::Duration::from_millis(30));
-    let cells = "eval 0 1\ncell 0 0 1\ncell 0 10000 2\nended 0\npassed 0\n";
-    assert!(text.ends_with(cells), "{text}");
+    let text = results_of("real", Some("--record"), &["real"], &tests);
+    let past = "eval 0 1\nended 0\neval 0 2\ncell 0 0 1\nended 0\n";
+    let short = "eval 0 3\ncell 0 0 1\ncell 0 1 2\nended 0\npassed 0\n";
+    assert!(text.ends_with(&format!("{past}{short}")), "{text}");
 }
 
 /// CAP-2, CAP-4: one line a record, whatever its text holds.
@@ -642,4 +707,48 @@ fn a_kept_run_has_its_record() {
     let record = "eval 0 1\ncell 0 0 1\ncell 0 2 2\nended 0\neval 0 2\nbroke 0 demo.cell\n";
     assert!(text.contains(record), "{text}");
     assert!(text.contains("failed 0 2 "), "{text}");
+}
+
+/// TST-4, TYPE-14. The engine's `roles!` writes these, so they are named here by hand.
+#[test]
+fn each_scalar_is_recorded_as_its_role_says() {
+    macro_rules! table {
+        ($($ty:ty),*) => {
+            [$((stringify!($ty), implements!($ty: Recorded), implements!(Option<$ty>: Recorded))),*]
+        };
+    }
+    let table = table!(
+        (),
+        CmpResult,
+        bool,
+        i64,
+        f64,
+        Str,
+        Member,
+        Date,
+        ClockTime,
+        DateTime,
+        CivilDateTime,
+        Duration,
+        Tenor
+    );
+    println!("{table:?}");
+    assert_eq!(
+        table,
+        [
+            ("()", true, false),
+            ("CmpResult", true, false),
+            ("bool", true, true),
+            ("i64", true, true),
+            ("f64", true, true),
+            ("Str", true, true),
+            ("Member", true, true),
+            ("Date", true, true),
+            ("ClockTime", true, true),
+            ("DateTime", true, true),
+            ("CivilDateTime", true, true),
+            ("Duration", true, true),
+            ("Tenor", false, false),
+        ]
+    );
 }

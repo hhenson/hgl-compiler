@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use hgl_analyser::hir::{EndpointOperation, LocalId, Value as Literal};
 use hgl_analyser::{PartEqualities, Type};
 use hgl_diagnostics::Location;
-use hgl_lower::code::{Constant, Make, Part, Step, Value, ValueKind};
+use hgl_lower::code::{Collection, Constant, Make, Part, Step, Value, ValueKind};
 use hgl_lower::nodes::{Input, Role};
 use hgl_lower::types::fields_of;
 
@@ -487,14 +487,13 @@ impl Writer<'_> {
     /// Whether `value`, of a type that converts, is written in the form of the endpoint at
     /// once: it is put together, or an endpoint has it, on each path.
     pub(super) fn engines(&self, value: &Value) -> bool {
-        match &value.kind {
-            ValueKind::If(..) | ValueKind::Do(..) | ValueKind::Read(_) => true,
-            ValueKind::Typed(_) => {
-                let endpoint = |of: &Part| !self.plain(of.root);
-                value.make.is_some() || value.part.as_deref().is_some_and(endpoint)
-            }
-            _ => false,
-        }
+        let endpoint = |of: &Part| !self.plain(of.root);
+        value.make().is_some()
+            || value.part().is_some_and(endpoint)
+            || matches!(
+                value.kind,
+                ValueKind::If(..) | ValueKind::Do(..) | ValueKind::Read(_)
+            )
     }
 
     /// The Rust types of a value of `ty` in an endpoint and in value code, where it
@@ -542,8 +541,8 @@ impl Writer<'_> {
     /// TIME-7. The part of an input that `value` names, where that has parts itself: an
     /// input passed on, as far as the place that it is written to has its type.
     pub(super) fn passed_part<'v>(&self, value: &'v Value) -> Option<&'v Part> {
-        let of = value.part.as_deref()?;
-        let named = matches!(value.kind, ValueKind::Typed(_)) && of.asks.is_none();
+        let of = value.part()?;
+        let named = of.asks.is_none();
         // TYPE-9. One of an `atomic` is a value of its own.
         let root = &self.bindings[of.root];
         let input = root.role == Role::Input && !matches!(root.ty, Type::Atomic(_));
@@ -579,14 +578,17 @@ impl Writer<'_> {
     /// is put together, or read whole, on each path that gives a value.
     pub(super) fn composes(&self, value: &Value) -> bool {
         match &value.kind {
+            _ if value.make().is_some() || value.part().is_some() => true,
             ValueKind::If(arms, _) => arms.otherwise.is_some(),
             _ if self.converts(&value.ty) => true,
             ValueKind::Do(..) | ValueKind::Read(_) => true,
             // EXPR-7, FN-1. A part of a local and what a function gives.
             ValueKind::Call(_) => self.one_form(&value.ty),
-            ValueKind::Typed(_) if value.make.is_some() || value.part.is_some() => true,
-            ValueKind::Typed(_) => value.member.is_some() && self.one_form(&value.ty),
-            _ => false,
+            _ => {
+                // END-3. An `atomic` publishes its whole value.
+                let received = matches!(value.collection(), Some(Collection::Received(_)));
+                (value.member().is_some() || received) && self.one_form(&value.ty)
+            }
         }
     }
 
@@ -808,7 +810,7 @@ fn connection(ty: &Type, shape: &Shape) -> String {
 }
 
 /// Whether `index` is written out.
-fn literal(index: &Value) -> bool {
+pub(super) fn literal(index: &Value) -> bool {
     matches!(
         index.kind,
         ValueKind::Literal(Constant::Written(Literal::Int(_)))
