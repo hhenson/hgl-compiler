@@ -332,6 +332,8 @@ fn an_unknown_name_is_an_error_that_names_the_nearest() {
         // The limit holds for a wrong category too, and so does the order.
         ("xxxxxxxxxxxxxxxxxxxx/type.mismatch", None),
         ("x/key.unstable", Some("key.unstable")),
+        // This code is in the source table alone, always with a category.
+        ("x/type.mismatch", Some("type.mismatch")),
         ("expr-5", Some("EXPR-5")),
         ("nothing-like-this", None),
     ] {

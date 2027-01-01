@@ -150,12 +150,11 @@ impl Reference {
     /// at most a third of it differs.
     pub fn nearest(&self, name: &str) -> Option<String> {
         let ids = self.rules.iter().map(|rule| rule.id.clone());
-        let codes = self.rows.iter().map(|row| {
-            if name.contains('/') {
-                row.written()
-            } else {
-                row.code.clone()
-            }
+        // A code is found with its category and without it. Only a name with a
+        // category is compared with both.
+        let codes = self.rows.iter().flat_map(|row| {
+            let written = name.contains('/').then(|| row.written());
+            written.into_iter().chain([row.code.clone()])
         });
         let asked = name.to_lowercase();
         ids.chain(codes)

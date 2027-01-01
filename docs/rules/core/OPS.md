@@ -234,7 +234,8 @@ hgraph: done
 hgl-rust: partial
 
 - Writes core's candidates with `invalid: .identity` from their HGL bodies, as any graph and node (#5303). Tests: of scalars and a `T?` of one. Those of a set and a dictionary of scalars are written from the same bodies, with no case run yet.
-- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307), and an operation that the program declares, which core would call back (#5308).
+- One over an operation that the program declares is written in the program's crate (GEN-16, #5308). Tests, of an atomic struct and an atomic list: `identity_arithmetic_of_atomic_structs`, `identity_arithmetic_reads_a_literal_beside_an_atomic`.
+- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307).
 
 ## OPS-10
 
@@ -323,7 +324,7 @@ hgl-rust: partial
 analyser: partial
 
 - `==` and `!=` of two constants typed as one abstract struct compare the concrete structs they hold, at any depth (GEN-8c, `constant_comparisons`, SDK `demo.constant_comparisons`, #5275).
-- Core can ask whether the `compare_` that a type selects is its own (#5378). The code and tests cite OPS-18 for it, core's rule of `==` with a tolerance (hgl_core#718), which the pin does not have yet: when it does, this line moves to an entry of its own. It declares the private `operator selects_core_compare<T>(value: T) -> bool`, whose one candidate `requires compare_(T, T) -> CmpResult`, and writes `selects_core_compare(T)` or its `!` in a `requires`. The answer is of the type itself, not of its parts, and a body knows it of an open `T`, or of a type with an open size such as `list<Lot, N>`, only where its own `requires` states it. Unit: `values/candidates/core_comparison`. Tests: `analyser_calls` `core_comparison`, with the operator added to the pinned core.
+- Core can ask whether the `compare_` that a type selects is its own (#5378). The code and tests cite OPS-18 for it, core's rule of `==` with a tolerance (hgl_core#718), which the pin does not have yet: when it does, this line moves to an entry of its own. Core declares the private `operator selects_core_compare<T>(value: T) -> bool`, whose one candidate `requires compare_(T, T) -> CmpResult`, and writes `selects_core_compare(T)` or its `!` in a `requires`. The answer is of the type itself, not of its parts, and a body knows it of an open `T`, or of a type with an open size such as `list<Lot, N>`, only where its own `requires` states it. Unit: `values/candidates/core_comparison`. Tests: `analyser_calls` `core_comparison`, with the operator added to the pinned core.
 - Left: core declares and uses it for `==` with a tolerance (hgl_core#718), and that `==` of two values typed as one abstract struct (#5378).
 - Left: their `<=>` and order as a generic argument, which report `generic.argument_constant` where the compiler does not work them out.
 
