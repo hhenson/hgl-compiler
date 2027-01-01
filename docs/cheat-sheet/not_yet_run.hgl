@@ -53,3 +53,13 @@ fn outcome_count(outcomes: set<Outcome>) -> i64 {
 test a_key_with_a_result {
     assert eval outcome_count(outcomes: [{Outcome(id: 1, status: ok(1)),}]) == [1]
 }
+
+# UNIT-13, GEN-13: the constant and its fields written out name one type (#5812).
+struct LotSize { size: i64 }
+struct SizedLots<const size: LotSize> { v: i64 }
+const ROUND_LOT: LotSize = LotSize(size: 100)
+const fn round_lots(x: SizedLots<ROUND_LOT>) -> SizedLots<LotSize(size: 100)> => x
+
+test a_struct_in_a_type {
+    assert round_lots(SizedLots<ROUND_LOT>(v: 3)).v == 3
+}
