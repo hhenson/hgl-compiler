@@ -948,15 +948,12 @@ fn saved(probe: i64) -> i64 {
 ",
     );
     assert_eq!(said, [""; 0]);
-    let read = "({ temp90.global_state().get::<i64>(\"";
-    assert!(
-        text.contains(&format!("{read}last\", crate::at(5)) }}).ok()")),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!("{{ {read}a\", crate::at(6)) })? }}")),
-        "{text}"
-    );
+    for read in [
+        r#"({ temp90.global_state().get::<i64>("last", crate::at(5)) }).ok()"#,
+        r#"{ ({ temp90.global_state().get::<i64>("a", crate::at(6)) })? }"#,
+    ] {
+        assert!(text.contains(read), "{read}\n{text}");
+    }
 }
 
 /// RUN-6, CRUN-3, TST-7. A bound is any ordinary value of the test. An instant in a trace
