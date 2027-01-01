@@ -24,10 +24,13 @@
 //! that the program writes (GEN-39d): see [`meets_dispatch`]. An import adds
 //! the structs of every module it leads to, named or not (GEN-39d.1). A case
 //! that this page does not answer for is read whole.
+//!
+//! The names of a program answer one more question of `pipeline`: what the
+//! modules' own tests reach ([`ModuleTests`], UNIT-14).
 
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::Location;
+use hgl_diagnostics::{Diagnostic, Location};
 use hgl_source::FileId;
 
 use crate::body::{OwnerId, Slot};
@@ -235,6 +238,108 @@ impl Surviving {
         restored.changed.extend(readers.map(|(owner, _, _)| owner));
         restored.owners.extend(new);
         Some(())
+    }
+}
+
+/// What the tests of a program's modules reach by name (UNIT-10). An
+/// application's declarations are private to it (UNIT-14), so none is here.
+///
+/// An [`OwnerId`] means the same in each program made from one body store.
+pub(crate) struct ModuleTests {
+    /// The tests, and what is declared for testing alone (TST-1).
+    tests: HashSet<OwnerId>,
+    /// Those, and all that they reach.
+    pub(crate) reached: HashSet<OwnerId>,
+    /// The owners that name each owner.
+    readers: HashMap<OwnerId, Vec<OwnerId>>,
+    /// Where each owner of the modules is written.
+    places: Vec<(OwnerId, Location)>,
+}
+
+impl ModuleTests {
+    /// `None` for a program without an application, or whose modules have no
+    /// test.
+    pub(crate) fn of(program: &Program) -> Option<Self> {
+        if !program.modules.iter().any(|module| module.application) {
+            return None;
+        }
+        let core = program.core();
+        let modules = || {
+            (program.modules.iter().enumerate())
+                .filter(move |&(index, module)| !module.application && Some(index) != core)
+                .map(|(_, module)| module)
+        };
+        let tests: HashSet<OwnerId> = modules()
+            .flat_map(|module| {
+                let helpers = (module.declarations.iter())
+                    .filter(|declaration| declaration.test_only)
+                    .filter_map(|declaration| declaration.owner);
+                module.tests.iter().map(|test| test.owner).chain(helpers)
+            })
+            .collect();
+        if tests.is_empty() {
+            return None;
+        }
+        // GEN-5, OPS-2: a symbol selects a candidate of core's operator
+        // without naming it.
+        let by_symbol = modules()
+            .flat_map(|module| &module.declarations)
+            .filter(|declaration| {
+                matches!(declaration.kind.candidate(), Some((_, Some(operator)))
+                    if Some(operator.module) == core)
+            })
+            .filter_map(|declaration| declaration.owner);
+        let mut names = Names::of(program);
+        let private: HashSet<OwnerId> = (program.modules.iter())
+            .filter(|module| module.application)
+            .flat_map(owners)
+            .collect();
+        for named in names.reads.values_mut() {
+            named.retain(|owner| !private.contains(owner));
+        }
+        Some(Self {
+            reached: reach(tests.iter().copied().chain(by_symbol), &names.reads),
+            readers: names.readers(),
+            places: modules()
+                .flat_map(owners)
+                .map(|owner| (owner, written_at(program, owner)))
+                .collect(),
+            tests,
+        })
+    }
+
+    /// The tests, and what is declared for testing alone.
+    pub(crate) fn owners(&self) -> impl Iterator<Item = OwnerId> + '_ {
+        self.tests.iter().copied()
+    }
+
+    /// The declarations that `report` is in, where the tests reach none of
+    /// them, and what names those. Empty for a report that is the tests' own.
+    pub(crate) fn unreached(&self, report: &Diagnostic) -> HashSet<OwnerId> {
+        if self.holds(report) {
+            return HashSet::new();
+        }
+        let mut found = reach(self.around(report), &self.readers);
+        found.retain(|owner| !self.reached.contains(owner));
+        found
+    }
+
+    /// Whether `report` is in something that the tests reach.
+    pub(crate) fn holds(&self, report: &Diagnostic) -> bool {
+        self.around(report)
+            .any(|owner| self.reached.contains(&owner))
+    }
+
+    /// The owners that `report` is written in.
+    fn around(&self, report: &Diagnostic) -> impl Iterator<Item = OwnerId> + '_ {
+        let at = report.primary;
+        (self.places.iter())
+            .filter(move |(_, place)| {
+                place.file == at.file
+                    && place.span.start <= at.span.start
+                    && at.span.end <= place.span.end
+            })
+            .map(|&(owner, _)| owner)
     }
 }
 

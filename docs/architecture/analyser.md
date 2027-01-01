@@ -530,7 +530,10 @@ alone (`values/application_views.rs`).
 A parameter default is read again where a call in a testing run's view
 leaves it out (`DefaultInputs::test_candidates`): it is part of the
 function a test calls (TST-1). A module constant and a field default have
-one value in every view.
+one value in a program. Where the modules' tests reach one that selects
+otherwise without an application, the modules alone are one more program,
+which has those tests (`unlike_released`, `pipeline::modules_alone`). What
+is in error only there, and no test reaches, is left out of it.
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -593,7 +596,7 @@ what an application has that a module has not:
 
 | Check | Rule | Code |
 | --- | --- | --- |
-| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order. Each starts from the unbound store with just its own application header | UNIT-13, UNIT-14, GEN-5 | none |
+| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order, after one of the modules alone where their tests need it. Each starts from the unbound store with just its own application header, or none | UNIT-13, UNIT-14, GEN-5 | none |
 | Its path is no other file's. The first file of a path is the unit; each later one is reported and left out | UNIT-14 | `application.duplicate_path` |
 | It exports nothing | UNIT-14 | `application.export` |
 | No `use` names one. The names of such a line are bound to nothing | UNIT-14 | `application.import` |

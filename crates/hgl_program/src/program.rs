@@ -293,7 +293,9 @@ pub struct Program {
     /// How to undo what a reading made apart writes ([`Program::read_apart`]).
     pub(crate) journal: crate::apart::Journal,
     /// UNIT-13, UNIT-14: independent typed programs in application path order
-    /// when a module value selects differently. The outer program retains
+    /// when a module value selects differently. Where it does so for the
+    /// modules' own tests, the modules with no application come first, and
+    /// those tests are in that one alone. The outer program retains
     /// the complete source inventory for tools. Each view owns its indices,
     /// including the signatures and instances that depend on that value.
     pub application_views: Vec<Program>,

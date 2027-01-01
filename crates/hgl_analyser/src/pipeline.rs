@@ -12,12 +12,12 @@
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
-use hgl_diagnostics::{Category, Diagnostics, Location};
+use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
 
 use crate::ParsedFile;
-use crate::rejection_cases::{ProgramKeys, Surviving};
+use crate::rejection_cases::{ModuleTests, ProgramKeys, Surviving};
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
     expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
@@ -565,6 +565,12 @@ fn analyse_store(
     // FN-20: asked of the typed program, where each call has the
     // definition it selected and each `expect` line is read.
     expected_calls::check(&program, diagnostics);
+    // UNIT-14: the modules' tests see no application's candidate, and a
+    // module's constant is read once, in the ordinary view. A production
+    // build writes no test.
+    let module_tests = tests.then(|| ModuleTests::of(&program)).flatten();
+    let alone = (module_tests.as_ref())
+        .is_some_and(|tests| values::unlike_released(&program, &tests.reached));
     // GEN-2: the instances analysis made; the monomorphisation pass
     // makes the rest a target asks for ([`monomorphise`]).
     program.close_instances();
@@ -576,36 +582,34 @@ fn analyse_store(
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
     }
-    if separate {
+    if separate || alone {
         // UNIT-14, GEN-5: retain common assembly and import reports, including
         // collisions between applications. A size, generic argument or label
         // may already have been judged against the first application's value.
         // Replace those reports with the ones from independent readings.
         diagnostics.truncate(before_bodies);
         keys.clear();
-        for module in program.modules.iter().filter(|unit| unit.application) {
+        let analyse = |single: body::BodyStore, local: &mut Diagnostics| {
+            let asked = Asked {
+                reports: None,
+                ..asked
+            };
+            let store = Arc::new(single);
+            analyse_store(&store, omitted, rejection_owners, core, local, asked)
+        };
+        let applications = program.modules.iter().filter(|unit| unit.application);
+        for (index, module) in applications.enumerate() {
             let mut single = (**unbound).clone();
-            // Keep file and owner positions stable, including omission lists.
-            // Assembly skips a file without a header (UNIT-1).
-            for (index, file) in single.files.iter_mut().enumerate() {
-                if index != module.files[0].header
-                    && file.module.as_ref().is_some_and(|line| line.application)
-                {
-                    file.module = None;
+            single.keep_application(Some(module.files[0].header));
+            // The modules' tests are read once: in the view without an
+            // application, or in the first one where the two agree.
+            if alone || index > 0 {
+                for owner in module_tests.iter().flat_map(ModuleTests::owners) {
+                    single.omit(owner);
                 }
             }
             let mut local = Diagnostics::new();
-            let (typed, its_keys) = analyse_store(
-                &Arc::new(single),
-                omitted,
-                rejection_owners,
-                core,
-                &mut local,
-                Asked {
-                    reports: None,
-                    ..asked
-                },
-            );
+            let (typed, its_keys) = analyse(single, &mut local);
             let file = module.files[0].file;
             keys.extend(its_keys.into_iter().map(|(_, types)| (Some(file), types)));
             for report in local.as_slice() {
@@ -615,8 +619,59 @@ fn analyse_store(
             }
             program.application_views.push(typed);
         }
+        if let Some(tests) = module_tests.filter(|_| alone) {
+            let (typed, its_keys) = modules_alone(unbound, &tests, analyse, diagnostics);
+            keys.extend(its_keys);
+            // First, as the modules' tests are taken from the first view.
+            program.application_views.insert(0, typed);
+        }
     }
     (program, keys)
+}
+
+/// UNIT-14: the program of the modules with no application, which `tests`,
+/// the modules' own, are run in. Reports what those tests reach.
+///
+/// A module can leave an operator for each application to implement. Without
+/// one, a declaration that calls it is in error. That is no error of a
+/// program whose tests do not reach the declaration, so it is left out here.
+fn modules_alone(
+    unbound: &body::BodyStore,
+    tests: &ModuleTests,
+    analyse: impl Fn(body::BodyStore, &mut Diagnostics) -> (Program, ProgramKeys),
+    diagnostics: &mut Diagnostics,
+) -> (Program, ProgramKeys) {
+    let mut modules = unbound.clone();
+    modules.keep_application(None);
+    let mut left_out = HashSet::new();
+    loop {
+        let mut local = Diagnostics::new();
+        let made = analyse(modules.clone(), &mut local);
+        let errors = (local.as_slice().iter())
+            .filter(|report| report.severity == Severity::Error)
+            .flat_map(|report| tests.unreached(report));
+        let more: Vec<_> = errors.filter(|&owner| left_out.insert(owner)).collect();
+        if !more.is_empty() {
+            for owner in more {
+                modules.omit(owner);
+            }
+            continue;
+        }
+        for report in local.as_slice() {
+            if report.severity != Severity::Error {
+                if !diagnostics.as_slice().contains(report) {
+                    diagnostics.emit(report.clone());
+                }
+            } else if !values::told(report, diagnostics)
+                // An import of what is left out names nothing here.
+                && (left_out.is_empty() || tests.holds(report))
+            {
+                let note = "with the candidates of the modules alone, which their tests see";
+                diagnostics.emit(report.clone().with_note(note));
+            }
+        }
+        return made;
+    }
 }
 
 /// GEN-6h, UNIT-11: the fast path relies on this exact embedded bundle.

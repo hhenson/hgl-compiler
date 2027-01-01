@@ -15,7 +15,9 @@ use crate::types::Type;
 /// The ordinary view, written `None`, has the candidates of the modules
 /// and those of the program's first application. A program with one
 /// application, or whose applications declare no candidate, needs no
-/// other view for them.
+/// other view for them. A module's constant is read once, in the ordinary
+/// view: where the modules' tests need another value, they have a program of
+/// their own (`Program::application_views`).
 ///
 /// It records candidate visibility only. An operator, type or helper that
 /// a named test declares still belongs to that lexical test.

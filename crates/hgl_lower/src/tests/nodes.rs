@@ -187,6 +187,50 @@ const fn pick(var items: list<i64>) -> i64 => items[replace(items, 0)]
     assert_eq!(of.hold, crate::code::ElementHold::Own);
 }
 
+/// EXPR-7: an index inside an index of a local is lowered once, and both plans of the
+/// read share it. Lowered once for each, 30 levels would take 2^30 steps (#5296).
+#[test]
+fn a_nested_index_of_a_local_is_lowered_once() {
+    const LEVELS: usize = 30;
+    let read = (0..LEVELS).fold("i".to_string(), |index, _| format!("zs[{index}].f"));
+    let source = format!(
+        "module m
+struct S {{
+    f: i64
+    g: i64
+}}
+const fn n(ys: list<S, 2>, i: i64) -> i64 {{
+    let zs = ys
+    return {read}
+}}
+"
+    );
+    super::on_sized_stack(|| {
+        let program = program(&[("m.hgl", &source)]);
+        let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+        let module = program.module_index("m").unwrap();
+        let id = (module, declaration(&program.modules[module], "n"));
+        let function = lowered.functions.get(id, None).unwrap();
+        let last = function.body.statements.last().unwrap();
+        let StatementKind::Give(Some(value)) = &last.kind else {
+            panic!("expected a return");
+        };
+        let mut value = value;
+        for _ in 0..LEVELS {
+            let part = value.part.as_ref().unwrap();
+            let [Step::Position(index), Step::Member(0)] = part.path.as_slice() else {
+                panic!("{:?}", part.root);
+            };
+            let ValueKind::Element(element) = &value.member.as_ref().unwrap().of.kind else {
+                panic!("expected an element read");
+            };
+            assert!(std::sync::Arc::ptr_eq(index, &element.index));
+            value = index;
+        }
+        assert!(value.local().is_some());
+    });
+}
+
 /// TIME-1, TIME-9, TYPE-5, EXPR-2: a read and a question of a part of an input
 /// have the way to it beside the typed leaf, and a value put together its parts in
 /// the order written. A field left to its default has a scope of its own, so that

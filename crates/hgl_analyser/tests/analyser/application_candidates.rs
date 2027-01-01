@@ -213,6 +213,104 @@ fn a_modules_tests_see_no_applications_candidate() {
     );
 }
 
+/// UNIT-14, UNIT-13, TYPE-10: a module's tests read its constant with the
+/// module's own candidate, whether the program has one application or two.
+/// The list that the test writes has that size and no other (#5296).
+#[test]
+fn a_modules_tests_read_its_constants_without_an_application() {
+    let lib = "module lib
+export operator o<T>(x: T) -> T
+impl const fn o<T>(x: T) -> T => x
+const base: i64 = o(3)
+export const fn first_item(xs: list<i64, base>) -> i64 => xs[0]
+test own { assert first_item([1, 2, 3]) == 1 }
+";
+    let (p, q) = (
+        application("p", &times(2)),
+        application(
+            "q",
+            &format!("{}\ntest mine {{ assert f(3) == 21 }}", times(7)),
+        ),
+    );
+    let tests = |program: &hgl_analyser::Program| -> Vec<Vec<String>> {
+        let views = program.application_views.iter();
+        views
+            .map(|view| {
+                let units = view.modules.iter();
+                units
+                    .flat_map(|unit| unit.tests.iter().map(|test| test.name.clone()))
+                    .collect()
+            })
+            .collect()
+    };
+    let one = check(&[("lib.hgl", lib), ("p.hgl", &p)]);
+    assert_eq!(one.summary(), NONE);
+    check_sizes(&one.program, "first_item", [3, 6]);
+    assert_eq!(tests(&one.program), [vec!["own"], vec![]]);
+    for files in [
+        [("lib.hgl", lib), ("p.hgl", &*p), ("q.hgl", &*q)],
+        [("q.hgl", &*q), ("p.hgl", &*p), ("lib.hgl", lib)],
+    ] {
+        let two = check(&files);
+        assert_eq!(two.summary(), NONE);
+        check_sizes(&two.program, "first_item", [3, 6, 21]);
+        assert_eq!(tests(&two.program), [vec!["own"], vec![], vec!["mine"]]);
+    }
+}
+
+/// UNIT-14, TST-1: where the first application selects as the modules alone
+/// do, the modules' tests are read with it, and not with the second one.
+#[test]
+fn a_modules_tests_are_not_read_with_a_later_application() {
+    let lib = "module lib
+export operator o<T>(x: T) -> T
+impl const fn o<T>(x: T) -> T => x
+const base: i64 = o(3)
+export const fn first_item(xs: list<i64, base>) -> i64 => xs[0]
+test own { assert first_item([1, 2, 3]) == 1 }
+";
+    let (p, q) = (application("p", ""), application("q", &times(7)));
+    let checked = check(&[("lib.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    assert_eq!(checked.summary(), NONE);
+    check_sizes(&checked.program, "first_item", [3, 21]);
+}
+
+/// UNIT-14, GEN-5: an operator that a module leaves to the applications has
+/// no candidate for the module's tests. That is an error of a constant that
+/// a test reads, and none of what no test reaches, in any module.
+#[test]
+fn a_modules_tests_need_a_candidate_only_for_what_they_reach() {
+    let lib = |test: &str| {
+        format!(
+            "module lib
+export operator o<T>(x: T) -> T
+impl const fn o<T>(x: T) -> T => x
+export operator hook(x: i64) -> i64
+export const base: i64 = o(3)
+const scaled: i64 = hook(2)
+export const fn h(x: i64) -> i64 => hook(x)
+test own {{ {test} }}
+"
+        )
+    };
+    let other = "module other\nuse lib::{h, base}\nexport const fn k(x: i64) -> i64 => h(x)\ntest own { assert base == 3 }\n";
+    let p = application(
+        "p",
+        "use lib::{o, hook}\nimpl const fn o(x: i64) -> i64 => x * 2\nimpl const fn hook(x: i64) -> i64 => x",
+    );
+    let found = |test: &str| {
+        let lib = lib(test);
+        check(&[("lib.hgl", &lib), ("other.hgl", other), ("p.hgl", &p)])
+    };
+    let unreached = found("assert base == 3");
+    assert_eq!(unreached.summary(), NONE);
+    assert_eq!(unreached.program.application_views.len(), 2);
+    assert_eq!(
+        found("assert scaled == 2").summary(),
+        ["lib.hgl:6:21 operator/operator.no_candidate GEN-5"]
+    );
+}
+
 /// GEN-6g, UNIT-13, TYPE-10: a nullable implementation inherits the
 /// operator's default in the operator's module before falling back to null.
 #[test]
@@ -258,7 +356,7 @@ export const fn head_of(xs: list<i64, base>) -> i64 => xs[0]
 }
 
 /// TYPE-10: inspect the first parameter of each application's signature.
-fn check_sizes(program: &hgl_analyser::Program, name: &str, sizes: [i64; 2]) {
+fn check_sizes<const N: usize>(program: &hgl_analyser::Program, name: &str, sizes: [i64; N]) {
     use hgl_analyser::{ConstantValue, Detail, Type};
 
     assert_eq!(program.application_views.len(), sizes.len());

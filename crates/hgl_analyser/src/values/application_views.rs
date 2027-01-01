@@ -10,14 +10,15 @@
 //! application comes first.
 //!
 //! A constant or default can also decide a type (UNIT-13, GEN-8).
-//! Tell the pipeline when the applications need independent signatures.
+//! Tell the pipeline when the applications need independent signatures, and
+//! when the modules' own tests do ([`unlike_released`]).
 
 use crate::values::instance_requests::InstanceRequests;
 use crate::values::part_equalities::PartEqualities;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
-use hgl_diagnostics::{Diagnostics, Location, Severity};
+use hgl_diagnostics::{Diagnostic, Diagnostics, Location, Severity};
 
 use crate::body::OwnerId;
 use crate::hir::{Answer, Body, Callee, DefaultExpr};
@@ -55,30 +56,76 @@ pub(super) fn check(program: &Program, diagnostics: &mut Diagnostics) -> bool {
                     let reports = body_reports(program, (index, position), view);
                     report_in_view(program, view, &reports, diagnostics);
                 }
-                let values = Values::of(module, position);
-                if !values.kept().any(|value| {
-                    selecting.contains(&declaration.typing_owner())
-                        || reaches(program, &selecting, value)
-                }) {
-                    continue;
-                }
                 let mut reports = Diagnostics::new();
-                let read = values.read_in(program, module, position, view, &mut reports);
+                let at = (index, position);
+                let otherwise = selects_otherwise(program, &selecting, at, view, &mut reports);
                 report_in_view(program, view, &reports, diagnostics);
-                for (kept, read) in values.0.iter().zip(read) {
-                    let (Some(kept), Some(read)) = (kept, read) else {
-                        continue;
-                    };
-                    let read = read.into_body();
-                    let kept = (*kept).clone().into_body();
-                    if !same_selections(program, view, (kept, read)) {
-                        return true;
-                    }
+                if otherwise {
+                    return true;
                 }
             }
         }
     }
     false
+}
+
+/// Whether a value that the modules' tests read is another one with the
+/// candidates of the modules alone, which those tests see (UNIT-14, TST-1).
+/// `read` holds the declarations that the tests reach.
+///
+/// The driver pass read each value with the first application's candidates.
+/// A constant that has no value without them is another one too. A default
+/// has none only where a call leaves it out, and the call reports that.
+pub(crate) fn unlike_released(program: &Program, read: &HashSet<OwnerId>) -> bool {
+    let Some(view) = TestCandidateScope::shared(program) else {
+        return false;
+    };
+    let selecting = program.private_operator_uses.borrow().clone();
+    // Only the answer is kept: the tests' program makes its own readings.
+    let _apart = program.read_apart();
+    program.modules.iter().enumerate().any(|(index, module)| {
+        !module.application
+            && (module.declarations.iter().enumerate()).any(|(position, declaration)| {
+                if declaration.test_only
+                    || !declaration.owner.is_some_and(|owner| read.contains(&owner))
+                {
+                    return false;
+                }
+                let mut reports = Diagnostics::new();
+                let at = (index, position);
+                selects_otherwise(program, &selecting, at, view, &mut reports)
+                    || module.constants[position].is_some() && reports.has_errors()
+            })
+    })
+}
+
+/// Whether a value that the declaration at `(index, position)` is written
+/// with selects otherwise in `view` than in the ordinary reading. What the
+/// reading in `view` reports is put in `reports`.
+fn selects_otherwise(
+    program: &Program,
+    selecting: &HashSet<OwnerId>,
+    (index, position): (usize, usize),
+    view: TestCandidateScope,
+    reports: &mut Diagnostics,
+) -> bool {
+    let module = &program.modules[index];
+    let owner = module.declarations[position].typing_owner();
+    let values = Values::of(module, position);
+    if !values
+        .kept()
+        .any(|value| selecting.contains(&owner) || reaches(program, selecting, value))
+    {
+        return false;
+    }
+    let read = values.read_in(program, module, position, view, reports);
+    values.0.iter().zip(read).any(|(kept, read)| {
+        let (Some(kept), Some(read)) = (kept, read) else {
+            return false;
+        };
+        let kept = (*kept).clone().into_body();
+        !same_selections(program, view, (kept, read.into_body()))
+    })
 }
 
 /// The value a constant is written with, or the defaults a declaration
@@ -244,22 +291,27 @@ fn report_in_view(
     diagnostics: &mut Diagnostics,
 ) {
     for report in reports.as_slice() {
-        let told = diagnostics.as_slice().iter().any(|earlier| {
-            earlier.severity == Severity::Error
-                && (earlier.primary == report.primary
-                    || earlier.code == report.code
-                        && earlier
-                            .related
-                            .iter()
-                            .any(|label| label.location == report.primary))
-        });
-        if report.severity == Severity::Error && !told {
+        if report.severity == Severity::Error && !told(report, diagnostics) {
             diagnostics.emit(report.clone().with_note(format!(
                 "with the candidates that application `{}` sees",
                 program.modules[view.module()].path
             )));
         }
     }
+}
+
+/// Whether an error is reported already where `report` is, or at a call that
+/// reaches it (ERR-9).
+pub(crate) fn told(report: &Diagnostic, diagnostics: &Diagnostics) -> bool {
+    diagnostics.as_slice().iter().any(|earlier| {
+        earlier.severity == Severity::Error
+            && (earlier.primary == report.primary
+                || earlier.code == report.code
+                    && earlier
+                        .related
+                        .iter()
+                        .any(|label| label.location == report.primary))
+    })
 }
 
 /// Whether evaluating `value` can reach one of the declarations `selecting`.

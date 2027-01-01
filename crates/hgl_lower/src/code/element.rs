@@ -6,6 +6,7 @@ use crate::endpoints::{Declared, declared, key_before_parent};
 use crate::nodes::is_out;
 use hgl_analyser::hir::{Expr, ExprKind};
 use hgl_analyser::{EndpointShapes as _, Type};
+use std::sync::Arc;
 
 /// EXPR-2, EXPR-7. How the container survives evaluation of the index.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,7 +25,8 @@ pub struct Element {
     /// The list. A window that is read has the type of the list it holds.
     pub list: Value,
     /// The position. One below zero counts from the end (EXPR-7).
-    pub index: Value,
+    /// A [`Step::Position`](super::Step::Position) in the same expression shares it.
+    pub index: Arc<Value>,
     /// ERR-17.3. The whole index span, even when a call points at its operator.
     pub site: hgl_diagnostics::Location,
     /// EXPR-2. Whether the operands need separate evaluation.
@@ -67,7 +69,7 @@ impl Values<'_> {
     /// operand plan once endpoint dispatch has ruled out a child.
     pub fn indexed(&self, base: &Expr, index: &Expr) -> Element {
         let list = self.apart(base);
-        let position = self.apart(index);
+        let position = self.selector(index);
         // EXPR-2, FN-15. Even a single call can write through a var
         // parameter. Keep the list as it was before the index ran.
         let hold = if list.changes || position.changes {
