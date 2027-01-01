@@ -1746,7 +1746,8 @@ pub fn trace_payload(trace: &Type) -> Option<Type> {
 /// A target with no generic parameter says the type of each input and
 /// of its result: they are its own. A generic one with a body has those
 /// its instance is read with: its signature with the generic arguments
-/// of the call in place. No instance is made or looked up for them, and
+/// of the call in place, each default complete as in the request for the
+/// instance (GEN-2d). No instance is made or looked up for them, and
 /// they are the same where the limits of the target decline it (FN-17).
 ///
 /// The types of any other generic target are read back from its traces,
@@ -1779,15 +1780,16 @@ pub fn run_wiring(program: &Program, call: &Expr, eval: &Type) -> Option<Wiring>
         program.modules[*module].bodies.get(*declaration),
         Some(Some(_))
     );
+    let completed = instance_generics(program, callee);
     let taken = (has_body && !generics.is_empty()).then(|| {
         let map: Vec<(Location, &GenericArgument)> = signature
             .generics
             .iter()
             .map(|generic| generic.at)
-            .zip(generics)
+            .zip(completed.iter())
             .collect();
         crate::pack_types::PackTypes::new(&signature.generics, callee.type_packs())
-            .signature_in_instance(program, signature, generics, &map)
+            .signature_in_instance(program, signature, &completed, &map)
     });
     // Where the target's own types are known, its inputs and result are
     // of them; otherwise they are read back from the traces.
@@ -1816,10 +1818,12 @@ pub fn run_wiring(program: &Program, call: &Expr, eval: &Type) -> Option<Wiring>
             }))
         })
         .collect();
-    // The call's own type is the result as this call has it.
+    // The call's own type is the result as this call has it, but where a
+    // default was completed since: that type can still name it.
     let windowed = matches!(call.ty, Type::RollingWindow { .. });
     let result = match signature.result_at_call(generics) {
         None => None,
+        Some(_) if let (Cow::Owned(_), Some(taken)) = (&completed, &taken) => taken.result.clone(),
         Some(_) if known || windowed => Some(call.ty.clone()),
         Some(_) => trace_payload(eval),
     };

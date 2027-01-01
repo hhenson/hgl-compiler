@@ -297,6 +297,7 @@ fn resolve_store(
     diagnostics: &mut Diagnostics,
 ) -> (Program, usize) {
     let mut program = assemble::assemble(store, rejection_owners, diagnostics);
+    program.comparisons.compare = Some(values::part_equalities::compare_constants);
     let installed = core.and_then(|core| core.position(&program).map(|index| (index, core)));
     let resolved = installed.map(|(index, _)| index);
     for (index, module) in program.modules.iter_mut().enumerate() {

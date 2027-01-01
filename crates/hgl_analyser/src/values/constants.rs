@@ -38,6 +38,12 @@ use crate::types::{
 };
 use crate::{codes, error};
 
+#[cfg(test)]
+thread_local! {
+    /// How many scopes were built to read a constant in, on this test thread.
+    pub(crate) static SCOPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// EXPR-7: lists and tuples both take an `i64` index.
 pub(super) const INTEGER: &Type = &Type::Scalar(Scalar::I64);
 
@@ -250,14 +256,8 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::typed(used, expected, scope).map(|read| {
-                crate::constant::compared_read(
-                    read,
-                    scope.program,
-                    scope.constants,
-                    super::part_equalities::compare_constants,
-                )
-            })
+            crate::constant::typed(used, expected, scope)
+                .map(|read| crate::constant::compared_in(read, scope))
         })
     }
 
@@ -288,14 +288,8 @@ impl<'a> Typer<'a> {
         expected: Option<&Type>,
     ) -> Result<Typed, Fault> {
         self.value_scope(node, |used, scope| {
-            crate::constant::computed(used, expected, scope).map(|read| {
-                crate::constant::compared_read(
-                    read,
-                    scope.program,
-                    scope.constants,
-                    super::part_equalities::compare_constants,
-                )
-            })
+            crate::constant::computed(used, expected, scope)
+                .map(|read| crate::constant::compared_in(read, scope))
         })
     }
 
@@ -708,6 +702,8 @@ impl<'a> Typer<'a> {
         arguments: &[(Location, &Argument)],
         read: impl FnOnce(&Scope<'_>) -> R,
     ) -> R {
+        #[cfg(test)]
+        SCOPES.set(SCOPES.get() + 1);
         read(&Scope {
             program: self.env.program,
             file: node.at().file,
