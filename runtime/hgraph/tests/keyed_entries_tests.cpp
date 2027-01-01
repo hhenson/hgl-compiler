@@ -206,6 +206,196 @@ TEST_CASE("a delta outside a list entry fails the write that publishes it (TYPE-
     });
 }
 
+// ---- The work of a read of entries with parts (#5348) -----------------------
+
+constexpr i64 wide = 2000;
+
+using WideRowsSchema = hgraph::TSD<i64, hgraph::TSL<hgraph::TS<i64>>>;
+
+/// Step 0 publishes `wide` rows of one position. Each later step changes the row of
+/// its number, and a step below zero removes one.
+struct WriteWideRows {
+    static constexpr auto name = "test::write_wide_rows";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<WideRowsSchema> out) {
+        if (step.value() == 0) {
+            hglrt::dict<i64, Row> all;
+            for (i64 key = 0; key < wide; ++key) {
+                all.insert_or_assign(key, Row{key});
+            }
+            hglrt::publish(out, all);
+            return;
+        }
+        hglrt::endpoint_read<WideRowsSchema>::delta_type change;
+        if (step.value() > 0) {
+            change.updated.insert_or_assign(step.value(), RowDelta{.updated = {{0, 7}}});
+        } else {
+            change.removed.insert(-step.value());
+        }
+        hglrt::publish(out, change);
+    }
+};
+
+std::size_t wide_row_reads = 0;
+
+struct ReadWideRows {
+    static constexpr auto name = "test::read_wide_rows";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::In<"rows", WideRowsSchema> rows) {
+        ++wide_row_reads;
+        const bool first = step.value() == 0;
+        const bool removes = step.value() < 0;
+        const auto delta = work_of([&] {
+            const auto change = hglrt::fn_delta_value(rows);
+            CHECK(change.updated.size() == (first ? static_cast<std::size_t>(wide) : removes ? 0U : 1U));
+            CHECK(change.removed.size() == (removes ? 1U : 0U));
+        });
+        CHECK(delta.slots >= 1);
+        if (!first) {
+            // An entry with a list takes several walks: whether the dictionary holds
+            // a value and changed, its updates, and the keys that lost a value. Each
+            // goes to what changed, or stops at the first entry that answers it.
+            CHECK(delta.slots <= 32);
+            CHECK(delta.probes <= 32);
+        }
+    }
+};
+
+TEST_CASE("a delta of entries with lists walks what changed, its removals included (END-3, TIME-7)") {
+    wide_row_reads = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto step = replayed(wiring, Dense<i64>{0, 1, wide - 1, -3});
+        hgraph::wire<ReadWideRows>(wiring, step, hgraph::wire<WriteWideRows>(wiring, step));
+    });
+    CHECK(wide_row_reads == 4);
+}
+
+constexpr std::size_t long_row = 500;
+
+/// A row that a tuple holds beside a number.
+using RowPairSchema =
+    hgraph::UnNamedTSB<hgraph::Field<"0", hgraph::TSL<hgraph::TS<i64>>>, hgraph::Field<"1", hgraph::TS<i64>>>;
+using RowPairsSchema = hgraph::TSD<str, RowPairSchema>;
+
+/// Step 0 publishes a long row. Step 1 puts a position past its end, which leaves
+/// positions with no value.
+struct WriteLongRow {
+    static constexpr auto name = "test::write_long_row";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<RowsSchema> out) {
+        if (step.value() == 0) {
+            hglrt::publish(out, Rows{{"a", Row(long_row, 1)}});
+        } else {
+            hglrt::publish(out, RowsDelta{{{"a", RowDelta{.updated = {{600, 1}}}}}, {}});
+        }
+    }
+};
+
+struct WriteLongPair {
+    static constexpr auto name = "test::write_long_pair";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>>, hgraph::Out<RowPairsSchema> out) {
+        hglrt::schema_value_t<RowPairsSchema> pairs;
+        pairs.insert_or_assign("a", std::tuple<Row, i64>{Row(long_row, 1), 2});
+        hglrt::publish(out, pairs);
+    }
+};
+
+/// The questions to `book`, whose one entry `key` has `samples` values in a list or
+/// a window.
+template <class E, class K>
+void check_asked(const E& book, const K& key, std::size_t samples) {
+    const auto work = work_of([&] {
+        const auto asked = hglrt::readable_input(book);
+        CHECK(hglrt::len_input(asked) == 1);
+        CHECK(hglrt::has_input(asked, key));
+    });
+    CHECK(work.copies == 0);
+    CHECK(work.probes == 1);
+    // The counts see a read of the whole.
+    CHECK(work_of([&] { (void)hglrt::checked_whole(book); }).copies == samples + 1);
+}
+
+/// The same where the entry has no whole value (TIME-1): the check fails as the
+/// read does, and copies nothing.
+template <class E>
+void check_refused(const E& book) {
+    CHECK(hglrt_test::code_raised([&] { (void)hglrt::checked_whole(book); }) == "value.unset_read");
+    const auto work = work_of([&] {
+        CHECK(hglrt_test::code_raised([&] { (void)hglrt::readable_input(book); }) == "value.unset_read");
+    });
+    CHECK(work.copies == 0);
+}
+
+std::size_t long_reads = 0;
+
+struct AskLongRow {
+    static constexpr auto name = "test::ask_long_row";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::In<"rows", RowsSchema> rows) {
+        ++long_reads;
+        if (step.value() == 0) {
+            check_asked(rows, str{"a"}, long_row);
+        } else {
+            check_refused(rows);
+        }
+    }
+};
+
+struct AskLongPair {
+    static constexpr auto name = "test::ask_long_pair";
+
+    static void eval(hgraph::In<"pairs", RowPairsSchema> pairs) {
+        ++long_reads;
+        check_asked(pairs, str{"a"}, long_row);
+    }
+};
+
+TEST_CASE("a question about a dictionary copies no list of an entry (COLL-1, COLL-2, TIME-1)") {
+    long_reads = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto step = replayed(wiring, Dense<i64>{0, 1});
+        hgraph::wire<AskLongRow>(wiring, step, hgraph::wire<WriteLongRow>(wiring, step));
+        hgraph::wire<AskLongPair>(wiring, hgraph::wire<WriteLongPair>(wiring, replayed(wiring, Dense<i64>{0})));
+    });
+    CHECK(long_reads == 3);
+}
+
+using SamplesSchema = hgraph::TSD<i64, hgraph::TSW<i64, 4, 2>>;
+
+struct WriteSamples {
+    static constexpr auto name = "test::write_samples";
+
+    static void eval(hgraph::In<"tick", hgraph::TS<i64>> tick, hgraph::Out<SamplesSchema> out) {
+        out[1].push(tick.value());
+    }
+};
+
+std::size_t sample_reads = 0;
+
+struct AskSamples {
+    static constexpr auto name = "test::ask_samples";
+
+    static void eval(hgraph::In<"book", SamplesSchema> book) {
+        ++sample_reads;
+        if (sample_reads == 1) {
+            // TYPE-11: one sample is below the window's minimum.
+            check_refused(book);
+        } else {
+            check_asked(book, i64{1}, sample_reads);
+        }
+    }
+};
+
+TEST_CASE("a question about a dictionary copies no sample of a window entry (COLL-1, COLL-2, TYPE-11)") {
+    sample_reads = 0;
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        hgraph::wire<AskSamples>(wiring,
+                                 hgraph::wire<WriteSamples>(wiring, replayed(wiring, Dense<i64>{5, 6, 7})));
+    });
+    CHECK(sample_reads == 3);
+}
+
 // ---- A dictionary of atomics of a nullable list, `atomic<list<i64>?>` --------
 
 using WholeRow = std::optional<Row>;

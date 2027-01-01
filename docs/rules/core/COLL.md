@@ -30,7 +30,8 @@ hgraph: done
   probe the requested entry for validity (TIME-9a.3, #4824).
 - `has` of a dictionary input whose key is a scalar or an enum is one lookup
   (`hglrt::has_input`, #5348). Entries that are structs, tuples, lists or windows
-  are each checked first, as a whole read checks them (TIME-1).
+  are each checked first, as a whole read checks them (TIME-1), with no copy of
+  a position or a sample.
 
 ## COLL-3
 

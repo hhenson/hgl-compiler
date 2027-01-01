@@ -103,32 +103,6 @@ inline hgraph::ValueTypeRef binding_of(const hgraph::ValueTypeMetaData* meta) {
     return hgraph::value_type_for_wiring(meta);
 }
 
-#ifdef HGLRT_COUNT_COPY_VISITS
-/// The work of the reads below, for a test that depends on no time: the slots
-/// of a dictionary looked at, and the members and entries copied by a whole read.
-struct EntryVisits {
-    std::size_t slots = 0;
-    std::size_t copies = 0;
-};
-
-/// The counts of the evaluation thread.
-inline EntryVisits& entry_visits() {
-    static thread_local EntryVisits visits;
-    return visits;
-}
-#endif
-
-inline void count_slot() {
-#ifdef HGLRT_COUNT_COPY_VISITS
-    ++entry_visits().slots;
-#endif
-}
-inline void count_copy() {
-#ifdef HGLRT_COUNT_COPY_VISITS
-    ++entry_visits().copies;
-#endif
-}
-
 /// Calls `found` with each slot that hgraph's `range` gives, until a call is
 /// true, and says whether one was. It goes from one candidate to the next where
 /// the range can `seek`, and looks at each slot otherwise.
@@ -141,7 +115,7 @@ bool any_slot(const R& range, F&& found) {
                 break;
             }
         }
-        count_slot();
+        detail::count_slot();
         if ((range.predicate == nullptr || range.predicate(range.context, range.memory, slot)) && found(slot)) {
             return true;
         }
@@ -172,6 +146,30 @@ bool any_modified_entry(const D& view, F&& found) {
             }
         }
         return false;
+    }
+}
+
+/// Whether an endpoint of the form `S` can be read whole wherever it is valid
+/// (TIME-1): a scalar, an atomic, a set, and a dictionary of such.
+template <class S>
+inline constexpr bool whole_where_valid = false;
+template <class T>
+inline constexpr bool whole_where_valid<hgraph::TS<T>> = true;
+template <class K>
+inline constexpr bool whole_where_valid<hgraph::TSS<K>> = true;
+template <class K, class V>
+inline constexpr bool whole_where_valid<hgraph::TSD<K, V>> = whole_where_valid<V>;
+
+/// Calls `found` with the slot of each entry that the dictionary `view` holds a
+/// value in, until a call is true, and says whether one was. These are the
+/// entries that a whole read gives (TIME-1).
+template <class D, class F>
+bool any_held_entry(const D& view, F&& found) {
+    if constexpr (whole_where_valid<typename D::schema>) {
+        return any_slot(view.valid_keys(), found);
+    } else {
+        return any_slot(view.valid_items(),
+                        [&](std::size_t slot) { return fn_valid(view.at_slot(slot)) && found(slot); });
     }
 }
 
@@ -279,7 +277,7 @@ struct keyed_form<hgraph::TSS<K>> {
     static set<K> read(const E& endpoint) {
         set<K> held;
         for (const auto& member : endpoint.values()) {
-            keyed_detail::count_copy();
+            detail::count_copy();
             held.insert(keyed_detail::key_of<K>(member));
         }
         return held;
@@ -318,7 +316,7 @@ struct keyed_form<hgraph::TSD<K, V>> {
             if (!entry.has_value()) {
                 return std::nullopt;
             }
-            keyed_detail::count_copy();
+            detail::count_copy();
             held.insert_or_assign(keyed_detail::key_of<K>(key), std::move(*entry));
         }
         return held;
@@ -371,6 +369,8 @@ struct whole<hgraph::TSS<K>> {
         return "a set or a dictionary that is not valid is read whole";
     }
 
+    static bool can_read(const auto& endpoint) { return fn_valid(endpoint); }
+
     template <class E>
     static std::optional<set<K>> read(const E& endpoint) {
         if (!fn_valid(endpoint)) {
@@ -394,6 +394,21 @@ struct whole<hgraph::TSD<K, V>> {
             return "a dictionary read whole has an incomplete entry";
         }
         return "a set or a dictionary that is not valid is read whole";
+    }
+
+    /// TIME-1: a valid entry with a part that has no value fails the read.
+    template <class E>
+    static bool can_read(const E& endpoint) {
+        if (!fn_valid(endpoint)) {
+            return false;
+        }
+        if constexpr (keyed_detail::whole_where_valid<V>) {
+            return true;
+        } else {
+            const auto& view = detail::viewed(endpoint);
+            return !keyed_detail::any_held_entry(
+                view, [&](std::size_t slot) { return !detail::readable(view.at_slot(slot)); });
+        }
     }
 
     template <class E>
@@ -512,9 +527,11 @@ void each_lost_key(const D& view, F&& take) {
     } else {
         const auto data = view.data_view();
         if (data.structural_delta_current(view.evaluation_time())) {
-            for (const auto& key : data.removed_keys()) {
-                take(key);
-            }
+            const auto removed = data.removed_keys();
+            any_slot(removed, [&](std::size_t slot) {
+                take(removed.projector(removed.context, removed.memory, slot));
+                return false;
+            });
         }
     }
 }
@@ -559,6 +576,7 @@ struct endpoint_read<hgraph::TSD<K, V>> {
         delta_type change;
         const auto& view = detail::viewed(endpoint);
         for (const auto& [raw, child] : view.items()) {
+            detail::count_slot();
             if (auto update = detail::update_taken<V>(child, mode)) {
                 change.updated.insert_or_assign(keyed_detail::key_of<K>(raw), std::move(*update));
             }
@@ -1922,6 +1940,7 @@ auto held_entry(const E& book, const key_of_t<E>& key) {
 /// the child, read and never made (an output's `at` would add the key).
 template <class E>
 auto entry_view(const E& book, const key_of_t<E>& key) -> std::optional<decltype(held_entry(book, key))> {
+    detail::count_probe();
     if (!book.contains(key)) {
         return std::nullopt;
     }
@@ -2194,50 +2213,6 @@ bool structural_has(const E& book, const keyed_detail::key_of_t<detail::viewed_t
     return keyed_entry_valid(detail::viewed(book), key);
 }
 
-namespace keyed_detail {
-/// Whether an endpoint of the form `S` can be read whole wherever it is valid
-/// (TIME-1): a scalar, an atomic, a set, and a dictionary of such.
-template <class S>
-inline constexpr bool whole_where_valid = false;
-template <class T>
-inline constexpr bool whole_where_valid<hgraph::TS<T>> = true;
-template <class K>
-inline constexpr bool whole_where_valid<hgraph::TSS<K>> = true;
-template <class K, class V>
-inline constexpr bool whole_where_valid<hgraph::TSD<K, V>> = whole_where_valid<V>;
-
-/// Calls `found` with the slot of each entry that the dictionary `view` holds a
-/// value in, until a call is true, and says whether one was. These are the
-/// entries that a whole read gives (TIME-1).
-template <class D, class F>
-bool any_held_entry(const D& view, F&& found) {
-    if constexpr (whole_where_valid<typename D::schema>) {
-        return any_slot(view.valid_keys(), found);
-    } else {
-        return any_slot(view.valid_items(),
-                        [&](std::size_t slot) { return fn_valid(view.at_slot(slot)) && found(slot); });
-    }
-}
-
-/// Whether `endpoint` can be read whole, as `whole` has it, without the value
-/// of a whole dictionary: a valid entry with a part that has none fails it.
-template <class E>
-bool can_read_whole(const E& endpoint) {
-    using S = schema_of<E>;
-    if constexpr (whole_where_valid<S>) {
-        return fn_valid(endpoint);
-    } else if constexpr (is_dictionary_form<S>::value) {
-        if (!fn_valid(endpoint)) {
-            return false;
-        }
-        const auto& view = detail::viewed(endpoint);
-        return !any_held_entry(view, [&](std::size_t slot) { return !can_read_whole(view.at_slot(slot)); });
-    } else {
-        return detail::readable(endpoint);
-    }
-}
-} // namespace keyed_detail
-
 /// A set or a dictionary input in a call that asks for its size, its keys or
 /// one member, which needs no copy of it. It refers to the input.
 template <class E>
@@ -2255,7 +2230,7 @@ class ReadableInput {
 /// (`checked_whole`, TIME-1, ERR-14), at the same point of the evaluation.
 template <class E>
 ReadableInput<E> readable_input(const E& input, std::source_location where = std::source_location::current()) {
-    if (!keyed_detail::can_read_whole(input)) {
+    if (!detail::readable(input)) {
         if constexpr (detail::is_child<E>::value) {
             unset_read("the child read has no complete value", where);
         } else {
@@ -2295,6 +2270,7 @@ template <class E>
     if constexpr (keyed_detail::is_dictionary_form<schema_of<E>>::value) {
         return keyed_entry_valid(input.view(), key);
     } else {
+        detail::count_probe();
         return input.view().contains(key);
     }
 }

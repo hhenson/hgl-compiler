@@ -130,7 +130,6 @@ TEST_CASE("two deltas of a set in one evaluation are one change (TIME-2, END-5)"
 // ---- The work of a read (#5348) --------------------------------------------
 
 using Wide = hgraph::TSD<i64, hgraph::TS<i64>>;
-using hglrt::keyed_detail::EntryVisits;
 
 constexpr i64 wide = 2000;
 
@@ -155,14 +154,6 @@ struct WriteWide {
     }
 };
 
-/// The work of `read`.
-template <class F>
-EntryVisits work_of(F&& read) {
-    hglrt::keyed_detail::entry_visits() = {};
-    read();
-    return hglrt::keyed_detail::entry_visits();
-}
-
 std::size_t wide_reads = 0;
 
 struct ReadWide {
@@ -180,9 +171,11 @@ struct ReadWide {
             CHECK(change.updated.size() == changed);
             CHECK(change.removed.size() == removed);
         });
-        // The slot of a removed key can still be marked as changed.
-        CHECK(delta.slots >= changed);
-        CHECK(delta.slots <= changed + removed);
+        // One walk takes the changes and one the removals. The slot of a removed
+        // key can still be marked as changed.
+        CHECK(delta.slots >= changed + removed);
+        CHECK(delta.slots <= changed + 2 * removed);
+        CHECK(delta.probes == 0);
         CHECK(delta.copies == 0);
 
         // hgraph has no count of the entries that hold a value: each slot is
@@ -190,12 +183,15 @@ struct ReadWide {
         const auto length =
             work_of([&] { CHECK(hglrt::len_input(hglrt::readable_input(book)) == held); });
         CHECK(length.slots >= static_cast<std::size_t>(held));
+        CHECK(length.probes == 0);
         CHECK(length.copies == 0);
 
         const auto lookup = work_of([&] {
             CHECK(hglrt::has_input(hglrt::readable_input(book), 5));
             CHECK_FALSE(hglrt::in_input(wide, hglrt::readable_input(book)));
         });
+        // Each question is one lookup, and none walks the slots.
+        CHECK(lookup.probes == 2);
         CHECK(lookup.slots == 0);
         CHECK(lookup.copies == 0);
 
@@ -225,6 +221,7 @@ struct AskMembers {
             CHECK(hglrt::has_input(asked, 2));
             CHECK_FALSE(hglrt::in_input(3, asked));
         });
+        CHECK(work.probes == 2);
         CHECK(work.slots == 0);
         CHECK(work.copies == 0);
     }

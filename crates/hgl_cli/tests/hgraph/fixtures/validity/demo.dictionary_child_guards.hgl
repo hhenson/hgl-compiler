@@ -1,6 +1,6 @@
 module demo.dictionary_child_guards
 
-# eval-run: compiler, 21 tests: Hgraph endpoint paths of a guarded child below a dictionary's entry, and where a path stops at a held value #2920
+# eval-run: compiler, 23 tests: Hgraph endpoint paths of a guarded child below a dictionary's entry, and where a path stops at a held value #2920
 # TIME-1, TYPE-9: a guard of one child below an entry admits a read of that child
 # alone. A sibling field, another position and another entry may have no value.
 
@@ -198,6 +198,20 @@ test asked_of_scalars {
 }
 test asked_of_structs {
     assert eval asked_quotes(quotes: [{"a": Quote(bid: 1, ask: 2), "b": Quote(bid: 3, ask: 4)}]) == [2]
+}
+# TYPE-11: an entry that is a list or a window is asked as a read of it whole asks it.
+fn asked_rows(rows: dict<str, list<i64>>) -> i64 {
+    when { return if has(rows, "a") { len(rows) } else { -1 } }
+}
+fn asked_windows(windows: dict<str, rolling_window<i64, 3, 1>>) -> i64 {
+    when { return if "a" in windows { len(windows) } else { -1 } }
+}
+fn asked_collected(prices: dict<str, i64>) -> i64 => asked_windows(map(collect, prices))
+test asked_of_lists {
+    assert eval asked_rows(rows: [{"a": [1, 2], "b": [3]}, {"b": [3]}]) == [2, -1]
+}
+test asked_of_windows {
+    assert eval asked_collected(prices: [{"a": 5, "b": 6}, {"a": 7, "b": 8}]) == [2, 2]
 }
 # A key whose entry has no value is no part of the value read whole.
 test asked_without_a_cleared_entry {

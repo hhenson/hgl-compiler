@@ -54,4 +54,14 @@ auto seen_of(datetime at, const E& endpoint) {
                                             std::move(value), std::move(delta)};
 }
 
+using hglrt::detail::ReadVisits;
+
+/// The work of `read` (#5348).
+template <class F>
+ReadVisits work_of(F&& read) {
+    hglrt::detail::read_visits() = {};
+    read();
+    return hglrt::detail::read_visits();
+}
+
 } // namespace hglrt_keyed_test
