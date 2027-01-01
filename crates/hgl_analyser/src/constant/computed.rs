@@ -36,7 +36,7 @@ use crate::body::{OwnerBody, OwnerId, Slot, Term, Use, walk};
 use crate::constant_terms::{Form, default_of, generic_forms};
 use crate::hir::{BinaryOperator, UnaryOperator};
 use crate::program::{Binding, DeclarationKind, LocalKind, Program, Role as FunctionRole};
-use crate::substitution::substitute_within;
+use crate::substitution::{stored_type_weight, substitute_within};
 use crate::type_facts::symbolic;
 use crate::types::{Argument, Constant, ConstantValue, Detail, Scalar, Type};
 use hgl_source::FileId;
@@ -71,6 +71,8 @@ pub(super) struct Calls {
     generic: Cell<bool>,
     steps: Cell<usize>,
     nodes: Cell<usize>,
+    /// Whether the type a signature writes is being read ([`Calls::signature`]).
+    signature: Cell<bool>,
     copied: Cell<usize>,
     /// The defaults being evaluated, so that one that leads back to itself,
     /// which is reported as that (UNIT-8), ends here.
@@ -85,6 +87,26 @@ impl Calls {
         {
             skipped.borrow_mut().push(at.location(file));
         }
+    }
+
+    /// Runs `read`, which reads a type of `nodes` written nodes in the
+    /// signature of a function that is followed. A list's size there may call
+    /// a function, whose own signature is read before the call is counted
+    /// (`invoke`), and may lead back here. So one read inside another is
+    /// counted as a call is, and `None` past the limits.
+    fn signature<R>(&self, nodes: usize, read: impl FnOnce() -> Option<R>) -> Option<R> {
+        let inside = self.signature.replace(true);
+        let outer = self.nodes.get();
+        let counted = if inside {
+            Self::spend(&self.steps, 1, STEPS)
+                .and_then(|()| Self::spend(&self.nodes, nodes.saturating_add(CALL), NODES))
+        } else {
+            Ok(())
+        };
+        let given = counted.ok().and_then(|()| read());
+        self.nodes.set(outer);
+        self.signature.set(inside);
+        given
     }
 
     /// Adds `count` to `used`, or ends the reading past `limit`.
@@ -130,35 +152,18 @@ pub(super) fn by_name<R>(scope: &Scope, read: impl FnOnce() -> R) -> R {
 /// `ty` with what `given` gives the generic parameters it names. Where
 /// `scope` follows calls the copies are counted: a function that calls itself
 /// with `tuple<T, T>` doubles the type each time. `None` past the limit.
-fn with_given(ty: Type, given: &[(Location, &Argument)], scope: &Scope) -> Option<Type> {
+pub(super) fn with_given(ty: Type, given: &[(Location, &Argument)], scope: &Scope) -> Option<Type> {
     if given.is_empty() {
         return Some(ty);
     }
-    if let Some(calls) = &scope.constants.followed {
-        let copied = Cell::new(0_usize);
-        let count = |part: &Type| {
-            if let Type::Parameter { at, .. } = part
-                && let Some((_, Argument::Type(ty))) = given.iter().find(|(of, _)| of == at)
-            {
-                copied.set(copied.get().saturating_add(type_parts(ty)));
-            }
-            false
-        };
-        ty.any_part(&count, &|_| false);
-        Calls::spend(&calls.copied, copied.get(), COPIED).ok()?;
+    // Most types name no parameter, and are not weighed.
+    let copied = || parts::names_parameter(&ty) || super::type_has_instance_query(&ty);
+    if let Some(calls) = &scope.constants.followed
+        && copied()
+    {
+        Calls::spend(&calls.copied, stored_type_weight(&ty, given), COPIED).ok()?;
     }
     Some(substitute_within(&ty, given))
-}
-
-/// How many types `ty` is written with, itself among them.
-fn type_parts(ty: &Type) -> usize {
-    let parts = Cell::new(0_usize);
-    let count = |_: &Type| {
-        parts.set(parts.get() + 1);
-        false
-    };
-    ty.any_part(&count, &|_| false);
-    parts.get()
 }
 
 /// The payloads copied with a constant, including the outer value.
@@ -794,29 +799,43 @@ struct Generic {
     ty: Option<Type>,
 }
 
-/// What a call writes for each of the generic parameters `forms`, in their
-/// order: after the function's name, and a value by its parameter's name too.
-/// `None` where it leaves one out or writes another.
-fn generic_inputs(
-    inputs: &[Input],
-    forms: &[(&Binder, &crate::body::TokenSite, Form)],
-) -> Option<Vec<Use>> {
-    let mut written = (inputs.iter())
-        .filter(|input| input.role == Role::Generic)
-        .map(|input| input.value);
-    let given = forms
-        .iter()
-        .map(|(_, name, form)| {
-            written.next().or_else(|| {
-                let labelled = |input: &&Input| {
-                    matches!(&input.role, Role::Labelled(label) if label.text == name.text)
-                };
-                let value = matches!(form, Form::Value);
-                Some(inputs.iter().find(labelled).filter(|_| value)?.value)
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    written.next().is_none().then_some(given)
+/// GEN-8c: the generic value parameter of `body`, by its position, that an
+/// input of the role `role` gives by name, among the arguments or in braces.
+/// It comes before an ordinary parameter of that name. EXPR-10: a name in
+/// braces is a configuration parameter's first.
+fn named_generic(body: &OwnerBody, role: &Role) -> Option<usize> {
+    let declaration = &body.declaration;
+    let label = match role {
+        Role::Labelled(label) => label,
+        Role::Configuration(label) if named(&declaration.configuration, &label.text).is_none() => {
+            label
+        }
+        _ => return None,
+    };
+    named(&declaration.generics, &label.text)
+        .filter(|(_, generic)| generic.policy == Policy::GenericValue)
+        .map(|(index, _)| index)
+}
+
+/// What a call writes for each generic parameter of `body`, in their order:
+/// after the function's name, or by name ([`named_generic`]). `None` where it
+/// leaves one out, gives one twice or writes one too many.
+fn generic_inputs(inputs: &[Input], body: &OwnerBody) -> Option<Vec<Use>> {
+    let mut given = vec![None; body.declaration.generics.len()];
+    let mut next = 0..given.len();
+    for input in inputs {
+        let slot = match &input.role {
+            Role::Generic => next.next()?,
+            role => match named_generic(body, role) {
+                Some(slot) => slot,
+                None => continue,
+            },
+        };
+        if given[slot].replace(input.value).is_some() {
+            return None;
+        }
+    }
+    given.into_iter().collect()
 }
 
 /// A function or operator whose signature the constant reader can inspect.
@@ -911,7 +930,7 @@ impl<'b> Function<'b> {
         if forms.len() != body.declaration.generics.len() {
             return None;
         }
-        let given = generic_inputs(inputs, &forms)?;
+        let given = generic_inputs(inputs, body)?;
         for ((_, name, form), used) in forms.into_iter().zip(given) {
             match form {
                 Form::Value => {}
@@ -935,8 +954,10 @@ impl<'b> Function<'b> {
     }
 
     /// GEN-8, GEN-13: binds each generic value parameter to what the call `at`
-    /// gives it, read as a value of the parameter's type. Gives the reading
-    /// that ends the call, where one fails or needs a zone's offset.
+    /// gives it, read as a value of the parameter's type. That may name a
+    /// parameter declared after it, `<const xs: list<i64, N>, const N: i64>`,
+    /// so each waits until its type is known. Gives the reading that ends the
+    /// call, where one fails or needs a zone's offset.
     fn bind_values(
         &mut self,
         at: At,
@@ -947,29 +968,38 @@ impl<'b> Function<'b> {
         if body.declaration.generics.is_empty() {
             return Ok(None);
         }
-        let forms = generic_forms(body);
-        let given = generic_inputs(inputs, &forms).ok_or(Fault::NotConstant)?;
-        for ((binder, name, form), used) in forms.into_iter().zip(given) {
-            if !matches!(form, Form::Value) {
-                continue;
+        let given = generic_inputs(inputs, body).ok_or(Fault::NotConstant)?;
+        let mut waiting: Vec<_> = (generic_forms(body).into_iter().zip(given))
+            .filter(|((_, _, form), _)| matches!(form, Form::Value))
+            .collect();
+        while !waiting.is_empty() {
+            let mut left = Vec::new();
+            let before = waiting.len();
+            for ((binder, name, form), used) in waiting {
+                let written = crate::constant_terms::written_type(body, binder.annotation);
+                let ty = self.type_of(written, scope).ok_or(Fault::NotConstant)?;
+                if parts::names_parameter(&ty) {
+                    left.push(((binder, name, form), used));
+                    continue;
+                }
+                let read = held(at.to(used), Some(&ty), scope)?;
+                if read.failed || read.needs_offset {
+                    return Ok(Some(read));
+                }
+                if !worked_out(&read.value) {
+                    return Err(Fault::NotConstant);
+                }
+                self.generics.push(Generic {
+                    at: Location::new(self.file, name.span),
+                    given: constant(read.value),
+                    ty: Some(ty),
+                });
             }
-            let written = crate::constant_terms::written_type(body, binder.annotation);
-            let ty = self
-                .type_of(written, scope)
-                .filter(|ty| !parts::names_parameter(ty))
-                .ok_or(Fault::NotConstant)?;
-            let read = held(at.to(used), Some(&ty), scope)?;
-            if read.failed || read.needs_offset {
-                return Ok(Some(read));
-            }
-            if !worked_out(&read.value) {
+            // Those left name one another, or what only an instance gives.
+            if left.len() == before {
                 return Err(Fault::NotConstant);
             }
-            self.generics.push(Generic {
-                at: Location::new(self.file, name.span),
-                given: constant(read.value),
-                ty: Some(ty),
-            });
+            waiting = left;
         }
         Ok(None)
     }
@@ -984,13 +1014,23 @@ impl<'b> Function<'b> {
     /// The type written at `written` of the declaration, with what the call
     /// gives the generic parameters in it.
     fn type_of(&self, written: Option<Use>, scope: &Scope) -> Option<Type> {
-        let ty = written_type(
-            (self.owner, self.body, written?),
-            scope.program,
-            self.file,
-            scope.constants,
-        )?;
-        with_given(ty, &self.generic_arguments(), scope)
+        let written = written?;
+        let read = || {
+            let ty = written_type(
+                (self.owner, self.body, written),
+                scope.program,
+                self.file,
+                scope.constants,
+            )?;
+            with_given(ty, &self.generic_arguments(), scope)
+        };
+        match &scope.constants.followed {
+            Some(calls) => {
+                let nodes = self.body.origin(written.at).written_node_count as usize;
+                calls.signature(nodes, read)
+            }
+            None => read(),
+        }
     }
 
     /// GEN-6g: prefer the candidate's default, retaining the owner of
@@ -1030,7 +1070,6 @@ impl<'b> Function<'b> {
         let configuration = &self.body.declaration.configuration;
         let parameters = &self.interface.1.declaration.parameters;
         let own = &self.body.declaration.parameters;
-        let generics = &self.body.declaration.generics;
         if parameters.len() != own.len() {
             return Err(Fault::NotConstant);
         }
@@ -1039,13 +1078,8 @@ impl<'b> Function<'b> {
         for input in inputs {
             // GEN-8: these are bound apart from the ordinary arguments.
             let generic = match &input.role {
-                Role::Generic => !generics.is_empty(),
-                Role::Labelled(label) => {
-                    named(parameters, &label.text).is_none()
-                        && named(generics, &label.text)
-                            .is_some_and(|(_, generic)| generic.policy == Policy::GenericValue)
-                }
-                _ => false,
+                Role::Generic => !self.body.declaration.generics.is_empty(),
+                role => named_generic(self.body, role).is_some(),
             };
             if generic {
                 continue;
@@ -1253,6 +1287,11 @@ type Omitted<'a> = (Location, Type, At<'a>);
 /// What the call `at` of a value function comes to, where `scope` follows
 /// calls. [`Fault::NotConstant`] for any other.
 pub(super) fn call(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    // The signature is not read for a call that is not followed: a size in it
+    // may call the function again, with nothing to count that.
+    if scope.constants.followed.is_none() {
+        return Err(Fault::NotConstant);
+    }
     let (mut function, inputs) = Function::called(at, scope).ok_or(Fault::NotConstant)?;
     let ended = function.bind_values(at, inputs, scope)?;
     let result = function
@@ -1781,7 +1820,8 @@ fn last(
     result: Option<&Type>,
     scope: &Scope,
 ) -> Result<End, Fault> {
-    match at.own().term() {
+    // GEN-14: `count<T>(n)` is written as two comparisons are.
+    match parts::constructor(at.own()).own().term() {
         Term::Leave {
             target: ReturnScope::Owner,
             value: Some(given),

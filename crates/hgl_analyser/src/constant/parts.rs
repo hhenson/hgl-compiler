@@ -396,7 +396,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let (ty, place) =
         type_of_read(declared(base, scope), &mut steps, scope).ok_or(Fault::NotConstant)?;
     // GEN-8: a followed call has given the `T` of `xs: list<T>` its type.
-    let ty = substitute_within(&ty, scope.arguments);
+    let ty = super::computed::with_given(ty, scope.arguments, scope).ok_or(Fault::NotConstant)?;
     if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
         return Err(Fault::NotConstant);
     }
@@ -1618,7 +1618,8 @@ pub(super) fn inline_struct<'s>(
         } => {
             // GEN-8: in a function a call gives T, `Box<T>(value: x)` is of
             // the type it gives.
-            let ty = substitute_within(&applied_struct(at, scope)?, scope.arguments);
+            let ty = applied_struct(at, scope)?;
+            let ty = super::computed::with_given(ty, scope.arguments, scope)?;
             let mut fields = Vec::new();
             for input in inputs {
                 match &input.role {

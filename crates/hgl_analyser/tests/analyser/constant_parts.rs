@@ -977,6 +977,59 @@ fn a_generic_call_computes_a_generic_argument() {
     );
 }
 
+/// GEN-8c: in a followed call too, a generic value is given in braces or by
+/// name before an ordinary parameter of that name, and may have a type that a
+/// later one completes. GEN-14: the call may be all that a body gives (#4908).
+#[test]
+fn a_followed_generic_call_binds_as_an_ordinary_one() {
+    let shared = format!(
+        "{COMPUTED}const fn count<T>(n: i64) -> i64 => n\n\
+         const fn call<const k: i64>(n: i64) -> i64 => n + k\n\
+         const fn width<const xs: list<i64, N>, const N: i64>() -> i64 => N\n\
+         const fn tail<T>(n: i64) -> i64 => count<T>(n)\n\
+         const fn block<T>(n: i64) -> i64 {{\n    let m = n + 1\n    return tail<T>(m)\n}}\n\
+         const fn fall<T>(n: i64) -> i64 => if n <= 0 {{ 1 }} else {{ fall<T>(n - 1) }}\n"
+    );
+    // The cases start on line 45.
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> list<f64, 5> => wide<f64, call{{k: 2}}(3)>(1.0)\n\
+             const fn b() -> list<f64, 2> => wide<f64, width<[1, 7], 2>()>(1.0)\n\
+             const fn c() -> list<f64, 3> => wide<f64, tail<i64>(3)>(1.0)\n\
+             const fn d() -> list<f64, 4> => wide<f64, block<i64>(3)>(1.0)\n\
+             const fn e() -> list<f64, 1> => wide<f64, fall<i64>(3)>(1.0)\n"
+        )),
+        [""; 0]
+    );
+    assert_eq!(
+        found(&format!(
+            "{shared}const fn a() -> list<f64, 4> => wide<f64, call{{k: 2}}(3)>(1.0)\n\
+             const fn b() -> list<f64, 3> => wide<f64, width<[1, 7], 2>()>(1.0)\n\
+             const fn c() -> list<f64, 4> => wide<f64, tail<i64>(3)>(1.0)\n"
+        )),
+        [
+            "45 type/type.mismatch",
+            "46 type/type.mismatch",
+            "47 type/type.mismatch",
+        ]
+    );
+}
+
+/// GEN-8c, TYPE-10: a signature whose list size calls its own function is
+/// reported, and following it ends, however many such calls it writes (#4908).
+#[test]
+fn a_signature_that_calls_its_own_function_ends() {
+    for size in ["f<[1]>()", "f<[1]>() + f<[1]>()"] {
+        for declared in [
+            format!("const fn f<const xs: list<i64, {size}>>() -> i64 => 1\n"),
+            format!("const fn f<const xs: list<i64>>(ys: list<i64, {size}> = [1]) -> i64 => 1\n"),
+        ] {
+            let source = format!("{declared}const fn a() -> i64 => sized<f64, f<[1]>()>(1.0)\n");
+            assert!(!found(&source).is_empty(), "{source}");
+        }
+    }
+}
+
 /// TYPE-10, GEN-13, GEN-8c: only the parameter itself can accept
 /// any list size. A computed argument must respect the size inside Box.
 #[test]
