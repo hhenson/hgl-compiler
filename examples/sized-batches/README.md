@@ -80,6 +80,9 @@ missing or of any length, and are totalled too.
 - `route_primary_pair` relays the selected readings pack entry. Switching
   to a quiet backup publishes its held readings and removes positions it
   does not hold ([FN-19][functions], [TIME-7][temporal], [TIME-10][temporal]).
+- `side_reading` updates or withdraws one side of a pair, by a position that it
+  is given as it runs. The other side keeps its reading ([TYPE-16d][types],
+  [TYPE-16f][types]).
 - A graph, `weighted`, whose loop over a constant range gives each position
   as a generic argument and to a constant `if` ([CTRL-16][control],
   [EXPR-17][expressions]).
