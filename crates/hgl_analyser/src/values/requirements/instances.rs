@@ -1335,17 +1335,17 @@ pub(super) fn plain_forwarding(
                 return false;
             };
             let Some((_, actual)) = value_types.iter_mut().find(|(index, _)| *index == slot) else {
-                return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
+                return mark.is_untold() && forwarded_parameter(argument).is_none();
             };
             // GEN-7c.2: a type linked to another keeps its identity. A
             // marked slot takes it only where the mark is that one too.
             if names_parameter(actual) {
-                return *mark == Type::Unknown
+                return mark.is_untold()
                     || same_type(&program.specialize_type(mark, &given), actual) == Some(true);
             }
             // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
             // forwarded list's declared type, with no conversion.
-            if *mark == Type::Unknown
+            if mark.is_untold()
                 && constants::known_list(actual)
                 && forwarded_parameter(argument).is_some()
                 && program.modules[callee.0].declarations[callee.1].kind == DeclarationKind::Struct
@@ -1353,7 +1353,7 @@ pub(super) fn plain_forwarding(
                 return true;
             }
             plain_value_type(actual)
-                && (*mark == Type::Unknown
+                && (mark.is_untold()
                     || declared_value_type(program, parameter, &given).is_some_and(|expected| {
                         if let Type::Nullable(inner) = &expected
                             && same_type(actual, inner) == Some(true)

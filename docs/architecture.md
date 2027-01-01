@@ -55,11 +55,11 @@ Rules for every stage:
 | `hgl_lexer` | Source text to tokens and literal text to values. Uses `hgl_value_rules::tenors::Tenor` for the counts decoded under LEX-28 and TYPE-17 | implemented; see [Lexer](architecture/lexer.md) |
 | `hgl_parser` | Reads a file: runs `hgl_lexer` and turns its tokens into a lossless syntax tree | implemented; see [Parser](architecture/parser.md) |
 | `hgl_program` | The first layers of the analyser: the body tree, the typed tree, the program and its tables, modules, imports and name resolution. `hgl_analyser` runs its passes; no later stage names it | implemented; see [Analyser layers](architecture/analyser-layers.md) |
-| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests. The monomorphisation pass makes the instances a target writes, under its limits (`monomorphise`). See [Analyser](architecture/analyser.md) and the [plan for constant evaluation](architecture/constant-evaluation.md) |
+| `hgl_analyser` | Syntax trees of a program to the analysed program | modules, declarations, imports, name resolution, written types, and the typed bodies of value functions, nodes, sources, graphs and tests. The monomorphisation pass makes the instances a target writes, under the command's limits (`monomorphise`). See [Analyser](architecture/analyser.md) and the [plan for constant evaluation](architecture/constant-evaluation.md) |
 | `hgl_value_rules` | The arithmetic of `i64` and `f64` (NUM-1 to NUM-3, NUM-12); `date`, `time`, `datetime`, `civil_datetime` and `duration`, and their arithmetic (OPS-1, OPS-4, OPS-10, OPS-13), but no zone; the text of `date`, `time`, `datetime`, `duration`, `i64`, `f64`, `bool` and `str`, with a specifier and with none (FMT-4, FMT-5, OPS-6); the literal of `civil_datetime` (`@2026-11-22T09:30`), which takes no format specifier (FMT-4); `write` (OUT-1, OUT-2). It also defines `tenor`, its arithmetic, order, text and calendar primitives (TYPE-17, TEN-1 to TEN-5, TEN-8, TEN-9), what a slice of a row takes (IDX-10), and which struct is held (EXPR-34.8), which `hgl_lower` and the Rust engine ask. It has no dependency. The analyser's constant evaluator calls the arithmetic. `hgl_program` uses the temporal text and literal writers for generic arguments. `hgl_rust` reads the specifiers of a format string with it. The Rust engine uses the temporal values and scalar text (#2929). `scalar_cases.inc`, `temporal_cases.inc`, `tenor_cases.inc` and `text_cases.inc` in `runtime/hgraph/tests` check it and the hgraph runtime library by the same cases | implemented |
 | `hgl_doc` | Analysed interfaces and their attached SDOC comments to an HTML reference or JSON API model | [documentation.md](documentation.md) |
 | `hgl_runner` | The cases of a program and the outcome of each | rejection cases (`# expect-error`); executable cases handed to a target to run; see [Test runner](architecture/runner.md). The `hgl_hgraph` tests use it to omit rejection cases before comparing emitted fixtures. Its own tests use `hgl_driver` to read core's sources and supply the bundled core, and `hgl_test_paths` to find the pinned core |
-| `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl format`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`, `hgl libraries`. See [CLI](architecture/cli.md) |
+| `hgl_cli` | The `hgl` command | `hgl tokens`, `hgl tree`, `hgl format`, `hgl check`, `hgl doc`, `hgl test`, `hgl emit`, `hgl prepare`, `hgl build`, `hgl run`, `hgl fetch`, `hgl add`, `hgl update`, `hgl libraries`, `hgl explain`. See [CLI](architecture/cli.md) |
 | `hgl_driver` | Shared source discovery, program preparation, reports, target interface, and the content digests that key native artefacts | [Bundled core](architecture/analyser.md#body-tree) also serves analyser tests. Reports ask `hgl_lower` for the warnings of a program that no target writes; driver tests use it to compare both input paths. See [Target commands](architecture/cli.md#target-commands) |
 | `hgl_targets` | Registers target drivers, their command-line names, and the default target's version text | see [Target commands](architecture/cli.md#target-commands). Its test `every_target_has_the_same_limits` uses `hgl_lower` to compare each driver's limits with `Limits::default()` |
 | `hgl_manifest` | Reads and edits `hgl.toml`, resolves requirements and checks and writes `hgl.lock`, and reads the width of `[format]` for `hgl format` (LIB-3, LIB-6 to LIB-10, LIB-12, FND-12). Asks `hgl_lexer` whether a library's name is an identifier (LIB-16). Used by `hgl_fetch` and [CLI project roots](architecture/cli.md#project-roots) | implemented |
@@ -177,26 +177,25 @@ chosen. There are two:
 for '--target <TARGET>'` with the values that are listed, status 2, and nothing
 is read.
 
-`hgl_lower::lower(program, limits, passes, diagnostics)` makes one `Lowered` from
-the analysed program under two parameters of the target, its callable limits
-(FN-17) and its returning passes (CTRL-5), and a
+`hgl_lower::Lowered::of(program, limits, diagnostics)` makes one `Lowered` from
+the analysed program under the command's `hgl_lower::Limits`, the callable limits
+(FN-17) and the returning passes (CTRL-5), and a
 transpiler takes it in place of the program. A target's driver makes it
-and hands it over; the transpiler does not make instances or readers
-itself.
+under the limits in the command's arguments and hands it over; the transpiler
+does not make instances or readers itself.
 
 `hgl check`, and `hgl test` without `--target`, emit no target code, but some
 rules are judged as lowering makes the graphs (ERR-10, SVC-11, MESH-10). Both
-call `hgl_lower::check_program` with the default target's two parameters:
+call `hgl_lower::check_program` with the default values of these limits:
 
 - `hgl check` reports the errors of lowering and its warnings, so it rejects a
   program with a run that is not admitted.
 - `hgl test` shows the warnings of lowering and drops its errors: it runs no
   executable case.
 
-Lowering for another target starts from the same two parameters only while all
-targets give the same. The test `every_target_has_the_same_limits` in
-`crates/hgl_targets/src/lib.rs` compares these inputs, and not what the
-commands report.
+No target has limits of its own. The test `every_target_has_the_same_limits` in
+`crates/hgl_targets/src/lib.rs` compares what each driver gives these two
+commands with the defaults, and not what the commands report.
 
 A transpiler is given a program the analyser accepted. What it cannot
 write is no fault of the source, so it is reported in the category
@@ -298,8 +297,9 @@ Cargo's JSON output, including when the build uses a custom target directory.
 | `easy-ext` | `hgl_analyser` | writes the trait of an `impl` block that a later layer has for a type of `hgl_program`: Rust takes a method of a type itself only in the type's own crate |
 | `petgraph` | `hgl_program`, `hgl_analyser`, `hgl_lower` | the graph of imports, the order that a module's error codes are worked out in and the groups of modules in a cycle; the structs above a struct; cycles in candidate ranking (GEN-41) and among the adaptors of a run (SVC-39) |
 | `stacker` | `hgl_program`, `hgl_analyser` | more stack where testing a requirement, which tests its candidates' requirements in turn, runs low, and where the body builder nests deeply |
+| `strsim` | `hgl_cli` | the rule or code nearest to one that `hgl explain` does not know |
 | `rowan` | `hgl_parser`, `hgl_program` (the body builder only) | the lossless syntax tree: nodes, tokens, byte ranges, traversal; the builder walks it once to make the core (#1254) |
-| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli`'s tests | CommonMark fenced block ranges and HTML rendering of documentation comments; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
+| `pulldown-cmark` | `hgl_parser`, `hgl_doc`, `hgl_cli` | CommonMark fenced block ranges and HTML rendering of documentation comments; the links and bold text that `hgl explain` prints without their marks; the fences, headings, links and tables of a checked document ([examples](examples.md)) |
 | `unicase` | `hgl_doc` | compares the labels of link references with their case folded, as `pulldown-cmark` does with it |
 | `shlex` | `hgl_hgraph_driver`, tests of `hgl_cli` and `hgl_build_tool` | split CMake link flags, checked document commands, and commands read by the native exclusion check into shell arguments |
 | KaTeX and Mermaid | `hgl_doc` | Vendored browser renderers for offline formulas and diagrams |

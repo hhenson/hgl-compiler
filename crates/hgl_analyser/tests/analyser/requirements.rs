@@ -5,6 +5,7 @@
 //!
 //! A finding is written `file:line:column category/code rule`.
 
+mod core_comparison;
 mod cycles;
 mod equated_sizes;
 mod memberships;

@@ -2,6 +2,7 @@
 //! resolved operands, candidate admissions and the sites of diagnostics.
 
 use super::*;
+use crate::services::callable_value_pattern;
 use crate::type_values::TypeStorageLimit;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
@@ -1696,9 +1697,11 @@ impl<'a> Typer<'a> {
             };
             found[index] = Some(match &public.generics[index].kind {
                 GenericKind::Type => Argument::Type(argument.ty().clone()),
-                GenericKind::Value(ty) => {
+                GenericKind::Value(_) => {
+                    // GEN-13a: a plain one has the type of its place.
+                    let ty = callable_value_pattern(self.env.program, public, index);
                     let value = self
-                        .given_constant(argument.node.as_ref()?, Some(ty))
+                        .given_constant(argument.node.as_ref()?, ty.as_ref())
                         .unwrap_or(ConstantValue::Unknown);
                     Argument::Constant(Constant {
                         text: crate::values::operands::constant_text(argument.node.as_ref()?),
@@ -2644,7 +2647,7 @@ fn entries_named(ty: &Type, packs: &[Location], given: &mut Vec<(Location, Const
 /// `!nullable_operand(T) -> T` so, and a body that states `add_(T, T) -> T`
 /// adds with `{invalid: .identity}` (TADD-1).
 fn may_take(signature: &Signature, operands: &[Type], asked: Option<&Type>) -> bool {
-    let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown);
+    let nullable = |ty: &Type| matches!(ty, Type::Nullable(_) | Type::Unknown | Type::Hole);
     if asked.is_some_and(|asked| !nullable(asked))
         && matches!(signature.result, Some(Type::Nullable(_)))
     {

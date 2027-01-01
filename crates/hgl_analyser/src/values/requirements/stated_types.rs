@@ -484,7 +484,7 @@ pub(super) fn declared_value_types(parameter: &GenericParameter) -> Option<Vec<T
         return None;
     };
     Some(match &parameter.stated_types {
-        Some(types) if *mark == Type::Unknown => types.clone(),
+        Some(types) if mark.is_untold() => types.clone(),
         _ if !plain_value_type(mark) && !constants::known_list(mark) => return None,
         Some(types) => types
             .iter()

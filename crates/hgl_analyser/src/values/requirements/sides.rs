@@ -105,7 +105,7 @@ impl<'a> Typer<'a> {
                 Judged::Proved => proved = true,
                 Judged::Empty => {}
                 Judged::Open => match self.split(&side, entry.as_ref()) {
-                    Some(_) if combinations == crate::INSTANCES => return BySides::PastLimit,
+                    Some(_) if combinations == most_combinations() => return BySides::PastLimit,
                     Some(sides) => {
                         combinations += 1;
                         pending.extend(sides);
@@ -360,7 +360,7 @@ impl<'a> Typer<'a> {
             if held {
                 proved = true;
             } else if let Some(sides) = self.split_entry(&side, &entry) {
-                if combinations == crate::INSTANCES {
+                if combinations == most_combinations() {
                     return BySides::PastLimit;
                 }
                 combinations += 1;
@@ -401,6 +401,16 @@ impl BySides {
     fn proved(proved: bool) -> Self {
         if proved { Self::Proved } else { Self::Unproved }
     }
+}
+
+/// How many combinations of sides are tried for one use. A test sets a smaller
+/// number, as each of them is a reading of the use.
+fn most_combinations() -> usize {
+    #[cfg(test)]
+    if let Some(most) = tests::MOST.get() {
+        return most;
+    }
+    crate::INSTANCES
 }
 
 /// Whether `part` is a pack of `packs` itself, and no entry of it.
@@ -476,5 +486,91 @@ fn with_side(condition: &SourceUse, of: TermId, by: Use) -> SourceUse {
     SourceUse {
         store: Arc::new(store),
         ..condition.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::codes;
+    use hgl_diagnostics::Severity;
+
+    thread_local! {
+        /// The number of combinations tried, where a test sets one.
+        pub(super) static MOST: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Judges `source` where eight combinations are tried: accepted, or refused
+    /// with `code` and with the limit named.
+    fn judge(source: &str, code: Option<&str>) {
+        let (diagnostics, ()) =
+            crate::tests::analyse_with_core(source, || MOST.set(Some(8)), || MOST.set(None));
+        let errors: Vec<_> = (diagnostics.as_slice().iter())
+            .filter(|report| report.severity == Severity::Error)
+            .collect();
+        let found: Vec<_> = errors.iter().map(|report| report.code.as_str()).collect();
+        let wanted: Vec<_> = code.into_iter().collect();
+        assert_eq!(found, wanted, "{diagnostics:?}");
+        let named = errors.iter().all(|report| {
+            let mut texts = report.notes.iter().chain([&report.message]);
+            texts.any(|text| text.contains("combinations of stated"))
+        });
+        assert!(named, "{diagnostics:?}");
+    }
+
+    /// A use of `used` after `count` alternatives that say nothing of it: with
+    /// the one that proves it there are `2^(count + 1)` combinations.
+    fn after_alternatives(used: &str, count: usize) -> String {
+        let names: Vec<_> = (0..count).map(|index| format!("A{index}")).collect();
+        let apart: Vec<_> = (names.iter())
+            .map(|name| format!("({name} in {{i64}} || {name} == str)"))
+            .collect();
+        let (names, apart) = (names.join(", "), apart.join(" && "));
+        format!(
+            "{used}\nconst fn many<{names}, T>(v: T) -> i64\n    \
+             requires {apart} && (T in {{str}} || T == f64) => used(v)\n"
+        )
+    }
+
+    /// GEN-7c: a call whose proof takes as many combinations as are tried, and
+    /// one that takes more.
+    #[test]
+    fn a_call_past_the_limit_of_sides_names_it() {
+        let used = "const fn used<T>(v: T) -> i64 requires T in {str, f64} => 1";
+        judge(&after_alternatives(used, 2), None);
+        judge(&after_alternatives(used, 3), Some(codes::REQUIRES_UNMET));
+    }
+
+    /// GEN-7b: the same of a use of an operator.
+    #[test]
+    fn an_operator_past_the_limit_of_sides_names_it() {
+        let used = "operator used<T>(v: T) -> i64\nimpl const fn used(v: str) -> i64 => 1\n\
+             impl const fn used(v: f64) -> i64 => 2";
+        judge(&after_alternatives(used, 2), None);
+        judge(
+            &after_alternatives(used, 3),
+            Some(codes::OPERATOR_NO_CANDIDATE),
+        );
+    }
+
+    /// GEN-7b, GEN-10: the same of an entry of a pack, which a second operator's
+    /// candidate asks for.
+    #[test]
+    fn an_entry_past_the_limit_of_sides_names_it() {
+        let entry = |count: usize| {
+            let apart = "(left(T) -> i64 || right(T) -> i64) && ".repeat(count);
+            format!(
+                "operator left<T>(x: T) -> i64\n\
+                 operator right<T>(x: T) -> i64\n\
+                 operator shown<T>(x: T) -> i64\n\
+                 impl const fn shown(x: str) -> i64 => 1\n\
+                 operator all_shown<T>(x: T) -> i64\n\
+                 impl const fn all_shown<...Ts{{2:*}}>(x: tuple<...Ts>) -> i64\n    \
+                 requires each T in types(Ts) {{ shown(T) -> i64 }} => 1\n\
+                 const fn many<...Ts{{2:*}}>(x: tuple<...Ts>) -> i64\n    \
+                 requires each T in types(Ts) {{ {apart}(T in {{str}} || shown(T) -> i64) }} => all_shown(x)\n"
+            )
+        };
+        judge(&entry(2), None);
+        judge(&entry(3), Some(codes::OPERATOR_NO_CANDIDATE));
     }
 }
