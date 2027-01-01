@@ -23,7 +23,7 @@ use hgl_diagnostics::Location;
 
 use crate::pack_types::PackTypes;
 use crate::program::Program;
-use crate::substitution::{EqualConstants, Specialization, bind_result, size_failures};
+use crate::substitution::{EqualConstants, bind_result, size_failures};
 use crate::types::{Argument, Constant, ConstantValue, Parameter, Signature, Type};
 
 /// An application past the weight that a type may have (GEN-10, GEN-13d).
