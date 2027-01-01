@@ -3,10 +3,14 @@
 
 use std::env;
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::process::Command;
 
 use hgl_test_paths::path;
+
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
+#[path = "support/pack.rs"]
+mod pack;
 
 /// #2548: all three paths must follow the extraction, even with the builder's
 /// executable still present. A marker distinguishes the child from its parent.
@@ -23,17 +27,9 @@ fn packed_paths_follow_the_extraction() -> std::io::Result<()> {
 
     let scratch = tempfile::tempdir()?;
     let root = scratch.path().canonicalize()?;
-    let tree = root.join("tree");
-    let debug = tree.join("target/debug");
-    fs::create_dir_all(tree.join("crates/hgl_build_tool"))?;
-    fs::create_dir_all(debug.join("tests"))?;
-    fs::write(debug.join("hgl_build_tool"), "packed")?;
     // Keep the archive small. The runner executes the original harness.
-    symlink(env::current_exe()?, debug.join("tests/probe"))?;
-    fs::write(
-        debug.join("programs.json"),
-        r#"{"kind":"full","programs":[{"crate_dir":"crates/hgl_build_tool","kind":"test","label":"probe","path":"target/debug/tests/probe"}]}"#,
-    )?;
+    pack::unpack(&root, "crates/hgl_build_tool", &["probe"]);
+    fs::write(root.join("tree/target/debug/hgl_build_tool"), "packed")?;
     let destination = root.join("a longer checkout");
     fs::create_dir(&destination)?;
     assert!(
@@ -50,8 +46,7 @@ fn packed_paths_follow_the_extraction() -> std::io::Result<()> {
             .status()?
             .success()
     );
-    let launcher = destination.join("hgl-tests");
-    fs::copy(path!("CARGO_BIN_EXE_hgl_build_tool"), &launcher)?;
+    let launcher = pack::launcher(&destination);
     let output = Command::new(launcher)
         .env("HGL_PATH_PROBE", "1")
         .args(["packed", "crate", "hgl_build_tool"])
@@ -62,6 +57,28 @@ fn packed_paths_follow_the_extraction() -> std::io::Result<()> {
             .flatten()
             .any(|entry| entry.path().join("target/tmp/passed").is_file())
     );
+    Ok(())
+}
+
+/// #5832: the build tool can be named by a symbolic link with a relative target.
+/// The launcher is then the tool, and no link that leads nowhere.
+#[test]
+fn a_linked_tool_gives_a_whole_launcher() -> std::io::Result<()> {
+    // The relocated probe runs each test of this harness again.
+    if env::var_os("HGL_PATH_PROBE").is_some() {
+        return Ok(());
+    }
+    let scratch = tempfile::tempdir()?;
+    let bin = scratch.path().join("bin");
+    let destination = scratch.path().join("destination");
+    fs::create_dir(&bin)?;
+    fs::create_dir(&destination)?;
+    fs::write(bin.join("actual-tool"), "tool")?;
+    let link = bin.join("hgl_build_tool");
+    std::os::unix::fs::symlink("actual-tool", &link)?;
+    let launcher = pack::launcher_of(&link, &destination);
+    assert!(fs::symlink_metadata(&launcher)?.is_file());
+    assert_eq!(fs::read(launcher)?, b"tool");
     Ok(())
 }
 
@@ -81,8 +98,7 @@ fn train_refuses_a_pull_request_pack() -> std::io::Result<()> {
         debug.join("programs.json"),
         r#"{"kind":"pull-request","programs":[]}"#,
     )?;
-    let launcher = root.join("hgl-tests");
-    fs::copy(path!("CARGO_BIN_EXE_hgl_build_tool"), &launcher)?;
+    let launcher = pack::launcher(root);
     for args in [
         &["packed", "all", "--lists-passed"][..],
         &[

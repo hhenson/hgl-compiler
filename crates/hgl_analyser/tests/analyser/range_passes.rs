@@ -540,3 +540,190 @@ fn a_range_pass_does_not_make_a_list_element_constant() {
         checked.report
     );
 }
+
+/// CTRL-16, TYPE-10, TYPE-18 (#3961): each pass has a type of its own for a
+/// written list that the name sizes, and a message prints the size of the pass.
+#[test]
+fn a_list_the_name_sizes_has_the_size_of_its_pass() {
+    let checked = module(concat!(
+        "fn rows(a: f64) {\n",
+        "    for i in 1..<3 {\n",
+        "        let row: list<f64, i> = if i == 1 { [a] } else { [a, a] }\n",
+        "        debug_print(\"{}\", row)\n",
+        "    }\n",
+        "}\n",
+    ));
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    let rows: Vec<_> = (body(&checked, "rows").locals.iter())
+        .filter(|local| local.name == "row")
+        .map(|local| local.ty.to_string())
+        .collect();
+    assert_eq!(rows, ["list<f64, 1>", "list<f64, 2>"]);
+
+    let wrong = module(concat!(
+        "fn rows(a: f64) {\n",
+        "    for i in 1..<3 { let row: list<f64, i> = [a] }\n",
+        "}\n",
+    ));
+    let message = "this has 1 entry, and a `list<f64, 2>` has 2";
+    assert_eq!(wrong.findings.len(), 1, "{}", wrong.report);
+    assert!(wrong.report.contains(message), "{}", wrong.report);
+}
+
+/// CTRL-16, TYPE-10, TYPE-11, ERR-9 (#3961): a size that reads the name is held
+/// to the kinds of a size in its pass, and a wrong one is reported once. A
+/// window's size that reads a connection too is accepted, as it is outside a loop.
+#[test]
+fn a_size_the_name_gives_has_the_kind_of_a_size() {
+    let sized = |parameter: &str, ty: &str| {
+        module(&format!(
+            "fn rows({parameter}) {{\n    for i in 1..<3 {{ var row: {ty} }}\n}}\n"
+        ))
+    };
+    for (parameter, ty, code, message) in [
+        (
+            "a: f64",
+            "list<f64, (i > 0)>",
+            "type/list.size",
+            "a list's size is a count, and this is a bool",
+        ),
+        (
+            "width: i64",
+            "list<f64, (width + i)>",
+            "type/list.size",
+            "a list's size is a compile-time count, and this is a connection",
+        ),
+        (
+            "a: f64",
+            "rolling_window<f64, (i > 0)>",
+            "type/rolling_window.size_kind",
+            "a window's size is a tick count or a duration, and this is a bool",
+        ),
+    ] {
+        let wrong = sized(parameter, ty);
+        let found: Vec<_> = (wrong.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.message.as_str()))
+            .collect();
+        assert_eq!(found, [(code, message)], "{ty}: {}", wrong.report);
+    }
+    let live = sized("width: i64", "rolling_window<f64, (width + i)>");
+    assert!(live.findings.is_empty(), "{}", live.report);
+}
+
+/// CTRL-16, TYPE-10, TYPE-11, TST-12 (#5757): a fault that a pass gives a size
+/// is reported at that size, as one of a written constant is, and not at the
+/// start of the type. A minimum above its maximum is the minimum's fault.
+#[test]
+fn a_fault_of_a_pass_stands_at_the_size() {
+    for (ty, code, at) in [
+        ("list<f64, i - 2>", "type/list.size", "i - 2"),
+        ("list<list<f64, i - 2>, 3>", "type/list.size", "i - 2"),
+        (
+            "rolling_window<f64, i - 1>",
+            "type/rolling_window.size_bounds",
+            "i - 1",
+        ),
+        (
+            "rolling_window<f64, i - 1, 1>",
+            "type/rolling_window.size_bounds",
+            "i - 1",
+        ),
+        (
+            "rolling_window<f64, 1, i>",
+            "type/rolling_window.size_bounds",
+            "i",
+        ),
+        (
+            "rolling_window<f64, i, 2>",
+            "type/rolling_window.size_bounds",
+            "2",
+        ),
+    ] {
+        let wrong = module(&format!(
+            "fn rows(a: f64) {{\n    for i in 1..<3 {{ var row: {ty} }}\n}}\n"
+        ));
+        let found: Vec<_> = (wrong.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(found, [(code, at)], "{ty}: {}", wrong.report);
+    }
+}
+
+/// Constants whose values the compiler does not work out.
+const COMPUTED_SIZES: &str = "const fn length() -> duration {
+    var total = 0us
+    for i in 0..<3 { total = total + 1us }
+    return total
+}
+const fn ticks() -> i64 {
+    var total = 0
+    for i in 0..<3 { total = total + 1 }
+    return total
+}
+const LENGTH: duration = length()
+const TICKS: i64 = ticks()
+";
+
+/// CTRL-16, TYPE-11, UNIT-13 (#5757): a window's other size has the kind of its
+/// type where the compiler does not work its value out, here because the
+/// function that computes it has a loop.
+#[test]
+fn a_computed_size_beside_one_a_pass_gives_has_the_kind_of_its_type() {
+    let computed = |body: &str| module(&format!("{COMPUTED_SIZES}{body}"));
+    for (ty, minimum) in [
+        ("rolling_window<f64, 3us, i>", "i"),
+        ("rolling_window<f64, LENGTH, i>", "i"),
+        ("rolling_window<f64, i, LENGTH>", "LENGTH"),
+    ] {
+        let graph = format!("fn rows(a: f64) {{\n    for i in 1..<3 {{ var row: {ty} }}\n}}\n");
+        let wrong = computed(&graph);
+        assert!(!wrong.findings.is_empty(), "{ty} is accepted");
+        for finding in &wrong.findings {
+            assert_eq!(
+                (finding.code.as_str(), finding.primary.as_str()),
+                ("type/rolling_window.size_kind", minimum),
+                "{ty}: {}",
+                wrong.report
+            );
+            assert_eq!(finding.related.len(), 1, "{ty}: {}", wrong.report);
+        }
+    }
+    let alike = computed(concat!(
+        "fn rows(a: f64) {\n",
+        "    for i in 1..<3 { var row: rolling_window<f64, TICKS, i> }\n",
+        "}\n",
+    ));
+    assert!(alike.findings.is_empty(), "{}", alike.report);
+
+    // GEN-7: the instance holds a branch that only it selects.
+    let selected = computed(concat!(
+        "fn rows<T>(a: T) -> i64 {\n",
+        "    if T is i64 {\n",
+        "        for i in 1..<3 { var row: rolling_window<f64, LENGTH, i> }\n",
+        "    }\n",
+        "    return 1\n",
+        "}\n",
+        "fn of_count(a: i64) -> i64 => rows(a)\n",
+    ));
+    assert!(!selected.findings.is_empty(), "the instance is accepted");
+    for finding in &selected.findings {
+        let code = finding.code.as_str();
+        assert_eq!(code, "type/rolling_window.size_kind", "{}", selected.report);
+    }
+}
+
+/// TYPE-10, TST-3 (#5757): a test's own statements are value code, whose loop
+/// has no constant passes. A size that reads the name has the code of a list's
+/// size there too, as in a value function, and not that of a generic argument.
+#[test]
+fn a_size_the_name_gives_in_a_test_is_refused_as_a_size() {
+    for head in ["test rows", "const fn rows()"] {
+        let wrong = module(&format!(
+            "{head} {{\n    for i in 1..<3 {{ let row: list<f64, i>? = null }}\n}}\n"
+        ));
+        let found: Vec<_> = (wrong.findings.iter())
+            .map(|finding| (finding.code.as_str(), finding.primary.as_str()))
+            .collect();
+        assert_eq!(found, [("type/list.size", "i")], "{head}: {}", wrong.report);
+    }
+}

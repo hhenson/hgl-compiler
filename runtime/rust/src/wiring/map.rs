@@ -251,6 +251,7 @@ impl<K: Key> Called for KeyRecord<K> {
             Job::Describe(node) => *node = Some(DESC),
             Job::Start(..)
             | Job::Run(..)
+            | Job::Keep(..)
             | Job::Stop(..)
             | Job::Mesh(..)
             | Job::Beyond(..)
@@ -530,7 +531,7 @@ impl Wiring {
                 key: None,
             }),
             globals: std::mem::take(&mut self.globals),
-            ..Wiring::new()
+            ..Wiring::with(self.settings)
         }
     }
 

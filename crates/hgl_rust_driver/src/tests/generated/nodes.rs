@@ -4,7 +4,8 @@
 
 use super::*;
 
-const SOURCE: &str = include_str!("../../../tests/goldens/nodes/nodes.hgl");
+const SOURCE: &str =
+    hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/nodes/nodes.hgl");
 
 /// TIME-3, TIME-4, TIME-7. Compare the complete records for the three cases
 /// in #3100, and run the remaining assertions in the same program.
@@ -12,12 +13,9 @@ const SOURCE: &str = include_str!("../../../tests/goldens/nodes/nodes.hgl");
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn written_nodes_match_the_hgraph_record() {
     let directory = scratch();
-    let made = record(directory.path(), &[("nodes.hgl", SOURCE)]);
-    let expected = include_str!("../../../tests/goldens/nodes/hgraph.txt").replacen(
-        "target hgraph\n",
-        "target hgl-rust\n",
-        1,
-    );
+    let fixture = inventory::of("nodes/hgraph.txt");
+    let made = record(directory.path(), &[("nodes.hgl", &fixture.source())]);
+    let expected = fixture.expected();
     assert!(made.starts_with(&expected), "{made}");
 }
 
@@ -93,8 +91,8 @@ test checked_nulls {
 #[test]
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn written_nodes_test_compound_nulls() {
-    let source = include_str!(
-        "../../../../hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl"
+    let source = hgl_test_paths::fixture!(
+        "crates/hgl_cli/tests/hgraph/fixtures/values/demo.compound_null_tests.hgl"
     );
     record(
         scratch().path(),
@@ -228,7 +226,7 @@ fn written_node_cycles_allocate_nothing() {
     run_probe(
         directory.path(),
         &mut output,
-        include_str!("../../../tests/goldens/nodes/probe.rs"),
+        hgl_test_paths::fixture!("crates/hgl_rust_driver/tests/goldens/nodes/probe.rs"),
     );
 }
 

@@ -626,6 +626,7 @@ fn an_ordinary_operand_that_holds_a_connection_fails() {
         value: Box::new(Ordinary {
             value: returned(body(&program, "m", "nested")).clone(),
             inside: Vec::new(),
+            after: 0,
         }),
     });
     assert_eq!(
@@ -664,9 +665,13 @@ fn lower_nodes(program: &Program, limits: CallableLimits) -> crate::nodes::Nodes
 }
 
 fn checked_node(source: &str, name: &str) -> crate::nodes::Node {
-    let program = program(&[("m.hgl", source)]);
+    checked_node_of(&program(&[("m.hgl", source)]), name)
+}
+
+/// [`checked_node`], of a program that is analysed already.
+fn checked_node_of(program: &Program, name: &str) -> crate::nodes::Node {
     let nodes = lower_nodes(
-        &program,
+        program,
         CallableLimits {
             size: 128,
             total: usize::MAX,
@@ -963,6 +968,50 @@ fn grown(x: i64) -> i64 {
     assert_eq!(call.arguments[1].pass, Pass::Copy);
     let whole = hgl_analyser::Type::Scalar(hgl_analyser::Scalar::I64);
     assert_eq!(call.arguments[1].held, whole);
+}
+
+/// FN-15, GEN-6, TIME-9. A native candidate borrows the output it is given, as a
+/// native function does, and captures nothing. No call of an operator gives `out` as its
+/// endpoint yet, so the test makes the function that is called a candidate.
+#[test]
+fn a_native_candidate_borrows_the_output_it_is_given() {
+    use crate::code::{Endpoint, Pass, StatementKind, ValueKind};
+    use hgl_analyser::{DeclarationKind, Role};
+    let mut program = program(&[(
+        "m.hgl",
+        "module m
+native const fn set_price(var target: endpoint<i64>, v: i64)
+fn priced(x: i64) -> i64 {
+    inject out
+    when { set_price(out, x) }
+}
+",
+    )]);
+    let module = program.module_index("m").unwrap();
+    for candidate in [false, true] {
+        if candidate {
+            let declarations = &mut program.modules[module].declarations;
+            let native = declarations.iter_mut().find(|one| one.name == "set_price");
+            native.expect("the native").kind = DeclarationKind::NativeCandidate(Role::Value, None);
+        }
+        let node = checked_node_of(&program, "priced");
+        let crate::nodes::Work::Handlers(handlers) = &node.work else {
+            panic!("a node with handlers")
+        };
+        let statement = &handlers[0].body.code.statements[0];
+        let plan = statement.plan.as_deref().unwrap_or(&statement.kind);
+        let StatementKind::Do { value, .. } = plan else {
+            panic!("{plan:?}")
+        };
+        let ValueKind::Call(call) = &value.kind else {
+            panic!("{value:?}")
+        };
+        let Pass::Endpoint(lent) = call.arguments[0].pass else {
+            panic!("{call:?}")
+        };
+        assert!(lent.native && lent.writes, "{candidate}: {lent:?}");
+        assert!(matches!(lent.of, Endpoint::Whole(_)), "{lent:?}");
+    }
 }
 
 /// EXPR-13, UNIT-8, FN-15. Arguments keep the order written, then the
@@ -1850,4 +1899,36 @@ fn a_whole_statement_does_not_hide_what_its_block_gives() {
     );
     let control = run_broken(&run(Operand::Local { local: 0 }), scope);
     assert!(control.is_empty(), "{control:?}");
+}
+
+/// TYPE-3. A struct converts to a parent at any depth, and neither to a child
+/// of its own, nor to a sibling, nor to a struct of another family.
+#[test]
+fn a_struct_widens_to_its_parents_alone() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+abstract struct Shape { area: f64 }
+abstract struct Flat : Shape {}
+struct Square : Flat { side: f64 }
+struct Round : Shape { radius: f64 }
+struct Other { area: f64 }
+const fn of(shape: Shape, flat: Flat, square: Square, round: Round, other: Other) -> f64 => 1.0
+",
+    )]);
+    let of = signature(&program, "m", "of");
+    let [shape, flat, square, round, other] = [0, 1, 2, 3, 4].map(|at| &of.parameters[at].ty);
+    for (child, parent) in [
+        (square, flat),
+        (square, shape),
+        (flat, shape),
+        (round, shape),
+    ] {
+        assert!(check::widens(&program, child, parent), "{child:?}");
+        assert!(!check::widens(&program, parent, child), "{child:?}");
+    }
+    for (one, another) in [(square, round), (round, flat), (other, shape)] {
+        assert!(!check::widens(&program, one, another), "{one:?}");
+        assert!(!check::widens(&program, another, one), "{one:?}");
+    }
 }

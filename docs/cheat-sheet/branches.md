@@ -14,7 +14,7 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `let rate = if a { 1.5 } else if b { 2 } else { null }` | The inferred type is `f64?`. The middle arm gives `2.0` and the last gives `null` | [CTRL-10][ctrl], [EXPR-5][expr], [TYPE-14][types] |
 | `let kept = if size < 0 { return 0 } else { size }` | In value code, the other arm's value: `return` leaves the function | [CTRL-10][ctrl] |
 | `let z = { if cond { return y }`<br>`x }`<br>`return z + 1` | The graph returns `y` while `cond` is true. Only the other branch binds `z` to `x` and adds one. | [CTRL-5][ctrl], [CTRL-10][ctrl] |
-| `if key { if other { return 1 } }`<br>`return 0` | Two paths reach `return 0`, so lowering writes one extra copy. Repeating the guard doubles the paths each time. Both targets report a local limit above 128 extra copies per graph. | [CTRL-5][ctrl], [CTRL-14][ctrl] |
+| `if key { if other { return 1 } }`<br>`return 0` | Two paths reach `return 0`, so lowering writes one extra copy. Repeating the guard doubles the paths each time. Each target refuses a graph with more extra copies than [`--returning-passes-limit`](../architecture/cli.md#limits-of-lowering) gives, 128 by default. | [CTRL-5][ctrl], [CTRL-14][ctrl] |
 | `if q != null { q.bid } else { 0 }` | Of a `q: Quote?`, in a graph too: where it is not `null`, `q` is a `Quote` | [ERR-12][err], [TYPE-14][types] |
 | `fn has_quote(q: Quote?) -> bool => q != null` | A graph publishes whether each nullable quote is present | [ERR-12][err], [TYPE-14][types] |
 | `x != null && x > 3`<br><code>x == null &#124;&#124; x > 3</code><br>`q != null && ({ let current = q`<br>`current.bid > 3 })` | In a graph, a null test guards the remaining comparisons, including a field read through a block's `let` | [EXPR-6][expr], [ERR-12][err] |
@@ -28,12 +28,12 @@ The [cheat sheet](../cheat-sheet.md) says what **not yet** and **In hgraph** mea
 | `const FIRST: bool = 0 =={forced: true} 0`<br>`switch b { case FIRST: return 1 case false: return 2 }` | With an `eq_` implementation that returns `forced`, `FIRST` is true. Both values return, so no default is needed. | [CTRL-6][ctrl] |
 | `var case = 0`<br>`switch true { case true: case = 1 }` | The arm assigns 1 to the local named `case`. | [LEX-10][lex], [CTRL-6][ctrl] |
 | `switch muted { case true: return default: return x }` | The next label can follow a bare `return` on the same line. This graph publishes nothing while muted. | [LEX-6][lex], [CTRL-6][ctrl], [CTRL-14][ctrl] |
-| `switch x { case 1: return (case) default: return 0 }` | Returns the value named `case`. Parentheses leave no other reading. | [CTRL-6][ctrl], [LEX-10][lex] |
-| `switch x { case 1: return case default: return 0 }` | Returns `case` too. Warned of (`switch.return_value`) where the whole program would also be accepted with a bare `return` and the label `case default:`. So `default` must name a constant that can be a label there: one of the type of `x`, whose value no other label has. A `const fn` with a result needs the value, so it has no warning. | [CTRL-6][ctrl], [ERR-10][err] |
+| `switch x { case 1: return (case) default: return 0 }` | Returns the value named `case`. In parentheses a name is always a value. | [CTRL-6][ctrl], [LEX-10][lex] |
+| `switch x { case 1: return case default: return 0 }` | Returns `case` too, and is warned of (`switch.return_value`). So is any name that a `return` takes with a label behind it on the same line. Parentheses, or the label on a line of its own, end the warning. | [CTRL-6][ctrl], [ERR-10][err] |
 | `case .buy: { return a }` | One arm, for this constant | [CTRL-6][ctrl] |
 | `switch side { case .buy: { return 1 } case .sell: { return -1 } default: {} }` | Both sides return. The compiler checks the default, but no side can select it. | [CTRL-6][ctrl], [CTRL-11][ctrl] |
 | `default: switch choice { case 1: return x }` | A temporal switch wires even a default that no value selects. The ordinary switch inside it fails at wiring if `choice` is 2. With both named arms empty, execution continues in the parent graph. | [FN-3][fn], [CTRL-6][ctrl] |
-| `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case` | [CTRL-6][ctrl] |
+| `default: { return b }` | Any other; with none, fails: `switch.unmatched` unless every enum member or both `bool` values have a `case`. A `capture` [takes that failure](failures.md) and keeps the last value | [CTRL-6][ctrl], [ERR-8][err] |
 | `switch key { case 0: return x`<br>`default: let y = x + 1 }`<br>`return (fn(v: i64) => v + y)(x)` | The default binds `y` in the surrounding block. The anonymous call captures it on the path that reaches the call. | [CTRL-6][ctrl], [UNIT-12][unit], [FN-14][fn] |
 
 [ctrl]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/control-flow-and-sources.md

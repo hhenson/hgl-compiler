@@ -42,7 +42,7 @@ use super::repr::{BYTES, Repr};
 use super::{Writer, indent};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS};
 use crate::composites::{self, Shape};
-use crate::graphs::{Piece, STR};
+use crate::graphs::Piece;
 use crate::names::{Names, ProgramNames};
 use crate::program::place;
 use crate::roles::MOST_SETTINGS;
@@ -113,7 +113,9 @@ impl Publishes {
             Self::Arrival => "temp0.arrive(temp2);".to_owned(),
             Self::Listed => "if let Some(temp2) = temp2 { temp0.arrive(temp2); }".to_owned(),
             Self::Parts { late: false, .. } => "temp0.publish(temp2, temp3)?;".to_owned(),
-            Self::Parts { late: true, .. } => "temp0.publish(temp2.take()?, temp3)?;".to_owned(),
+            Self::Parts { late: true, .. } => {
+                "temp0.publish(temp2.take(temp3)?, temp3)?;".to_owned()
+            }
             Self::Keyed(keyed) => either(&keyed.made("Edit"), "replace", "apply"),
             Self::Entries(_) => either(
                 &format!("{COLLECTIONS}::EntriesEdit"),
@@ -155,9 +157,10 @@ pub(super) fn source(
         unreachable!("a source has a callable signature");
     };
     let signature = instance.map_or(signature, |instance| &instance.signature);
+    let home = names.home(node.of.declaration, instance);
     let mut writer = Writer {
         node: Some(node),
-        ..Writer::ordinary(lowered, names, module, &node.locals)
+        ..Writer::ordinary(lowered, names, home, &node.locals)
     };
     // Blocks that stand beside each other share the scope of a stage, and a local that
     // outlives one is a field: each has a name of its own.
@@ -169,9 +172,9 @@ pub(super) fn source(
     let mut settings = Vec::new();
     for &local in &node.settings {
         let at = signature.parameters[local].at;
-        let ty = writer.scalar(&node.locals[local].ty, at, "setting");
-        parameters.push(format!("{}: {ty}", writer.locals[local]));
-        settings.push((local, ty));
+        let setting = writer.setting(&node.locals[local].ty, at);
+        parameters.push(format!("{}: {}", writer.locals[local], setting.ty));
+        settings.push((local, setting));
     }
     // FN-20, ERR-17.3. The place of the call, for a check that is false.
     let placed = super::takes_its_call(node);
@@ -194,10 +197,11 @@ pub(super) fn source(
         };
         writer.decline(refusal.at, what);
     }
-    if settings.len() > MOST_SETTINGS && settings.iter().any(|(_, ty)| *ty == STR) {
+    let key = writer.shared(&settings);
+    if settings.len() > MOST_SETTINGS && key.is_some() {
         writer.decline(
             node.at,
-            "a source with a text and more than twelve settings",
+            "a source with a text or a list and more than twelve settings",
         );
     }
     if writer.piece.reach.broken.is_some() {
@@ -205,13 +209,13 @@ pub(super) fn source(
     }
 
     let mut given = String::new();
-    for &(local, ty) in &settings {
-        let name = &writer.locals[local];
-        let from = match (settings.len(), ty) {
-            (1, STR) if !placed => "temp1".to_owned(),
-            (1, _) if !placed => "*temp1".to_owned(),
-            (_, STR) => format!("&temp1.{name}"),
-            _ => format!("temp1.{name}"),
+    for (local, setting) in &settings {
+        let name = &writer.locals[*local];
+        let from = match (settings.len(), setting.is_bits()) {
+            (1, false) if !placed => "temp1".to_owned(),
+            (1, true) if !placed => "*temp1".to_owned(),
+            (_, false) => format!("&temp1.{name}"),
+            (_, true) => format!("temp1.{name}"),
         };
         let _ = writeln!(given, "            let {name} = {from};");
     }
@@ -219,7 +223,6 @@ pub(super) fn source(
     let hooks = writer.hooks(&given);
     let mut text = String::new();
     let (const_type, const_values) = writer.settings(&mut text, &settings, placed);
-    let key = writer.shared(&settings);
     let loops = loops(source);
     let fields = writer.keep(source, &loops);
     let mut stages = String::new();
@@ -252,10 +255,11 @@ pub(super) fn source(
         Some(_) => (format!("Node_{function}"), ", non_camel_case_types"),
         None => ("Node".to_owned(), ""),
     };
-    let visibility = if declared.exported { "pub " } else { "" };
+    let public = declared.exported || names.is_opened(node.of.declaration, instance);
+    let visibility = if public { "pub " } else { "" };
     let parameters = parameters.join(", ");
     let (result, out) = (&wired.result, &wired.out);
-    let desc = place(lowered, module, node.at);
+    let desc = place(lowered, home, node.at);
     let name = &declared.name;
     // TIME-6. A first value can read a setting.
     let before = if first.is_empty() { "" } else { given.as_str() };
@@ -274,7 +278,9 @@ pub(super) fn source(
     let wires = match key {
         // FN-3. The bits of a text do not fit the key of a written node.
         Some(key) => {
-            let path = format!("source:{}:{function}", unit.path);
+            // The crate and the name in it tell one source from another.
+            let path = &lowered.program.modules[home].path;
+            let path = format!("source:{path}:{function}");
             format!(
                 "{{ let settings_key = ({key}); wiring.value_call::<{piece_type}, _, _>\
                  ({path:?}, {const_values}, (), [], settings_key) }}"
@@ -283,7 +289,7 @@ pub(super) fn source(
         None => {
             let bits = settings
                 .iter()
-                .map(|&(local, _)| format!("Wiring::setting_bits({})", writer.locals[local]))
+                .map(|(local, setting)| setting.key(&writer.locals[*local]))
                 .collect::<Vec<_>>()
                 .join(", ");
             format!("wiring.written::<{piece_type}, _, _>({const_values}, (), [], [{bits}])")

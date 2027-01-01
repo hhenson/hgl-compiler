@@ -910,8 +910,8 @@ struct impl_
                 return ::hglrt::branch_result(wiring_, [&]() -> ::hgraph::Port<::hgraph::TS<::hgraph::Int>> {
         if (::hglrt::eq__i64_i64_f64_f64(which_hgl.value(), 0, 0.0, 0.0))
         {
-            [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ignored_hgl = ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl);
-            return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
+            [[maybe_unused]] const ::hgraph::Port<::hgraph::TS<::hgraph::Int>> ignored_hgl = ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1read_1now_1fn_1read_1now_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl);
+            return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1increment_1when_1composed_1fn_1increment_1when_1composed_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
         }
         else
         {
@@ -1056,7 +1056,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 236";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1failing_1graph_1fn_1failing_1graph_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -1120,7 +1120,7 @@ struct impl_
             static constexpr auto name = "demo.store.child_start:if on line 248";
             static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose([[maybe_unused]] ::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl)
             {
-                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
+                return ::hglrt::branch_result(wiring_, ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1increment_1when_1composed_1fn_1increment_1when_1composed_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(wiring_, pulse_hgl));
             }
         };
 
@@ -1198,9 +1198,9 @@ namespace w_::t_::helpers_011_
 }
 }  // namespace w_::t_::helpers_011_
 
-namespace n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl
+namespace n_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1read_1now_1fn_1read_1now_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__0_______`, module demo.store.child_start, line 184
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__demo_store_child_start__read_now_fn_read_now___pulse___i64______i64_0______`, module demo.store.child_start, line 184
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -1215,19 +1215,19 @@ struct impl_
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::read_now_hgl(wiring_, pulse_hgl);
     }
 };
-}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl
+}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1read_1now_1fn_1read_1now_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl
 namespace w_::i_::apply_graph_hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__0_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__demo_store_child_start__read_now_fn_read_now___pulse___i64______i64_0______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1demo_1store_1child_1start_1_1read_1now_1fn_1read_1now_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_10_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1read_1now_1fn_1read_1now_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
 }
 }  // namespace w_::i_::apply_graph_hgl
 
-namespace n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl
+namespace n_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1increment_1when_1composed_1fn_1increment_1when_1composed_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__12_______`, module demo.store.child_start, line 184
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__demo_store_child_start__increment_when_composed_fn_increment_when_composed___pulse___i64______i64_0______`, module demo.store.child_start, line 184
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -1242,13 +1242,13 @@ struct impl_
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::increment_when_composed_hgl(wiring_, pulse_hgl);
     }
 };
-}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl
+}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1increment_1when_1composed_1fn_1increment_1when_1composed_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl
 namespace w_::i_::apply_graph_hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__12_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__demo_store_child_start__increment_when_composed_fn_increment_when_composed___pulse___i64______i64_0______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1demo_1store_1child_1start_1_1increment_1when_1composed_1fn_1increment_1when_1composed_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_112_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1increment_1when_1composed_1fn_1increment_1when_1composed_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
 }
 }  // namespace w_::i_::apply_graph_hgl
 
@@ -1299,9 +1299,9 @@ namespace w_::i_::apply_graph_hgl
 }
 }  // namespace w_::i_::apply_graph_hgl
 
-namespace n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl
+namespace n_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1failing_1graph_1fn_1failing_1graph_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__21_______`, module demo.store.child_start, line 184
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__demo_store_child_start__failing_graph_fn_failing_graph___pulse___i64______i64_0______`, module demo.store.child_start, line 184
 struct impl_
 {
     static ::hgraph::Port<::hgraph::TS<::hgraph::Int>> compose(::hgraph::Wiring& wiring_, [[maybe_unused]] ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_ = ::std::source_location::current())
@@ -1316,13 +1316,13 @@ struct impl_
         return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::w_::failing_graph_hgl(wiring_, pulse_hgl);
     }
 };
-}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl
+}  // namespace n_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1failing_1graph_1fn_1failing_1graph_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl
 namespace w_::i_::apply_graph_hgl
 {
-// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0___1__21_______`, module demo.store.child_start, line 184
-::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
+// apply_graph(pulse: i64) -> i64 (graph), the instance `function_0__demo_store_child_start__failing_graph_fn_failing_graph___pulse___i64______i64_0______`, module demo.store.child_start, line 184
+::hgraph::Port<::hgraph::TS<::hgraph::Int>> of_1function_10_1_1demo_1store_1child_1start_1_1failing_1graph_1fn_1failing_1graph_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl(::hgraph::Wiring& wiring_, ::hgraph::Port<::hgraph::TS<::hgraph::Int>> pulse_hgl, ::std::source_location call_site_)
 {
-    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1_11_1_121_1_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
+    return ::hgl::demo_hgl::store_hgl::child_start_hgl::m_::n_::i_::apply_graph_hgl::of_1function_10_1_1demo_1store_1child_1start_1_1failing_1graph_1fn_1failing_1graph_1_1_1pulse_1_1_1i64_1_1_1_1_1_1i64_10_1_1_1_1_1_1_1hgl::impl_::compose(wiring_, pulse_hgl, call_site_);
 }
 }  // namespace w_::i_::apply_graph_hgl
 

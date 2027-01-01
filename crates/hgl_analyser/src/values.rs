@@ -58,9 +58,7 @@ use tables::{GuardedPackFaults, Tables, apply_resolved_written, tables};
 pub(crate) use candidates::Selecting;
 pub(crate) use selected_calls::select_in_instance;
 
-pub(crate) use control::{
-    check_instance_switch_labels, covers_every_value, resolve_placed_switch_labels,
-};
+pub(crate) use control::{check_instance_switch_labels, resolve_placed_switch_labels};
 pub(crate) use lifting::{ImmediateValues, record};
 pub(crate) use requirements::{
     MakingCall, default_arguments_settled, emit_labeled_instance_report, has_generic_value_label,
@@ -262,7 +260,6 @@ pub(crate) use read_results::Reports;
 // Methods that the units outside `values` call too.
 pub(crate) use call_terms::SelectingTerms;
 pub(crate) use constants::{ConstantExpressions, FieldDefaults};
-pub(crate) use control::CaseLabels;
 pub use defaults::FieldDefaultInstances;
 pub use endpoints::EndpointShapes;
 pub(crate) use forwarded_packs::CallPackInputs;
@@ -270,7 +267,7 @@ pub(crate) use inference::ContextualPacks;
 pub(crate) use instance_requests::InstanceRequests;
 pub(crate) use operands::{DeclarationOperands, native_relation};
 pub use operator_defaults::ConfigurationDefaults;
-pub(crate) use operator_defaults::{OperatorDefaultReads, omitted_fields};
+pub(crate) use operator_defaults::{InheritedDefault, OperatorDefaultReads, omitted_fields};
 pub use part_equalities::PartEqualities;
 pub use services::InterfaceReads;
 pub(crate) use tables::BranchTables;
@@ -302,6 +299,11 @@ mod pack_slices;
 mod instance_types;
 // A function's body and its statements: `let`, `var`, assignment, `return` (FN-7, EXPR-3).
 mod statements;
+// What the labels of a `switch` cover, and which repeat (CTRL-6).
+mod switch_judge;
+// The values of those labels, as the judge takes them (GEN-13).
+mod label_values;
+pub(crate) use label_values::{CaseLabels, Knows, switch_coverage};
 // `-`, `!` and the operators with two operands, as calls of core's (NUM-1, EXPR-6).
 mod symbols;
 mod tables;
@@ -1526,15 +1528,20 @@ pub(crate) fn applied_bind(
         applications: &calls,
         selecting: &selecting,
     };
-    let before = diagnostics.len();
     let env = Env {
         body: bind_kind(bind),
         ..Env::new(program, unit, &declared, &empty, found)
     };
-    let mut body = Typer::read(env, found.selecting, diagnostics)
-        .bind_statement_for(Some(generics), unit.store_body.as_ref())?;
+    // A sink of its own says whether this reading is refused: the caller's
+    // does not grow by a report that it has already (ERR-9).
+    let mut reports = Diagnostics::new();
+    let body = Typer::read(env, found.selecting, &mut reports)
+        .bind_statement_for(Some(generics), unit.store_body.as_ref());
+    let accepted = reports.is_empty();
+    diagnostics.absorb(reports);
+    let mut body = body.filter(|_| accepted)?;
     lifting::record(program, &mut body, false);
-    (diagnostics.len() == before).then_some(body)
+    Some(body)
 }
 
 /// Gives `read` the environment, the tables and the signature that

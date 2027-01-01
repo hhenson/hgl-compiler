@@ -27,6 +27,7 @@ analyser: partial
 - `Program::instance` gives a generic declaration's signature and body for one call: its generic arguments in place, and each operation it requires as the call of the candidate that answers there
 - A function's requirement that does not hold at a call of it, and a struct's where it is constructed, is `requires.unmet` (GEN-3)
 - A positive repeat outside a field view leaves out the candidates already under test for that requirement (GEN-16d). The remaining candidates compete normally. Direct calls, stated requirements and `instantiate` record the selected candidate’s own evidence with the same exclusions (GEN-7e). Without another answer, `text(T?)` requiring `text(T)` takes no `bytes` (#1073), directly or through another operator.
+- Left: a value requirement converts only an argument that is itself an `atomic<X>`, and not one inside the argument's type, `dict<str, atomic<X>>` (GEN-16c.5, #5657)
 - GEN-10e, GEN-10g, GEN-16b, TYPE-12. Reflection, result arrows and type options keep the declared atomic field type (GEN-16c.3, GEN-16h.2). For any operator, a value requirement supplies `atomic<X>` as written and matches `impl const fn` candidates against `X`. A graph keeps the whole endpoint when inferring the result of a stated call with a default (GEN-8), just as at admission. For a value comparison the list can require comparison of its enclosing struct again. Other fields must still qualify. Test in `analyser_calls` (#5146).
 - A test or graph call can reach a value-only requirement through mutually recursive fields. The value lookup still checks the struct candidate and its other fields. A positive return to the same requirement through the fields holds (GEN-10g).
 - Where a repeat holds with its candidate left out and that candidate then ties for selection, both direct calls and stated requirements report `requires.cycle` if the answer depends on that tie (GEN-15b, GEN-16f, GEN-24). An independent alternative can settle the condition in either order.
@@ -56,4 +57,4 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A graph or value instance calls the candidate that answers its requirement, also one of a module that its own does not import (#5303). Left: a call that would make two crates use each other, and one from core back into the program (#5308).
+- A graph or value instance calls the candidate that answers its requirement, also one of a module that its own does not import (#5303). Where the crate of its own module cannot use that of the candidate, as core's cannot use the program's, the instance is written in a crate that can use all that it calls, with the instances that call it (#5308). Left: functions of two modules that call each other through such an instance, so that no crate can use all that it calls.

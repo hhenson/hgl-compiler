@@ -1,6 +1,7 @@
 //! Tuple constraints and argument keys for operator candidates (GEN-32).
 
 use super::*;
+use crate::values::shared_packs::entries_at_slot;
 
 /// GEN-32. Only a whole spread checked by bind_tuple_pack carries its
 /// keys through the candidate's corresponding named parameter.
@@ -36,13 +37,12 @@ pub(super) fn keyed_places(
         else {
             continue;
         };
-        let taken: Vec<usize> = (bound.iter().enumerate())
-            .filter(|(_, place)| matches!(place, Place::Pack(index, _) if *index == slot))
-            .map(|(argument, _)| argument)
-            .collect();
-        let names = taken.iter().map(|&argument| given[argument].key.name());
-        let entries = super::super::shared_packs::entries_by_name(&pack.keys, names);
-        for (argument, entry) in taken.into_iter().zip(entries) {
+        let slots = bound.iter().map(|place| match place {
+            Place::Pack(index, _) => Some(*index),
+            _ => None,
+        });
+        let name = |argument: usize| given[argument].key.name();
+        for (argument, entry) in entries_at_slot(&pack.keys, slot, slots, name) {
             places[argument] = Place::Pack(slot, entry);
         }
     }

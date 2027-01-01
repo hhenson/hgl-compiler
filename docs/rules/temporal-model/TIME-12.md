@@ -17,10 +17,6 @@ analyser: partial
   (MAP-2). Left: a callback with a pack of its own, and a `const` of the
   enclosing function that a `let`-bound anonymous function hands on (#2305
   is to reject that `let`).
-- The run's own key `"run.output"` rejects with `store.reserved_key` where the
-  text fixes it, at the call that fixes it (GEN-7); keys that can differ
-  between calls of a cycle or are computed in composition are left to the
-  target (CAP-6).
 - Target scope (separate from the analyser's part): graph-build and runtime
   checks for computed or dynamic keys, cross-program `store.key_type`
   failures, and runtime store semantics belong to the targets (the runner's
@@ -33,5 +29,5 @@ lowering: partial
 - `store::Keys::of` expresses keys fixed by a node's or source's configuration
   for the proposed attachment check (CAP-6, TIME-8). It follows helper
   arguments through instances and leaves keys that change around a cycle
-  to the operation. Tested in `crates/hgl_lower/src/tests/store.rs`.
+  to the operation. Tested in `crates/hgl_lower/tests/lower/store.rs`.
 - Left: the walk skips helper `expect` conditions (FN-20, #3440).

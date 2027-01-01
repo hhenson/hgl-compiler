@@ -21,7 +21,7 @@
 //! - [`Run`] is a graph with its own `Sched`: what a program runs.
 //! - [`Given`] is what a run is given: its clock, its log (`log`) and its store
 //!   ([`Store`]). A node reaches them through [`Cx`]. [`RunConfig`] gives the bounds of a
-//!   run.
+//!   run. With the feature `work-counts` a [`Run`] says how much [`Work`] it did (`work`).
 //! - [`Failure`] is the report of a node that failed or panicked.
 //! - [`In`] and [`Out`] are the views through which a node reads and writes
 //!   (`views`).
@@ -94,6 +94,7 @@ mod graph;
 mod hints;
 mod host;
 mod instance;
+mod keep;
 mod layouts;
 mod log;
 #[allow(
@@ -126,6 +127,7 @@ mod store;
 mod stored;
 #[doc(hidden)]
 pub mod table;
+mod tolerance;
 #[cfg(test)]
 mod trial;
 pub mod types;
@@ -135,11 +137,12 @@ mod wants;
 mod whole;
 pub mod window;
 mod wiring;
+mod work;
 
 pub use activity::Activity;
 pub use alarm::Alarm;
 pub use branch::{BranchResult, BranchWires};
-pub use config::{Bounds, RunConfig};
+pub use config::{Bounds, RunConfig, Settings, StackStart};
 pub use error::{CapturedError, Outcome};
 pub use failure::{Detail, Failure, Failures, Path, Phase, Step};
 pub use given::{Clock, ComputerClock, Given, HostClock};
@@ -152,7 +155,7 @@ pub use piece::{Cx, Fault, Inputs, NodeDesc, Parts, Piece, Place};
 pub use plan::Plan;
 pub use refs::{Fields, Keyed, Named, Ref, Selected};
 pub use run::{ClockSource, Run};
-pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched};
+pub use sched::{Driver, FOREVER, InstanceId, Instances, Next, Refusal, Sched, Shared};
 pub use scheduler::Scheduler;
 pub use services::{Feed, Subscription};
 pub use shape::{StructPart, StructType, StructWire, UnknownStruct};
@@ -160,10 +163,12 @@ pub use source::{Late, Source, Yield};
 pub use store::Store;
 pub use table::endpoint::{Dict, Exits, Key};
 pub use table::set::Set;
+pub use tolerance::Tolerance;
 pub use views::{In, NEVER, Out, Time};
 pub use wakes::Timer;
 pub use wiring::Captured;
 pub use wiring::{Asks, Implementations};
-pub use wiring::{Cases, Connection, Selector};
+pub use wiring::{Cases, Connection, Selector, Signal};
 pub use wiring::{NodeId, Splits, Storage, Wire, Wiring};
 pub use wiring::{ReduceStep, Reduction};
+pub use work::Work;

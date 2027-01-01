@@ -4,6 +4,7 @@
 
 use super::packs::CandidateCall;
 use super::*;
+use crate::values::fit::uninferred;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
 use crate::values::requirements::LawAnswer;
@@ -131,7 +132,7 @@ impl<'a> Typer<'a> {
             .map(|(generic, value)| {
                 value.unwrap_or_else(|| match generic.kind {
                     GenericKind::Value(_) => Argument::Constant(unsaid()),
-                    _ => Argument::Type(Type::Unknown),
+                    _ => uninferred(generic),
                 })
             })
             .collect();
@@ -286,9 +287,56 @@ impl<'a> Typer<'a> {
         bind_own: &dyn Fn(&mut [Option<Argument>]),
     ) {
         let places = (packs, bound);
+        self.bind_names_by_operator(candidate, signature, places, (given, wanted), found);
         bind_own(found);
         while self.bind_by_operator(candidate, signature, places, (given, wanted), found) {
             bind_own(found);
+        }
+    }
+
+    /// GEN-3c, GEN-8d (hgl_spec#754): a type parameter that a candidate takes
+    /// by its name, and that the call leaves to an equality of the operator's
+    /// `requires`, as `g()` does with `operator g<T>() requires T == i64`. It
+    /// stands before what the candidate's own `requires` binds, as a type that
+    /// the call writes does ([`listed::bind_written_types`]).
+    fn bind_names_by_operator(
+        &self,
+        candidate: &Declaration,
+        signature: &Signature,
+        places: PackPlaces<'_>,
+        (given, wanted): (&[Given], &Wanted),
+        found: &mut [Option<Argument>],
+    ) {
+        let program = self.env.program;
+        let Some((_, Some(operator))) = candidate.kind.candidate() else {
+            return;
+        };
+        let unit = &program.modules[operator.module];
+        let Some(Detail::Callable(public)) = unit.details.get(operator.declaration) else {
+            return;
+        };
+        let declared = &unit.declarations[operator.declaration];
+        let mut named = listed::taken_by_name(program, declared, public);
+        named.retain(|(index, _)| {
+            let said = wanted.said.and_then(|said| said.get(*index));
+            said.is_none_or(Option::is_none)
+        });
+        if named.is_empty() {
+            return;
+        }
+        let Some(trial) = self.public_trial(candidate, signature, places, (given, wanted), found)
+        else {
+            return;
+        };
+        let own: Vec<_> = public.generics.iter().map(|generic| generic.at).collect();
+        for (index, generic) in named {
+            if let Some(Argument::Type(ty)) = &trial.bound[index]
+                && !incomplete(ty)
+                && !mentions(ty, &own)
+                && let Some(slot) = listed::type_parameter(signature, &generic.name)
+            {
+                found[slot] = Some(Argument::Type(ty.clone()));
+            }
         }
     }
 
@@ -556,16 +604,22 @@ impl<'a> Typer<'a> {
             let Some(index) = argument.key.generic_parameter(public) else {
                 continue;
             };
-            let GenericKind::Value(declared) = &public.generics[index].kind else {
+            let Some(declared) = callable_value_pattern(self.env.program, public, index) else {
                 continue;
             };
             // GEN-5 A6: the public guard reads the value in the type
             // inferred from this candidate's inputs.
-            let expected = crate::values::inference::generic_value_place(declared, &own, &found);
+            let expected = crate::values::inference::generic_value_place(&declared, &own, &found);
             let Some(node) = &argument.node else { continue };
             let value = self
                 .option_constant(argument, whole(&expected).then_some(&expected))
                 .and_then(Result::ok)
+                .or_else(|| {
+                    // GEN-16h: a requirement's option of a plain parameter
+                    // is read in its own type alone.
+                    let plain = public.generics[index].kind == GenericKind::Value(Type::Unknown);
+                    plain.then(|| self.option_constant(argument, None))??.ok()
+                })
                 .unwrap_or(ConstantValue::Unknown);
             found[index] = Some(Argument::Constant(Constant {
                 text: constant_text(node),

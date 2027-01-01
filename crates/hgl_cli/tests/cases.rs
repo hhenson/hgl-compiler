@@ -201,6 +201,43 @@ fn a_dropped_call_is_warned_of_by_a_test_run() {
     }
 }
 
+/// FN-17, MESH-10: `hgl test` with no target asks lowering for its warnings
+/// under the command's limits. Where `asked` has no instance, what the
+/// application calls through it is not known, so nothing is told of the mesh.
+#[test]
+fn a_test_run_warns_under_the_limits_of_the_command() {
+    let root = scratch("limited_warning");
+    write(
+        &root,
+        "prices.hgl",
+        concat!(
+            "module prices\n",
+            "export mesh price(id: str) -> result<f64, error> => ok(1.0)\n",
+        ),
+    );
+    write(
+        &root,
+        "app.hgl",
+        concat!(
+            "application app\n",
+            "use prices::{price}\n",
+            "const fn same(id: str) -> str => id\n",
+            "fn asked(f: const fn(str) -> str, id: str) -> result<f64, error> => price(f(id))\n",
+            "fn entry() -> result<f64, error> => asked(same, \"a\")\n",
+            "eval entry()\n",
+        ),
+    );
+    let root = argument(&root);
+    let warned = |limit: &[&str]| {
+        let output = hgl(&[&["test", root.as_str()], limit].concat());
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{limit:?}: {stderr}");
+        stderr.contains("mesh.no_ask")
+    };
+    assert!(warned(&[]));
+    assert!(!warned(&["--instance-size-limit", "1"]));
+}
+
 /// GEN-7 and TST-13: the making call owns its instance rejection.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
 #[test]
@@ -801,7 +838,7 @@ fn empty_and_invalid_test_paths_are_reported_before_building() {
 
 /// TST-13, TST-14: `hgl check` leaves each rejection owner out of the
 /// program and checks its case as `hgl test` does (owner report on
-/// #1940; hgl_spec#504 asks TST-14 to say so). A case whose annotations
+/// #1940). A case whose annotations
 /// are met rejects nothing, and its errors are counted as expected;
 /// invalid metadata rejects.
 #[cfg_attr(not(feature = "nightly"), ignore = "nightly: process")]
@@ -1130,12 +1167,16 @@ fn dependent_call_packs_reject_invalid_arguments() {
     let declarations = write(
         &root,
         "demo.packdepends.hgl",
-        include_str!("hgraph/fixtures/full/packs/demo.packdepends.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/packs/demo.packdepends.hgl"
+        ),
     );
     let cases = write(
         &root,
         "demo.packdepends_rejections.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends_rejections.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.packdepends_rejections.hgl"
+        ),
     );
     check_rejections(&root);
     // TST-13: `hgl check` meets the same annotations, and reports each
@@ -1166,7 +1207,7 @@ fn ranges_and_list_comprehensions_reject_invalid_forms() {
     let file = write(
         &root,
         "demo.range_rejections.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.range_rejections.hgl"),
+        hgl_test_paths::fixture!("crates/hgl_hgraph/tests/fixtures/demo.range_rejections.hgl"),
     );
     check_rejections(&root);
     let checked = hgl(&["check", "--json", &file]);
@@ -1196,7 +1237,9 @@ fn forwarded_packs_reject_invalid_arguments() {
     write(
         &root,
         "demo.forwarded_packs_rejections.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.forwarded_packs_rejections.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.forwarded_packs_rejections.hgl"
+        ),
     );
     check_rejections(&root);
 }
@@ -1210,7 +1253,9 @@ fn reflected_pack_followups_reject_invalid_calls() {
     write(
         &root,
         "demo.reflected_pack_followups.hgl",
-        include_str!("hgraph/fixtures/full/places/demo.reflected_pack_followups.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/full/places/demo.reflected_pack_followups.hgl"
+        ),
     );
     check_rejections(&root);
 }
@@ -1224,7 +1269,9 @@ fn a_missing_reflected_pack_member_is_reported() {
     let file = write(
         &root,
         "demo.packdepends_missing_member.hgl",
-        include_str!("../../hgl_hgraph/tests/fixtures/demo.packdepends_missing_member.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_hgraph/tests/fixtures/demo.packdepends_missing_member.hgl"
+        ),
     );
     let output = hgl(&["check", &file, "--json"]);
     let stdout = text(&output.stdout);
@@ -1245,7 +1292,9 @@ fn any_and_operator_law_rejections_are_checked() {
     write(
         &root,
         "demo.any_laws.hgl",
-        include_str!("hgraph/fixtures/operators/demo.any_laws.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/hgraph/fixtures/operators/demo.any_laws.hgl"
+        ),
     );
     check_rejections(&root);
 }

@@ -1,6 +1,6 @@
-module grades
+module ratings
 
-use lower::{score}
+use scores::{score}
 
 export struct Grade {
     rank: i64

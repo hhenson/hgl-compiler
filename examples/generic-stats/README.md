@@ -23,6 +23,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-4][generics], [GEN-5][generics]).
 - A source identity comparison supplies a Boolean generic argument from
   a named constant and an inline constructor ([GEN-8][generics]).
+- Struct types that take a whole `Quote`, or a value whose type is another
+  parameter, as an argument ([GEN-2][generics], [GEN-8][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).
@@ -47,8 +49,10 @@ changed. And it compares quotes by price, and trades of one kind by size.
   that the compiler tells apart from `Amount<"EUR">`
   ([TYPE-3][types], [GEN-8][generics], [GEN-13][generics],
   [TYPE-18][types], [FMT-5][core-formatting]).
-- Explicit generic arguments on a call, `summary<Money>(...)`
-  ([GEN-8][generics]).
+- Explicit generic arguments on a call, `summary<Money>(...)`, and a list of
+  constants given as a setting in the call's braces, `opening_batch{X: [...]}()`
+  ([GEN-8][generics]). An operator whose candidate only a written type
+  chooses, `smallest_note<Amount<"GBP">>()` ([GEN-6][generics]).
 - A generic loop over a struct's fields, `for name in before`, that
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
@@ -63,9 +67,16 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-7b][generics]), and published
   by a value function lifted into the graph ([FN-6][functions],
   [TYPE-9][types]).
+- A carried fill count written before a pack of later counts that is given
+  on, `total_fills(carried, ...counts)`, which adds up however many there
+  are. An `each` over the caller's own pack states what the called function
+  requires ([GEN-7][generics], [FN-19][functions]).
 - An operator whose type pack only its result names, `opening_rows`. Its
   candidate's result gives the cells of an audit row their types
   ([GEN-6][generics], [GEN-31][generics]).
+- A function written in place, `fn(minor) => minor + fee`, that captures a
+  fee and is given to a value function ([FN-14][functions],
+  [FN-17][functions]).
 - An operator given as a function with the types of its pack written,
   `complete<str, i64>`, to check the cells of an audit row
   ([FN-17][functions], [GEN-8][generics], [GEN-10][generics]).
@@ -98,13 +109,21 @@ changed. And it compares quotes by price, and trades of one kind by size.
   list, a dictionary and a nullable ([OPS-2][core-scalar],
   [GEN-4][generics], [TYPE-14][types]), and inside a tuple that a
   generic function builds ([GEN-7][generics], [GEN-16][generics]).
+- A struct, `ClosingPrice`, whose first generic argument has a default that
+  compares the second by the program's own `compare_`
+  ([GEN-2d][generics], [OPS-12][core-scalar]).
 - A type pack beside an equality requirement, `same_tagged_lot<U, ...Tags>`
   with `requires eq_(U, U) -> bool`: tagged lots are compared without their
   tags ([GEN-10][generics], [GEN-16][generics]).
+- An operator, `from_prices`, that takes a calculation and its prices by name,
+  in any order ([FN-8][functions], [FN-17][functions]).
 - A graph over a live `Offer`, an abstract struct with a nullable struct
   field. It tests which kind of offer it is given, and a node reads the
   quote, which can be withdrawn ([TIME-9a][temporal],
   [EXPR-34][expressions], [TYPE-14][types]).
+- A `requires` that offers alternatives, `T in {i64} || lt_(T, T) -> bool`,
+  and one of each cell of a row that is turned into text by `convert`
+  ([GEN-7b][generics], [GEN-10][generics], [GEN-16][generics]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
   ([TST-5][tests], [TST-6][tests]).
 
@@ -404,6 +423,32 @@ const fn fee_minor_units<const Fee: Amount<"GBP">>() -> i64 => Fee.minor
 const fn booking_fee() -> i64 => fee_minor_units<Amount<"GBP">(minor: 25)>()
 ```
 
+An opening batch holds exactly one amount, and is a constant too. A call
+gives it by a constant's name, or writes the list as a setting in braces
+after the function's name ([GEN-8][generics], [TYPE-10][types]).
+
+```hgl
+const OPENING: list<Money> = [Money(currency: "GBP", minor: 100)]
+const fn opening_batch<const X: list<Money, 1>>() -> list<Money, 1> => X
+
+test opening_batch_keeps_the_amount {
+    assert opening_batch<OPENING>()[0].minor == 100
+    assert opening_batch{X: [Money(currency: "GBP", minor: 250)]}()[0].minor == 250
+}
+```
+
+A fee that is known only when the amount is booked is captured instead.
+`adjusted` takes the adjustment as a function, and `with_fee` writes it in
+place ([FN-14][functions], [FN-17][functions]).
+
+```hgl
+# FN-14, FN-17. The adjustment is written in place and captures the fee.
+const fn adjusted(amount: Money, adjust: const fn(i64) -> i64) -> Money =>
+    Money(currency: amount.currency, minor: adjust(amount.minor))
+
+const fn with_fee(amount: Money, fee: i64) -> Money => adjusted(amount, fn(minor) => minor + fee)
+```
+
 The sterling report reads minor units from either a `Money` value or an
 `Amount<"GBP">`. The requirement excludes a type that differs from both.
 Each remaining type has a `minor` field ([GEN-7b][generics], [GEN-19][generics]).
@@ -443,6 +488,37 @@ test amounts_carry_their_currency {
         entries
     })
     assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
+}
+```
+
+The smallest note of a currency is chosen by a type alone. No parameter and no
+result of `smallest_note` names `Held`, so the call writes it, and each
+candidate declares it by the same name ([GEN-6][generics], [GEN-8][generics]).
+In `left_in_coins` each instance chooses for its own currency
+([GEN-7][generics]).
+
+```hgl
+# GEN-6, GEN-8d. No parameter and no result names Held, so a candidate takes it
+# by that name, and the call says which amounts the desk holds.
+operator smallest_note<Held>() -> i64
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"GBP">
+    => 500
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"USD">
+    => 100
+
+/** The minor units left over once an amount is paid out in notes. */
+const fn left_in_coins<Held>(amount: Held) -> i64
+    requires Held in {Amount<"GBP">, Amount<"USD">}
+    => amount.minor % smallest_note<Held>()
+
+test notes_follow_the_currency {
+    assert smallest_note<Amount<base_currency()>>() == 500
+    assert left_in_coins(Amount<"GBP">(minor: 1230)) == 230
+    assert left_in_coins(Amount<"USD">(minor: 1230)) == 30
 }
 ```
 
@@ -734,6 +810,33 @@ test missing_currency_keeps_the_amount {
 }
 ```
 
+`went_up` offers two ways to meet its `requires`. Each of them makes the
+`<` in its body known: the list names a type that has it, and the other
+side asks for it ([GEN-7b][generics]). `cells_text` offers two for each
+cell. The candidate of `convert` that takes a tuple asks a `convert` of
+every cell, and both ways give one ([GEN-10][generics],
+[GEN-16][generics]):
+
+```hgl
+/** Whether a cell went up: a count, or a value of any type that has `<`. */
+const fn went_up<T>(before: T, after: T) -> bool
+    requires T in {i64} || lt_(T, T) -> bool
+    => before < after
+
+/** The cells of an audit row as one text. */
+const fn cells_text<...Ts{2:*}>(cells: tuple<...Ts>) -> str
+    requires each T in types(Ts) { T in {str} || convert(T) -> str }
+    => convert<str>(cells)
+
+test a_change_is_told_as_text {
+    let before = Money(currency: "GBP", minor: 150)
+    let after = Money(currency: "GBP", minor: 250)
+    assert went_up(before.minor, after.minor) && went_up(before, after)
+    assert !went_up(2.5, 1.5)
+    assert cells_text(audit_cells(audit_row(before, after).cells)) == "(\"GBP\", 250)"
+}
+```
+
 `audit_row` makes the row of a change to an amount. Called with
 connections of `Money`, it runs for each change and publishes the row
 as a temporal value, its tuple field a child for each cell
@@ -889,7 +992,9 @@ uses that comparison ([OPS-12][core-scalar], [OPS-14][core-scalar],
 The equality in `no_quote` fixes its result to `Quote?`, so the body
 can return `null` ([GEN-7d][generics]). `lots_between` takes a comparison of
 two constants as a generic argument, which `Quote`'s `<=>` decides before the
-program runs ([GEN-8c][generics]).
+program runs ([GEN-8c][generics]). The result type of `trade_at` compares two
+lists, and each call completes it with the quote that it gives
+([GEN-7][generics], [OPS-2][core-scalar]).
 
 ```hgl
 /** Two quotes match on their price, whichever venue sent them. */
@@ -907,6 +1012,15 @@ const SOUTH_OPEN: Quote = Quote(venue: "south", price: Money(currency: "GBP", mi
 /** Lots to trade between two venues: none where their prices agree. */
 const fn lots_between<const agree: bool>(lots: i64) -> i64 => if agree { 0 } else { lots }
 
+/** A trade whose type says whether its quote agrees with the south's. */
+struct VenueTrade<const agrees: bool> { lots: i64 }
+
+const fn venue_trade<const agrees: bool>(lots: i64) -> VenueTrade<agrees> => VenueTrade(lots: lots)
+
+/** A trade at `opening`, whichever venue sent that quote. */
+const fn trade_at<const opening: Quote>(lots: i64) -> VenueTrade<([opening] == [SOUTH_OPEN])> =>
+    venue_trade<([opening] == [SOUTH_OPEN])>(lots)
+
 test quotes_compare_by_their_own_equality_inside_values {
     let price = Money(currency: "GBP", minor: 150)
     let first = Quote(venue: "north", price: price)
@@ -920,6 +1034,95 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert no_quote() == null
     assert lots_between<(NORTH_OPEN == SOUTH_OPEN)>(10) == 0
     assert lots_between<((150 <=> 151) == .equivalent)>(10) == 10
+    let agreed: VenueTrade<true> = trade_at<NORTH_OPEN>(10)
+    assert agreed.lots == 10
+}
+```
+
+A trade's type can hold the whole opening quote, so `opening_cost` reads the
+price from the type and a trade stores only its lots ([GEN-8][generics],
+[UNIT-13][units]). The type of a fee follows the type of the lots: the `2` in
+`FeeTrade<f64, 2>` is `2.0` ([GEN-2][generics], [GEN-13a][generics],
+[EXPR-5][expressions]).
+
+```hgl
+# GEN-8, UNIT-13: a whole quote is part of the trade's type.
+/** A trade done at an opening quote, which its type holds. */
+struct OpeningTrade<const opening: Quote> { lots: i64 }
+
+/** What a trade at an opening quote costs, in minor units. */
+const fn opening_cost<const opening: Quote>(trade: OpeningTrade<opening>) -> i64 =>
+    opening.price.minor * trade.lots
+
+# GEN-2, GEN-13a: the fee has the type that T is given.
+/** Lots that carry a fee for each, in the number type of the lots. */
+struct FeeTrade<T, const fee: T> { lots: T }
+
+/** The fee due on fractional lots. */
+const fn fee_due<const fee: f64>(trade: FeeTrade<f64, fee>) -> f64 => trade.lots * fee
+
+test the_type_of_a_trade_fixes_its_quote_and_its_fee {
+    let trade = OpeningTrade<NORTH_OPEN>(lots: 10)
+    assert opening_cost(trade) == 1500
+    assert fee_due(FeeTrade<f64, 2>(lots: 2.5)) == 5.0
+}
+```
+
+The desk accepts the close of either session, so `Session` has a `compare_`
+that finds any two sessions equivalent. The default of `Official` uses that
+comparison on `Taken`, which is declared after it. The bare type
+`ClosingPrice` is therefore `ClosingPrice<true, Session.night>`
+([GEN-2d][generics], [OPS-12][core-scalar]):
+
+```hgl
+/** The session in which a closing price is taken. */
+enum Session { day, night }
+
+/** The desk accepts the close of either session for the other's. */
+impl const fn compare_(lhs: Session, rhs: Session) -> CmpResult => .equivalent
+
+/** A closing price, and whether it counts as the day's. */
+struct ClosingPrice<const Official: bool = Taken == Session.day, const Taken: Session = Session.night> {
+    price: Money
+}
+
+/** The price to report, in minor units: none for a close that does not count. */
+const fn reported_minor<const Official: bool, const Taken: Session>(close: ClosingPrice<Official, Taken>) -> i64? =>
+    if Official { close.price.minor } else { null }
+
+/** The bare type is `ClosingPrice<true, Session.night>`. */
+const fn nightly_minor(close: ClosingPrice) -> i64? => reported_minor<true, Session.night>(close)
+
+test a_night_close_counts_as_the_days {
+    let price = Money(currency: "GBP", minor: 150)
+    assert nightly_minor(ClosingPrice<true, Session.night>(price: price)) == 150
+    assert reported_minor(ClosingPrice<false, Session.night>(price: price)) == null
+}
+```
+
+`from_prices` gives each named price to the input of the calculation with
+that name ([FN-8][functions]). The gap between bid and ask keeps its sign
+when the call writes the ask first.
+
+```hgl
+/** Apply a calculation to prices given by the names of its inputs. */
+operator from_prices<...Ps>(
+    calculate: const fn(...{Ps}) -> i64,
+    prices: ...{Ps for calculate},
+) -> i64
+
+impl const fn from_prices<...Ps>(
+    calculate: const fn(...{Ps}) -> i64,
+    prices: ...{Ps for calculate},
+) -> i64 => calculate(...prices)
+
+const fn price_gap(bid: Money, ask: Money) -> i64 => ask.minor - bid.minor
+
+test the_gap_keeps_its_sign_in_either_order {
+    let bid = Money(currency: "GBP", minor: 150)
+    let ask = Money(currency: "GBP", minor: 175)
+    assert from_prices(price_gap, bid: bid, ask: ask) == 25
+    assert from_prices(price_gap, ask: ask, bid: bid) == 25
 }
 ```
 
@@ -1216,6 +1419,17 @@ $ hgl check
 checked 3 files in 3 modules: no errors, 1 warning
 rejection cases: 1 passed, 0 failed; 1 error expected
 modules, declarations, imports, names, written types and the bodies of value functions, nodes, sources, graphs and tests are checked; no test is run
+```
+
+The annotation of `mixed_currencies` names the code `type.mismatch`. The
+compiler itself says what a code means and which rules are behind it,
+with no network:
+
+```console
+$ hgl explain type.mismatch
+type/type.mismatch: the source is rejected
+Category: type
+...
 ```
 
 To try adding a library, work in a copy of this example. The first

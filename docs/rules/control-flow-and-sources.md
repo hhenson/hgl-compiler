@@ -182,10 +182,13 @@ lowering: partial
   assignment to a local or return takes its consumer and the remaining graph
   into the continuing path (#3833, CTRL-10). An anonymous graph, including
   a `map` callback, owns its own returns (FN-14).
+- The passes of a graph's loops that return, and apart from them its extra copies
+  of a continuation (CTRL-14), are bounded by the command's
+  `--returning-passes-limit`, with a target and with none.
 - A wiring-time exit in an operand returns before the call runs.
 - A block that stands as a statement of a hook has a plan beside its typed form, with a
-  return in it and a tail whose value is dropped (#5247). In a value function such a
-  block has none yet.
+  return in it and a tail whose value is dropped (#5247). So has one in a value function,
+  each pass of an unrolled loop among them (#5305).
 - Left: a temporal exit in a nested connection block (`BLOCK_RETURN`)
   and a return from the graph in a composed comprehension (`COMPREHENSION_RETURN`)
   are reported where lowering cannot carry the continuation.
@@ -196,17 +199,21 @@ lowering: partial
   `if` that initializes a binding in a wiring-time arm, and distinct bindings that
   reuse the same source spelling across a returning initializer and its branch keep
   separate C++ identities in generated selection children (#1506, UNIT-10, UNIT-12,
-  CTRL-14). Expansion stops at the budget of passes the target gives
-  (`PASS_EXPANSION_LIMIT`). A pass counts once for each copy written: a guarded
+  CTRL-14). Expansion stops at the budget of passes that the command gives
+  (`PASS_EXPANSION_LIMIT`): `Limits::returning_passes`, 128 by default and the same
+  for each target. The hgraph driver's test `the_commands_limits_reach_lowering`
+  refuses two passes under a budget of one. A pass counts once for each copy written: a guarded
   pass whose arms both continue writes the later passes in each (#1503, CTRL-15).
   The report names the first loop whose range alone is past what is left of the
   budget, and with none the first whose written copies exceed it (#1591).
 - CTRL-5, CTRL-14 (#1571). In every graph, including one without loops,
   each continuing arm after the first adds a copy of the remaining statements.
   Two such guards in sequence add three copies, one at the first guard and
-  two at the second. Lowering counts these separately against the same target
-  budget (128 for hgraph and hgl-rust). It reports `CONTINUATION_LIMIT` at
-  the first top-level statement that takes the graph over budget.
+  two at the second. Lowering counts these separately against the same
+  budget. It reports `CONTINUATION_LIMIT` at
+  the first top-level statement that takes the graph over budget. The hgl-rust
+  driver's test `the_commands_limits_reach_lowering` refuses one copy under a budget
+  of zero.
 - In a graph with no result, a bare `return` in a branch of an `if` or a
   `switch` over a connection ends that branch. The other branches run their
   statements and then what follows, and the selection gives nothing (#1656).
@@ -236,19 +243,27 @@ lowering: partial
 hgraph: partial
 
 - Writes the selections and continuations `lowering` gives for a temporal return (`emit/control.rs`).
-- Gives lowering a budget of 128 expanded passes per graph for the nested selections, so
-  eight guarded passes whose arms both continue exceed it at the loop (`RETURNING_PASSES`, `lib.rs`).
+- Its nested selections are as many as the `lowering` entry's budget admits. Under the
+  default, eight guarded passes whose arms both continue exceed it at the loop.
 - Left: the forms the `lowering` entry reports.
 
 hgl-rust: partial
 
-- A block that stands as a statement of a hook is written as a scope of its own (#5247).
-  Left: one in a value function.
+- A block that stands as a statement of a hook (#5247) or of a value function (#5305) is
+  written as a scope of its own. A `return` in it leaves the hook or the function.
 - What follows an early `return` is wired in each branch that goes on. A failure there comes
   after one in the work of a later branch (ERR-17). Later branches skip the
   failed continuation when they reach it, even inside another selection.
   Tested in `a_failed_continuation_is_not_wired_twice` and
   `a_nested_branch_stops_at_the_failed_continuation`.
+- Of the calls in what follows that show, those of `write`, the store and the wall clock, the
+  first copy makes each and every later copy takes what it gave, through the graphs that it
+  calls too (FN-3, DBG-2, `hgl_value_rules::once`). Tested in
+  `what_follows_a_selection_acts_once` and `what_follows_a_return_prints_once`.
+- Where a later branch has such calls or can fail, each branch is first wired up to what
+  follows, so the work comes in the order written (`Wiring::switch_in_order`, ERR-17, #5796).
+  Tested in `every_branch_comes_before_what_follows` and, on generated code,
+  `a_generated_graph_prints_once_and_in_order`.
 - Left: the forms the `lowering` entry reports.
 
 ## CTRL-6
@@ -270,7 +285,7 @@ analyser: partial
 - Labels that name generic value parameters, or ask for a type an instance gives (`type(input) == type(0)`, TYPE-18), and leave no value out when distinct are exhaustive where the body is declared, in a value function, a graph and a hook; each instance judges its own labels (GEN-7, #3060). Too few labels, a selector's type said by one explicit label among them, or an unworked constant that names no generic parameter, reject at the declaration (GEN-7a).
 - Two labels are duplicates where `==` of the selector's type holds for them, as CTRL-6 has it; a selector is a `bool`, an `i64`, a `str` or an enum (CTRL-12), whose `==` is their sameness as constants (UNIT-13)
 - After a missing case colon, the analyser still resolves the recovered statements (UNIT-10) and checks their literals (LEX-7).
-- `return case` before a label on its line takes the value, and is warned of at `case` (`switch.return_value`) where the program would be accepted too with the `return` ended before that name. The parser keeps the label that `case` then begins, the builder makes the store of that reading, and the whole program is analysed in it (`return_labels`), so the names must exist and the labels be distinct. Each `return` is judged with the others as they stand. None is judged together with another, since a conflict of one can go away with any of the others. The bodies that its function cannot change are left unread, as in a rejection case (TST-13). An alternate label deeper than a syntax tree may be is not read. The code of a documentation example is read too (SDOC-9). `@suppress_warning` takes the code (ERR-10). Left: each such `return` has its whole file built again, and the names and signatures of the program read again (#5500).
+- `return case` before a label on its line takes the value. A `return` that takes any name, with a label behind it on the same line, is warned of at the name (`switch.return_value`, `warnings.rs`). The form of the line alone decides (`name_before_label` in `hgl_parser`): not what the name is, nor whether the `return` needs a value, nor an error elsewhere. A name in parentheses, and a label after a line break, give no warning. The code of a documentation example is read too (SDOC-9). `@suppress_warning` takes the code (ERR-10).
 - Left: Labels using module constants computed by calls still depend on
   constant evaluation (#240).
 
@@ -410,6 +425,8 @@ hgl-rust: partial
   scoped locals and early returns. Null-only arms and blocks take the expected
   optional type, and a tail after an unconditional return is discarded.
   The generated node tests exercise both arms and early exits.
+- A block that stands as a statement of a value function is a Rust block. It can assign
+  an outer `var` and return from the function, and its names end with it (#5305).
 - Left: branches whose expressions or statements have unsupported forms.
 
 ## CTRL-11
@@ -467,6 +484,8 @@ hgl-rust: partial
 - Value functions evaluate the condition before each pass of a `while` and the bounds once for a range loop. A loop over an ordinary collection of scalars takes a snapshot. Collection construction still has typed leaves.
 - A hook loops over a range, an ordinary collection of scalars and the elements of a
   fixed list it is given (#4543).
+- A loop over an ordinary struct, in a value function or a hook, binds the name of each
+  field, and its value at its own type, in the block of its pass (#5305).
 
 ## CTRL-13
 
@@ -572,7 +591,9 @@ hgl-rust: partial
   even if the old member edits it before the move. Whole replacements transfer
   ownership without requiring cloneable leaves
   (`moving_reader_keeps_the_quote_before_edits`,
-  `moving_reader_accepts_opaque_fixed_outputs`, #4547).
+  `moving_reader_accepts_opaque_fixed_outputs`, #4547). Where the member's result
+  is one part of a node's output, that part alone is kept
+  (`moving_from_a_part_of_an_output_uses_its_old_value`, #5673).
 - A branch gives a nullable scalar, an `atomic` composite or a dictionary of composites. Of
   an entry only the parts that ticked tick, and a new branch gives each part that it has
   (`results.hgl`, #5200).
@@ -659,9 +680,11 @@ hgraph: partial
 
 hgl-rust: partial
 
-- A graph `for` over a range, and a `switch` over a connection.
-- Left: a `for` over a connection or an ordinary collection, and a `switch` over an ordinary
-  value.
+- A graph `for` over a range, an ordinary list, set or dictionary, and the connections of a
+  fixed list, a `while`, and a `switch` over a connection. A collection is evaluated once,
+  before the first pass (CTRL-17). A `while` has no limit of its own, as on hgraph (#5310).
+- Left: a comprehension over a collection in a graph, and an `if` with a computed condition
+  or a `switch` over an ordinary value.
 
 ## CTRL-16
 
@@ -681,8 +704,8 @@ analyser: partial
 - A pack-key condition with a resolved module constant or generic value parameter checks only the selected branch. A generic pack supplies its keys in the making instance. Ordinary `const` and runtime parameters cannot supply the key (FN-1, GEN-17).
 - The name of a graph range is a constant in each pass only where both bounds are compile-time constants (GEN-8c). With a local or a `const` parameter in a bound it is an ordinary value, and cannot select a pack entry or its branch (#2605).
 - A guard can combine a constant range index and a struct field name in a nested comprehension. A list element remains an ordinary value. Past the pass limit, the runtime fallback covers an index in a guarded arm only if it depends on the guarded range, directly or through inner range bounds. Independent indexes remain checked. A rejected arm reports `range.passes` only when the guard could select a branch in a pass. A temporal input prevents that selection. This also holds when a local names the struct or list (EXPR-17, EXPR-7).
-- In a pass of such a range, in a statement and in a loop form, the name is a tuple's index, a generic value argument of a function, after its name or by name, or of a struct, whose `requires` is held in each pass (GEN-7c), a `switch` label, a pack key and the operand of a constant condition, and an `if` on it checks only the branch it selects (#1277). A body that needs this is read once for each pass. Any other stays one loop, whose constant list indexes are judged for each pass (`list.index`). A range bounded by the name of an outer pass has its passes there too. Where a bound names a generic value parameter, the passes are each instance's, and a fault in one reports at the call that makes the instance (GEN-7i, GEN-7j). Unit: `values/range_passes`. Tests: `range_passes`.
-- Left: when a `for` statement needs separate readings for more than 4096 passes, counting nested ranges together, the name is read as an ordinary `i64`. A list index using it is checked as a runtime read (#4491). If the ordinary reading rejects, the analyser also reports `range.passes`, a local code. A loop form past the limit can still check a list index across the whole range. An operator that the program adds (GEN-4a) is not worked out: in a condition both branches are checked, and in a bound the range stays one loop, whose list form is `list.size`. The name is no size of a written list, `list<f64, i>`, nor a generic argument of an operator (#3961).
+- In a pass of such a range, in a statement and in a loop form, the name is a tuple's index, a generic value argument of a function, after its name or by name, of an operator, which selects its candidate in each pass (GEN-5), or of a struct, whose `requires` is held in each pass (GEN-7c), the size of a written list or window (`list.size`, `rolling_window.size_bounds`, #3961), a `switch` label, a pack key and the operand of a constant condition, and an `if` on it checks only the branch it selects (#1277). A body that needs this is read once for each pass. Any other stays one loop, whose constant list indexes are judged for each pass (`list.index`). A range bounded by the name of an outer pass has its passes there too. Where a bound names a generic value parameter, the passes are each instance's, and a fault in one reports at the call that makes the instance (GEN-7i, GEN-7j). Unit: `values/range_passes`. Tests: `range_passes`.
+- Left: when a `for` statement needs separate readings for more than 4096 passes, counting nested ranges together, the name is read as an ordinary `i64`. A list index using it is checked as a runtime read (#4491). If the ordinary reading rejects, the analyser also reports `range.passes`, a local code. A loop form past the limit can still check a list index across the whole range. An operator that the program adds (GEN-4a) is not worked out: in a condition both branches are checked, and in a bound the range stays one loop, whose list form is `list.size`. A struct field's name is no generic argument of an operator (#2239).
 - An ordinary `if` with no selected branch and no `else` in a pass gives `null`. A nullable place supplies its type, also to the `null` at a block's tail (#1751). A `let` with no type context reports `null.context_type` (CTRL-10, TYPE-14).
 - In an ordinary struct pass, a resolved constant condition checks its
   selected branch. Type queries in that condition read the current field
@@ -739,6 +762,12 @@ hgraph: partial
 - C++ emits selected constant branches of each pass over an ordinary struct.
 - C++ emits the branch that a test of a type selects in a value function, a node or a graph (#2779).
 
+hgl-rust: partial
+
+- A loop over a pack or over the fields of a struct, in a value function or over an ordinary
+  struct in a hook, is a block for each pass, which binds the names of the loop (#5305).
+- Left: passes whose expressions or statements have unsupported forms.
+
 ## CTRL-17
 
 analyser: partial
@@ -759,11 +788,17 @@ hgraph: done
   (`emit/lists.rs`).
 - A composed loop form evaluates an ordinary list, set or dictionary once when its pass count is known at compile time (EXPR-17).
 
+hgl-rust: partial
+
+- A loop over an ordinary struct evaluates it once, before the first pass, and each pass
+  reads that value (#5305). One over an ordinary collection of scalars takes a snapshot.
+- Left: the loops that the CTRL-12 and CTRL-15 entries leave.
+
 ## SOURCE-1
 
 analyser: done
 
-- A source's shape: no temporal parameter (`source.input`), no `when` (`source.when`), no `var`, and no `inject` of `out`, `scheduler` or `alarm` (`source.statement`)
+- A source's shape: no temporal parameter (`source.input`), no `when` (`source.when`), no `var`, and no `inject` of `out`, `scheduler`, `alarm` or `buffer_pool` (`source.statement`; the last as no source reads a pool, TIME-13)
 - One with a declaration or a hook has its declarations, `start`, one block that holds every `yield` (`{ }`, `while` or `for`), and `stop`, in that order and nothing else: a statement outside the block, a second block, a hook out of order and a `yield` in a hook or declaration initializer are `source.statement`
 - Its declarations and hooks stand in its body itself and each hook once, as a node's do (TIME-5)
 - Its body is read: its declarations and hooks as a node's, and its other statements as value code, with each `yield`'s value held to the result's type

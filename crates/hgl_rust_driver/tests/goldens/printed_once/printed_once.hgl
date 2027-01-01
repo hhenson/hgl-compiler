@@ -1,0 +1,25 @@
+module m
+
+# CTRL-5, FN-3, DBG-2: both branches go on to what follows the early `return`, and the second
+# has work of its own before that. `printed_once.inc` is what hgl-rust writes for it.
+
+fn wired(x: i64) -> i64 => x
+
+fn noted(x: i64) -> i64 {
+    debug_print("noted")
+    return x
+}
+
+export fn copied(ended: bool, x: i64) -> i64 {
+    var last = x
+    if ended {
+        last = wired(x)
+        if ended { return x }
+    } else {
+        last = wired(last)
+        debug_print("other")
+    }
+    debug_print("tail")
+    let twice = noted(last)
+    return twice
+}

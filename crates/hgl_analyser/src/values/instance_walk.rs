@@ -51,7 +51,7 @@ use crate::instance_set::{
     InstanceKey, bounded_instance_key, called_or_referenced, visit_anonymous_bodies,
     walk_nested_calls,
 };
-use crate::program::{DeclarationKind, LocalKind, Phase, Program};
+use crate::program::{DeclarationKind, Home, LocalKind, Phase, Program, Typed};
 use crate::types::{
     Argument, Constant, ConstantValue, Detail, GenericKind, InstantiationRequest, Signature, Type,
 };
@@ -67,8 +67,10 @@ use crate::INSTANCES;
 /// Collects top-level instance roots from `module`'s statements, tests, run
 /// body, and constants.
 fn collect_module_roots(program: &Program, module: &crate::Module, given: &mut Vec<Made>) {
-    for body in module.statement_bodies() {
-        made_in(program, module, None, body, given);
+    for (home, typed) in module.typed() {
+        if let (Home::Test(_) | Home::Store | Home::Bind(_), Typed::Body(body)) = (home, typed) {
+            made_in(program, module, None, body, given);
+        }
     }
     // A struct a type written in a test's statements applies, a
     // local's `Outer<i64>?` among them, as one written in a
@@ -629,7 +631,14 @@ impl BodyCalls {
             } else {
                 of_line.is_some_and(|lines| lines.forwarding)
             };
-            if call.rejected_struct(program, diagnostics)
+            // GEN-7e, GEN-19: an element whose type only an instance tells,
+            // the `xs[0]` of `f(xs[0])` for an `xs: T`, gives the call a type
+            // that is not known here. The instances, which read the brackets
+            // again, make the call with the type it has there.
+            let of_element =
+                self.dependent_indices.contains(&(index, position)) && reads_pending_entry(&call);
+            if of_element
+                || call.rejected_struct(program, diagnostics)
                 || awaits_pass(program, module, position, forwards, &call)
             {
                 continue;
@@ -1977,9 +1986,14 @@ fn left_to_passes(program: &Program, argument: &Argument) -> bool {
 }
 
 /// Whether a call's generic arguments hold a type not yet known: in a
-/// forwarding body, that of a pack entry read before the entries are.
+/// forwarding body, that of a pack entry read before the entries are, and
+/// elsewhere that of an element whose base has its type in the instance.
 fn reads_pending_entry(call: &Made) -> bool {
-    let unknown = |ty: &Type| ty.any_part(&|part| matches!(part, Type::Unknown), &|_| false);
+    let unknown = |ty: &Type| {
+        ty.any_part(&|part| matches!(part, Type::Unknown | Type::Hole), &|_| {
+            false
+        })
+    };
     call.generics
         .iter()
         .any(|argument| matches!(argument, Argument::Type(ty) if unknown(ty)))

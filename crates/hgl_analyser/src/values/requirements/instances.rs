@@ -693,22 +693,32 @@ pub(crate) fn emit_labeled_instance_report(
     for (at, paths) in groups {
         let mut here = report.clone().with_related(report.primary, source);
         here.primary = at;
-        for call in paths.into_iter().flatten() {
-            let message = format!("this call makes the instance `{}`", call.instance);
-            if call.at == at {
-                if !here.notes.contains(&message) {
-                    here = here.with_note(message);
-                }
-            } else if !here
-                .related
-                .iter()
-                .any(|label| label.location == call.at && label.message == message)
-            {
-                here = here.with_related(call.at, message);
-            }
-        }
-        diagnostics.emit(here);
+        diagnostics.emit(naming_instances(here, paths.into_iter().flatten()));
     }
+}
+
+/// GEN-7p, conditions 2 and 3: `report`, told at the call outside every
+/// generic body, with the instance that each of `calls` makes: in a note for
+/// that call itself, and at its own place for one on the way.
+fn naming_instances<'c>(
+    mut report: Diagnostic,
+    calls: impl Iterator<Item = &'c MakingCall>,
+) -> Diagnostic {
+    for call in calls {
+        let message = format!("this call makes the instance `{}`", call.instance);
+        if call.at == report.primary {
+            if !report.notes.contains(&message) {
+                report = report.with_note(message);
+            }
+        } else if !report
+            .related
+            .iter()
+            .any(|label| label.location == call.at && label.message == message)
+        {
+            report = report.with_related(call.at, message);
+        }
+    }
+    report
 }
 
 /// Gather the paths that make each instance and give it this rejection.
@@ -762,8 +772,15 @@ impl InstanceCallRejections {
                 elsewhere.emit(report.clone());
             }
         }
+        // Most instances have no fault, and a path is as long as the chain.
+        if elsewhere.is_empty() {
+            return;
+        }
         let from: Vec<_> = chain.from.iter().map(|root| root.at).collect();
-        lifting::report_instance_checks(&elsewhere, &from, diagnostics, message, told_at);
+        // One path for each of `from`, in its order.
+        let paths = chain.paths(program, chain.from);
+        let named = |report: Diagnostic, root: usize| naming_instances(report, paths[root].iter());
+        lifting::report_instance_checks(&elsewhere, &from, diagnostics, message, (told_at, &named));
     }
 
     pub(in crate::values) fn record(
@@ -916,8 +933,12 @@ pub(in crate::values) fn rejected_instance(
     diagnostics: &Diagnostics,
 ) -> bool {
     // EXPR-7: a `requires` with an index outside its tuple rejects as
-    // `tuple.index`.
-    if !unmet_reported(diagnostics, at) && !reported_at(diagnostics, codes::TUPLE_INDEX, at) {
+    // `tuple.index`, at the application or, where the index names no
+    // parameter, in the `requires` itself (ERR-9).
+    if !unmet_reported(diagnostics, at)
+        && !reported_at(diagnostics, codes::TUPLE_INDEX, at)
+        && !rejections::rejected_in_callee(program, callee, at)
+    {
         return false;
     }
     let slots = requirement_slots(program, callee, generics, type_packs);
@@ -1318,11 +1339,17 @@ pub(super) fn plain_forwarding(
                 return false;
             };
             let Some((_, actual)) = value_types.iter_mut().find(|(index, _)| *index == slot) else {
-                return *mark == Type::Unknown && forwarded_parameter(argument).is_none();
+                return mark.is_untold() && forwarded_parameter(argument).is_none();
             };
+            // GEN-7c.2: a type linked to another keeps its identity. A
+            // marked slot takes it only where the mark is that one too.
+            if names_parameter(actual) {
+                return mark.is_untold()
+                    || same_type(&program.specialize_type(mark, &given), actual) == Some(true);
+            }
             // GEN-7c.2, GEN-13b: an unmarked struct slot keeps the
             // forwarded list's declared type, with no conversion.
-            if *mark == Type::Unknown
+            if mark.is_untold()
                 && constants::known_list(actual)
                 && forwarded_parameter(argument).is_some()
                 && program.modules[callee.0].declarations[callee.1].kind == DeclarationKind::Struct
@@ -1330,7 +1357,7 @@ pub(super) fn plain_forwarding(
                 return true;
             }
             plain_value_type(actual)
-                && (*mark == Type::Unknown
+                && (mark.is_untold()
                     || declared_value_type(program, parameter, &given).is_some_and(|expected| {
                         if let Type::Nullable(inner) = &expected
                             && same_type(actual, inner) == Some(true)

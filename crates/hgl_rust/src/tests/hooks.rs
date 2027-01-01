@@ -3,6 +3,8 @@
 //! runs a program of them.
 
 use hgl_diagnostics::Diagnostics;
+use hgl_lower::sized_stack::on_stack;
+use hgl_parser::Limits;
 
 use crate::tests::{lowering, module};
 use crate::transpile;
@@ -131,14 +133,18 @@ fn spread(quote: Quote) -> i64
     );
 }
 
-/// What the target does not write of each test of `files`, by the name of the test.
-fn blocked(files: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
-    // Some of core's runs fail admission on purpose, so what lowering says is left.
-    let (output, _) = lowering(files, |lowered| transpile(lowered, &mut Diagnostics::new()));
-    let tests = output.tests.into_iter();
-    tests
-        .map(|test| (test.name, test.blocked.map(|report| report.message)))
-        .collect()
+/// What the target does not write of each test of `files`, by the name of the test. It works on
+/// a thread with the stack that `hgl` has: core nests some expressions deeply, and a test's own
+/// thread has 2 MiB.
+pub(super) fn blocked(files: &[(&str, &str)]) -> Vec<(String, Option<String>)> {
+    on_stack(hgl_analyser::stack_size(Limits::default()), || {
+        // Some of core's runs fail admission on purpose, so what lowering says is left.
+        let (output, _) = lowering(files, |lowered| transpile(lowered, &mut Diagnostics::new()));
+        let tests = output.tests.into_iter();
+        tests
+            .map(|test| (test.name, test.blocked.map(|report| report.message)))
+            .collect()
+    })
 }
 
 /// TIME-5: each of core's cases that needs a hook is written whole, or names the next form
@@ -190,5 +196,15 @@ fn the_desk_cap_example_is_written() {
     assert_eq!(
         blocked(&[("desk_cap.hgl", source)]),
         [("a_desk_caps_each_order".to_owned(), None)]
+    );
+}
+
+/// CTRL-15, CTRL-16, #1216: the example that loops over fields and names is written whole.
+#[test]
+fn the_audit_fields_example_is_written() {
+    let source = include_str!("../../../../examples/audit-records/audit_fields.hgl");
+    assert_eq!(
+        blocked(&[("audit_fields.hgl", source)]),
+        [("an_audit_row_has_each_field_of_the_trade".to_owned(), None)]
     );
 }

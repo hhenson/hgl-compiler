@@ -204,7 +204,7 @@ pub(crate) fn compare_constants(
         // A later reading can still find a candidate: this is not kept.
         let selected = selected.or_else(|| {
             let ordered = (operator == BinaryOperator::Compare)
-                .then(|| super::part_orders::has_order(program, ty, scope))??;
+                .then(|| (program.comparisons.has_order?)(program, ty, scope))??;
             Some(Arc::new(if ordered {
                 ComparisonSelection::Ordered
             } else {
@@ -348,7 +348,7 @@ fn evaluate_comparison(
     operator: BinaryOperator,
     operands: [&crate::ConstantValue; 2],
 ) -> Option<Comparison> {
-    use crate::known_constants::{Evaluated, Reader, comparison_call};
+    use crate::known_constants::{Counter, Outcome, Reader, comparison_call};
     if scope.is_some_and(|view| selects_otherwise(program, compare, view)) {
         return None;
     }
@@ -363,10 +363,16 @@ fn evaluate_comparison(
     let calls = super::pack_entries::GuardCalls(program);
     let outcome = Reader::new(program).constant_outcome(&calls, &call);
     let outcome = match outcome {
-        Evaluated::Value(member) => member.to_string(),
-        Evaluated::None => return Some(Comparison::Failed),
-        Evaluated::ReaderLimit => return None,
-        Evaluated::Unsupported => {
+        Ok(member) => member.to_string(),
+        Err(Outcome::RuntimeInput(_) | Outcome::Provider(_) | Outcome::Failed(_)) => {
+            return Some(Comparison::Failed);
+        }
+        Err(Outcome::Limit {
+            counter: Counter::Steps | Counter::Depth,
+            ..
+        }) => return None,
+        // A text too long to copy is still compared below.
+        Err(_) => {
             let Answer::Candidate {
                 operator,
                 module,
@@ -618,7 +624,7 @@ fn may_take(program: &Program, taken: &Type, given: &Type) -> bool {
 fn undecided(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown
+        Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown | Type::Hole
     )
 }
 

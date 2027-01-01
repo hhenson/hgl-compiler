@@ -9,6 +9,7 @@ use crate::types::Parameter;
 use crate::values::dependent_packs::{
     covers_widths, reflect, reflected_argument, reflected_bounds,
 };
+use crate::values::fit::uninferred;
 use crate::values::pack_lengths::{indexed_member, names_inputs_of};
 use crate::values::shared_packs::reflected_widths;
 use crate::values::unification::same_argument;
@@ -108,6 +109,9 @@ pub(in crate::values) struct Typed<'a> {
     pub(in crate::values) name: &'a str,
     pub(in crate::values) at: Location,
     pub(in crate::values) ty: &'a Type,
+    /// GEN-13b: the other types that the `requires` states for a generic value,
+    /// as `type(N) == str && type(N) == U` does. Each is its type as `ty` is.
+    pub(in crate::values) also: &'a [Type],
 }
 
 impl<'a> Typed<'a> {
@@ -116,6 +120,7 @@ impl<'a> Typed<'a> {
             name: &parameter.name,
             at: parameter.at,
             ty: &parameter.ty,
+            also: &[],
         }
     }
 
@@ -128,9 +133,15 @@ impl<'a> Typed<'a> {
             name: &generic.name,
             at: generic.at,
             ty,
+            also: &[],
         })
     }
 }
+
+/// GEN-13b: a candidate's generic value that is written without a type, and the
+/// types that one reading of its `requires` gives it, one for each term that
+/// speaks of them. The first is the type that the reading's signature writes.
+pub(in crate::values) type StatedValue = (Location, Vec<Type>);
 
 /// An operator's parameter, or its generic value, beside the one a candidate
 /// has in its place.
@@ -227,13 +238,18 @@ fn paired_inputs<'a>(
 fn paired_values<'a>(
     public: &'a Signature,
     candidate: &'a Signature,
+    stated: &'a [StatedValue],
 ) -> impl Iterator<Item = Input<'a>> {
     let declared = public.generics.iter().filter_map(Typed::generic_value);
     declared.filter_map(|parameter| {
         let mut own = candidate.generics.iter().filter_map(Typed::generic_value);
+        let mut given = own.find(|given| given.name == parameter.name)?;
+        if let Some((_, types)) = stated.iter().find(|(at, _)| *at == given.at) {
+            given.also = types.get(1..).unwrap_or_default();
+        }
         Some(Input {
             parameter,
-            given: own.find(|given| given.name == parameter.name)?,
+            given,
             type_pack: false,
         })
     })
@@ -244,10 +260,12 @@ fn paired_values<'a>(
 /// its parameters, and are compared as they are. The declaration check compares
 /// each input with these bindings (`compared_inputs`), and the result and the
 /// requirements are read with the same ones. A dispatch or a mesh has another
-/// comparison: see [`parameter_types`].
+/// comparison: see [`parameter_types`]. `stated` are the values whose types the
+/// `requires` of this reading of the candidate states.
 pub(in crate::values) fn operator_types<'a>(
     public: &'a Signature,
     candidate: &'a Signature,
+    stated: &'a [StatedValue],
     role: Role,
 ) -> Result<(ParameterTypes<'a>, Vec<Input<'a>>), Unpaired<'a>> {
     let PairedInputs {
@@ -255,7 +273,7 @@ pub(in crate::values) fn operator_types<'a>(
         packs,
         tuple_pack,
     } = paired_inputs(public, candidate, role)?;
-    inputs.extend(paired_values(public, candidate));
+    inputs.extend(paired_values(public, candidate, stated));
     let mut arguments = operator_bindings(public, &inputs);
     normalized_binding(public, candidate, &mut arguments);
     let mut captured = crate::values::unification::tuple_pack_bindings(
@@ -264,7 +282,8 @@ pub(in crate::values) fn operator_types<'a>(
         &candidate.generics,
     );
     let reflected = reflected_packs(&written_packs(public, &inputs), &mut captured);
-    let mut parameters = ParameterTypes::new(arguments, packs, tuple_pack, captured);
+    let mut parameters =
+        ParameterTypes::new(&public.generics, arguments, packs, tuple_pack, captured);
     parameters.reflected = reflected;
     Ok((parameters, inputs))
 }
@@ -441,6 +460,7 @@ pub(in crate::values) fn parameter_types<'a>(
         &inputs,
     )?;
     Ok(ParameterTypes::new(
+        &public.generics,
         arguments,
         paired.packs,
         paired.tuple_pack,
@@ -755,6 +775,7 @@ fn has_free_name(pack: &hir::TypePackArgument) -> bool {
 impl<'a> ParameterTypes<'a> {
     /// A generic parameter that no input decides stays open.
     fn new(
+        generics: &[GenericParameter],
         arguments: Vec<Option<Argument>>,
         packs: HashMap<Location, &'a ReflectedPack>,
         tuple_pack: Option<HomogeneousPack<'a>>,
@@ -763,7 +784,8 @@ impl<'a> ParameterTypes<'a> {
         Self {
             arguments: arguments
                 .into_iter()
-                .map(|argument| argument.unwrap_or(Argument::Type(Type::Unknown)))
+                .zip(generics)
+                .map(|(argument, generic)| argument.unwrap_or_else(|| uninferred(generic)))
                 .collect(),
             packs,
             captured,
@@ -856,7 +878,8 @@ impl ParameterTypes<'_> {
             .zip(&self.arguments)
             .enumerate()
             .filter(|(index, (_, argument))| {
-                !matches!(argument, Argument::Type(Type::Unknown)) || self.captures(*index)
+                !matches!(argument, Argument::Type(Type::Unknown | Type::Hole))
+                    || self.captures(*index)
             })
             .map(|(_, (generic, argument))| (generic.at, argument))
             .collect();
@@ -893,7 +916,7 @@ impl ParameterTypes<'_> {
         key: &Constant,
         symbolic: Option<Type>,
     ) -> Option<Type> {
-        let open = || Some(symbolic.unwrap_or(Type::Unknown));
+        let open = || Some(symbolic.unwrap_or(Type::Hole));
         let Some(pack) = self.reflected_pack(public, at) else {
             return self
                 .tuple_member((public, candidate), at, key)

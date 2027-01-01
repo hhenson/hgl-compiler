@@ -1,14 +1,12 @@
 ## GEN-10
 
-parser: partial
-
-- Left: no form that the parser does not read is recorded. #5516 settles the state or names the form.
+parser: done
 
 analyser: partial
 
 - A struct that gives its pack to another, `struct Duo<...Us> { both: Pair<...Us> }`, is counted where it is applied, through its parents and its fields at any depth: `Duo<i64>` is `generic.argument_count` where `Pair` takes two. One in a parameter's or a field's default is counted for the call or the construction that leaves it out (UNIT-8). What a loop there is over is counted, and so is the body of an ordinary loop, a range with a local in a bound among them, unless it is known to have no pass. Left, in a field's default: one in an arm that only an instance selects, or in the body of a loop over a struct's fields or a pack's keys (CTRL-16).
 - Left: other conditions on the wrapper, a constrained struct or an operator can still leave a forwarded pack represented by a single entry.
-- Left: `convert<str>` of a whole `tuple<...Us>`, whose Core candidate requires a private operator (#2980).
+- Left: where what an `each` states of every entry is followed through a second operator, an entry known only by a name, a requirement with options (GEN-16), one of two entries of the pack, `pair(A, B)` of two passes over it, and one of a type that holds the key of an entry, `Tag<k>`.
 - Left: the view over a value of an abstract `S` in a loop (hgl_spec#298); a cycle through `!` is not told (hgl_spec#292).
 
 lowering: partial

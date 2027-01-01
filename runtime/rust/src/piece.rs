@@ -17,7 +17,7 @@ use crate::memory::{In, Link, Lower, Out, Stored, Time, Wakes};
 use crate::plan::Plan;
 use crate::publications::{Publications, Report};
 use crate::refs::{Keyed, KeyedIn, KeyedLink, Named, NamedLink};
-use crate::sched::InstanceId;
+use crate::sched::{InstanceId, RunState, Shared};
 use crate::store::Store;
 use crate::stored::registered;
 use crate::views::News;
@@ -143,9 +143,9 @@ pub struct Cx<'r> {
     /// The member that the graph is of its host, and the wants of all of these.
     /// `None` for a graph that is in no other.
     host: Option<(u32, &'r mut Wants)>,
-    /// The graph's plan, and what the run is given. `None` only where a test of the
+    /// The graph's plan, and what all bodies of the run reach. `None` only where a test of the
     /// engine calls a record that is in no graph.
-    of: Option<(&'r Plan, &'r Given)>,
+    of: Option<(&'r Plan, &'r Shared)>,
     /// The nodes of this instance that a test woke itself, and that did not run since.
     #[cfg(test)]
     pub(crate) by_hand: Vec<u32>,
@@ -208,9 +208,9 @@ impl<'r> Cx<'r> {
         }
     }
 
-    /// The same for a node of a graph with that plan, in a run that is given `given`.
-    pub(crate) fn of(self, plan: &'r Plan, given: &'r Given) -> Self {
-        let of = Some((plan, given));
+    /// The same for a node of a graph with that plan, in the run of `shared`.
+    pub(crate) fn of(self, plan: &'r Plan, shared: &'r Shared) -> Self {
+        let of = Some((plan, shared));
         Cx { of, ..self }
     }
 
@@ -292,10 +292,20 @@ impl<'r> Cx<'r> {
 
     /// What the run is given. It outlives the body.
     pub(crate) fn given(&self) -> &'r Given {
+        &self.shared().given
+    }
+
+    /// What the run notes as it goes. It outlives the body too.
+    pub(crate) fn state(&self) -> &'r RunState {
+        &self.shared().state
+    }
+
+    /// Both of these, for a graph inside the node.
+    pub(crate) fn shared(&self) -> &'r Shared {
         self.graph().1
     }
 
-    fn graph(&self) -> (&'r Plan, &'r Given) {
+    fn graph(&self) -> (&'r Plan, &'r Shared) {
         self.of.expect("a body runs in a graph")
     }
 
@@ -311,8 +321,8 @@ impl<'r> Cx<'r> {
 
     /// `logger`
     pub fn logger(&self) -> Logger<'r> {
-        let (plan, given) = self.graph();
-        Logger::new(given, plan, self.node, self.now)
+        let (plan, shared) = self.graph();
+        Logger::new(&shared.given, plan, self.node, self.now)
     }
 
     /// `global_state`: the store of the run.
@@ -543,6 +553,11 @@ pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
 /// later walk edited (CTRL-13). There is no value of this type.
 pub(crate) struct ByLeaf<P>(PhantomData<fn(P) -> P>);
 
+/// A `T` as the type of one input, seen beside what a later walk at the same time told of
+/// it (TIME-3): `None` in place of the news where the stamps say as much. There is no value
+/// of this type.
+pub(crate) struct ByWalk<T>(PhantomData<fn(T) -> T>);
+
 /// The parts of a composite as the type of one input, seen as what this walk did to each:
 /// for a node that gives them on (TIME-3). There is no value of this type.
 pub(crate) struct Published<P>(PhantomData<fn(P) -> P>);
@@ -551,8 +566,8 @@ pub(crate) struct Published<P>(PhantomData<fn(P) -> P>);
 /// traits of this module.
 mod sealed {
     use super::{
-        ByLeaf, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Published,
-        Reader, Sources, Stored, Wire, WithKeys,
+        ByLeaf, ByWalk, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, News, Parts,
+        Published, Reader, Sources, Stored, Wire, WithKeys,
     };
     use crate::composite::{EntryParts, Group, InPlace, Placed};
     use crate::table::endpoint::{Dict, Key};
@@ -604,18 +619,30 @@ mod sealed {
     single!(T, add, woke);
     single!(WithKeys<T>, add_with_keys, heard);
 
+    /// Writes how an [`Input`] is wired that sees one connection of `$whole` beside what
+    /// the walk did to it, and when that wakes the node.
+    macro_rules! beside_wired {
+        ($whole:ty) => {
+            type Wire = Wire<$whole>;
+            type Links = Link<$whole>;
+
+            fn wire(wire: Wire<$whole>, to: &mut Edges<'_>) {
+                to.add(wire);
+            }
+
+            fn link(from: &mut Sources<'_>) -> Link<$whole> {
+                from.next()
+            }
+
+            fn woke(link: &Link<$whole>, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
+                reader.woke(*link, view.0)
+            }
+        };
+    }
+
     impl<P: Placed> Input for ByLeaf<P> {
         type View<'c> = (In<'c, InPlace<P>>, Edited<'c>);
-        type Wire = Wire<InPlace<P>>;
-        type Links = Link<InPlace<P>>;
-
-        fn wire(wire: Self::Wire, to: &mut Edges<'_>) {
-            to.add(wire);
-        }
-
-        fn link(from: &mut Sources<'_>) -> Self::Links {
-            from.next()
-        }
+        beside_wired!(InPlace<P>);
 
         fn view<'c>(link: &Self::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
             // CTRL-2. Without a report this is the first walk, or all of the entry is new
@@ -623,9 +650,16 @@ mod sealed {
             let edited = reader.report.and_then(|_| reader.lower.edited(*link));
             (reader.view(*link), edited)
         }
+    }
 
-        fn woke(link: &Self::Links, view: &Self::View<'_>, reader: Reader<'_, '_>) -> bool {
-            reader.woke(*link, view.0)
+    impl<T: Stored> Input for ByWalk<T> {
+        type View<'c> = (In<'c, T>, Option<News>);
+        beside_wired!(T);
+
+        fn view<'c>(link: &Link<T>, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            let report = reader.report;
+            let told = report.map(|report| reader.lower.publication(*link, report));
+            (reader.view(*link), told)
         }
     }
 

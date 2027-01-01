@@ -273,7 +273,7 @@ impl Value {
     /// program is at hand (`hgl_analyser::omission_removed`).
     pub(crate) fn tested_as<'a>(&self, declared: impl Fn(LocalId) -> &'a Type) -> Tested {
         if self.null_only
-            || (self.ty == Type::Unknown
+            || (self.ty.is_untold()
                 && matches!(
                     self.kind,
                     ValueKind::If(_, Flow::Returning(_)) | ValueKind::Do(_, _, Flow::Returning(_))
@@ -599,7 +599,7 @@ impl Values<'_> {
         }
     }
 
-    /// CTRL-10. `expr`, a block that stands as a statement of a test.
+    /// CTRL-10. `expr`, a block that stands as a statement, whose value is dropped.
     pub(super) fn discarded_block(&self, expr: &Expr) -> Value {
         let block = self.discarded(expr);
         self.finish(expr, ValueKind::Do(block, None, Flow::Statements))
@@ -680,7 +680,10 @@ impl Values<'_> {
                     K::Ask(*operation, inputs.clone())
                 }
             }
-            ExprKind::Widen(value) => K::Convert(part(value)),
+            ExprKind::Widen(value) => {
+                crate::check::debug_widening(self.program, &value.ty, &expr.ty);
+                K::Convert(part(value))
+            }
             ExprKind::OrNull { result, .. } => K::OrNull(part(result)),
             ExprKind::Raised { result, .. } => K::Take(Taken::Result, part(result)),
             ExprKind::NullRead { value, .. } => K::Take(Taken::Nullable, part(value)),

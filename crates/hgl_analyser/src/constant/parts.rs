@@ -815,6 +815,22 @@ fn compare(
     let plain = operands;
     let operands = [0, 1].map(|side| typed[side].map_or(plain[side], |(_, value)| value));
     let [left, right] = operands;
+    // GEN-7: a collection that names a parameter waits for an instance, in an
+    // argument as in a written type, so that the two stay one type.
+    if typed.iter().any(Option::is_some) && operands.into_iter().any(symbolic) {
+        return None;
+    }
+    // TST-1: in a type, the declaration that wrote the comparison selects.
+    if constants.by_origin
+        && let Some((_, _, tests)) = super::held_operand(plain[0])
+    {
+        let view = tests
+            .and_then(|module| program.modules.get(module))
+            .and_then(|module| crate::TestCandidateScope::of(program, module, true));
+        if let Some(apart) = constants.apart_in(view) {
+            return compare(operator, plain, program, &apart, select);
+        }
+    }
     // TYPE-14, OPS-2: a test against `null` selects no candidate.
     if let (ConstantValue::Null, tested) | (tested, ConstantValue::Null) = (left, right) {
         let absent = equality.then(|| opened(tested, program, constants))??;
@@ -924,7 +940,7 @@ fn compare_scalars(
     let select = select?;
     let view = constants.left_out.borrow().view();
     let selections = super::ComparisonSelections::default();
-    let selected = program.comparisons.compare_scalars(&ty, || {
+    let selected = program.comparisons.compare_once(&ty, || {
         select(program, &ty, view, operator, [left, right], &selections)
     })?;
     match selected {
@@ -1087,7 +1103,10 @@ fn compares_parts(
     *steps = left;
     match ty {
         Type::Nullable(payload) | Type::Set(payload) => plain_value_type(payload),
-        Type::Dict { key, value } => plain_value_type(key) && plain_value_type(value),
+        // COLL-11: a key is found by its own equality, and a value compared.
+        Type::Dict { key, value } => {
+            plain_value_type(key) && compares_parts(program, value, seen, depth, steps)
+        }
         Type::List { element, .. } => compares_parts(program, element, seen, depth, steps),
         Type::Tuple(entries) => entries
             .iter()
@@ -1140,7 +1159,7 @@ pub(super) fn abstract_struct(program: &Program, of: (usize, usize)) -> Option<b
 /// number of parents. What is not known of a generic argument leaves it so, as
 /// in [`fits`]. Before the declarations are read the parents are taken as they
 /// are written, by declaration alone, and the typing pass compares arguments.
-pub(super) fn inherits(ty: &Type, expected: &Type, program: &Program) -> bool {
+pub(crate) fn inherits(ty: &Type, expected: &Type, program: &Program) -> bool {
     let named = |ty: &Type| match ty {
         Type::Named {
             module,

@@ -12,12 +12,13 @@ use super::fit::{
 };
 use super::modes::Modes;
 use crate::body::TokenSite;
+use crate::near_names::{among_call, among_given};
 use crate::values::SourceUse;
 use crate::values::call_terms::CallKeys;
 use crate::values::call_terms::GivenTerms;
 use crate::values::candidates::GivenOperands;
 use crate::values::operands::SourceOperands;
-use hgl_diagnostics::{Category, Diagnostic, Location};
+use hgl_diagnostics::{Category, Diagnostic, Location, Section};
 
 use super::call_terms::{
     CallbackOption, CallbackOptionSource, CallbackRequest, ResultRequirement, Wanted,
@@ -870,16 +871,8 @@ impl<'a> Typer<'a> {
                     && argument.key.public_parameter(public).is_none()
                     && !options.accepts_name(&argument.key)
                 {
-                    self.results.diagnostics.emit(error(
-                        Category::Name,
-                        codes::ARGUMENT_UNKNOWN,
-                        argument.value.at,
-                        format!(
-                            "`{}` has no parameter named `{unknown}`",
-                            name.text.as_ref()
-                        ),
-                        "EXPR-2",
-                    ));
+                    let at = argument.value.at;
+                    self.unknown_input(name, operator, &given, (unknown, at));
                     return None;
                 }
             }
@@ -892,6 +885,37 @@ impl<'a> Typer<'a> {
             .unwrap_or_else(|| self.callback_refusal(name, at, tied));
         self.results.diagnostics.emit(report);
         None
+    }
+
+    /// Reports the input `unknown` of a function type, at `at`, that the
+    /// operator `name` given for it has not (EXPR-2). `given` are all of them.
+    fn unknown_input(
+        &mut self,
+        name: &TokenSite,
+        operator: OperatorRef,
+        given: &[Given],
+        (unknown, at): (&str, Location),
+    ) {
+        let named = given.iter().filter_map(|one| one.key.name());
+        let taken: Vec<String> = named.map(String::from).collect();
+        let positions = given.len() - taken.len();
+        let near = among_given(
+            &format!("`{}`", name.text),
+            (operator.module, operator.declaration),
+            self.env.declaration.typing_owner(),
+            Section::Reference,
+            (taken, positions),
+        );
+        self.results.diagnostics.emit(
+            error(
+                Category::Name,
+                codes::ARGUMENT_UNKNOWN,
+                at,
+                format!("`{}` has no parameter named `{unknown}`", name.text),
+                "EXPR-2",
+            )
+            .seeking(unknown, near),
+        );
     }
 
     /// FN-17, GEN-5: the report of the operator `name`, given at `at` as a
@@ -1356,7 +1380,13 @@ impl<'a> Typer<'a> {
             &bindings.explicit.sources,
         );
         let reported = self.results.diagnostics.len();
-        self.generic_values(name, signature, &public_options, &type_packs, &mut found);
+        self.generic_values(
+            &name.text,
+            signature,
+            &public_options,
+            &type_packs,
+            &mut found,
+        );
         if self.results.diagnostics.len() != reported {
             return None;
         }
@@ -1572,26 +1602,40 @@ impl<'a> Typer<'a> {
             if let Some(given) = given
                 && !names(given.text.as_ref())
             {
-                self.results.diagnostics.emit(unknown(
-                    given.text.as_ref(),
-                    Location::new(self.env.file, given.span),
-                ));
+                let at = Location::new(self.env.file, given.span);
+                let site = (list.owner, list.used);
+                let near = among_call(&name.text, None, site, Section::Arguments);
+                let report = unknown(given.text.as_ref(), at);
+                self.results
+                    .diagnostics
+                    .emit(report.seeking(&given.text, near));
             }
         }
         if self.results.diagnostics.len() != before {
+            // The entries are not read: the call has its report (ERR-9).
+            if let Some(names) = self.forwarded_names(list) {
+                self.note_forwarded(before, list, names);
+            }
             return (ExprKind::Unread, Type::Unknown);
         }
-        if template.named_pack.is_none()
-            && let Some((key, at)) = self
-                .forwarded_arguments(list)
-                .into_iter()
-                .find_map(|given| match given.key {
-                    crate::hir::PackKey::Name(key) if !names(&key) => Some((key, given.value.at)),
-                    _ => None,
+        if template.named_pack.is_none() {
+            let entries = self.forwarded_arguments(list).into_iter();
+            let keys: Vec<(String, Location)> = entries
+                .filter_map(|given| match given.key {
+                    crate::hir::PackKey::Name(key) => Some((key, given.value.at)),
+                    crate::hir::PackKey::Position(_) => None,
                 })
-        {
-            self.results.diagnostics.emit(unknown(&key, at));
-            return (ExprKind::Unread, Type::Unknown);
+                .collect();
+            if let Some((key, at)) = keys.iter().find(|(key, _)| !names(key)) {
+                let from = self.results.diagnostics.len();
+                let site = (list.owner, list.used);
+                let near = among_call(&name.text, None, site, Section::Arguments);
+                let report = unknown(key, *at).seeking(key, near);
+                self.results.diagnostics.emit(report);
+                let names = keys.into_iter().map(|(key, _)| key).collect();
+                self.note_forwarded(from, list, names);
+                return (ExprKind::Unread, Type::Unknown);
+            }
         }
         let program = self.env.program;
         let (signature, value) = if let Some((module, declaration)) = target.declaration() {
@@ -1900,7 +1944,7 @@ fn infer_from_template(
 /// FN-17c, condition 2: whether `place`, what is asked of the function's
 /// result, is a type parameter nothing has resolved and that admits none.
 fn open_result(template: &FunctionType, place: Option<&Type>) -> bool {
-    template.result_admits_none && matches!(place, Some(Type::Unknown))
+    template.result_admits_none && matches!(place, Some(Type::Unknown | Type::Hole))
 }
 
 /// Bindings supplied by the receiving function template before pack evidence.

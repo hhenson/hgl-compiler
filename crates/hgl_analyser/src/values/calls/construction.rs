@@ -224,7 +224,8 @@ impl<'a> Typer<'a> {
                         .map(|generic| self.default_constant(declared, generic))
                         .collect(),
                 };
-                let found = vec![None; read.generics.len()];
+                let count = read.generics.len();
+                let found = (vec![None; count], Sources::new(count));
                 let Inferred {
                     mut arguments,
                     mut found,
@@ -344,7 +345,7 @@ impl<'a> Typer<'a> {
                             {
                                 pack.types.iter().cloned().map(Argument::Type).collect()
                             }
-                            _ => vec![found.unwrap_or(Argument::Type(Type::Unknown))],
+                            _ => vec![found.unwrap_or_else(|| uninferred(&read.generics[index]))],
                         };
                         if taken.contains(&index) {
                             defaulted.push(position);
@@ -356,6 +357,10 @@ impl<'a> Typer<'a> {
                 (arguments, found)
             }
         };
+        // A literal in braces does not write the struct's name (EXPR-9).
+        let call = crate::near_names::call_site(list.owner, list.used);
+        let reports = &mut self.results.diagnostics;
+        reports.name_callee(before, call, (module, declaration));
         let ty = if reported {
             Type::Unknown
         } else {

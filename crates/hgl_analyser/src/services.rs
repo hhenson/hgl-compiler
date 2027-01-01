@@ -22,7 +22,7 @@ use crate::key_types::UnstableFloats;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-use hgl_diagnostics::{Category, Diagnostic, Diagnostics, Location};
+use hgl_diagnostics::{Among, Category, Diagnostic, Diagnostics, Location};
 use hgl_source::{FileId, Span};
 
 use crate::body::terms::{CoreName, Head, Operand, Primitive, Role as InputRole};
@@ -152,7 +152,10 @@ pub(crate) fn settle(program: &mut Program) {
                 continue;
             };
             for (place, generic) in signature.generics.iter().enumerate() {
-                if !matches!(&generic.kind, GenericKind::Value(Type::Unknown)) {
+                if !matches!(
+                    &generic.kind,
+                    GenericKind::Value(Type::Unknown | Type::Hole)
+                ) {
                     continue;
                 }
                 let given = served.iter().find_map(|served| {
@@ -206,11 +209,26 @@ pub(crate) fn callable_value_pattern(
 
 /// Whether this pattern was inferred from a struct placement.
 pub(crate) fn inferred_value_place(signature: &Signature, index: usize, pattern: &Type) -> bool {
-    *pattern != Type::Unknown && signature.generics[index].kind == GenericKind::Value(Type::Unknown)
+    !pattern.is_untold() && signature.generics[index].kind == GenericKind::Value(Type::Unknown)
 }
 
 /// GEN-13a: every struct placement of an unmarked value parameter constrains it.
+/// One that nothing places is unknown.
 pub(crate) fn callable_value_patterns(
+    program: &Program,
+    signature: &Signature,
+    index: usize,
+) -> Vec<Type> {
+    let mut types = placed_value_patterns(program, signature, index);
+    if types.is_empty() && matches!(signature.generics[index].kind, GenericKind::Value(_)) {
+        types.push(Type::Unknown);
+    }
+    types
+}
+
+/// GEN-13a: what [`callable_value_patterns`] gives, but nothing for a value
+/// parameter with no type that no struct places.
+pub(crate) fn placed_value_patterns(
     program: &Program,
     signature: &Signature,
     index: usize,
@@ -218,11 +236,7 @@ pub(crate) fn callable_value_patterns(
     let generic = &signature.generics[index];
     match &generic.kind {
         GenericKind::Value(Type::Unknown | Type::Hole) => {
-            let mut types = signature_placed_value_types(program, signature, generic.at, false);
-            if types.is_empty() {
-                types.push(Type::Unknown);
-            }
-            types
+            signature_placed_value_types(program, signature, generic.at, false)
         }
         GenericKind::Value(ty) => vec![ty.clone()],
         _ => Vec::new(),
@@ -677,7 +691,10 @@ impl<'a> Shape<'a> {
                 ),
             ),
             Some(timeout)
-                if !matches!(timeout.ty, Type::Scalar(Scalar::Duration) | Type::Unknown) =>
+                if !matches!(
+                    timeout.ty,
+                    Type::Scalar(Scalar::Duration) | Type::Unknown | Type::Hole
+                ) =>
             {
                 (
                     timeout.at,
@@ -730,7 +747,7 @@ impl<'a> Shape<'a> {
         // may be any; the rest is compared.
         let fits = match response(self.program, result) {
             Some((request, _)) => sent.is_none_or(|sent| agree_as_read(request, sent)),
-            None => *result == Type::Unknown,
+            None => result.is_untold(),
         };
         if !fits {
             let wanted = sent.map_or("Req".to_string(), ToString::to_string);
@@ -854,6 +871,8 @@ pub(crate) struct ParameterFault {
     why: Option<&'static str>,
     /// The rule that gives the types the parameter may be.
     rule: &'static str,
+    /// The field that a key path names and its struct has not.
+    missing: Option<key_types::MissingField>,
 }
 
 impl ParameterFault {
@@ -870,6 +889,10 @@ impl ParameterFault {
                 at,
                 message,
                 "TYPE-25",
+            )
+            .seeking(
+                (self.missing.as_ref()).map_or("", |(name, _)| name.as_str()),
+                (self.missing.as_ref()).map(|(_, of)| Among::Members(of.0, of.1)),
             ),
             Some(code) => error(Category::Type, code, at, message, self.rule),
             None => local_error(
@@ -905,6 +928,7 @@ fn published_fault(ty: &Type) -> Option<ParameterFault> {
         ty: ty.clone(),
         why: Some(why),
         rule: "SVC-54",
+        missing: None,
     })
 }
 
@@ -927,6 +951,7 @@ pub(crate) fn parameter_fault(
             ty: ty.clone(),
             why: Some(why),
             rule: "SVC-42",
+            missing: None,
         })
     };
     let value = value_type(ty);
@@ -982,11 +1007,9 @@ pub(crate) fn parameter_fault(
     if !key {
         return None;
     }
-    if let Some(code) = key_types::subscription_form(program, value) {
-        return fault(
-            Some(code),
-            "select distinct fields of the subscription key's struct",
-        );
+    if let Some((code, missing)) = key_types::subscription_form(program, value) {
+        let why = "select distinct fields of the subscription key's struct";
+        return fault(Some(code), why).map(|fault| ParameterFault { missing, ..fault });
     }
     match program.holds_unstable_float(value) {
         Ok(false) => None,
@@ -999,6 +1022,7 @@ pub(crate) fn parameter_fault(
             ty: ty.clone(),
             why: None,
             rule: "SVC-42",
+            missing: None,
         }),
     }
 }
@@ -1313,11 +1337,11 @@ fn untyped_arguments(
             continue;
         };
         let theirs = &public.generics[place];
-        if !matches!(theirs.kind, GenericKind::Value(_)) || *ty == Type::Unknown {
+        if !matches!(theirs.kind, GenericKind::Value(_)) || ty.is_untold() {
             continue;
         }
         match served_value_type(program, each, place) {
-            Some(wanted) if wanted == *ty || wanted == Type::Unknown => {}
+            Some(wanted) if wanted == *ty || wanted.is_untold() => {}
             Some(wanted) => {
                 return Some((
                     *at,
@@ -1474,19 +1498,6 @@ fn assignments(
     found
 }
 
-/// True where an adaptor that serves the interface `id` assigns an
-/// output for it: a channel with no result type has none (SVC-9 item 6),
-/// and neither has a `publish` (SVC-50 item 3).
-fn has_output(program: &Program, id: Id) -> bool {
-    match kind_of(program, id) {
-        Some(InterfaceKind::Channel) => {
-            signature_of(program, id).is_some_and(|signature| signature.result.is_some())
-        }
-        Some(InterfaceKind::Publish) => false,
-        _ => true,
-    }
-}
-
 /// A report of an output's assignment.
 fn output_report(at: Location, message: String, rule: &'static str) -> Diagnostic {
     local_error(
@@ -1591,7 +1602,7 @@ fn outputs(
             ));
             continue;
         }
-        if !has_output(program, output.binding) {
+        if !program.has_output(output.binding) {
             diagnostics.emit(output_report(
                 output.at,
                 format!(
@@ -1656,7 +1667,7 @@ fn outputs(
         assigned.push((output.binding, output.at));
     }
     for (interface, at) in served {
-        if has_output(program, *interface) && !assigned.iter().any(|(id, _)| id == interface) {
+        if program.has_output(*interface) && !assigned.iter().any(|(id, _)| id == interface) {
             let name = &program.modules[interface.0].declarations[interface.1].name;
             diagnostics.emit(output_report(
                 *at,

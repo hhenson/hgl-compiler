@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use super::input::KEPT;
 use super::{Diagnostics, fs, parse_files, render, walk};
 use hgl_hgraph::{CALLABLE_LIMITS, File, runtime, transpile_for};
 
@@ -15,6 +16,7 @@ fn written(files: &[(&str, &str)]) -> Vec<File> {
     let program = hgl_runner::surviving_program(
         &sources,
         &parsed,
+        &KEPT,
         &front_end,
         hgl_runner::Analysis::Tests,
         &mut diagnostics,
@@ -74,7 +76,8 @@ fn check_sdk_folder(folder: &str) {
 }
 
 /// One test for each folder of the SDK harness, so that they run on all the
-/// threads (#4677).
+/// threads (#4677). The sources must check first: `full_candidates` has a
+/// generic call given an element of a `T`, typed in each instance (GEN-7e).
 mod sdk_output_is_independent_of_file_order {
     macro_rules! folder_test {
         // parse_files supplies bundled core, which this program replaces.
