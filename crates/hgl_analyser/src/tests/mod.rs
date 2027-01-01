@@ -2,6 +2,7 @@
 //! analyser's other unit tests.
 
 mod nesting;
+pub(crate) mod parts;
 #[path = "../../../hgl_program/src/body/tests/inputs.rs"]
 mod test_inputs;
 use crate::obligations::ObligationReads;

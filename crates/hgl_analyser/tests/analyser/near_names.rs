@@ -322,15 +322,38 @@ fn a_form_of_an_input() {
          const fn held(x: sginal) -> i64 => 1\n\
          native const fn watched(x: endpiont<i64>) -> bool\n\
          const fn plain(x: endpoitn<i64>) -> i64 => 1\n\
-         fn named(x: ...{signla}) -> i64 { when { return 1 } }\n",
+         fn several(x: ...singla) -> i64 { when { return 1 } }\n",
         &[
             ("singal", signal),
             ("sginal", None),
             ("endpiont", endpoint),
             ("endpoitn", None),
-            ("signla", None),
+            ("singla", signal),
         ],
     );
+}
+
+/// FN-8: a named pack is written of a type pack, and of no other type.
+#[test]
+fn a_type_pack_of_a_named_pack() {
+    let checked = check(&[(
+        "m.hgl",
+        "module m\n\
+         const fn near<...Fields>(x: ...{Feilds}) -> i64 => 1\n\
+         fn other(x: ...{signla}) -> i64 { when { return 1 } }\n",
+    )]);
+    // The pack is rejected too, at the same place.
+    let notes = |written: &str| {
+        let mut reports = checked.findings.iter();
+        let unknown = |one: &&Finding| one.primary == written && one.code == "name/name.unknown";
+        let found = reports.find(unknown);
+        &found.unwrap_or_else(|| panic!("{}", checked.report)).notes
+    };
+    assert_eq!(
+        *notes("Feilds"),
+        ["`Fields` is a generic parameter, at line 2"]
+    );
+    assert!(notes("signla").is_empty(), "{}", checked.report);
 }
 
 /// SVC-10: an adaptor assigns through the interface that it serves, and one

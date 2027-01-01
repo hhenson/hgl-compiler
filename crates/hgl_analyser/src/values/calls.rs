@@ -35,8 +35,8 @@ use super::dependent_packs::{PackTypes, dependent_slot};
 use super::fit::{no_context, open, placed, whole};
 use super::held::trace_input_type;
 use super::inference::{
-    ExplicitGenerics, Inferred, Places, generic_value_place, has_tuple_equation, infer_from_place,
-    mentions, pack_bounds, partial_bindings, tuple_pack_bindings,
+    ExplicitGenerics, Inferred, Places, Source, Sources, generic_value_place, has_tuple_equation,
+    infer_from_place, mentions, pack_bounds, partial_bindings, tuple_pack_bindings,
 };
 use super::requests::PlaceBinding;
 use super::slots::{Slot, Takes, must_be_given, present, takes_any_size};
@@ -236,7 +236,8 @@ struct ResolvedCall<'r> {
 impl Inferred {
     /// What each generic parameter is by the arguments, where they decided it.
     fn decided_by_arguments(&self) -> Vec<Option<Argument>> {
-        let decided = |index: &usize| self.by_argument[*index] || self.by_tuples.contains(index);
+        let decided =
+            |index: &usize| self.by_argument[*index] || self.sources.is(*index, Source::Tuples);
         (self.found.iter().enumerate())
             .map(|(index, found)| found.clone().filter(|_| decided(&index)))
             .collect()
@@ -414,6 +415,13 @@ impl<'a> Typer<'a> {
         self.read_function_call(name, list, (module, declaration), expected, given, flags)
     }
 
+    /// Says that the unknown names of the call `list`, reported after the first
+    /// `from`, are of `callee`: its name can be another function's too (FN-4).
+    fn name_chosen(&mut self, from: usize, list: &SourceUse, callee: (usize, usize)) {
+        let site = crate::near_names::call_site(list.owner, list.used);
+        self.results.diagnostics.name_callee(from, site, callee);
+    }
+
     /// [`Typer::call_function_with`], with `argued` given what the arguments
     /// themselves decide of the generic parameters, and neither the place, the
     /// `requires` nor a default.
@@ -475,7 +483,12 @@ impl<'a> Typer<'a> {
         let rejected_generics =
             braces_only && (self.results.diagnostics.len() != reported || mistyped);
 
+        // GEN-2b.1: what the call writes, then what its place expects.
+        let mut decided = Sources::new(generics.len());
+        decided.record(&found, Source::Written);
         let expected = self.inference_place(call, given, &mut found, reads_activity);
+        // TYPE-9: a nullable argument goes before the place of an atomic.
+        decided.record(&found, Source::Argument);
         let call = FunctionCall { expected, ..call };
 
         // `let names: list<str> = repeat(3)` says what the `T` of
@@ -488,6 +501,7 @@ impl<'a> Typer<'a> {
             .and_then(|(result, expected)| {
                 infer_from_place(result, expected, false, generics, &mut found)
             });
+        decided.record(&found, Source::Place);
         // The inputs.
         let slots = self.generic_slots(call, written_pack.as_ref(), &found);
         let patterns: Vec<Type> = signature
@@ -517,11 +531,9 @@ impl<'a> Typer<'a> {
                 .map(|generic| self.default_constant(callee, generic))
                 .collect(),
         };
-        let mut read = self.infer_arguments(name, list, &places, found, Takes::Parameters);
-        // FN-4: the name can be another function's too.
-        let site = crate::near_names::call_site(list.owner, list.used);
-        let reports = &mut self.results.diagnostics;
-        reports.name_callee(reported, site, (module, declaration));
+        let mut read =
+            self.infer_arguments(name, list, &places, (found, decided), Takes::Parameters);
+        self.name_chosen(reported, list, (module, declaration));
         *argued = read.decided_by_arguments();
         if read.unknown && self.modes.graph() {
             read.reopen_list_sizes(&places);
@@ -714,10 +726,7 @@ impl<'a> Typer<'a> {
         let reported = self.results.diagnostics.len();
         let mut checked = super::arguments::CheckedArguments::new(program, module, declaration);
         let arguments = self.bind_checked(name, list, &slots, Takes::Parameters, &mut checked);
-        // FN-4: the name can be another function's too.
-        let site = crate::near_names::call_site(list.owner, list.used);
-        let reports = &mut self.results.diagnostics;
-        reports.name_callee(reported, site, (module, declaration));
+        self.name_chosen(reported, list, (module, declaration));
         let ty = signature.result.as_ref().map_or(Type::Unknown, known);
         if computed {
             return (unread_call_kind(arguments), ty);

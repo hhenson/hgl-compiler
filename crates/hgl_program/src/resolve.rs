@@ -641,9 +641,10 @@ enum Place {
     },
     /// A generic argument: a type or a constant (GEN-14).
     Generic,
-    /// A type pack that is expanded, `...Ts` (GEN-10).
+    /// A type pack that is expanded, `...Ts` (GEN-10), or that a named pack is
+    /// written of, `...{Fields}` (FN-8).
     Expansion,
-    /// The element type of a pack parameter: a type or a type pack (FN-8).
+    /// The type of a pack by position, `...T`: a type or a type pack (FN-8).
     PackElement {
         /// True where the pack can be one of signals.
         signal: bool,
@@ -4189,9 +4190,7 @@ impl<'a> Resolver<'a> {
                 role,
                 OwnerRole::Interface | OwnerRole::Adaptor | OwnerRole::NativeAdaptor
             );
-        // FN-8: `...signal` is a pack of signals, and `...{T}` has none.
-        let named = element.is_some();
-        let signal = !value && free && !option && !named;
+        let signal = !value && free && !option;
         let endpoint = value && free && role == OwnerRole::NativeFunction;
         (signal, endpoint, parameter.policy == Policy::Pack)
     }
@@ -4267,9 +4266,7 @@ impl<'a> Resolver<'a> {
             (
                 Head::Primitive(Primitive::Type(TypeConstructor::Pack)),
                 InputRole::Operand(Operand::ElementType),
-            ) => Place::PackElement {
-                signal: self.input_forms(parent.term).0,
-            },
+            ) => Place::Expansion,
             (Head::Primitive(Primitive::Specialize), InputRole::Operand(Operand::Callee)) => {
                 if typed {
                     Place::AppliedType {

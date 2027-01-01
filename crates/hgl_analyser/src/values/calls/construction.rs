@@ -224,7 +224,8 @@ impl<'a> Typer<'a> {
                         .map(|generic| self.default_constant(declared, generic))
                         .collect(),
                 };
-                let found = vec![None; read.generics.len()];
+                let count = read.generics.len();
+                let found = (vec![None; count], Sources::new(count));
                 let Inferred {
                     mut arguments,
                     mut found,

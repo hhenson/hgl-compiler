@@ -102,6 +102,7 @@ use hgl_program::{
     test_candidates, type_facts, types, warning,
 };
 
+mod bindings;
 #[cfg(test)]
 mod boundary;
 mod brackets;
@@ -139,6 +140,7 @@ mod pipeline;
 mod pools;
 mod read;
 mod rejection_cases;
+mod relation;
 mod return_labels;
 mod service_instances;
 mod services;
