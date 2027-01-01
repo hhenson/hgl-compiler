@@ -1,7 +1,8 @@
 # Parser
 
 `hgl_parser::parse_file` is the one way from source text to a tree: it lexes the
-file, with the checks of its literals, and parses the tokens.
+file, with the checks of its literals, and hands the tokens to the parser.
+The parser is a private function that takes tokens and never runs the lexer.
 
 The recursive descent parser has one hand-written function per production,
 named after it. Parsing is total (any token list gives a `rowan` tree) and

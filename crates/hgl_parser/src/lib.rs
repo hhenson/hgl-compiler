@@ -4,9 +4,10 @@
 //! (lexer) --> tokens --[parse_file]--> syntax tree --> (analyser, formatter)
 //! ```
 //!
-//! [`parse_file`] runs the lexer on a source file and turns its tokens into a
-//! syntax tree under the grammar of the specification's language chapters. The tree is *lossless*: every
-//! token is in it, whitespace and comments included, so its text is the
+//! [`parse_file`] runs the lexer on a source file and hands its tokens to the
+//! parser, a function of its own that turns them into a syntax tree under the
+//! grammar of the specification's language chapters. The tree is *lossless*:
+//! every token is in it, whitespace and comments included, so its text is the
 //! source text. The formatter works from the tree alone, and the analyser
 //! reads spans from it.
 //!
@@ -77,7 +78,8 @@ mod tree;
 use std::collections::HashSet;
 
 use hgl_diagnostics::{Diagnostics, Severity};
-use hgl_source::{FileId, SourceMap};
+use hgl_lexer::Token;
+use hgl_source::{FileId, SourceFile, SourceMap};
 
 pub use grammar::allows_last_comma;
 pub use grammar::expressions::binary_tier;
@@ -200,6 +202,9 @@ pub fn parse_file(
 /// As [`parse_file`], for source that stands inside a file whose import
 /// aliases are `aliases`: in brackets they tell `alias::name` from a slice
 /// (EXPR-35).
+///
+/// It joins two stages and does the work of neither: the lexer gives the
+/// tokens, and [`parse_tokens`] the tree.
 fn parse_among(
     sources: &SourceMap,
     file: FileId,
@@ -209,7 +214,24 @@ fn parse_among(
     diagnostics: &mut Diagnostics,
 ) -> Parse {
     let tokens = hgl_lexer::lex(sources, file, diagnostics);
-    let input = input::Input::new(sources.file(file), &tokens);
+    let source = sources.file(file);
+    parse_tokens(source, file, &tokens, entry, limits, aliases, diagnostics)
+}
+
+/// The parser itself: turns the lexer's `tokens` into a tree.
+///
+/// A token holds a span and not its text, so `source` comes along to give the
+/// text of each.
+fn parse_tokens(
+    source: &SourceFile,
+    file: FileId,
+    tokens: &[Token],
+    entry: Entry,
+    limits: Limits,
+    aliases: HashSet<String>,
+    diagnostics: &mut Diagnostics,
+) -> Parse {
+    let input = input::Input::new(source, tokens);
     let mut parser = parser::Parser::new(&input, file, limits.nesting, aliases);
     match entry {
         Entry::SourceFile => parser.source_file(),
@@ -220,7 +242,7 @@ fn parse_among(
     let green = event::build(&input, &events, file, limits.tree_depth, &mut reports);
     // LEX-16: retain the prefix tree, but its artificial EOF cannot
     // establish a syntax error. The lexer reports the encoding failure.
-    if sources.file(file).encoding_error().is_some() {
+    if source.encoding_error().is_some() {
         reports.clear();
     }
     let has_errors = reports
