@@ -318,7 +318,8 @@ fn position_read(x: i64) -> dict<str, list<i64>> {
 test a_handler_reads_a_position_in_an_entry {
     assert eval position_read([1, 2]) == [
         delta<dict<str, list<i64>>>(updated: {
-            "c": delta<list<i64>>(updated: {1: 1}), "d": delta<list<i64>>(updated: {0: 2}),
+            "c": delta<list<i64>>(updated: {1: 1}, size_modified: 2),
+            "d": delta<list<i64>>(updated: {0: 2}, size_modified: 1),
         }),
         delta<dict<str, list<i64>>>(updated: {
             "c": delta<list<i64>>(updated: {1: 2}), "d": delta<list<i64>>(updated: {0: 3}),

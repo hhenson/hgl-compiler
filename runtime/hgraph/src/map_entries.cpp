@@ -431,10 +431,13 @@ std::vector<hgraph::Value> keys_lost_by_a_switch(const hgraph::TSDInputView& vie
     const bool changed = entries.structural_delta_current(view.evaluation_time());
     const auto size = entries.slot_capacity();
     for (std::size_t slot = 0; slot < size; ++slot) {
+        detail::count_slot();
         if (entries.slot_occupied(slot) && had_value(entries, slot, changed) &&
             detail::entry_was_held(before, slot, view.evaluation_time())) {
             const auto key = entries.key_at_slot(slot);
-            if (!view.contains(key) || !detail::entry_is_held(view.at(key))) {
+            detail::count_probe();
+            const auto shown = view.find_slot(key);
+            if (shown == hgraph::TS_DATA_NO_CHILD_ID || !detail::entry_is_held(view.at_slot(shown))) {
                 lost.emplace_back(key);
             }
         }
