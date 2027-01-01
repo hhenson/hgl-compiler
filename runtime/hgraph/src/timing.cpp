@@ -1119,10 +1119,11 @@ detail::Before detail::before_cycle(const hgraph::TSInputView& parent, std::size
         }
         // hgraph records a sample only of a source that has a value, and the
         // child's `delta_is_sampled_rebind` takes a clear for one. The binding
-        // was never modified until its source first had a value.
-        return link->tracking.last_modified_time == hgraph::MIN_DT || link->last_sample_time == now
-                   ? Before::Nothing
-                   : Before::Unmoved;
+        // was never modified until its source first had a value. The link of a
+        // growing list need not carry that time itself: its source's notice
+        // also says that the link was there as the source changed.
+        const bool told = link->tracking.last_modified_time != hgraph::MIN_DT || link->state()->producer_notified;
+        return !told || link->last_sample_time == now ? Before::Nothing : Before::Unmoved;
     }
     // The reader moved from a source that has the child too, whole or in this
     // child alone.

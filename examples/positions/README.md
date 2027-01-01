@@ -421,6 +421,29 @@ test a_quiet_venue_sends_an_empty_batch {
 }
 ```
 
+A closed venue sends no batch at all. The `if` is then `null`, and its other arm
+still says what the empty batch holds: the list is a `list<list<Fill>?>`
+([CTRL-10][control], [TYPE-14][types]):
+
+```hgl
+const fn batches_sent(batch: list<Fill>, closed: bool) -> i64 {
+    let batches = [nothing(), if closed { null } else { batch }]
+    var sent = 0
+    for each_batch in batches {
+        if each_batch != null { sent += 1 }
+    }
+    return sent
+}
+```
+
+```hgl
+test a_closed_venue_sends_no_batch {
+    let fills = [Fill(instrument: "AAPL", quantity: 100)]
+    assert batches_sent(fills, false) == 2
+    assert batches_sent(fills, true) == 1
+}
+```
+
 A key need not be a scalar. `traded` keeps a total for each side of the
 market, its key an enum ([TYPE-1][types]); a struct or a tuple can be
 one too:

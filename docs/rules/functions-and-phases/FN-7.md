@@ -26,7 +26,8 @@ lowering: partial
 - A value function's `return` is `Give`, with its value or none (#3782). Tested in the golden `functions` and `tests/check.rs`.
 - Loops and switch arms in value functions also use `Give`. Calls in statement position use `Do`, which records whether to discard a result (#4426).
 - An expression that stands as a statement of a hook, a call, a block or the tail of one, has a `Do` plan beside its typed form. Its value is dropped, its effects and failures are not (#5247). Tested in `tests/nodes.rs`.
-- Left: in a value function, a `return` in a standalone typed block, and the body of a function written in place stay typed.
+- In a value function a block, or another expression that is no call, has such a plan too, with a `return` in it as `Give` (#5305).
+- Left: the body of a function written in place stays typed.
 - Lowers a graph's bindings, assignments and returns; a call standing alone can give a result that is ignored (`hgl_lower::wire`).
 
 hgraph: partial
@@ -54,6 +55,6 @@ hgl-rust: partial
 - A generated handler leaves on either form of return, including from a
   branch of a consumed `if`. Assignment to `out` continues.
 - A hook runs a call, a block or another expression as a statement and drops its value (#5247).
-- Left: a block that stands as a statement of a value function.
+- So does a value function, and a `return` in such a block gives its result (#5305).
 - Left: general runtime function emission and graph return forms beyond the
   supported wiring steps.

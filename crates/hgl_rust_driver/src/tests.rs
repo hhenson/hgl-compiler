@@ -21,7 +21,6 @@ use hgl_diagnostics::Location;
 use hgl_driver::launch::run_cases;
 use hgl_driver::record::TestRecord;
 use hgl_driver::target::{LimitArgs, Optimisation};
-use hgl_parser::Limits;
 use hgl_rust::{Crate, File, Test};
 use hgl_source::Span;
 
@@ -82,7 +81,7 @@ struct Checked {
 
 impl Checked {
     fn prepare(arguments: &TestArgs) -> (SourceMap, hgl_runner::PreparedRun) {
-        let limits = Limits::default();
+        let limits = hgl_parser::Limits::default();
         let inputs = ProgramSources::read(&arguments.roots).ok().unwrap();
         let parsed = parse_sources(&inputs, limits, None, true).ok().unwrap();
         let sources = parsed.sources;
@@ -209,7 +208,7 @@ fn build_and_run(
 
 /// The arguments of `hgl test ROOT --keep KEEP`.
 fn arguments(root: &Path, keep: &Path) -> TestArgs {
-    let limits = Limits::default();
+    let limits = hgl_parser::Limits::default();
     TestArgs {
         roots: vec![SourcePath::given(root.to_path_buf())],
         debug_build: None,
@@ -220,7 +219,7 @@ fn arguments(root: &Path, keep: &Path) -> TestArgs {
         limits: LimitArgs {
             nesting_limit: limits.nesting,
             tree_depth_limit: limits.tree_depth,
-            lowering: hgl_lower::Limits::default(),
+            lowering: Limits::default(),
         },
         denied: vec![],
         // `CARGO_BUILD_JOBS` says, which the builder sets.
@@ -314,6 +313,53 @@ fn said(outcome: &CaseOutcome) -> &str {
         CaseOutcome::Passed => "passed",
         other => other.reason().unwrap(),
     }
+}
+
+/// CTRL-5: `test` and `emit` lower under the limits that the command gives. What follows
+/// the outer `if` is written in both of its branches. The default limit admits that one
+/// extra copy, and a limit of zero does not.
+#[test]
+fn the_commands_limits_reach_lowering() {
+    let directory = scratch();
+    let source = "module m
+fn doubled(x: i64) -> i64 { when valid(x) { return x * 2 } }
+fn copied(ended: bool, x: i64) -> i64 {
+    var last = x
+    if ended {
+        last = doubled(x)
+        if ended { return x }
+    } else { last = doubled(last) }
+    let twice = doubled(last)
+    return twice
+}
+test picks { assert eval copied([true], [1]) == [1] }
+";
+    let mut checked = Checked::from_source(directory.path(), source);
+    let text = hgl_lower::reasons::CONTINUATION_LIMIT.text;
+    let blocked = &checked.output.tests[0].blocked;
+    assert!(blocked.is_none(), "{blocked:?}");
+
+    // No case can run, so Cargo is not started.
+    let results = directory.path().join("results.json");
+    checked.arguments.limits.lowering.returning_passes = 0;
+    checked.arguments.results_json = Some(results.clone());
+    let _ = HglRust.test(&checked.arguments, &Selection::default(), None);
+    let rows: Vec<hgl_driver::case_results::CaseResult> =
+        serde_json::from_slice(&fs::read(results).unwrap()).unwrap();
+    assert_eq!(rows.len(), 1);
+    let reason = rows[0].reason.as_deref().unwrap();
+    assert!(reason.contains(text), "{reason}");
+
+    let (sources, prepared) = Checked::prepare(&checked.arguments);
+    let program = prepared.program.unwrap();
+    let writes = |name: &str, limits: &Limits| {
+        let out = directory.path().join(name);
+        let (trees, diagnostics) = (SourceTrees::default(), Diagnostics::new());
+        let _ = HglRust.emit(&program, &sources, &trees, limits, diagnostics, &out);
+        out.join("Cargo.toml").exists()
+    };
+    assert!(writes("default", &Limits::default()));
+    assert!(!writes("limited", &checked.arguments.limits.lowering));
 }
 
 /// A module named after a Windows device needs a safe results file stem.
