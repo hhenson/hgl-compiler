@@ -8,6 +8,9 @@
 //! statements of its function that are read again, and asks for the
 //! same diagnostics each time.
 
+#[path = "../../src/tests/nesting.rs"]
+mod nesting;
+
 use crate::common;
 
 use common::check;
@@ -442,37 +445,10 @@ fn nested_callbacks_are_judged_within_the_construct_reading_allowance() {
     }
 }
 
-/// Calls nested `depth` deep through a pack declared for a function (FN-8).
-/// `HELD` in `entry` is the call inside.
-fn nested_dependent_calls(depth: usize, entry: &str) -> String {
-    let nested = (0..depth).fold("x".to_string(), |held, _| {
-        format!("pick(taken, 1, {})", entry.replace("HELD", &held))
-    });
-    let taken = if entry == "HELD" { "i64" } else { "list<i64>" };
-    format!(
-        "module m\n\
-         const fn pick<R, ...Ps, ...As>(g: const fn(...{{Ps}}) -> R, args: ...{{As for g}}) -> R \
-         => g(...args)\n\
-         const fn taken(f: i64, x: {taken}) -> i64 => f\n\
-         const fn nested(x: i64) -> i64 => {nested}\n"
-    )
-}
-
-/// Dictionaries nested `depth` deep around a value that settles in the
-/// instance of a generic graph (EXPR-9, GEN-7).
-fn nested_late_dictionaries(depth: usize) -> String {
-    let nested = (0..depth).fold("late".to_string(), |held, _| format!("{{1: {held}}}"));
-    format!(
-        "module m\n\
-         operator predicate<T>(input: T) -> bool\n\
-         impl const fn predicate<T>(input: T) -> bool => true\n\
-         impl fn predicate(input: i64) -> bool {{ when {{ return input > 0 }} }}\n\
-         fn wrapper<T>(const input: T) -> bool {{\n\
-         let late = if predicate(input) {{ 1.5 }}\n\
-         let kept = {nested}\n\
-         return true\n}}\n\
-         fn run_it() -> bool => wrapper(1)\n"
-    )
+/// The findings of `text`, which nests `depth` levels of `level` around
+/// `innermost`, as the analyser's unit tests count its readings.
+fn nested_findings(text: &str, level: (&str, &str), depth: usize) -> Vec<String> {
+    on_sized_stack(format!("module m\n{}", nesting::nested(text, level, depth)))
 }
 
 /// EXPR-5, FN-8 (#5298): an entry of a pack declared for a function that has a
@@ -480,16 +456,25 @@ fn nested_late_dictionaries(depth: usize) -> String {
 /// end in the life of the test.
 #[test]
 fn calls_nested_in_a_pack_for_a_function_are_read_once() {
-    assert_eq!(on_sized_stack(nested_dependent_calls(40, "HELD")), [""; 0]);
+    assert_eq!(
+        nested_findings(
+            &nesting::dependent_calls("i64"),
+            ("pick(taken, 1, HELD)", "x"),
+            40
+        ),
+        [""; 0]
+    );
 }
 
 /// EXPR-5, FN-8 (#5298): an entry that is typed by its place is read again, and
 /// the construct's allowance bounds how often.
 #[test]
 fn lists_nested_in_a_pack_for_a_function_spend_the_allowance() {
-    assert_eq!(on_sized_stack(nested_dependent_calls(4, "[HELD]")), [""; 0]);
+    let text = nesting::dependent_calls("list<i64>");
+    let level = ("pick(taken, 1, [HELD])", "x");
+    assert_eq!(nested_findings(&text, level, 4), [""; 0]);
     assert_eq!(
-        on_sized_stack(nested_dependent_calls(40, "[HELD]")),
+        nested_findings(&text, level, 40),
         ["m.hgl:4:10 type/reading.limit EXPR-5"]
     );
 }
@@ -498,5 +483,8 @@ fn lists_nested_in_a_pack_for_a_function_spend_the_allowance() {
 /// entry once, at any depth.
 #[test]
 fn dictionaries_nested_around_a_late_value_are_read_once() {
-    assert_eq!(on_sized_stack(nested_late_dictionaries(40)), [""; 0]);
+    assert_eq!(
+        nested_findings(nesting::LATE_VALUE, ("{1: HELD}", "late"), 40),
+        [""; 0]
+    );
 }

@@ -1404,7 +1404,7 @@ impl<'a> Typer<'a> {
     /// they are read with no type known of their place, are what a reading in
     /// their `columns` would give. A column that is still open says no more than
     /// that place did, and one of an entry's own type changes nothing in an
-    /// entry that is not written out as its place has it. A call left open for
+    /// entry whose parts do not turn on its place (GEN-2). A call left open for
     /// the column's type is read there ([`Typer::read_waiting_result`]).
     fn entries_stand(
         &self,
@@ -1429,7 +1429,12 @@ impl<'a> Typer<'a> {
                                     && generic
                                     && super::inference::contextual_result(self.env.program, &part))
                             }
-                            Some(ty) => whole(ty) && entry.ty == *ty && !typed_by_place(&part),
+                            Some(ty) => {
+                                whole(ty)
+                                    && entry.ty == *ty
+                                    && !typed_by_place(&part)
+                                    && !super::inference::reads_by_place(self.env.program, &part)
+                            }
                         })
                     })
             })

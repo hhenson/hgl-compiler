@@ -195,7 +195,8 @@ impl<'a> Typer<'a> {
     /// be read for each, several times more at each level that such calls nest.
     /// One that has its whole type with nothing expected of it is given that
     /// type in every trial, as an entry of a spread is. A call of a generic
-    /// function is left out, for its place can decide its arguments (GEN-2).
+    /// function is left out, for its place can decide its arguments (GEN-2). One
+    /// whose type stays open is read again with the others, and counted.
     fn read_called_operands(&mut self, request: &mut PublicRequest<'_, 'a>) {
         let public = request.call.public;
         // GEN-8: a written pack gives its entries their types. CTRL-10: a block
@@ -218,16 +219,27 @@ impl<'a> Typer<'a> {
             }
             let mark = self.mark();
             let given = self.give(key.clone(), node.clone());
-            let stands = self.results.diagnostics.len() == mark.results.diagnostics
-                && !given.by_place
+            let stands = !given.by_place
                 && given.alone.is_none()
                 && whole(given.ty())
                 && !open(given.ty())
                 && !matches!(given.ty(), Type::Function(_));
-            if stands {
+            // ERR-9: one that is rejected stands with its report, for no other
+            // reading says more, and the call around it is then not judged.
+            if stands
+                || self.results.diagnostics.len() != mark.results.diagnostics
+                || self.reported_within(node)
+            {
                 *ready = Some(given.value);
-            } else {
-                self.take_back(mark, false);
+                continue;
+            }
+            // `give` has counted one that it took back (`retried`).
+            let counted = given.retried;
+            self.take_back(mark, false);
+            if !counted && !self.may_reread() {
+                // The spent allowance is reported, and nothing reads it again.
+                let unread = Expr::unsettled(ExprKind::Unread, Type::Unknown, node.at());
+                *ready = Some(unread);
             }
         }
     }
