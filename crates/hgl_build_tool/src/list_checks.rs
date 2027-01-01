@@ -128,6 +128,7 @@ const STATIC: &[Check] = &[
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
             "list_checks::step_inputs::the_runtime_steps_start_for_each_file_they_read",
             "list_checks::step_inputs::the_rust_driver_step_starts_for_each_file_it_reads",
+            "list_checks::step_inputs::the_steps_of_a_rust_target_change_match_main",
             "packed::integration_waits_for_the_core_half_alone",
             "packed::full_sdk_requires_the_serial_integration_list",
             "packed::split_steps_cover_the_packed_gate",

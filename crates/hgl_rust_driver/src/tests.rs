@@ -7,9 +7,9 @@
 //! of programs that the transpiler writes whole.
 //!
 //! The tests that build it need Cargo, which the hosts that run the tests of a
-//! pull request do not have. The builder runs them (`hgl-rust-cargo` of
-//! `recipe.toml`), and by hand `cargo test -p hgl_rust_driver -- --ignored`
-//! does.
+//! pull request do not have. The builder runs them (`pr-rust-cases` of
+//! `recipe.toml` for a change of the Rust target, `hgl-rust-cargo` on main), and
+//! by hand `cargo test -p hgl_rust_driver -- --ignored` does.
 
 use std::fs;
 use std::num::NonZeroUsize;

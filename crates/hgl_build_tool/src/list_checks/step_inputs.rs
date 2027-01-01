@@ -235,6 +235,49 @@ fn the_rust_driver_step_starts_for_each_file_it_reads() {
     filter.covers("hgl-rust-cargo", &inputs);
 }
 
+/// #5510: before it lands, a change of the Rust target runs what main runs for it, and one
+/// that can alter the C++ is compared with its base. A landing group does neither.
+#[test]
+fn the_steps_of_a_rust_target_change_match_main() {
+    let tree = Tree::repository();
+    let plan = tree.table("recipe.toml");
+    let (main, cases) = (step(&plan, "hgl-rust-cargo"), step(&plan, "pr-rust-cases"));
+    let compare = step(&plan, "pr-compare-emit");
+    let main_on = ["main", "nightly", "release", "workflow-dispatch"].map(Value::from);
+    assert_eq!(main["on"], Value::Array(main_on.to_vec()));
+    let (main, own) = (main.as_table().unwrap(), cases.as_table().unwrap());
+    assert!(main.keys().eq(own.keys()));
+    for (key, value) in main {
+        if !["name", "on", "paths", "run", "needs"].contains(&key.as_str()) {
+            assert_eq!(value, &own[key], "{key}");
+        }
+    }
+    let commands = main["run"].as_str().unwrap().strip_prefix("set -eu\n");
+    let commands = commands.unwrap();
+    assert!(commands.contains("cargo test"));
+    assert!(own["run"].as_str().unwrap().ends_with(commands));
+
+    for (step, folders) in [
+        (
+            cases,
+            &[
+                "runtime/rust",
+                "crates/hgl_rust",
+                "crates/hgl_rust_driver",
+                "crates/hgl_lower",
+            ][..],
+        ),
+        (compare, &["crates/hgl_lower", "crates/hgl_hgraph"]),
+    ] {
+        let name = step["name"].as_str().unwrap();
+        assert_eq!(step["on"], Value::Array(vec!["pull-request".into()]));
+        let run = step["run"].as_str().unwrap();
+        assert!(run.starts_with(&format!("set -eu\nif {}; then\n", crate::pr_steps::GROUP)));
+        let files = folders.iter().flat_map(|folder| tree.files(folder));
+        Filter::new(&step["paths"]).covers(name, &files.collect());
+    }
+}
+
 /// The commands of the eight runtime steps and of each build step that they
 /// need or unpack.
 fn runtime_commands(build: &Value, tests: &Value) -> Vec<String> {

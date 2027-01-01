@@ -52,7 +52,14 @@
   change. The build of a landing group only checks the format and runs clippy.
   Those tests run only at a Ready. A build of your own has no comparison with
   main, so a test run on it is refused ("no matching test plan"): hand in the
-  Ready and read its answer. Ask for no other test run. In the Ready name tests
+  Ready and read its answer. Ask for no other test run.
+  A Ready that changes the Rust target (`runtime/rust`, `hgl_rust`,
+  `hgl_rust_driver` or `hgl_lower`) also runs the target's Cargo tests and core
+  cases (`pr-rust-cases`): where it says that only the list is missing, paste
+  its lines into `runtime/rust/ci/passing_cases.toml`. One that changes
+  `hgl_lower` or `hgl_hgraph` compares the C++ with the base
+  (`pr-compare-emit`): read its result and say in the Ready why C++ differs.
+  In the Ready name tests
   outside the change that it can break: the full set runs on main afterwards. This takes the place of
   the test rules below for that time.
 - `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`

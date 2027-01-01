@@ -189,6 +189,119 @@ fn changed_runtime_tests_are_those_added_or_edited() {
     }
 }
 
+/// #5510: the comparison of the C++ before and after a change names what
+/// differs, and never fails the step, also where it cannot compare.
+#[test]
+fn compare_emit_with_base_informs_and_never_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let root = repository::repository().unwrap();
+    let root = root.path();
+    let other = tempfile::tempdir().unwrap();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let program = |path: &Path, text: &str| {
+        let mode = std::fs::Permissions::from_mode(0o755);
+        executable::publish_executable(path, text.as_bytes(), mode);
+    };
+    // Each commit has a stand-in for the `hgl` that it builds to, and one for
+    // Cargo names the file as built.
+    let commit = |branch: &str, hgl: &str| {
+        program(&root.join("hgl"), &format!("#!/bin/sh\n{hgl}"));
+        repository::git(root, &["add", "-A"]);
+        repository::git(root, &["commit", "-q", "-m", branch]);
+        repository::git(root, &["branch", branch]);
+    };
+    program(
+        &other.path().join("bin/cargo"),
+        r#"#!/bin/sh
+if grep -q 'does not build' hgl; then echo 'error: no' >&2; exit 101; fi
+printf '{"executable":null}\n{"reason":"x","executable":"%s/hgl","fresh":true}\n' "$PWD"
+"#,
+    );
+    for path in [
+        "spec/hgl_core/tests/one.hgl",
+        "spec/hgl_core/hgl/core.hgl",
+        "crates/a/fixtures/two.hgl",
+        "examples/three/main.hgl",
+    ] {
+        write(path, "module m\n");
+    }
+    let compare = "scripts/compare-emit.sh";
+    write(
+        compare,
+        &std::fs::read_to_string(workspace().join(compare)).unwrap(),
+    );
+    // `hgl emit --out DIRECTORY PROGRAM`
+    let emits = "mkdir -p \"$3\"\nseq 1 30 > \"$3/main.cpp\"\necho \"wrote 1 file for m to $3\"\n";
+    let changed =
+        "case $4 in *two.hgl) seq 101 130 > \"$3/main.cpp\" ;; *one.hgl) exit 1 ;; esac\n";
+    commit("broken", "does not build\n");
+    commit("base", emits);
+    commit("same", &format!("# Another text.\n{emits}"));
+    let run = |base: Option<&str>, seconds: &str| {
+        let path = std::env::var("PATH").unwrap();
+        let mut command = shell();
+        command
+            .arg(workspace().join("scripts/compare-emit-with-base.sh"))
+            .current_dir(root)
+            .env(
+                "PATH",
+                format!("{}:{path}", other.path().join("bin").display()),
+            )
+            .env("HGL_AI_BUILD_DIR", other.path().join("build"))
+            .env("HGL_COMPARE_SECONDS", seconds)
+            .env("HGL_EMIT_JOBS", "2")
+            .env_remove("HGL_AI_BASE_SHA");
+        if let Some(base) = base {
+            command.env("HGL_AI_BASE_SHA", base);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let said = run(Some("base"), "60");
+    assert!(said.contains("pr-compare-emit: no difference\n"), "{said}");
+    assert!(said.contains("programs compared: 4 "), "{said}");
+    for (base, why) in [
+        (None, "the build has no base"),
+        (Some("none"), "the build has no base"),
+        (Some("unknown"), "no merge base with unknown"),
+        (Some("broken"), "hgl of the base"),
+    ] {
+        let said = run(base, "60");
+        let why = format!("pr-compare-emit: not compared: {why}");
+        assert!(said.contains(&why), "{base:?}: {said}");
+        assert!(!said.contains("no difference"), "{base:?}: {said}");
+    }
+
+    commit("changed", &format!("{emits}{changed}"));
+    let said = run(Some("base"), "60");
+    let names = "the C++ or the output of 2 of 4 programs differs ('/' in a name is written '_'):\n  \
+                 crates_a_fixtures_two.hgl\n  spec_hgl_core_tests_one.hgl\n";
+    assert!(said.contains(names), "{said}");
+    let (_, shown) = said.split_once("--- crates_a_fixtures_two.hgl\n").unwrap();
+    let (shown, rest) = shown.split_once("... ").unwrap();
+    assert_eq!(shown.lines().count(), 12, "{said}");
+    assert!(shown.contains("\n< 1\n"), "{said}");
+    assert!(rest.contains("more lines\n"), "{said}");
+    assert!(said.contains("> exit 1\n"), "{said}");
+
+    commit("slow", "sleep 60\n");
+    let said = run(Some("base"), "2");
+    assert!(said.contains("not compared: stopped"), "{said}");
+
+    commit("unbuilt", "does not build\n");
+    let said = run(Some("base"), "60");
+    assert!(
+        said.contains("not compared: hgl of the change was not built"),
+        "{said}"
+    );
+}
+
 /// #4676: `with-sdk` puts the packed linker first on the `PATH`, and adds
 /// none where the pack has none, as on macOS. The log of a Linux step names
 /// the linker of the host and the version of the packed one. A pack whose

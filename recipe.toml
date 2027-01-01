@@ -173,8 +173,8 @@ parser = "cargo"
 [[step]]
 name = "hgl-rust-cargo"
 compile = "check"
-# Not for a single change or a landing group: this step and the runtime steps run on main
-# after it (owner, 31 December 2026).
+# Not for a landing group: this step and the runtime steps run on main after it (owner,
+# 31 December 2026). A single change of the Rust target has `pr-rust-cases`.
 on = ["main", "nightly", "release", "workflow-dispatch"]
 paths = [
     "recipe.toml", "Cargo.*", ".cargo/**", "rust-toolchain*", "spec/**",
@@ -244,6 +244,78 @@ memcap_gb = 6
 time = "40m"
 parser = "cargo"
 needs = ["tool:cargo"]
+
+# The same tests for a single change of the Rust target, before it lands (#5510). All but `on`,
+# `paths`, Git and the first lines of `run` is that of `hgl-rust-cargo`, and a test in
+# list_checks/step_inputs.rs compares them. Main still runs them for every other input.
+# The crates are named by what they have, not as `crates/NAME/**`: a path that no filter knows
+# starts every step on main too, and a new build script has to stay one.
+[[step]]
+name = "pr-rust-cases"
+compile = "check"
+on = ["pull-request"]
+paths = [
+    "runtime/rust/**", "crates/hgl_rust_driver/**",
+    "crates/hgl_rust/Cargo.toml", "crates/hgl_rust/build.rs", "crates/hgl_rust/src/**",
+    "crates/hgl_rust/tests/**", "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**",
+]
+env = { CARGO_PROFILE_DEV_STRIP = "none" }
+run = '''
+set -eu
+if git log -1 --format=%s | grep -q '^Batch: merge #'; then
+    echo "A landing group runs no cases: the build of each member ran them."
+    exit 0
+fi
+jobs=${CARGO_BUILD_JOBS:-1}
+cargo fetch --locked
+set -- --locked --offline -p hgl_rust_driver --lib --message-format=json
+cargo test "$@" --no-run
+CARGO_BUILD_JOBS=1 RUST_TEST_THREADS=$jobs cargo test "$@" -- --ignored
+'''
+cargo_group = "hgl-rust-cargo"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 3072
+memcap_gb = 6
+time = "40m"
+parser = "cargo"
+needs = ["tool:cargo", "tool:git"]
+
+# --- The C++ before and after a change ---
+# Information for the author and the reviewer, never a failure (#5510): the script exits 0
+# whatever it finds, and stops itself after 20 minutes. It builds `hgl` of the base and of the
+# change. A branch from before #5510 has no such script: remove the `if` for it once none is open.
+[[step]]
+name = "pr-compare-emit"
+compile = "check"
+on = ["pull-request"]
+paths = [
+    "crates/hgl_lower/Cargo.toml", "crates/hgl_lower/src/**",
+    "crates/hgl_hgraph/Cargo.toml", "crates/hgl_hgraph/build.rs", "crates/hgl_hgraph/ci/**",
+    "crates/hgl_hgraph/src/**", "crates/hgl_hgraph/tests/**",
+    "scripts/compare-emit.sh", "scripts/compare-emit-with-base.sh",
+]
+env = { HGL_AI_REQUIRES_BASE = "fallback", HGL_AI_BASE_COMPARISON = "tree" }
+run = '''
+set -eu
+if git log -1 --format=%s | grep -q '^Batch: merge #'; then
+    echo "A landing group compares no C++: the build of each member did."
+    exit 0
+fi
+if [ ! -f scripts/compare-emit-with-base.sh ]; then
+    echo "pr-compare-emit: not compared: the branch is from before #5510"
+    exit 0
+fi
+bash scripts/compare-emit-with-base.sh
+'''
+cargo_group = "pr-compare-emit"
+parallel_safe = true
+memory_per_job_mib = 512
+job_budget_mib = 6144
+memcap_gb = 12
+time = "25m"
+parser = "lines"
+needs = ["tool:cargo", "tool:git", "tool:tar"]
 
 # --- The base's table for check-analyser-layers ---
 # Only the builder has the base. The step has the `on` and `paths` of that test.

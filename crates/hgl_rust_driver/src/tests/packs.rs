@@ -1,5 +1,5 @@
 //! Core's executable cases through the Rust driver. The builder runs this
-//! with the other tests that need Cargo, in hgl-rust-cargo.
+//! with the other tests that need Cargo, in hgl-rust-cargo and pr-rust-cases.
 
 use hgl_diagnostics::Diagnostic;
 use hgl_driver::launch::select_tests;
@@ -331,8 +331,48 @@ fn check_packs(packs: Vec<(&str, Vec<(String, CaseOutcome)>)>) {
             .map_or("no such case, or it failed", String::as_str);
         problems.push(format!("no longer passes: {name}: {why}"));
     }
-    for name in passed.difference(&expected) {
-        problems.push(format!("new pass, add to passing_cases.toml: {name}"));
+    let unlisted = passed.difference(&expected).map(String::as_str);
+    if let Some(text) = failure(&problems, &unlisted.collect::<Vec<_>>()) {
+        panic!("{text}");
     }
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// What the check says where there is a problem, or a pass that the list
+/// lacks. Each such pass is a line of the list, for the author to paste (#5510).
+fn failure(problems: &[String], unlisted: &[&str]) -> Option<String> {
+    let mut text = problems.join("\n");
+    if !unlisted.is_empty() {
+        text.push_str(if problems.is_empty() {
+            "Only the list is missing: no case fails and each listed case passes."
+        } else {
+            "\n\nThere are new passes too."
+        });
+        text.push_str(
+            " Add these lines to `passing` in runtime/rust/ci/passing_cases.toml, \
+             each at its alphabetical place:\n",
+        );
+        for &name in unlisted {
+            writeln!(text, "    {},", toml::Value::from(name)).unwrap();
+        }
+    }
+    (!text.is_empty()).then_some(text)
+}
+
+#[test]
+fn a_new_pass_is_given_as_a_line_of_the_list() {
+    assert_eq!(failure(&[], &[]), None);
+    let text = failure(&[], &["a.b::one", "a.b::two#example-1"]).unwrap();
+    let (said, lines) = text.split_once('\n').unwrap();
+    assert!(said.starts_with("Only the list is missing"), "{said}");
+    assert_eq!(lines, "    \"a.b::one\",\n    \"a.b::two#example-1\",\n");
+    // Pasted into the file, they are its entries.
+    let list: toml::Table = format!("passing = [\n{lines}]").parse().unwrap();
+    assert_eq!(list["passing"].as_array().unwrap().len(), 2);
+
+    let problems = ["failed a.b::three: why".to_owned()];
+    assert_eq!(failure(&problems, &[]).unwrap(), problems[0]);
+    let both = failure(&problems, &["a.b::one"]).unwrap();
+    assert!(both.starts_with(&problems[0]), "{both}");
+    assert!(both.ends_with("\n    \"a.b::one\",\n"), "{both}");
+    assert!(!both.contains("Only the list"), "{both}");
 }
