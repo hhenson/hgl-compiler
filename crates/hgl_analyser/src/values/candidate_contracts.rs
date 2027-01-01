@@ -120,7 +120,7 @@ pub(crate) fn check_candidate_contracts(program: &Program, diagnostics: &mut Dia
                 }
             };
             settle_absent_result(public, signature, &mut parameters.arguments);
-            settle_output(public, signature, &mut parameters.arguments);
+            settle_output(program, public, signature, &mut parameters);
             let bindings = parameters.bindings(public);
             if let Some(choice) = choice
                 && let Some(problem) = dispatch::bound_inputs(
@@ -258,11 +258,19 @@ fn defer_nullable_outputs(ty: &mut Type) {
 
 /// GEN-1.2, GEN-6d.1: infer each output slot once before projecting
 /// the result. Every occurrence and the public condition use that binding.
-fn settle_output(public: &Signature, signature: &Signature, arguments: &mut [Argument]) {
+///
+/// GEN-6d.5, GEN-31: a pack that no input names has the types that the
+/// result gives where the operator spreads it, if its bounds admit as many.
+fn settle_output(
+    program: &Program,
+    public: &Signature,
+    signature: &Signature,
+    parameters: &mut ParameterTypes<'_>,
+) {
     // GEN-6b: the implementation also supplies output-only parameters.
     // Never use its result to overwrite a binding established by an input.
     if let (Some(pattern), Some(result)) = (&public.result, &signature.result) {
-        let mut found = vec![None; public.generics.len()];
+        let mut found = parameters.resolved_packs(public, signature, result);
         let pattern = super::candidates::success_pattern(pattern, result);
         // GEN-6d.1: prefer a bare occurrence even when its agreement
         // with the nullable payload depends on candidate equalities.
@@ -273,12 +281,41 @@ fn settle_output(public: &Signature, signature: &Signature, arguments: &mut [Arg
             super::unification::infer(&bare, result, &public.generics, &mut found);
         }
         super::unification::infer(pattern, result, &public.generics, &mut found);
-        for ((generic, argument), inferred) in public.generics.iter().zip(arguments).zip(found) {
+        let only_output = |generic: &GenericParameter| {
+            !public
+                .parameters
+                .iter()
+                .any(|input| mentions(&input.ty, &[generic.at]))
+        };
+        let reflected = |generic: &GenericParameter| {
+            public.parameters.iter().any(|input| {
+                matches!(&input.ty, Type::Function(template)
+                    if template.named_pack.as_ref().is_some_and(|pack| pack.at == generic.at))
+            })
+        };
+        let packs = super::unification::tuple_pack_bindings(
+            &public.generics,
+            &mut found,
+            &signature.generics,
+        );
+        for pack in packs {
+            let generic = &public.generics[pack.parameter];
+            if only_output(generic)
+                && !reflected(generic)
+                && !parameters.captures(pack.parameter)
+                && super::unification::tuple_pack_fits(&pack, generic, &signature.generics, program)
+            {
+                parameters.captured.push(pack);
+            }
+        }
+        for ((generic, argument), inferred) in public
+            .generics
+            .iter()
+            .zip(&mut parameters.arguments)
+            .zip(found)
+        {
             if !matches!(generic.kind, GenericKind::Pack { .. })
-                && !public
-                    .parameters
-                    .iter()
-                    .any(|input| mentions(&input.ty, &[generic.at]))
+                && only_output(generic)
                 && matches!(argument, Argument::Type(Type::Unknown))
                 && let Some(inferred) = inferred
             {

@@ -487,7 +487,7 @@ impl Writer<'_> {
             ..
         } = ports;
         let publish = match publish {
-            Some(method) => format!("out.{method}({body}, Self::DESC.at)?;"),
+            Some(method) => format!("out.{method}(({body}).into_vec(), Self::DESC.at)?;"),
             None => format!("out.write({body});"),
         };
         let valid = if guards.is_empty() {
