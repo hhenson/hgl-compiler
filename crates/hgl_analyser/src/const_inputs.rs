@@ -567,9 +567,7 @@ impl Program {
             if *count > crate::INSTANCES {
                 // Only the root used this traversal's full budget.
                 let (root, _, _) = &paths[0];
-                self.selected_const_demands
-                    .borrow_mut()
-                    .insert(root.clone(), SelectedDemand::Read(true));
+                self.keep_demand(root.clone(), SelectedDemand::Read(true));
                 return true;
             }
             let direct = cached.unwrap_or_else(|| {
@@ -580,9 +578,7 @@ impl Program {
                     pack_inputs.as_deref(),
                     slot,
                 );
-                self.selected_const_demands
-                    .borrow_mut()
-                    .insert(key.clone(), direct.clone());
+                self.keep_demand(key.clone(), direct.clone());
                 direct
             });
             match direct {
@@ -604,19 +600,16 @@ impl Program {
             }
         }
         // No path reached a read, including paths that only cycle.
-        self.selected_const_demands.borrow_mut().extend(
-            paths
-                .into_iter()
-                .map(|(key, _, _)| (key, SelectedDemand::Read(false))),
-        );
+        for (key, _, _) in paths {
+            self.keep_demand(key, SelectedDemand::Read(false));
+        }
         false
     }
 
     pub(crate) fn remember_read(&self, mut parent: Option<usize>, paths: &[FollowedSlot]) {
-        let mut cache = self.selected_const_demands.borrow_mut();
         while let Some(index) = parent {
             let (key, earlier, _) = &paths[index];
-            cache.insert(key.clone(), SelectedDemand::Read(true));
+            self.keep_demand(key.clone(), SelectedDemand::Read(true));
             parent = *earlier;
         }
     }
@@ -1271,9 +1264,7 @@ impl Program {
         if let Some(cached) = self.selected_store_routes.borrow().get(&key) {
             return cached.clone();
         }
-        self.selected_store_routes
-            .borrow_mut()
-            .insert(key.clone(), None);
+        self.keep_store_route(key.clone(), None);
         let proof = (|| {
             let relevant = self
                 .modules
@@ -1344,9 +1335,7 @@ impl Program {
                     .collect(),
             })
         })();
-        self.selected_store_routes
-            .borrow_mut()
-            .insert(key, proof.clone());
+        self.keep_store_route(key, proof.clone());
         proof
     }
 }
@@ -2280,7 +2269,7 @@ fn pack_inputs_of(
         .parameters
         .iter()
         .any(|parameter| parameter.pack.is_some())
-        .then(|| program.call_pack_inputs(callee, signature, arguments))
+        .then(|| program.call_pack_inputs(callee, callee.generics(), signature, arguments))
 }
 
 /// Use lexical bindings so a captured parameter keeps its original slot.

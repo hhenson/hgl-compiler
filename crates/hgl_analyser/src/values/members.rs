@@ -457,6 +457,43 @@ impl Typer<'_> {
         self.read_child_leaf(node, value, names_fields, admission)
     }
 
+    /// ERR-14, TIME-1: a read of the whole pack entry whose endpoint the
+    /// inferred `let` `local` holds, written at `node`. It is judged as a read
+    /// of the entry itself. A part of it, `held.bid`, is a child's read, and a
+    /// further `let` or an endpoint operation reads nothing.
+    pub(super) fn held_entry_read(&mut self, local: crate::hir::LocalId, node: Written<'_>) {
+        let at = node.at();
+        let Some(origin) = self.flow.bound_children().get(&local) else {
+            return;
+        };
+        let (pack, Some(key), Some([])) =
+            (origin.input, origin.entry.clone(), origin.steps.as_deref())
+        else {
+            return;
+        };
+        let ty = self.flow.locals()[local].ty.clone();
+        if self.is_reference(pack)
+            || self.modes.naming() == Some(at)
+            || self.modes.binding_child() == Some(at)
+            || self.reads_children()
+                && (self.continues_chain(node, &ty) || self.names_fields(node, &ty))
+        {
+            return;
+        }
+        let whole = self.requires_whole_admission(&ty)
+            && !self.modes.relays(at, &ty)
+            && !self.tested_for_null(node);
+        // The report names the entry, as the guard it asks for does.
+        let name = &self.flow.locals()[pack].name;
+        let written = match &key {
+            EntryKey::Key(PackKey::Position(position)) => format!("{name}[{position}]"),
+            EntryKey::Key(PackKey::Name(entry)) => format!("{name}[\"{entry}\"]"),
+            EntryKey::FromEnd(position) => format!("{name}[-{position}]"),
+            EntryKey::Parameter(_) | EntryKey::Sliced => node.text().to_string(),
+        };
+        self.admitted_payload_read(pack, at, whole, Some((Some(key), written)));
+    }
+
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
     pub(super) fn projection_base(&mut self, base: Written<'_>) -> Expr {

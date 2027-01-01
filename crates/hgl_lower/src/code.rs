@@ -15,8 +15,8 @@ pub use actions::{Append, Effect, Otherwise, Over};
 pub use bind::{Bind, Reads, by_value};
 pub(crate) use call::isolated;
 pub use call::{
-    Argument, Call, Calls, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass, Pending, Scoped,
-    Source, Stop, Target, entries_list,
+    Argument, Call, Calls, DefaultRead, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass,
+    Pending, Scoped, Source, Stop, Target, entries_list,
 };
 pub use collection::{Changes, Collection};
 pub use element::{Element, ElementHold};
@@ -29,7 +29,7 @@ pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
 pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{
     Constant, Flow, Propagation, ResultOp, Selection, Taken, Tested, Value, ValueKind, Values,
-    null_only, question, struct_operand,
+    Waking, null_only, question, struct_operand,
 };
 
 use crate::copies::Copies;

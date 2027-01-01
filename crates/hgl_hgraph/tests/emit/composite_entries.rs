@@ -88,7 +88,7 @@ fn below_list(books: list<dict<str, Quote>, 1>) -> i64 {
     for written in [
         "::hglrt::checked_whole(::hglrt::child<0>(::hglrt::keyed_child(book_hgl, ",
         "::hglrt::checked_whole(::hglrt::child<1>(::hglrt::keyed_child(::hglrt::child<0>(desk_hgl), ",
-        "::hglrt::checked_whole(::hglrt::keyed_child(::hglrt::child<0>(desk_hgl), ",
+        "::hglrt::pass_on(out_, ::hglrt::keyed_child(::hglrt::child<0>(desk_hgl), ",
         "::hglrt::checked_whole(::hglrt::child<0>(::hglrt::keyed_child(::hglrt::child(books_hgl, 0, ",
     ] {
         assert_eq!(unit.matches(written).count(), 1, "`{written}` in:\n{unit}");

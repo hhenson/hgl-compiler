@@ -3,7 +3,7 @@
 analyser: partial
 
 - A direct fixed-list pack entry returned to its matching result uses the entry's delta admission, with the instance supplying the entry type (FN-19, TIME-1, #5176).
-- A direct `return q` or `out.quote = q` passes a non-`ref` composite input on to a matching place, including a nullable one. Like `delta_value(q)`, it needs ordinary admission (TIME-1, TIME-4).
+- A direct `return q` or `out.quote = q` passes a non-`ref` composite input or window on to a matching place, including a nullable one. A window passes on to a window of the same type and bounds, and reads no list (TYPE-11, #5233). Like `delta_value(q)`, it needs ordinary admission (TIME-1, TIME-4).
 - The shared rejection list excludes only `quote_without_admission` for hgl_core#726. Pinned Core expects a whole read for this direct return.
 
 - After `invalidate(out[key])`, a direct write or an explicit delta update that supplies the same constant key is `out.write_after_invalidate` (END-4, END-11). An invalidated list entry starts with zero positions. Both write forms track later resizes by key (TYPE-16e).
@@ -18,12 +18,12 @@ analyser: partial
 - A field or an element of `out` is assigned in a `when` as `out` is (EXPR-3)
 - A window that is a child of `out` is read as the `list<V>` it holds, and assigned a V, which arrives, or a nullable V's delta (TYPE-11)
 - No value held by a window in `out` is assigned, `out.prices[0] = x` (`binding.immutable`, TYPE-11)
-- What a `return` in a hook, an assignment to `out` and a source's `yield` publish is a complete value of the result or its `delta<T>` (TYPE-16), as core's cases relay a set with `return delta_value(input)` and an `atomic<W?>` result takes `W?` or `delta<atomic<W?>>`; a window's result takes a V, which arrives, and nothing else (`type.mismatch`), but of a nullable V its delta (`delta<atomic<V>>`) as well
+- What a `return` in a hook, an assignment to `out` and a source's `yield` publish is a complete value of the result or its `delta<T>` (TYPE-16), as core's cases relay a set with `return delta_value(input)` and an `atomic<W?>` result takes `W?` or `delta<atomic<W?>>`; a window's result takes a V, which arrives, or an input passed on, and nothing else (`type.mismatch`), but of a nullable V its delta (`delta<atomic<V>>`) as well
 - A `ref` result takes no value: a `return` to it, and `out =` of it, names an endpoint, which it designates, and `out` of it is as a `ref` parameter is (FN-16)
 
 lowering: partial
 
-- Plans designation observation for a fixed-list input returned or assigned directly to a matching result, including a passive input (TIME-10, #5176).
+- Plans designation observation for a fixed-list input that is passed on, itself or a position of it, to a matching result or a part of it, including a passive input (TIME-10, #5176, #5233).
 - Lowers whole output writes and returns in written handlers to `Publish` (#3296).
 - Plans writes and invalidations of fields and fixed positions alongside
   their typed statements, including computed indices (#4547).
@@ -31,11 +31,11 @@ lowering: partial
 
 hgraph: partial
 
-- A direct fixed-list input, including a fitted pack entry, passes on only its current delta to a result of the same type. The reader samples a new designation with its position losses (TIME-10). A wake with no entry delta writes nothing (#5176).
+- An input passed on publishes the delta it received, and a wake with none writes nothing (#5176, #5233): a struct, a tuple, a list, a dictionary, a set, the nullable of one or a window, by its name, a child of it at any depth, or the name that a `let` or a `for` gives to the child (ERR-14, TIME-9a). The place is the result or a part of it, of the same type or the nullable of it. No value is read, so a partly valid input passes on what it has. A new key of `out[key] = q` is added only with a delta. The reader of a fixed list samples a new designation, for a position of the list too: each field, position and key in it that holds a value is given at every depth, quiet or shared, and a lost one is removed (TIME-10, CTRL-13). A set gives what the reader gained and lost. Tests: `demo.passed_on`, `emit/passed_on.rs`. Two cases of the pinned core expect the whole value (hgl_core#726).
 - A read of a struct field or tuple position of `out` sees earlier writes in the evaluation, even with a sibling unset (#5171).
 - Left: a change of concrete struct alone ticks with an empty declared delta. A sample passes on valid concrete fields and drops those lost (TIME-9a, CTRL-2, #2778).
-- Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. A direct input of the result type, `return book` or `out = book`, passes on its delta (#5171). Other forwarding cases remain under #2417.
-- Left: compute one net change for the remaining output shapes (END-5, #2026, A4: an unsized list, a window, a result with one of these in it, and a `ref` result), and publish the delta of an input passed on (#2417): one returned after an `invalidate(out)` is published whole, and fails.
+- Left: a struct, a tuple, a list or a dictionary that holds a window and is published whole is refused, as hgraph would give no arrival. An input that holds one passes on its delta (#5171, #5233).
+- Left: compute one net change for the remaining output shapes (END-5, #2026, A4: an unsized list, a window, a result with one of these in it, and a `ref` result). Until then two arrivals at the same window in a part of the result in one evaluation fail inside hgraph, where the last one alone should arrive. A V written is an arrival, and so is an input passed on that received one. An input with no arrival in the cycle writes nothing and does not count.
 - A write that gives `out` a value after the evaluation invalidated it fails at the write with `value.write_after_invalidate`, for every form of a result and a `ref` one, in a later handler too (END-4). A delta that gives none, as `delta<Quote>()`, is written. After `invalidate(out.b)` a write fails where it gives `b` a value, and any other is written.
 - A forwarded child delta passes the same check for the result and its invalidated parts. A child with no update writes nothing (TIME-9a.3, END-11, `given.iteration`, #4412).
 - A scalar, enum, nullable or atomic struct result with multiple writes holds the last value or a clear
@@ -135,6 +135,9 @@ hgl-rust: partial
   A generated node publishes an arrival to its window result (#4507) and sees
   the updated list when it reads `out` in the same evaluation. An index that
   writes `out` still selects from the list read before that write (EXPR-2, #4524).
+- A window input passed on, by its name or by a `let` of it, gives its arrival to the result. A wake with no
+  arrival, as where a value only leaves it, writes nothing (TYPE-11, #5252).
+  Left: a window that is a field or an entry, as no connection of a struct or a dictionary holds one (#5316).
 - Generated scalar nodes publish whole values on return or assignment to
   `out`. Subsequent reads see the most recent write. Multiple writes in
   one evaluation produce one publication.

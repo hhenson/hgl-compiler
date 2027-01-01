@@ -63,6 +63,7 @@ fn changes_match_the_baseline() {
 
 /// TST-16, FN-11, FN-12, TIME-7, TYPE-11. The trace omits exits, the
 /// lifted reader waits for the minimum, and a rewrite replaces one arrival.
+/// A window passed on gives its arrival: an exit and another wake give none.
 const ARRIVALS: &str = "module windows
 fn pair(x: i64) -> rolling_window<i64, 2> { when { return x } }
 fn recent(x: i64) -> rolling_window<i64, 2us, 0us> { when { return x } }
@@ -111,7 +112,43 @@ fn pairs(x: i64) -> rolling_window<tuple<i64, i64>, 2, 1> { when { return (x, x)
 fn quotes(x: i64) -> rolling_window<Quote, 2us, 0us> { when { return Quote(price: x) } }
 fn snapshots(x: i64) -> i64 =>
     len(maybe(x)) + len(sets(x)) + len(lists(x)) + len(dicts(x)) + len(pairs(x)) + len(quotes(x))
+fn three(x: i64) -> rolling_window<i64, 3, 1> { when { return x } }
+fn named(poke: i64, w: rolling_window<i64, 3, 1>) -> rolling_window<i64, 3, 1> {
+    when {
+        let same = w
+        return same
+    }
+}
+fn assigned(poke: i64, w: rolling_window<i64, 3, 1>) -> rolling_window<i64, 3, 1> {
+    inject out
+    when { out = w }
+}
+fn named_count(poke: i64, x: i64) -> rolling_window<i64, 3, 1> => named(poke, three(x))
+fn named_held(poke: i64, x: i64) -> i64 => len(named(poke, three(x)))
+fn assigned_count(poke: i64, x: i64) -> rolling_window<i64, 3, 1> => assigned(poke, three(x))
+fn pass_time(w: rolling_window<i64, 2us, 0us>) -> rolling_window<i64, 2us, 0us> { when { return w } }
+fn assign_time(w: rolling_window<i64, 2us, 0us>) -> rolling_window<i64, 2us, 0us> {
+    inject out
+    when { out = w }
+}
+fn passed_time(x: i64) -> rolling_window<i64, 2us, 0us> => pass_time(recent(x))
+fn assigned_time(x: i64) -> rolling_window<i64, 2us, 0us> => assign_time(recent(x))
+fn time_held(x: i64) -> i64 => timed(pass_time(recent(x)))
+fn perhaps(x: i64?) -> rolling_window<i64?, 3, 1> { when { return x } }
+fn pass_perhaps(w: rolling_window<i64?, 3, 1>) -> rolling_window<i64?, 3, 1> { when { return w } }
+fn passed_perhaps(x: i64?) -> rolling_window<i64?, 3, 1> => pass_perhaps(perhaps(x))
+fn perhaps_time(x: i64?) -> rolling_window<i64?, 2us, 0us> { when { return x } }
+fn pass_perhaps_time(w: rolling_window<i64?, 2us, 0us>) -> rolling_window<i64?, 2us, 0us> { when { return w } }
+fn passed_perhaps_time(x: i64?) -> rolling_window<i64?, 2us, 0us> => pass_perhaps_time(perhaps_time(x))
 test arrivals {
+    assert eval named_count(poke: [1, 2, _], x: [4, _, 5]) == [4, _, 5]
+    assert eval named_held(poke: [1, 2, _], x: [4, _, 5]) == [1, _, 2]
+    assert eval assigned_count(poke: [1, 2, _], x: [4, _, 5]) == [4, _, 5]
+    assert eval passed_time([4, _, _, _, 5]) == [4, _, _, _, 5]
+    assert eval assigned_time([4, _, _, _, 5]) == [4, _, _, _, 5]
+    assert eval time_held([2, 4, _, 7]) == [1, 2, _, 2, 1]
+    assert eval passed_perhaps([4, null, 5]) == [4, null, 5]
+    assert eval passed_perhaps_time([4, null, _, _, 5]) == [4, null, _, _, 5]
     assert eval snapshots([0, 2]) == [6, 12, _, 11]
     assert eval pair([2, _, 5]) == [2, _, 5]
     assert eval recent([2, 4, _, 7]) == [2, 4, _, 7]

@@ -21,7 +21,7 @@ use crate::mesh::SnapshotField;
 use crate::outer::Divided;
 use crate::stored::registered;
 use crate::types::Value;
-use crate::views::{In, News, Out, Time};
+use crate::views::{Edited, In, News, Out, Time};
 
 #[cfg(test)]
 mod tests;
@@ -208,6 +208,11 @@ impl<K: Key, V: Stored> Dict<K, V> {
         each!(self, table => table.held(at))
     }
 
+    /// The leaves that a later walk of this cycle edited in a slot.
+    fn edited(&self, at: u32) -> Edited<'_> {
+        each!(self, table => table.edited(at))
+    }
+
     fn key(&self, at: u32) -> K {
         each!(self, table => table.key(at)).clone()
     }
@@ -242,6 +247,10 @@ impl<K: Key, V: Stored> Divided for Stamped<Dict<K, V>> {
 
     fn entry(&self, at: u32) -> Option<&(dyn Any + Send + Sync)> {
         self.inside().place(at).map(|place| place as _)
+    }
+
+    fn edited(&self, at: u32) -> Edited<'_> {
+        self.inside().edited(at)
     }
 }
 
