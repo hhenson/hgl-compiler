@@ -6,8 +6,8 @@
 //! enum Side                 Member
 //! i64?                      Option<i64>
 //! list<T>, list<T, 3>       Vec<T>
-//! set<T>                    Vec<T>, each member once
-//! dict<K, V>                Vec<(K, V)>, each key once
+//! set<T>                    Members<T>
+//! dict<K, V>                Entries<K, V>
 //! struct { a: A, b: B }     Both<A, Both<B, ()>>
 //! tuple<A, B>               the same
 //! error, and its context    CapturedError
@@ -46,8 +46,10 @@ pub(super) enum Repr {
     Error,
     /// A nullable.
     Optional(Box<Repr>),
-    /// A list, of a fixed length too, or a set.
+    /// A list, of a fixed length too.
     Elements(Box<Repr>),
+    /// The members of a set.
+    Members(Box<Repr>),
     /// The entries of a dictionary.
     Entries(Box<Repr>, Box<Repr>),
     /// The fields of a struct or the positions of a tuple.
@@ -83,7 +85,7 @@ impl Repr {
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
             }
-            Type::Set(member) => Self::Elements(key(program, member, left)?),
+            Type::Set(member) => Self::Members(key(program, member, left)?),
             Type::Dict { key: of, value } => Self::Entries(
                 key(program, of, left)?,
                 Box::new(Self::read(program, value, left)?),
@@ -134,7 +136,7 @@ impl Repr {
             Self::Scalar(_) | Self::Checked(_) | Self::Error | Self::Delta(_) | Self::Composite => {
                 1
             }
-            Self::Optional(of) | Self::Elements(of) => 1 + of.depth(),
+            Self::Optional(of) | Self::Elements(of) | Self::Members(of) => 1 + of.depth(),
             Self::Entries(key, value) => 1 + key.depth().max(value.depth()),
             // A part is one deeper than the part before it.
             Self::Parts(parts) => {
@@ -153,9 +155,17 @@ impl Repr {
             Self::Error => ERROR.into(),
             Self::Optional(of) => format!("::std::option::Option<{}>", of.text()),
             Self::Elements(of) => format!("::std::vec::Vec<{}>", of.text()),
-            Self::Entries(key, value) => {
+            Self::Members(of) if of.linear() => format!("::std::vec::Vec<{}>", of.text()),
+            Self::Members(of) => format!("{}::Members<{}>", crate::collections::PATH, of.text()),
+            Self::Entries(key, value) if key.linear() => {
                 format!("::std::vec::Vec<({}, {})>", key.text(), value.text())
             }
+            Self::Entries(key, value) => format!(
+                "{}::Entries<{}, {}>",
+                crate::collections::PATH,
+                key.text(),
+                value.text()
+            ),
             Self::Parts(parts) => parts.iter().rev().fold("()".to_owned(), |rest, part| {
                 format!("{PATH}::Both<{}, {rest}>", part.text())
             }),
@@ -164,6 +174,11 @@ impl Repr {
             Self::Moved(shape) => format!("{}::Change", shape.entry_parts()),
             Self::Composite => unreachable!("no type of its own has this form"),
         }
+    }
+
+    /// COLL-11. The only supported key without a Rust hash.
+    pub(super) fn linear(&self) -> bool {
+        matches!(self, Self::Scalar("f64"))
     }
 
     /// Whether Rust copies a local of it where that is read.

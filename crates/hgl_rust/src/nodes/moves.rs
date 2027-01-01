@@ -42,7 +42,7 @@ impl Writer<'_> {
             }
             (Shape::List(..), Changes::Given) => format!(
                 "{held}.0.iter().enumerate().filter_map(|(temp5, temp6)| \
-                 Some((temp5 as i64, temp6.update()?))).collect::<::std::vec::Vec<_>>()"
+                 Some((temp5 as i64, temp6.update()?))).collect::<::hgl_engine::collections::Entries<_, _>>()"
             ),
             (_, Changes::Removed) => {
                 let (ty, place) = match self.field_names(&of.ty) {
@@ -51,7 +51,7 @@ impl Writer<'_> {
                 };
                 format!(
                     "{PATH}::lost::<{}>(&{held}).into_iter().map(|temp5| {place})\
-                     .collect::<::std::vec::Vec<{ty}>>()",
+                     .collect::<::hgl_engine::collections::Members<{ty}>>()",
                     shape.places()
                 )
             }

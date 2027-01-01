@@ -396,3 +396,12 @@ test asked {
 ",
     );
 }
+
+/// EXPR-3, COLL-1 to COLL-4. State growth and cache edits across evaluations.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn ordinary_collections_keep_their_index() {
+    let directory = scratch();
+    let source = include_str!("../../../../hgl_cli/tests/hgraph/fixtures/collections/w1.hgl");
+    record(directory.path(), &[("w1.hgl", source)]);
+}

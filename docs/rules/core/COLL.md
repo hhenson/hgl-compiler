@@ -36,6 +36,9 @@ hgraph: done
 
 hgl-rust: partial
 
+- Ordinary sets and dictionaries with hashable keys keep a position index across
+  reads, insertions and removals in locals, state and cache (#5363). Scalar `f64`
+  keys still use linear lookup where supported.
 - Value code uses the same membership lookup for `has` and `_set_has`
   on a local set or through an input view (#5127), and a lifted `has` of a set or a
   dictionary (#5199). `any` keys remain unsupported.

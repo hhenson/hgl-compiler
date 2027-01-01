@@ -1,11 +1,11 @@
 //! FN-6. Sets and dictionaries in a lifted call: an argument, the result, and core's `len`
 //! and `has` of one (COLL-5). Part of `graphs::lifted`, which writes the node.
 //!
-//! A value function takes a list of the members or the entries, as any value code does.
+//! A value function takes an indexed snapshot, as any value code does.
 //! `len` and `has` read the engine's own, so that a tick costs no copy:
 //!
 //! ```text
-//! total(book)      let Some(p0) = p0.value().map(|held| held.entries().collect::<Vec<_>>())
+//! total(book)      let Some(p0) = p0.value().map(|held| held.entries().collect::<Entries<_, _>>())
 //! has(book, id)    let Some(p0) = p0.value()
 //! ```
 
@@ -42,7 +42,8 @@ impl Writer<'_> {
             let read = if in_place {
                 format!("{port}.value()")
             } else if taken == input {
-                format!("{port}.value().map(|held| held.{each}().collect::<::std::vec::Vec<_>>())")
+                let ty = ordinary_type(program, taken)?;
+                format!("{port}.value().map(|held| held.{each}().collect::<{ty}>())")
             } else {
                 return None;
             };
@@ -54,7 +55,7 @@ impl Writer<'_> {
         let read = if in_place {
             format!("{port}.value().filter(|_| {port}.all_whole())")
         } else if taken == input && ordinary_type(program, taken) == Some(entries.value()) {
-            format!("{port}.wholes()")
+            format!("{port}.wholes().map(::hgl_engine::collections::dict)")
         } else {
             return None;
         };

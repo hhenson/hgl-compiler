@@ -45,7 +45,7 @@ impl<'a> Writer<'a> {
         if self.node.is_none()
             // ERR-2, ERR-4. A connection carries these as an ordinary value has them.
             || matches!(repr, Repr::Checked(_) | Repr::Error)
-            || matches!(&repr, Repr::Elements(of) if matches!(**of, Repr::Scalar(_)))
+            || matches!(&repr, Repr::Elements(of) | Repr::Members(of) if matches!(**of, Repr::Scalar(_)))
         {
             return Some(repr);
         }
@@ -369,7 +369,9 @@ impl<'a> Writer<'a> {
                             }
                             format!("({}, {held_name})", self.locals[*key])
                         }
-                        (Some(Repr::Elements(_)), [(local, _)]) => self.locals[*local].clone(),
+                        (Some(Repr::Elements(_) | Repr::Members(_)), [(local, _)]) => {
+                            self.locals[*local].clone()
+                        }
                         (Some(Repr::Entries(..)), [(key, _), (value, _)]) => {
                             format!("({}, {})", self.locals[*key], self.locals[*value])
                         }
@@ -883,6 +885,8 @@ impl<'a> Writer<'a> {
         let mut before = String::new();
         let mut lent = Vec::new();
         let mut lends_timer = false;
+        let get = self.gets(id) && call.order.len() == 3;
+        let mut lookup = "get";
         for (index, argument) in evaluation(call) {
             let Some(parameter) = function.locals.get(argument.parameter) else {
                 return self.missing(call.site, "an incomplete value call");
@@ -900,6 +904,29 @@ impl<'a> Writer<'a> {
                 let what = format!("a function argument of the type `{}`", parameter.ty);
                 return self.missing(call.site, what);
             };
+            // IDX-4, EXPR-2. Borrow unless another argument can change the dictionary.
+            if get && argument.parameter == 0 {
+                if matches!(&ty, Repr::Entries(key, _) if key.linear()) {
+                    lookup = "linear_get";
+                }
+                let operand = if let ValueKind::Read(local) = argument.value.kind
+                    && !matches!(argument.source, Source::Default(_))
+                    && self.plain(local)
+                    && self.bindings[local].ty == parameter.ty
+                    && !call.arguments.iter().any(|arg| arg.value.changes)
+                {
+                    self.name(local)
+                } else {
+                    self.argument(argument, &ty, depth)
+                };
+                let _ = write!(
+                    before,
+                    "let temp{}: &{} = &{operand}; ",
+                    index + 3,
+                    ty.text()
+                );
+                continue;
+            }
             let operand = self.argument(argument, &ty, depth);
             let _ = write!(before, "let temp{}: {} = {operand}; ", index + 3, ty.text());
         }
@@ -922,8 +949,8 @@ impl<'a> Writer<'a> {
             let result = self.piece.expression(body);
             return format!("{{ {before}{result} }}");
         }
-        if self.gets(id) && call.order.len() == 3 {
-            return format!("{{ {before}{PATH}::get({args}) }}");
+        if get {
+            return format!("{{ {before}{PATH}::{lookup}({args}) }}");
         }
         let path = self.names.path(self.module, id, instance);
         self.piece.uses(
@@ -1089,7 +1116,7 @@ impl<'a> Writer<'a> {
                     return read;
                 }
                 if let Some(read) = self.whole_entries(local, at) {
-                    return read;
+                    return format!("{PATH}::dict({read})");
                 }
                 let binding = &self.bindings[local];
                 if let Some(read) = self.read_composite(local, at) {

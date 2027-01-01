@@ -1,0 +1,30 @@
+module w1
+
+# eval-run: compiler, 2 tests: indexed ordinary collections (#5363)
+# EXPR-3, COLL-1. Each iteration adds one distinct key.
+fn grow(n: i64) -> i64 {
+    state m: dict<i64, i64> = {:}
+    when {
+        for i in 0..<n { m[i] = i }
+        return len(m)
+    }
+}
+
+test t1 { assert eval grow([80000]) == [80000] }
+
+# COLL-2 to COLL-4, SET-1, IDX-4. Removing one key leaves the others
+# readable, including in a snapshot taken before the removal.
+fn edit(k: i64) -> i64 {
+    cache m: dict<i64, i64> = {1: 10, 2: 20, 3: 30}
+    when {
+        var ids = keys(m)
+        let before = ids
+        remove(ids, k)
+        remove(m, k)
+        if has(ids, k) || has(m, k) { return -1 }
+        if has(before, k) { return get(m, 1, 0) + m[3] }
+        return len(m)
+    }
+}
+
+test changes { assert eval edit([1, 1, 2]) == [30, 2, 30] }

@@ -348,7 +348,7 @@ test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \
     assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
 }
 
-/// EXPR-9, ERR-6. Repeated reads of a value parameter share a lookup index.
+/// EXPR-9, ERR-6. Repeated reads use the index stored with the parameter.
 #[test]
 fn a_dictionary_loop_reuses_positions() {
     let (text, said) = module(
@@ -364,9 +364,8 @@ const fn total(d: dict<i64, i64>) -> i64 {
     holds(
         &text,
         &[
-            "OnceCell",
-            ".get_or_init(",
-            ".get(&temp4)",
+            "::hgl_engine::collections::Entries<i64, i64>",
+            "::hgl_engine::collections::entry(temp3, &temp4).cloned()",
             "value.missing_key",
         ],
     );

@@ -47,7 +47,7 @@ struct Way {
 enum By {
     Member(usize),
     Position(usize),
-    Key(usize),
+    Key(usize, &'static str),
 }
 
 impl Writer<'_> {
@@ -86,13 +86,23 @@ impl Writer<'_> {
         let (ty, change) = match (mutation, held) {
             (Mutation::Append, Repr::Elements(ty)) => (*ty, "temp3.push(temp4)".to_owned()),
             (Mutation::Extend, Repr::Elements(_)) => (whole, "temp3.extend(temp4)".to_owned()),
-            (Mutation::Remove, Repr::Elements(ty)) => {
+            (Mutation::Remove, Repr::Members(ty)) if ty.linear() => {
                 (*ty, "temp3.retain(|temp5| *temp5 != temp4)".to_owned())
             }
-            (Mutation::Remove, Repr::Entries(ty, _)) => {
+            (Mutation::Remove, Repr::Entries(ty, _)) if ty.linear() => {
                 (*ty, "temp3.retain(|temp5| temp5.0 != temp4)".to_owned())
             }
-            (Mutation::Insert, Repr::Elements(ty)) => {
+            (Mutation::Remove, Repr::Members(ty)) => {
+                (*ty, "temp3.remove_member(&temp4)".to_owned())
+            }
+            (Mutation::Remove, Repr::Entries(ty, _)) => {
+                (*ty, "temp3.remove_entry(&temp4)".to_owned())
+            }
+            (Mutation::Insert, Repr::Members(ty)) if ty.linear() => (
+                *ty,
+                format!("{PATH}::linear_insert_set_member(temp3, temp4)"),
+            ),
+            (Mutation::Insert, Repr::Members(ty)) => {
                 (*ty, format!("{PATH}::insert_set_member(temp3, temp4)"))
             }
             _ => return self.missing(call.site, format_args!("this call of `{name}`")),
@@ -117,7 +127,7 @@ impl Writer<'_> {
 
     /// SET-1. The keys of a dictionary as a set. Those of an endpoint are read in place.
     pub(super) fn key_set(&mut self, call: &Call, value: &Value, depth: usize) -> String {
-        let ([argument], Some(Repr::Elements(ty))) =
+        let ([argument], Some(repr @ Repr::Members(_))) =
             (call.arguments.as_slice(), self.repr(&value.ty))
         else {
             return self.missing(call.site, "this call of `keys`");
@@ -134,7 +144,7 @@ impl Writer<'_> {
             let what = format!("the argument type `{}` of `keys`", of.ty);
             return self.missing(call.site, what);
         };
-        format!("{each}.collect::<::std::vec::Vec<{}>>()", ty.text())
+        format!("{each}.collect::<{}>()", repr.text())
     }
 
     /// TYPE-16c. A property of `of`, the change of a set or a dictionary.
@@ -146,8 +156,9 @@ impl Writer<'_> {
         depth: usize,
     ) -> String {
         let name = named(of, property);
+        let make = if name == "updated" { "dict" } else { "set" };
         if let Some(local) = self.change_in_local(of) {
-            return format!("{local}.{name}.clone()");
+            return format!("{PATH}::{make}({local}.{name}.clone())");
         }
         let repr = self.repr(&of.ty);
         if let Some(Repr::Moved(shape)) = &repr {
@@ -162,7 +173,7 @@ impl Writer<'_> {
             let what = format!("the property `{name}` of a change of the type `{}`", of.ty);
             return self.missing(at, what);
         }
-        format!("({}).{name}", self.value(of, depth))
+        format!("{PATH}::{make}(({}).{name})", self.value(of, depth))
     }
 
     /// The Rust place of `value`, where that is a property of a change in a local. Whoever
@@ -223,9 +234,10 @@ impl Writer<'_> {
         }
         let _ = writeln!(text, "{tab}let temp4: {} = {value};", held.text());
         let (by, write) = match by.as_slice() {
-            [before @ .., By::Key(number)] => {
-                (before, format!("{PATH}::put(temp3, temp{number}, temp4);"))
-            }
+            [before @ .., By::Key(number, prefix)] => (
+                before,
+                format!("{PATH}::{prefix}put(temp3, temp{number}, temp4);"),
+            ),
             by => (by, "*temp3 = temp4;".to_owned()),
         };
         for line in self.way_to(local, by, true, at) {
@@ -260,7 +272,10 @@ impl Writer<'_> {
                     (index, Repr::Scalar("i64"), *element)
                 }
                 (Step::Key(key), Repr::Entries(key_ty, value_ty)) => {
-                    by.push(By::Key(number));
+                    by.push(By::Key(
+                        number,
+                        if key_ty.linear() { "linear_" } else { "" },
+                    ));
                     (key, *key_ty, *value_ty)
                 }
                 _ => return None,
@@ -283,8 +298,8 @@ impl Writer<'_> {
                     let found = format!("{PATH}::element{suffix}(temp3, temp{number})");
                     self.take(found, "value.index_out_of_range", at)
                 }
-                By::Key(number) => {
-                    let found = format!("{PATH}::entry{suffix}(temp3, &temp{number})");
+                By::Key(number, prefix) => {
+                    let found = format!("{PATH}::{prefix}entry{suffix}(temp3, &temp{number})");
                     self.take(found, "value.missing_key", at)
                 }
             };
