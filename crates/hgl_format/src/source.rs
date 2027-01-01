@@ -76,11 +76,12 @@ impl Source {
             ending,
             places: HashMap::new(),
         };
+        let mut line = LineIndentation::default();
         // The comments since the last token.
         let mut before: Vec<Comment> = Vec::new();
         for (index, one) in all.into_iter().enumerate() {
             let ends_line = starts_line.get(index + 1).is_none_or(|starts| *starts);
-            let indentation = line_indentation(&source.text, start(&one.token));
+            let indentation = line.of(&source.text, start(&one.token));
             if one.is_significant() {
                 source.end_line(&mut before, one.starts_line());
                 source.places.insert(start(&one.token), source.tokens.len());
@@ -188,11 +189,31 @@ pub(crate) fn parts(node: &SyntaxNode) -> Vec<SyntaxElement> {
         .collect()
 }
 
-/// The indentation of the line of `offset`.
-fn line_indentation(text: &str, offset: u32) -> usize {
-    let before = &text[..offset as usize];
-    let line = before.rfind(['\n', '\r']).map_or(0, |end| end + 1);
-    indentation(&text[line..])
+/// The indentation of the line that reading has come to. It is remembered from
+/// one token to the next: a search back to the start of the line for each would
+/// take time that grows with the square of the line's length.
+#[derive(Default)]
+struct LineIndentation {
+    /// How much of the text has been searched for line breaks.
+    searched: usize,
+    /// The indentation of the line there, once it is known.
+    columns: Option<usize>,
+}
+
+impl LineIndentation {
+    /// The indentation of the line of `offset`, which is never before the one
+    /// asked for last.
+    fn of(&mut self, text: &str, offset: u32) -> usize {
+        let offset = offset as usize;
+        let line = text[self.searched..offset]
+            .rfind(['\n', '\r'])
+            .map(|end| self.searched + end + 1);
+        self.searched = offset;
+        match (line, self.columns) {
+            (None, Some(columns)) => columns,
+            (line, _) => *self.columns.insert(indentation(&text[line.unwrap_or(0)..])),
+        }
+    }
 }
 
 /// For each annotation of the file, the numbers of the tokens on the line it
