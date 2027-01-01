@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 
 use hgl_test_paths::path;
 
+use super::executable::publish_executable;
+
 /// Write a full pack to `root/tree`, whose programs are all this test program.
 pub(crate) fn unpack(root: &Path, crate_dir: &str, names: &[&str]) {
     let tree = root.join("tree");
@@ -29,9 +31,12 @@ pub(crate) fn unpack(root: &Path, crate_dir: &str, names: &[&str]) {
     .unwrap();
 }
 
-/// Put the launcher of a pack into `directory`.
+/// Put the launcher of a pack into `directory`. Another process writes it: a
+/// child that another test forks could else hold it open, and it would not start.
 pub(crate) fn launcher(directory: &Path) -> PathBuf {
     let launcher = directory.join("hgl-tests");
-    fs::copy(path!("CARGO_BIN_EXE_hgl_build_tool"), &launcher).unwrap();
+    let tool = fs::File::open(path!("CARGO_BIN_EXE_hgl_build_tool")).unwrap();
+    let permissions = tool.metadata().unwrap().permissions();
+    publish_executable(&launcher, tool, permissions);
     launcher
 }

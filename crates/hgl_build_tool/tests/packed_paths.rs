@@ -7,8 +7,28 @@ use std::process::Command;
 
 use hgl_test_paths::path;
 
+#[path = "../../hgl_driver/tests/support/executable.rs"]
+mod executable;
 #[path = "support/pack.rs"]
 mod pack;
+
+/// Linux starts no file that a process has open for writing. The open file here
+/// stands for one that a child of another test got by a fork. The launcher is a
+/// new file that this process never opens, so it starts all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_launcher_is_not_written_in_place() -> std::io::Result<()> {
+    // The relocated probe reuses this harness with only a dummy tool.
+    if env::var_os("HGL_PATH_PROBE").is_some() {
+        return Ok(());
+    }
+    let scratch = tempfile::tempdir()?;
+    let _held = fs::File::create(scratch.path().join("hgl-tests"))?;
+    let launcher = pack::launcher(scratch.path());
+    let output = Command::new(launcher).arg("--help").output()?;
+    assert!(output.status.success(), "{output:?}");
+    Ok(())
+}
 
 /// #2548: all three paths must follow the extraction, even with the builder's
 /// executable still present. A marker distinguishes the child from its parent.
