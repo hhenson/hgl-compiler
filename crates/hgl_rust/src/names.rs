@@ -110,6 +110,7 @@ fn kept(name: &str) -> bool {
         "default_arg_",
         "positions_",
         PASSES,
+        AHEAD,
     ]
     .iter()
     .any(|prefix| {
@@ -137,6 +138,14 @@ const PASSES: &str = "passes_";
 /// The name of those of comprehension `number` of a function.
 pub(crate) fn passes(number: usize) -> String {
     format!("{PASSES}{number}")
+}
+
+/// What the name of an argument that is worked out before its call begins with.
+const AHEAD: &str = "ahead_";
+
+/// The name of such an argument, `number` of a function.
+pub(crate) fn ahead(number: usize) -> String {
+    format!("{AHEAD}{number}")
 }
 
 /// What the name of an input of a `map` begins with.

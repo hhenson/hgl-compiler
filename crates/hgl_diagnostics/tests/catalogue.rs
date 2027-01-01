@@ -72,8 +72,8 @@ fn the_categories_are_the_chapters_list() {
 }
 
 /// TST-12: "Category/code must be catalogued." The crate's list is the
-/// chapter's source rows in order, including the operator codes of GEN-46
-/// and GEN-50 and the fixed list diagnostic of ERR-18.
+/// chapter's source rows in order, including the operator codes of GEN-46,
+/// GEN-50, UNIT-16 and UNIT-17 and the fixed list diagnostic of ERR-18.
 #[test]
 fn the_source_codes_are_the_chapters_rows() {
     let chapter = chapter();

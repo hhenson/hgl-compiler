@@ -15,7 +15,7 @@ analyser: partial
 - Meshes bind in their named test (MESH-1).
 - Unnamed test contexts share a scope across parts. Each named test binds its own private declarations. A type or operator it declares has identity `(module, test, name)`.
 - In both contexts, an exported declaration reports `test.export` at `export` (SVC-2 item 7).
-- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A parameter default is part of the function or operator, so a call in one selects so where a test's call leaves it out (#771). A module constant's initialiser and a field default keep the production candidate. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
+- A test-declared candidate is visible to every test of its module, including inside functions and operators the tests call. Those calls use ordinary selection (GEN-5, GEN-6). A module constant's initialiser keeps the production candidate. TST-26 has the defaults. An application run uses production candidates. Another module's tests use the production candidates and their own module's test candidates.
 - Production commands diagnose test bodies. The application and its artifacts use the production candidate view.
 
 ## TST-2
@@ -305,7 +305,7 @@ parser: done
 
 runner: done
 
-- Rejection owners excluded (including whole-file owners), by `test` and by `check`, `doc`, `emit`, `build` and `run`, which report a met annotation's error as expected (#1940, hgl_spec#504); each case checked beside the whole surviving source, its tests and documentation examples among it, by every command; diagnostics and annotations matched one to one; an error inside a text block or block/documentation comment (including EOF inside an unclosed one) matches at the line it begins on, and an error in a declaration's documentation comment matches at the declaration's line where TST-12 redirects annotations there (hgl_spec#445); duplicate-file diagnostics for a file owner report once in the owner's file (hgl_spec#446)
+- Rejection owners excluded (including whole-file owners), by `test` and by `check`, `doc`, `emit`, `build` and `run`, which report a met annotation's error as expected (TST-14, #1940); each case checked beside the whole surviving source, its tests and documentation examples among it, by every command; diagnostics and annotations matched one to one; an error inside a text block or block/documentation comment (including EOF inside an unclosed one) matches at the line it begins on, and an error in a declaration's documentation comment matches at the declaration's line where TST-12 redirects annotations there (hgl_spec#445); duplicate-file diagnostics for a file owner report once in the owner's file (hgl_spec#446)
 - A case leaves unread the surviving bodies that its item neither reaches nor changes; its errors are those of the whole check (#5260)
 
 ## TST-14
@@ -380,8 +380,8 @@ hgl-rust: partial
 - A recording that a `let` keeps is compared with cells or another recording, replayed in
   another `eval` at its instants, also as a nullable (TYPE-14), or given to a `const fn`.
 - Left: a kept recording of a type that is no scalar, an enum, a nullable of one or a
-  window of scalars or of nullable scalars is only compared; one of a nullable is given
-  to no `const fn` (#5467); and an `eval` written as an argument.
+  window of any of these is only compared; one of a nullable is given to no
+  `const fn` (#5467); and an `eval` written as an argument.
 
 ## TST-17
 
@@ -448,3 +448,31 @@ runner: done
 analyser: done
 
 - Proposed: an `assert` in a block outside a test's own statements has the code `assert.position`, at the word
+
+## TST-23
+
+runner: done
+
+- Proposed: each case is checked beside every module and application of the surviving source, whether or not a `use` connects it to the owner's. Tests: `rejection_owners`.
+
+## TST-24
+
+runner: partial
+
+- Proposed: the surviving source of a case holds its named tests and documentation examples, in a run of tests and in every other command. An example's own error rejects neither `build` nor `emit`. Tests: `rejection_owners`.
+- Left: an error that an owner causes in an example still fails its case for `build`, `run` and `emit` (#5660)
+- Left: `build` and `run` check the named tests, but pass over an error that only the candidates of tests cause, such as `impl.option_kind` (#5707)
+
+## TST-25
+
+driver: done
+
+- Proposed: a file that fails rejects `run` of an application whose program does not have that file, and `check` and `build` of everything beside it. Tests: `rejection_owners`.
+
+## TST-26
+
+analyser: partial
+
+- Proposed: a field default, and the default of a struct's generic value parameter, keep the production candidate in a test. Tests: `generic_defaults`, of the generic value parameter alone.
+- Left: a call in the default of a parameter, or of a function's generic value parameter, still selects a test's candidate where a test's call leaves the argument out (#771, #5706). Tests: `parameter_defaults`.
+- Left: the const expressions that the rule names are not looked at yet (#5706)

@@ -74,8 +74,8 @@ cases are checked against that analysis on up to eight threads, or on the
 calling thread where the system starts none.
 
 `hgl check`, `doc`, `emit`, `build` and `run` read a program the same
-way, through `hgl_runner::check_program` and the same selection (owner
-report on #1940; hgl_spec#504 asks TST-14 to say so): every rejection
+way, through `hgl_runner::check_program` and the same selection (TST-14,
+owner report on #1940): every rejection
 owner is left out of the program, and every case is checked, integration
 tests' among them. An error an annotation met rejects nothing: `check`
 counts it (`rejection cases: N passed, M failed; K errors expected`) and
@@ -364,7 +364,7 @@ microseconds, and values:
   `const fn` (TST-16).
 - Declined, so that the test is `not run`: a trace taken from another `eval` in the
   call, a kept one of a type that is no scalar, an enum, a nullable of one or a window
-  of scalars, a change that is not written out, a delta of a scalar, one that takes a
+  of any of these, a change that is not written out, a delta of a scalar, one that takes a
   struct's field away, or a literal key past the year 9999.
 - An input key before the resolved start fails construction with
   `trace.before_start` (TST-7, ERR-19). An expectation can compare a key

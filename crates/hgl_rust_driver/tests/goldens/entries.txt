@@ -47,3 +47,11 @@ eval 107
 cell 1 2.0
 ended
 passed
+test demo.entry_parts::bound_to_a_name
+eval 113
+cell 0 2.0
+ended
+eval 115
+cell 0 delta<dict<str, demo.entry_parts::Quote>>(updated: {"a": delta<demo.entry_parts::Quote>(bid: 1.0, ask: 3.0)}), holding {"a": demo.entry_parts::Quote(bid: 1.0, ask: 3.0)}
+ended
+passed
