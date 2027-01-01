@@ -34,6 +34,21 @@ struct Target {
     src_path: PathBuf,
 }
 
+/// The test programs that hold unit tests which left their crate's `src`, so
+/// that an edit of a test does not compile the crate again (#5592): the crate's
+/// folder and the program's root. A change of the crate's source selects them
+/// with its library (#5601), and no other integration program.
+const UNIT_PROGRAMS: &[(&str, &str)] = &[("crates/hgl_lower", "tests/lower/main.rs")];
+
+/// Whether the program at `root` of the crate in `folder` holds unit tests of
+/// the crate's source. Each path may be absolute.
+pub(super) fn holds_unit_tests(folder: &Path, root: &Path) -> bool {
+    // `ends_with` compares whole parts of a path.
+    UNIT_PROGRAMS
+        .iter()
+        .any(|(krate, program)| folder.ends_with(krate) && root.ends_with(program))
+}
+
 /// Each command holds only the switches for its packages and targets.
 pub(super) struct Plan {
     /// Cargo invocations with compatible target switches.
@@ -64,12 +79,17 @@ pub(super) fn plan(source: &Path, base: &str) -> Result<Plan> {
     ]))?;
     let workspace: Metadata = serde_json::from_slice(&metadata.stdout)?;
     let mut required = list_checks::pack_programs(source, base)?;
-    // STATIC already uses the SDK harness. Keep the fixture consumer
-    // independent of that overlap if the list checks move.
+    // STATIC already uses the SDK harness. Keep the consumer of fixtures and
+    // checked documents independent of that overlap if the list checks move.
+    let run_by_sdk: [&[u8]; 3] = [
+        b"crates/hgl_cli/tests/hgraph/fixtures/",
+        b"docs/cheat-sheet/",
+        b"examples/",
+    ];
     if diff
         .stdout
         .split(|b| *b == 0)
-        .any(|path| path.starts_with(b"crates/hgl_cli/tests/hgraph/fixtures/"))
+        .any(|path| run_by_sdk.iter().any(|place| path.starts_with(place)))
     {
         required.insert("hgl_cli-test-hgraph".into());
     }
@@ -165,7 +185,8 @@ impl Batch {
 
 impl Metadata {
     /// A file for which `edits_source` holds also selects the library or binary
-    /// that owns it, for the unit tests near the change (#5287).
+    /// that owns it, for the unit tests near the change (#5287), and the
+    /// programs of `UNIT_PROGRAMS` in that crate.
     fn select(
         &self,
         source: &Path,
@@ -186,27 +207,36 @@ impl Metadata {
                 .and_then(|s| s.to_str())
                 .ok_or("unknown package layout")?;
             let mut batch = Batch::default();
-            for target in &package.targets {
+            // The library and the binaries come first: they tell whether the
+            // change edits source of the crate.
+            let is_unit = |kind: &String| matches!(kind.as_str(), "lib" | "bin");
+            let (units, others): (Vec<_>, Vec<_>) = package
+                .targets
+                .iter()
+                .partition(|target| target.kind.iter().any(is_unit));
+            let mut source_edited = false;
+            for target in units.into_iter().chain(others) {
                 let [kind] = target.kind.as_slice() else {
                     return Err("ambiguous Cargo target".into());
                 };
                 let id = format!("{prefix}-{kind}-{}", target.name);
                 let mut selected = needed.remove(&id);
                 if target.test && !files.is_empty() {
-                    let unit = matches!(kind.as_str(), "lib" | "bin");
+                    let unit = is_unit(kind);
                     for (path, module) in modules(source, &target.src_path)? {
                         if !files.contains(&path) {
                             continue;
                         }
                         missing.remove(&path);
-                        selected = selected
-                            || kind == "test"
-                            || may_hold_tests(source, &path)?
-                            || (unit
-                                && !module.test
-                                && path.starts_with(dir.join("src"))
-                                && edits_source(&path)?);
+                        let edited = unit
+                            && !module.test
+                            && path.starts_with(dir.join("src"))
+                            && edits_source(&path)?;
+                        source_edited |= edited;
+                        selected =
+                            selected || edited || kind == "test" || may_hold_tests(source, &path)?;
                     }
+                    selected |= source_edited && holds_unit_tests(dir, &target.src_path);
                 }
                 let switch = match kind.as_str() {
                     "lib" => vec!["--lib".into()],
@@ -679,6 +709,51 @@ mod tests {
             ["values", "calls"]
         );
         Ok(())
+    }
+
+    /// #5601: unit tests that left `src` still run for a change of the source.
+    #[test]
+    fn a_source_file_selects_the_program_that_holds_its_unit_tests() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().canonicalize()?;
+        for (krate, both) in [("hgl_lower", true), ("sample", false)] {
+            let dir = source.join("crates").join(krate);
+            fs::create_dir_all(dir.join("src"))?;
+            fs::create_dir_all(dir.join("tests/lower"))?;
+            fs::write(dir.join("src/lib.rs"), "pub fn f() {}")?;
+            for program in ["tests/lower/main.rs", "tests/whole.rs"] {
+                fs::write(dir.join(program), "#[test] fn whole() {}")?;
+            }
+            let mut workspace = library(&dir, &["lower/main", "whole"]);
+            // The order in which Cargo names the targets does not matter.
+            workspace.packages[0].targets.reverse();
+            let files = changed_sources(&source, &format!("crates/{krate}/src/lib.rs"))?;
+            for source_edited in [true, false] {
+                let plan =
+                    workspace.select(&source, &files, BTreeSet::new(), |_| Ok(source_edited))?;
+                let mut expected = BTreeSet::new();
+                if source_edited {
+                    expected.insert(format!("{krate}-lib-sample"));
+                }
+                if source_edited && both {
+                    expected.insert(format!("{krate}-test-lower/main"));
+                }
+                assert_eq!(plan.expected, expected, "{krate} {source_edited}");
+            }
+        }
+        Ok(())
+    }
+
+    /// A renamed program would leave the selection without a word.
+    #[test]
+    fn every_program_of_unit_tests_has_its_source() {
+        let root = hgl_test_paths::path!("CARGO_MANIFEST_DIR").join("../..");
+        for (krate, program) in UNIT_PROGRAMS {
+            assert!(
+                root.join(krate).join(program).is_file(),
+                "{krate} {program}"
+            );
+        }
     }
 
     #[test]

@@ -1,7 +1,11 @@
-//! Unit tests of lowering that need a private item: a count of its work
-//! (`crate::work`), the site of a graph, or a pass on its own. A test that uses
-//! only what other crates may see is in the test program `tests/lower/`, so that
-//! a change to it does not compile this crate again (#5592).
+//! Unit tests of lowering. By convention a test is here where it needs a private
+//! item: a count of lowering's work (`crate::work`), the site of a graph, or a
+//! pass on its own. Others stand beside the code that they test. A new test that
+//! uses only what other crates may see goes to the test program `tests/lower/`, so
+//! that a change to it does not compile this crate again (#5592).
+//!
+//! Some tests here could move and have not yet: `facts`, `limits`, `graph_bodies`
+//! and `nodes` need no private item, or few (#5602).
 
 use hgl_analyser::Program;
 use hgl_analyser::hir::Expr;
@@ -24,6 +28,7 @@ mod golden;
 mod graph_bodies;
 mod growth;
 mod instances;
+mod limits;
 mod nodes;
 mod runs;
 mod selection;

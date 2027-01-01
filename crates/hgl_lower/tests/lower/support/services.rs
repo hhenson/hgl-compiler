@@ -7,6 +7,7 @@ use hgl_diagnostics::Diagnostics;
 use super::{PASSES, analysed};
 use hgl_lower::instances::CallableLimits;
 
+/// The limits that programs with services are lowered under (FN-17).
 pub(crate) const LIMITS: CallableLimits = CallableLimits {
     size: 1000,
     total: usize::MAX,
@@ -14,14 +15,17 @@ pub(crate) const LIMITS: CallableLimits = CallableLimits {
     growth: 4,
 };
 
+/// The model of a market: its services and the adaptors that serve them.
 pub(crate) const MARKET: (&str, &str) = (
     "market.hgl",
     include_str!("../../../src/tests/fixtures/services/market.hgl"),
 );
+/// The application that runs [`MARKET`].
 pub(crate) const LIVE: (&str, &str) = (
     "live.hgl",
     include_str!("../../../src/tests/fixtures/services/live.hgl"),
 );
+/// The specification's example of a desk, whose tests bind its services.
 pub(crate) const DESK: (&str, &str) = (
     "desk.hgl",
     include_str!("../../../../hgl_cli/tests/hgraph/fixtures/services/examples.services.desk.hgl"),

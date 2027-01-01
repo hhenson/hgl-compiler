@@ -8,13 +8,14 @@ use hgl_analyser::core_base::{read_core, supply_core};
 use hgl_analyser::hir::{Body, Expr, Stmt};
 use hgl_analyser::{CORE_FILES, Detail, Module, ParsedFile, Program, Signature, analyse};
 use hgl_diagnostics::{Diagnostics, render};
-use hgl_lexer::{lex, literal};
-use hgl_parser::{Entry, Limits, parse};
+use hgl_parser::{Entry, Limits, parse_file};
 use hgl_source::SourceMap;
 
 use hgl_lower::instances::CallableLimits;
 
+/// Names for core's declarations in a golden.
 pub(crate) mod names;
+/// Programs with services, and what lowering reports of them.
 pub(crate) mod services;
 
 /// Analyse the fixtures with the pinned prelude, as the compiler does.
@@ -43,12 +44,9 @@ pub(crate) fn analysed_with(files: &[(&str, &str)], core: bool) -> (SourceMap, P
     for &(name, text) in files {
         let text = text.replace("\r\n", "\n");
         let file = sources.add(name, text).expect("a distinct fixture path");
-        let tokens = lex(&sources, file, &mut diagnostics);
-        literal::validate_literals(&sources, file, &tokens, &mut diagnostics);
-        let tree = parse(
+        let tree = parse_file(
             &sources,
             file,
-            &tokens,
             Entry::SourceFile,
             Limits::default(),
             &mut diagnostics,

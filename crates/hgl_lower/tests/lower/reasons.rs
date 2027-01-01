@@ -239,6 +239,7 @@ fn a_report_gives_the_issue_that_tracks_its_form() {
     );
     let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
     assert_eq!(report.notes, [issue]);
+    assert_eq!(report.unsupported_reason, Some("MAP_KEYS"));
     let form = WIRE_CHILD.form(None);
     let report = WIRE_CHILD.report("some", "target.unsupported", at, form);
     assert_eq!(report.notes, Vec::<String>::new());
@@ -258,4 +259,5 @@ fn a_form_ruled_out_is_reported_as_a_fault() {
          which a check should have reported"
     );
     assert!(report.unsupported_form.is_none());
+    assert!(report.unsupported_reason.is_none());
 }

@@ -7,8 +7,11 @@ returns plans that preserve its places and source spans. The first pass
 uses the checked Core string operator and the body's local declarations.
 Further passes belong beside it in `hgl_lower::optimise`.
 
-The one entry is `lower(program, limits, passes, diagnostics) -> Lowered`. The
-limits are the target's (FN-17); a target's driver supplies them. `Lowered`
+The one entry is `Lowered::of(program, &limits, diagnostics)`. Its caller gives
+the `Limits` (FN-17, CTRL-5), whose defaults are in `limits`, and a transpiler
+reads them from `Lowered::limits()`. `limits::check` is for a program that no
+target writes. `lower` and `check_program` are the same two with the limits
+apart: the drivers still call them with their target's own. `Lowered`
 (`#[non_exhaustive]`) holds the program, its `Instances`, its `Readers`,
 its `Runs`, `Services`, `Graphs` and `Nodes`.
 A transpiler reads these from `&Lowered`.
@@ -41,7 +44,7 @@ A transpiler reads these from `&Lowered`.
 | `meshes` | The meshes that each application and test asks, each with its generic arguments (`Mesh`): its implementations as graphs, and the table from a key's struct to one of them. For each run, what is asked from outside and in line, and the groups of joined meshes, one host each (`MeshRun`). `Stands` says of an ask in a graph whether it is in line and at which path, as the graph is composed. It warns of a mesh that nothing asks in line | MESH-2, MESH-3, MESH-8, MESH-9, MESH-10, GEN-40 |
 | `services::flow` | What reaches each output an adaptor assigns and each key, request or value that an adaptor or a run's entry sends (`Flows`, `Summary`). It walks the typed bodies with what reaches each argument, into the graphs they call, and takes the outermost temporal child as one node (`Child` names it for a report). A source is a step of a cycle, or a dependence through a call of a service. It is certain, or possible where only the building of the graph decides. `services` reads it to time each run (below) | SVC-23, SVC-25, SVC-39, CTRL-1, CTRL-2, CTRL-5, CTRL-15, EXPR-7, ERR-7, MAP-1, RED-5 |
 | `optimise` | Which `str` and `bytes` assignments append in place, which concatenations are written as ordered append pieces, and which constant expressions may make a `bytes` | TYPE-1, TYPE-24, EXPR-3 |
-| `reasons` | The named forms lowering does not write. Each `Reason` has a name and display text, with its rule where known, and the issue that tracks it or why it has none. A program in `tests/lower/reasons.rs` reaches each of `WIRE`, but for `WIRE_FIELD_DEFAULT`, `MAP_DEFERRED` and `RULED_OUT`. The last stands where a check has already rejected the form: it is a fault of the compiler and no form to write. Both emitters report a refusal through `Reason::report`: a form not written yet as a local `target.unsupported`, with a link to its issue where the reason has one and no note where it has none, and `RULED_OUT` as `compiler.fault`. The hgraph emitter also uses `Reason` for its own refusals. The Rust emitter accepts display text for its own refusals. See `EACH`, `SELECTION`, `WIRE` and `RUNS` in the [lowering refusal catalogues](../../crates/hgl_lower/src/reasons.rs). | the rule a reason names, if any |
+| `reasons` | The named forms lowering does not write. Each `Reason` has a name and display text, with its rule where known, and the issue that tracks it or why it has none. A program in `tests/lower/reasons.rs` reaches each of `WIRE`, but for `WIRE_FIELD_DEFAULT`, `MAP_DEFERRED` and `RULED_OUT`. The last stands where a check has already rejected the form: it is a fault of the compiler and no form to write. Both emitters report a refusal through `Reason::report`: a form not written yet as a local `target.unsupported`, with a link to its issue where the reason has one and no note where it has none, and `RULED_OUT` as `compiler.fault`. The hgraph emitter also uses `Reason` for its own refusals. So does the Rust emitter in `graphs.rs`, from `hgl_rust::reasons`; its other files still accept display text. A report carries the reason's name as `unsupported_reason`. See `EACH`, `SELECTION`, `WIRE` and `RUNS` in the [lowering refusal catalogues](../../crates/hgl_lower/src/reasons.rs). | the rule a reason names, if any |
 
 Two modules decide nothing, and a third almost nothing. They re-export
 what the analyser decides, so that a target names it through lowering:
@@ -228,9 +231,15 @@ or its instances', to functions and nodes alike.
 
 What has not moved is `Typed`: `var`, assignments, loops, `switch`, bare
 blocks and dropped values, as in a hook. `hgl dump-lowered` counts these
-statements and values after `=== functions`. The body of a function
-written in place stays typed in its call. The C++ writer prints both with
-the block writer of the hooks (#3782).
+statements and values after `=== functions`, and those of hooks after
+`=== nodes`. It then counts the `planned` ones: a plan beside the typed
+tree says the same again (#5559). Those inside a plan count too, though
+the dump does not show them. A target that reads no typed tree asks
+`Statement::action` and the accessors of `code::Value` (`part`,
+`member`, `compare`, `make`, `collection`, `result_op`, `waking`), and
+not where the plan is kept. The body of a function written in place
+stays typed in its call. The C++ writer prints both with the block
+writer of the hooks (#3782).
 
 ## Admission of a run's services
 
@@ -366,8 +375,11 @@ A lifted input marked `recursive_admission` holds the call back while it, or a
 valid child at any depth, is a struct, a tuple, a fixed list or a window that is
 not all valid (FN-11, FN-12). An invalid position of an unsized list does not.
 
-A test that uses only public items is in the test program `tests/lower/`. One
-that needs a private item is in `src/tests/`. Both share `tests/lower/support/`.
+By convention a new test that uses only public items goes to the test program
+`tests/lower/`. One that needs a private item goes to `src/tests/`, or beside the
+code that it tests, as in `endpoints.rs`. Both share `tests/lower/support/`.
+Not every test has moved yet: `facts`, `limits`, `graph_bodies` and `nodes` in
+`src/tests/` need no private item, or few (#5602).
 
 The fixture golden test lists the fixtures with full lowering snapshots.
 Each holds `print::lowered`, then the graphs and node headers of module `m`. The
