@@ -1423,7 +1423,7 @@ impl Typer<'_> {
     fn stated_tuple_packs(&self, sources: &[Location]) -> Vec<TypePackArgument> {
         let enclosing = &self.env.signature.generics;
         let mut packs = Vec::new();
-        if let Some(condition) = self.env.declaration.written_condition(self.env.program) {
+        if let Some(condition) = self.env.declaration.stated_condition(self.env.program) {
             let mut equalities = Vec::new();
             super::requirements::conjoined_terms(
                 &condition,
