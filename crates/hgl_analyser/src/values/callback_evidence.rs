@@ -1246,8 +1246,7 @@ impl PartTest {
         if !plain(&body, false) {
             return None;
         }
-        let key = Location::new(part.at().file, term.quantifier_name()?.span);
-        if !over_arguments || reads_other_entries(program, &body, key, [source, target]) {
+        if !over_arguments || expands_a_pack(program, &body, [source, target]) {
             return Some(Self::Whole);
         }
         Some(if (mode == CollectionMode::Any) == negated {
@@ -1258,23 +1257,12 @@ impl PartTest {
     }
 }
 
-/// Whether a type in `body`, which a quantifier repeats for each `key` of a
-/// pack, reads more of one of `packs` than its entry at that key: the whole
-/// pack, as `tuple<...Ps>` does (GEN-10), or the entry at another key, as
-/// `Ps["x"]` does (GEN-17).
-fn reads_other_entries(
-    program: &Program,
-    body: &SourceUse,
-    bound: Location,
-    packs: [Location; 2],
-) -> bool {
+/// Whether a type in `body` reads the whole of one of `packs`, as
+/// `tuple<...Ps>` does (GEN-10), and not only an entry of it.
+fn expands_a_pack(program: &Program, body: &SourceUse, packs: [Location; 2]) -> bool {
     let other = |part: &Type| match part {
         // A pack's own name is a part of a type only where it is spread.
         Type::Parameter { at, .. } | Type::Expansion { pack: at, .. } => packs.contains(at),
-        Type::PackMember { pack, key, .. } => {
-            packs.contains(pack)
-                && !matches!(key.value, ConstantValue::Parameter { at, .. } if at == bound)
-        }
         part => packs.iter().any(|&pack| reads_names(part, pack)),
     };
     body.operations().any(|node| {

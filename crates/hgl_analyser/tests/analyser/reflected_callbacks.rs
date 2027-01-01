@@ -1186,31 +1186,18 @@ const fn g(pair: list<i64, 2>) -> i64 => pick(fn({names}) => 1, {pairs})
     }
 }
 
-/// GEN-10, GEN-17, GEN-34.3 (#5902): a condition that reads more of the pack
-/// than the entry its quantifier has come to is tried with the whole pack.
+/// GEN-10, GEN-34.3 (#5902): a condition that expands the pack within an
+/// `each` is tried with the whole pack.
 #[test]
 fn a_condition_over_the_whole_pack_sees_each_entry() {
-    for condition in [
-        "tuple<...Ps> == tuple<list<i64, 2>, i64>",
-        "Ps[\"x\"] == list<i64, 2>",
-    ] {
-        let checked = module(&format!(
-            "const fn pick<R, ...Ps, ...As>(f: const fn(...{{Ps}}) -> R, args: ...{{As for f}}) -> i64
-    requires each a in arg_keys(As) {{ As[a] in {{Ps[a], list<Ps[a], 2>}} && {condition} }} => 1
+    let checked = module(
+        "const fn pick<R, ...Ps, ...As>(f: const fn(...{Ps}) -> R, args: ...{As for f}) -> i64
+    requires each a in arg_keys(As) { As[a] in {Ps[a], list<Ps[a], 2>} && tuple<...Ps> == tuple<list<i64, 2>, i64> } => 1
 const fn g(pair: list<i64, 2>, n: i64) -> i64 => pick(fn(x, y) => 1, pair, n)
-"
-        ));
-        assert!(
-            checked.findings.is_empty(),
-            "{condition}: {}",
-            checked.report
-        );
-        assert_eq!(
-            inputs(&checked, "g"),
-            ["list<i64, 2>", "i64"],
-            "{condition}"
-        );
-    }
+",
+    );
+    assert!(checked.findings.is_empty(), "{}", checked.report);
+    assert_eq!(inputs(&checked, "g"), ["list<i64, 2>", "i64"]);
 }
 
 /// GEN-18, GEN-34.3 (#5902): the trial knows the laws of the call's other
