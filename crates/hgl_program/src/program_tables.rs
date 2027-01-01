@@ -645,6 +645,10 @@ pub enum ComparisonSelection {
     /// Core structural equality compares each part. Of two scalars, core's
     /// own equality or order is the one selected.
     Structural,
+    /// [`Comparison::Ordered`], with no body of core to run.
+    Ordered,
+    /// [`Comparison::NoOrder`].
+    NoOrder,
     /// A selected compare_ candidate and the site of the comparison probe.
     Selected(Answer, Location),
 }
@@ -665,6 +669,12 @@ pub enum Comparison {
     /// Core equality may compare the fields directly, and core's order two
     /// scalars.
     Structural,
+    /// OPS-14: core's order decides, and its outcome is not worked out here.
+    /// Two are equivalent where each part is, by its own order where it has
+    /// one, and a value without parts where the two are equal.
+    Ordered,
+    /// OPS-14: the type has no order, so as a part it counts by its `==`.
+    NoOrder,
     /// The selected candidate returned a value.
     Value(ConstantValue),
     /// The selected candidate failed during evaluation (ERR-9).
@@ -694,8 +704,9 @@ pub struct ConstantComparisons {
     selected: RefCell<HashMap<(Comparing, TypeKey), KeptComparisons>>,
     /// Whether a view has a candidate outside core for an operator.
     declared: RefCell<HashMap<Comparing, bool>>,
-    /// The candidates of `compare_` outside core, in every view.
-    outside: RefCell<Option<Declared>>,
+    /// The candidates outside core, in every view, of each comparison operator
+    /// of core that was asked for.
+    outside: RefCell<HashMap<(usize, usize), Declared>>,
     /// The types of the scalars being compared, one inside another.
     comparing: RefCell<Vec<Type>>,
 }
@@ -712,17 +723,22 @@ impl ConstantComparisons {
         self.settled = false;
         self.selected.get_mut().clear();
         self.declared.get_mut().clear();
-        *self.outside.get_mut() = None;
+        self.outside.get_mut().clear();
     }
 
-    /// The candidates of `compare_` that the program declares outside core, by
-    /// module and declaration, which `find` looks for the first time.
-    pub fn outside_core(&self, find: impl FnOnce() -> Vec<(usize, usize)>) -> Declared {
-        let kept = self.outside.borrow().clone();
+    /// The candidates of core's `operator`, a comparison, that the program
+    /// declares outside core, by module and declaration, which `find` looks for
+    /// the first time.
+    pub fn outside_core(
+        &self,
+        operator: (usize, usize),
+        find: impl FnOnce() -> Vec<(usize, usize)>,
+    ) -> Declared {
+        let kept = self.outside.borrow().get(&operator).cloned();
         kept.unwrap_or_else(|| {
             let found: Declared = find().into();
             if self.settled {
-                *self.outside.borrow_mut() = Some(found.clone());
+                self.outside.borrow_mut().insert(operator, found.clone());
             }
             found
         })

@@ -545,7 +545,9 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     let structs = declared::prepare_members(program, diagnostics);
     // TYPE-18, GEN-13: resolve deferred declaration-level type arguments
     // after initial members are in place and before later checks use them.
-    if values::resolve_declared_type_queries(program, diagnostics) {
+    let resolved = values::resolve_declared_type_queries(program, diagnostics);
+    // UNIT-13: a struct constant named in a type is its fields, as at a call.
+    if read::normalize_struct_arguments(program) || resolved {
         declared::refresh_members(program);
     }
     // OPS-2, UNIT-13: each type whose argument compares two struct constants,
