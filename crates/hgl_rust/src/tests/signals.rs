@@ -146,16 +146,12 @@ fn rest(at: civil_datetime) -> i64 => at.microsecond
     );
 }
 
-/// TYPE-24, UNIT-8: what stands before a property of a `bytes` and before a guard of a
-/// nullable setting is the type of the parameter, and it is refused there.
+/// TYPE-24: what stands before a property of a `bytes` is the type of the parameter, and it
+/// is refused there.
 #[test]
-fn a_parameter_of_another_type_is_refused_first() {
-    let (_, said) = written(
-        "fn whole(data: bytes) -> bool => data.is_contiguous
-fn guarded(const x: i64?) -> bool => x != null && x > 0
-",
-    );
-    assert_eq!(said, ["5: the type `bytes`", "6: the type `i64?`"]);
+fn a_parameter_of_bytes_is_refused_first() {
+    let (_, said) = written("fn whole(data: bytes) -> bool => data.is_contiguous\n");
+    assert_eq!(said, ["5: the type `bytes`"]);
 }
 
 /// ERR-15: a `result` given where a node takes a `T?` is read by a node of its own.
@@ -190,7 +186,7 @@ fn cores_cases_are_written() {
             )),*]
         };
     }
-    const CASES: [&str; 25] = [
+    const CASES: [&str; 28] = [
         "a_bound_outcome_can_feed_both_readers",
         "a_branch_uses_the_present_and_retained_payload",
         "a_date_property_ticks_with_its_input",
@@ -205,11 +201,14 @@ fn cores_cases_are_written() {
         "a_withdrawn_nullable_equals_null",
         "a_wrapper_gives_a_signal_its_connection",
         "invalidation_clears_the_projected_payload",
+        "negated_scalar_guards_run",
+        "negated_scalar_subtree_in_temporal_logic",
         "null_and_number",
         "nullable_is_whole",
         "optional_configurations",
         "optional_parameters",
         "packed_connections",
+        "phase_and_short_circuit_controls",
         "required_configurations",
         "required_parameters",
         "silent_cycles_publish_nothing",
@@ -219,6 +218,7 @@ fn cores_cases_are_written() {
     ];
     let files = parts![
         "date_properties",
+        "nested_scalar_guards",
         "nullable_branches",
         "nullable_comparisons",
         "price_results",

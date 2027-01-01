@@ -37,6 +37,7 @@ use hgl_lower::wire::condition::{Carried, Condition};
 use hgl_lower::wire::shape::abstract_type;
 use hgl_lower::wire::{Follow, Operand, Parts, Position, Selector, StructOp, Wired};
 
+use super::constants::own_type;
 use super::test_body::TraceUse;
 use super::{Piece, Writer, indent, keyword, scalar_type};
 use crate::collections::{Entries, Keyed, PATH as COLLECTIONS, hashed, nested};
@@ -410,7 +411,12 @@ impl Writer<'_> {
             } if is_null(value) => {
                 return Ok(self.silent(ty, at));
             }
-            Wired::Constant { value, ty, .. } => return self.constant(value, ty, at),
+            Wired::Constant {
+                value,
+                ty,
+                silent_null,
+                ..
+            } => return self.constant(value, ty, *silent_null, at),
             _ => return Err("this connection"),
         };
         Ok(self.taken(operand, at))
@@ -813,6 +819,7 @@ impl Writer<'_> {
         &mut self,
         value: &Operand,
         ty: &Type,
+        silent: bool,
         at: Location,
     ) -> Result<String, &'static str> {
         // RED-6: the `zero` of a dictionary is marked as taken for a `V?`, and its
@@ -820,7 +827,7 @@ impl Writer<'_> {
         if !matches!(ty, Type::Nullable(_))
             && let Some(plain) = value.payload()
         {
-            return self.constant(&plain, ty, at);
+            return self.constant(&plain, ty, silent, at);
         }
         let literal = match value {
             Operand::Value { value, .. } => hgl_lower::simple::scalar_literal(&value.value),
@@ -854,14 +861,21 @@ impl Writer<'_> {
                 let none = format!("::std::option::Option::<{scalar}>::None");
                 return Ok(format!("wiring.replay(vec![(0, {none})])"));
             }
+            // A `T?` that is worked out, or a local of one, says itself whether it is null.
+            if matches!(own_type(value), Some(Type::Nullable(_)))
+                && matches!(given, None | Some(Simple::Local(_)))
+                && let Some(made) = self.published(value, ty, silent, at)
+            {
+                return Ok(made);
+            }
             let plain = value.payload();
-            let made = self.constant(plain.as_ref().unwrap_or(value), payload, at)?;
+            let made = self.constant(plain.as_ref().unwrap_or(value), payload, false, at)?;
             return Ok(format!("{{ let value = {made}; wiring.nullable(value) }}"));
         }
         if struct_of(ty).is_some() {
             return match given {
                 Some(Simple::Null) => Ok(self.silent(ty, at)),
-                _ => Err(ORDINARY),
+                _ => self.published(value, ty, silent, at).ok_or(ORDINARY),
             };
         }
         match (scalar_type(ty), given) {
@@ -869,7 +883,7 @@ impl Writer<'_> {
                 let value = self.value(Some(given), at);
                 Ok(format!("wiring.replay::<{ty}>(vec![(0, {value})])"))
             }
-            _ => Err(ORDINARY),
+            _ => self.published(value, ty, silent, at).ok_or(ORDINARY),
         }
     }
 

@@ -561,7 +561,7 @@ impl Builder<'_, '_> {
             return match omitted {
                 Some(LeftOut::Default(default)) => {
                     order.failing += usize::from(may_fail(&default));
-                    Ok(default_operand(index, default))
+                    Ok(default_operand(index, default, self.steps.len()))
                 }
                 Some(LeftOut::Null) => Ok(Operand::Null {}),
                 None => Err(Unwritten::ruled_out(at, "UNIT-8")),
@@ -579,7 +579,7 @@ impl Builder<'_, '_> {
                 // `T?`" never valid. That of an `atomic<V?>` is its constant.
                 let silent_null = matches!(default.ty, Type::Nullable(_))
                     && written_optional(self.site.program, callee, index, parameter);
-                let value = default_operand(index, default);
+                let value = default_operand(index, default, self.steps.len());
                 // TYPE-14: a `?` that marks omission is no part of what the
                 // constant publishes.
                 let published = omission_removed(self.site.program, ty);
@@ -717,10 +717,14 @@ fn grows_list(parameter: &Type, given: &Type) -> bool {
     )
 }
 
-pub(crate) fn default_operand(parameter: usize, default: DefaultValue) -> Operand {
+pub(crate) fn default_operand(parameter: usize, default: DefaultValue, after: usize) -> Operand {
     let value: Box<DefaultExpr> = match default {
         DefaultValue::Declared(expr) => Box::new(expr.clone()),
         DefaultValue::Specialized(expr) => expr,
     };
-    Operand::Default { parameter, value }
+    Operand::Default {
+        parameter,
+        value,
+        after,
+    }
 }

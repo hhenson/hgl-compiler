@@ -331,12 +331,14 @@ fn nullable_fixed_list_reductions() {
     write(
         root.path(),
         "mapping.hgl",
-        include_str!("../../../../spec/hgl_core/tests/core_conformance/mapping.hgl"),
+        hgl_test_paths::fixture!("spec/hgl_core/tests/core_conformance/mapping.hgl"),
     );
     let trace = write(
         root.path(),
         "nullable_rows.hgl",
-        include_str!("../fixtures/core_conformance.nullable_rows.hgl"),
+        hgl_test_paths::fixture!(
+            "crates/hgl_cli/tests/fixtures/core_conformance.nullable_rows.hgl"
+        ),
     );
     run_file(root.path(), false, Path::new(&trace));
 }

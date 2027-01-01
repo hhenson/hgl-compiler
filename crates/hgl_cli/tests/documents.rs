@@ -143,10 +143,10 @@ fn architecture_index_links_every_stage_document() {
     ));
 }
 
-/// TEN-9, #5569: value code writes the text of a tenor, so the plan of hgl-rust lists
-/// a tenor as reported on a connection alone, and not among the texts.
+/// TEN-9, #5569, #5630: value code writes the text of a tenor, so the plan of hgl-rust
+/// lists a tenor once, as reported on a connection or as a setting of a lifted call.
 #[test]
-fn the_rust_plan_reports_a_tenor_on_a_connection_alone() {
+fn the_rust_plan_reports_a_tenor_in_a_graph_alone() {
     let plan = read_text(&workspace().join("docs/design/hgl-rust/PLAN.md"));
     let plan = plan.split_whitespace().collect::<Vec<_>>().join(" ");
     let (_, reported) = plan
@@ -155,13 +155,15 @@ fn the_rust_plan_reports_a_tenor_on_a_connection_alone() {
     let (reported, _) = reported.split_once(". ").expect("the list ends");
     let tenors: Vec<_> = reported
         .split(';')
+        .map(str::trim)
         .filter(|item| item.contains("tenor"))
         .collect();
-    assert!(
-        tenors
-            .iter()
-            .all(|item| item.trim().starts_with("a tenor on a connection")),
-        "{tenors:?}"
+    assert_eq!(
+        tenors,
+        [concat!(
+            "a tenor on a connection or as a setting of a lifted call, ",
+            "as value code alone writes its text"
+        )]
     );
 }
 
