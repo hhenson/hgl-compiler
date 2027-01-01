@@ -32,6 +32,20 @@ fn first_bid<...Ts>(items: ...Ts) -> i64 {
     }
 }
 
+# ERR-14, FN-19. The same for a whole entry of a pack, which is one input.
+fn first_valid(items: ...i64) -> i64 {
+    when valid([]) {
+        let v = items[0]
+        if valid(v) { return v }
+    }
+}
+
+fn first_of_two(a: i64, b: i64) -> i64 => first_valid(a, b)
+
+test reads_a_pack_entry_by_another_name {
+    assert eval first_of_two(a: [_, 2], b: [1, _]) == [_, 2]
+}
+
 # ERR-14, TIME-4. An untyped `let` is another name of the input, read under its guard.
 fn once_valid(price: i64) -> i64 {
     when valid([]) {
@@ -250,6 +264,18 @@ test kept {
     assert eval gathered(price: [7]) == [[0, 7, 7, 7]]
 }
 
+# FN-15, LIST-1, LIST-2. Each argument is read before the list grows.
+const fn stepped(first: i64) -> list<i64> {
+    var steps = [first]
+    append(steps, steps[0] + 1)
+    extend(steps, steps)
+    return steps
+}
+
+test a_list_grown_from_itself {
+    assert stepped(4) == [4, 5, 4, 5]
+}
+
 # TIME-3, TIME-5: an implicit selection can give temporal inputs to an operation.
 fn inspected(price: i64) -> bool {
     state seen: bool = false
@@ -355,6 +381,28 @@ fn sum_of(sizes: list<f64, 3>) -> f64 {
     }
 }
 
+# TYPE-5, TYPE-14, TIME-9. A field can be an enum, optional or a list.
+enum BookSide { bids, offers }
+struct Depth {
+    side: BookSide
+    note: str?
+    sizes: list<i64, 2>
+}
+fn behind_best(depth: Depth) -> i64 {
+    when valid(depth.sizes[1]) { return depth.sizes[1] }
+}
+fn depth_note(depth: Depth) -> str? {
+    when all_valid(depth) { return depth.note }
+}
+
+test reads_fields_of_each_kind {
+    assert eval behind_best(depth: [
+        Depth(side: BookSide.bids, note: null, sizes: [5, 3]),
+        delta<Depth>(sizes: delta<list<i64, 2>>(updated: {1: 4})),
+    ]) == [3, 4]
+    assert eval depth_note(depth: [Depth(side: BookSide.offers, note: "thin", sizes: [5, 3])]) == ["thin"]
+}
+
 test reads_the_parts {
     assert eval middle_of(price: [5.0, 6.0]) == [5.0, 6.0]
     assert eval sum_of(sizes: [[1.0, 2.0, 3.0]]) == [6.0]
@@ -395,6 +443,9 @@ test references_and_signals {
 
 fn names(book: dict<str, i64>) -> set<str> => keys(book)
 
+# TIME-1, SET-1. A node reads the whole dictionary to get its keys.
+fn quoted_keys(book: dict<str, TwoSided>) -> set<str> { when { return keys(book) } }
+
 fn hold_book(poke: i64, ref book: dict<str, i64>) -> ref dict<str, i64> {
     when modified(poke) { return book }
 }
@@ -416,6 +467,9 @@ fn saved_keys_live(poke: i64, books: list<dict<str, i64>>) -> bool => keys_live(
 fn saved_ref_wakes(poke: i64, books: list<dict<str, i64>>) -> i64 => ref_wakes(hold_book(poke, books[0]))
 
 test the_keys {
+    assert raises("value.unset_read") {
+        eval quoted_keys(book: [delta<dict<str, TwoSided>>(updated: {"a": delta<TwoSided>(bid: 7)})])
+    }
     assert eval names(book: [{"a": 1}, {"a": 2}]) == [{"a",}, _]
     assert eval saved_book_live(poke: [1], books: [[{"a": 1}], []]) == [true, false]
     assert eval saved_keys_live(poke: [1], books: [[{"a": 1}], []]) == [true, false]
@@ -495,6 +549,16 @@ fn later<T>(const t: T) -> i64 requires T in {duration, i64} && T != i64 {
 
 test a_relative_delay { assert eval later(t: 1us) == [_, 7] }
 
+# SOURCE-1, CAP-3. The body reads the clock before the value is out.
+fn stamped_source() -> datetime {
+    inject clock
+    { yield 1us: clock.evaluation_time }
+}
+
+test a_source_reads_its_clock {
+    assert eval{start: @2026-01-05T09:30:00Z} stamped_source() == [_, @2026-01-05T09:30:00Z]
+}
+
 # TIME-3, EXPR-6. On the first tick the output has no value yet.
 fn ordered(n: i64) -> i64 {
     inject out
@@ -532,6 +596,24 @@ fn saved_level(q: Level) -> Level {
 fn forwarded_level(q: Level) -> Level { when { return delta_value(q) } }
 # TIME-1, TIME-7. Both a matching return and a nullable field pass on the change.
 fn relay_level(q: Level) -> Level { when { return q } }
+# TYPE-14, TIME-7. A null leaves the optional atomic field out.
+struct Tagged {
+    lots: i64
+    tags: atomic<list<i64>>?
+}
+fn tagged(lots: i64, tags: list<i64>?) -> Tagged {
+    inject out
+    when {
+        out.lots = lots
+        out.tags = tags
+    }
+}
+fn has_tags(t: Tagged) -> bool { when modified(t) { return valid(t.tags) } }
+fn kept_tags(lots: i64, tags: list<i64>?) -> bool => has_tags(tagged(lots, tags))
+test a_null_withdraws_a_field {
+    assert eval kept_tags(lots: [1, 2], tags: [[7], null]) == [true, false]
+}
+
 struct LevelBook { quote: Level? }
 fn publish_level(q: Level) -> LevelBook {
     inject out
@@ -560,6 +642,22 @@ struct Recent { prices: rolling_window<i64, 2> }
 fn forward_recent(r: Recent) -> Recent { when all_valid(r) && all_valid(r.prices) { return r } }
 fn forwarded_rise(price: i64) -> i64 => risen(forward_recent(Recent(prices: last_two(price))).prices)
 fn recent_count(xs: list<Recent, 2>?) -> i64 => len(xs)
+
+# TIME-7, TYPE-9, ERR-14. Each name has its own window. One entry passes on its arrivals.
+fn last_named(name: str, price: i64) -> dict<str, rolling_window<i64, 2>> {
+    when modified(price) { return delta<dict<str, rolling_window<i64, 2>>>(updated: {name: price}) }
+}
+fn hall_window(d: dict<str, rolling_window<i64, 2>>) -> rolling_window<i64, 2> {
+    when valid(d["hall"]) {
+        let w = d["hall"]
+        return w
+    }
+}
+fn hall_prices(name: str, price: i64) -> rolling_window<i64, 2> =>
+    hall_window(last_named(name, price))
+test an_entry_passes_on_its_arrivals {
+    assert eval hall_prices(name: ["hall", "lab", "hall"], price: [1, 9, 3]) == [1, _, 3]
+}
 
 test a_list_of_window_structs {
     assert eval forwarded_rise([1, 3, 6]) == [_, _, 3]

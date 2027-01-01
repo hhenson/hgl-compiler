@@ -50,9 +50,9 @@
 use hgl_analyser::hir::{Expr, ExprKind, Local, Stmt, ValueCategory};
 use hgl_analyser::{LocalKind, Scalar, Type};
 use hgl_diagnostics::Location;
+use hgl_hgraph_plan::references::{Demand, RouteDemands, SwitchReferences};
 use hgl_lower::choice::{Arm, Block, Choice};
 use hgl_lower::reasons as lowering;
-use hgl_lower::references::{Demand, RouteDemands, SwitchReferences};
 use hgl_lower::selection::{Branch, CapturedField, Form, Key, Output, Selection, Shared, Step};
 use hgl_lower::services::ChildKind;
 use hgl_lower::statement::{Evaluate, Inside, Ordinary, Statement};
@@ -1120,17 +1120,8 @@ impl Emitter<'_> {
                 if schemas.len() > 1 { ", true" } else { "" },
                 taken.join(", ")
             ));
-            if holds.any() {
-                // SVC-13: name the switch itself before sampling its outputs.
-                let hold = if output.is_some() {
-                    holds.named("result_".into())
-                } else {
-                    holds.sink("result_", form)
-                };
-                wiring.push_str(&format!(
-                    "{deeper}branches_.on_selection = [&](const auto& result_) {{ {hold}; }};\n"
-                ));
-            }
+            // SVC-13: name the switch itself before sampling its outputs.
+            wiring.push_str(&holds.on_selection(output.is_none(), form, &deeper));
             rehearse(&mut wiring);
             for graph in &compiled {
                 wiring.push_str(&format!("{deeper}{graph};\n"));

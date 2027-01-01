@@ -166,13 +166,31 @@ documentation examples, then runs the semantic passes independently.
 Whole-file cases (TST-18) rebuild the tree with the missing file present.
 
 A case is judged by its errors, so the runner asks for those alone
-(`RejectionChecks::check_errors`, `analyse_errors`). That leaves out the
-search for candidates that tie, which can only warn (GEN-6h) and is about
-half the work where core is in the source. The runner reports a case's
-bracket warnings too (EXPR-9), which this check keeps.
-`RejectionChecks::check` gives every diagnostic. The two are compared on a
-sample by the tests of `hgl_runner`, and on core's conformance tree by its
-nightly ones.
+(`RejectionChecks::check_errors` and `check_file_errors`). That leaves out
+the search for candidates that tie, which can only warn (GEN-6h). It also
+leaves unread the body of each surviving function and test that the item
+neither reaches nor changes, so a case costs about what its item does (#5260).
+Names, signatures, constants, defaults and the bodies of candidates are read
+in every case. `rejection_cases` of `hgl_analyser` says which bodies those
+are and by which rules none of them can have an error. A case is read whole
+where its item is, or changes:
+
+- an item of core, an operator of core, a dispatch or a mesh
+- a struct with a parent, or what reaches one in a program with a dispatch or
+  a mesh (GEN-39d)
+- an import, in a program with a dispatch or a mesh: it leads to structs that
+  no name shows (GEN-39d.1)
+- an interface, an adaptor, a part of a native declaration, a run statement,
+  an application's file, or an `errors` block beside another
+- a name that an import or a candidate of the same module has too
+- a store key that the surviving source uses with another type in the same
+  application (TIME-12, UNIT-14): this case is read twice
+
+The runner reports a case's bracket warnings too (EXPR-9), which this check
+keeps. `RejectionChecks::check` gives every diagnostic. The two are compared
+on samples by the tests of `hgl_runner`, and on the cheat sheet and core's
+conformance tree by its nightly ones. The sheet's test prints which of its
+cases are read whole, and fails if they are a quarter of them.
 
 ## Case results
 
@@ -268,7 +286,9 @@ value the result holds after its cycle. The result's type says which:
 A failed trace comparison prints the same, but for an `atomic<V>`, whose value
 it may print twice. In every text:
 
-- A value is written as the language writes it. An `f64` has the shortest
+- A value is written as the language writes it, at any depth: a `date`, a `time`
+  and a `datetime` are literals, `@2026-11-22T09:30Z`, also in a set, and not the
+  text of `convert<str>` (FMT-5). An `f64` has the shortest
   digits that read back as it; `-0.0` and `0.0` differ; every NaN is `nan`.
   From 1e16 and below 1e-4 it has an exponent: `1e16`, `5e-324`.
 - The members of a set and the entries of a dictionary are in the order of the
@@ -277,7 +297,9 @@ it may print twice. In every text:
   comes before `:`. The positions a list's
   or a tuple's delta names are in the order of their numbers, and the fields of
   a struct in the order of its declaration.
-- A backslash, a line feed and a carriage return are `\\`, `\n` and `\r`.
+- A backslash, a line feed and a carriage return are `\\`, `\n` and `\r`. That is
+  done to the whole text, after a `str` is written as its literal: the `str` of the
+  three characters `"a"` is `"\\"a\\""`.
 - A `requestor_id` and a `request_id` are decimal numbers: the clients of a
   run are 1, 2 and so on, and so are its requests, in the order they are made.
   The rules give an id's text no form (CSVC-23): this one is the record's.
@@ -296,7 +318,9 @@ driver writes the names and the lines of the source
 (`crates/hgl_driver/src/record.rs`). The host of the hgl-rust target
 (`runtime/rust/test_host`) has the same command line and results file, but its
 lines are those of the HGL source, and it writes cells of scalars, of enums, of sets and
-dictionaries of scalars and of dictionaries of structs, tuples and fixed lists only.
+dictionaries of scalars, of structs, tuples and fixed lists, of dictionaries of these,
+and of an `atomic` struct, tuple or list, of a fixed length or not, whose parts have a
+text here.
 A test with a result of another type is `not run`.
 
 ### A trace on the hgl-rust target
@@ -316,7 +340,11 @@ microseconds, and values:
   it is, an equal one too (CEVAL-3). An empty list makes no cycle.
 - Two traces with a value at one time make one cycle.
 - The trace of a struct is one list for each field that its declared type has, down
-  to the scalars. A cell gives a value to each field that it names (TST-5).
+  to the scalars. A cell gives a value to each field that it names (TST-5). A whole
+  value gives null to an optional field that it leaves out (TYPE-5), and a null in a
+  delta is no update (TYPE-16).
+- That of an `atomic` struct, tuple or list, of a fixed length or not, is one list of
+  whole values (TYPE-9).
 - The trace of a set or a dictionary of scalars is given to `Wiring::replay_edits`.
   Each cell is an edit: a whole value or a change (TST-5, TYPE-16). It publishes the
   net change of what the source holds (TIME-7). So a set given the members that it
@@ -327,14 +355,21 @@ microseconds, and values:
   the others keep their value and their time (TYPE-16).
 - No cycle runs at the run's end or after it, so the values from there on are not
   published (CRUN-2).
-- Declined, so that the test is `not run`: a trace held by a `let` or taken from
-  another `eval`, a null or nonliteral cell, a delta of a scalar, one that takes a
-  struct's field away, or a key that is nonliteral or past the year 9999.
-- A literal input key before the resolved start fails construction with
+- A value or a key that is no literal is bound to a name before the cells are made, in
+  the order written (EXPR-2). For an input that is in the closure that wires the run.
+- `Running::keep` makes a run whose recording the test reads later: a `let` of an
+  `eval`, one compared with such values, or one with a key that counts from a start
+  known only then. `Recording` is compared, replayed at its instants or given to a
+  `const fn` (TST-16).
+- Declined, so that the test is `not run`: a trace taken from another `eval` in the
+  call, a kept one of a type that is no scalar, an enum, a nullable of one or a window
+  of scalars, a change that is not written out, a delta of a scalar, one that takes a
+  struct's field away, or a literal key past the year 9999.
+- An input key before the resolved start fails construction with
   `trace.before_start` (TST-7, ERR-19). An expectation can compare a key
   before the start (TST-4).
 
-The target accepts literal `start`, `end` and `length` bounds and reads literal
+The target accepts any ordinary value as a `start`, an `end` or a `length` and reads
 datetime keys relative to that start. The test host compares the publications
 of a scalar, of a set or a dictionary of scalars, or of a dictionary of structs,
 tuples or fixed lists, with those written out (TST-4). Of a collection, a cell written whole is compared with what the result holds after

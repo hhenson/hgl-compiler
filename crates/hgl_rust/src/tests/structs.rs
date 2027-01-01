@@ -119,6 +119,33 @@ fn a_struct_held_many_times_over_is_written_once() {
     assert_eq!(text.matches("(vec![])").count(), 2, "{text}");
 }
 
+/// TYPE-3, TYPE-5: a struct that value code cannot hold as a whole is named at its
+/// declaration, though it can hold each field: an abstract one, and one whose fields have
+/// too many parts together. `S8` has 1,023 parts, and the limit is 1,024.
+#[test]
+fn a_struct_is_held_as_a_whole() {
+    let mut source = "abstract struct Base { xs: list<i64> }
+struct Leaf : Base { n: i64 }
+struct S0 { x: list<i64> }
+"
+    .to_string();
+    for level in 1..=9 {
+        let below = level - 1;
+        let _ = writeln!(
+            source,
+            "struct S{level} {{\n    a: S{below}\n    b: S{below}\n}}"
+        );
+    }
+    let (_, said) = written(&source);
+    assert_eq!(
+        said,
+        [
+            "5: the field `xs: list<i64>` of the struct `Base`",
+            "40: the field `x: list<i64>` of the struct `S0`",
+        ]
+    );
+}
+
 /// TYPE-5, GEN-21c: a struct is made of its fields in the order written, and a
 /// write keeps the others.
 #[test]
@@ -156,23 +183,28 @@ test t { eval seen(shape: [Round(name: \"a\\\"\", radius: 2), _, delta<Shape>(na
 }
 
 /// Each struct form that is not written is named where it stands: what a node or a
-/// value function takes, a test of each value, and what holds other types.
+/// value function takes, a test of each value, and what holds other types. A struct that
+/// value code can hold, as `Row`, is named only where a connection has it. So is
+/// `Prices`: as a value its window is a list (TYPE-11, TYPE-12).
 #[test]
 fn every_other_struct_form_is_named() {
     let (_, said) = written(
-        "struct Prices { last: rolling_window<i64, 2> }
+        "struct Prices { last: rolling_window<list<i64>, 2> }
 struct Box<T> { value: T }
-struct Row { note: str? }
+struct Row { notes: list<str> }
+struct Node { next: Node? }
 fn node(shape: Shape) -> Shape { when { return shape } }
 const fn area(shape: Shape) -> i64 => 1
 fn lifted(round: Round) -> i64 => area(round)
 fn each(shape: atomic<Shape>) -> bool => shape is Round
-fn boxed(value: Box<i64>) -> i64 => 1
+fn boxed(value: Box<list<str>>) -> i64 => 1
 fn whole() -> Shape => Round(name: \"a\", radius: 1)
 fn mixed(on: bool, round: Round, square: Square) -> Shape =>
     if on { round } else { square }
 fn first(rounds: list<Round>) -> Round => rounds[0]
 fn joined(shape: Shape) -> Shape => shape
+fn noted(row: Row) -> i64 => 1
+fn priced(prices: Prices) -> i64 => 1
 test traced { eval joined(shape: [Round(name: \"a\", radius: 1)]) }
 test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
 ",
@@ -180,21 +212,101 @@ test computed { eval joined(shape: [Round(name: \"a\", radius: 1 + 1)]) }
     assert_eq!(
         said,
         [
-            "5: the field `last: rolling_window<i64, 2>` of the struct `Prices`",
-            "6: the generic struct `Box`",
-            "7: the field `note: str?` of the struct `Row`",
-            "8: the type `Shape` of the input `shape`",
-            "9: the parameter type `Shape` of `area`",
-            "10: the type `Shape`",
-            "11: the type `atomic<Shape>`",
-            "12: the generic struct `Box`",
-            "13: an ordinary value as a connection",
-            "15: an `if` that gives a connection of `Shape`",
-            "16: the type `list<Round>`",
-            "18: the record of a result of type `Shape`",
-            "19: a cell of a trace that is no literal",
+            "8: the field `next: Node?` of the struct `Node`",
+            "9: the type `Shape` of the input `shape`",
+            "10: the parameter type `Shape` of `area`",
+            "11: the type `Shape`",
+            "12: the type `atomic<Shape>`",
+            "13: the field `value: list<str>` of the struct `Box<list<str>>`",
+            "14: an ordinary value as a connection",
+            "16: an `if` that gives a connection of `Shape`",
+            "17: the type `list<Round>`",
+            "19: the field `notes: list<str>` of the struct `Row`",
+            "20: the field `last: rolling_window<list<i64>, 2>` of the struct `Prices`",
+            "21: the record of a result of type `Shape`",
+            "22: the record of a result of type `Shape`",
         ]
     );
+}
+
+/// TYPE-3: two applications of one struct have two identities, and a parent the arguments
+/// that its child gives it.
+#[test]
+fn a_generic_struct_is_told_apart_by_its_arguments() {
+    let (text, said) = module(
+        "module m
+abstract struct Base<T> { value: T }
+struct Packet<T> : Base<T> { n: i64 }
+fn number(p: Packet<i64>) -> i64 => p.value
+fn label(p: Packet<str>) -> str => p.value
+fn both(a: Packet<i64>, b: Packet<str>) -> i64 {
+    let text = label(b)
+    return number(a)
+}
+fn back(x: Base<i64>) -> i64 {
+    let packet = x as Packet<i64>
+    if packet != null { return packet.n }
+    return 0
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let types: std::collections::BTreeSet<_> = text
+        .split("StructType { name: \"")
+        .skip(1)
+        .filter_map(|rest| rest.split(" }").next())
+        .collect();
+    // `back` alone names one: the others are read by their fields.
+    assert_eq!(types.len(), 1, "{types:?}");
+    assert!(text.contains(".field_or_silent::<i64>(\"value\", wiring)"));
+    assert!(text.contains(".field_or_silent::<::hgl_engine::types::Str>(\"value\", wiring)"));
+    let (_, parents) = text.split_once("parents: &[\"").unwrap();
+    assert!(parents.starts_with("m.Base "), "{parents}");
+    assert!(!text.contains("parents: &[\"m.Base T"), "{text}");
+}
+
+/// TYPE-5, TYPE-14, TIME-9: a nullable and an enum are one wire each, and a list or a tuple
+/// is the value of its wires, with a struct in it as the wires of its fields.
+#[test]
+fn a_field_has_the_wires_of_its_type() {
+    let (text, said) = module(
+        "module m
+enum Side { buy, sell }
+struct Level { price: i64 }
+struct Book {
+    side: Side
+    note: str?
+    levels: list<Level, 2>
+    best: tuple<i64, bool>
+}
+fn price(book: Book) -> i64 => book.levels[1].price
+fn best(book: Book) -> bool => book.best[1]
+fn note(book: Book) -> str? => book.note
+fn side(book: Book) -> Side => book.side
+fn made(note: str, levels: list<Level, 2>, pair: tuple<i64, bool>, side: Side) -> Book =>
+    Book(side: side, note: note, levels: levels, best: pair)
+fn short(side: Side, levels: list<Level, 2>, pair: tuple<i64, bool>) -> Book =>
+    Book(side: side, levels: levels, best: pair)
+fn listed(one: Level) -> list<Level, 2> => [one, one]
+test t { eval note(book: [Book(side: Side.buy, levels: [Level(price: 1), Level(price: 2)], best: (3, true))]) }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    for part in [
+        "book.clone().parts(\"levels\", || ::std::array::from_fn::<_, 2, _>",
+        "[1]; ::hgl_engine::StructWire::new(",
+        ".field_or_silent::<::std::option::Option<::hgl_engine::types::Str>>(\"note\", wiring)",
+        ".field_or_silent::<::hgl_engine::types::Member>(\"side\", wiring)",
+        "(\"levels\", (*levels).into())",
+        "(\"best\", (*pair).into())",
+        "levels: &[::hgl_engine::composite::Both<Wire<i64>, ()>; 2]",
+        "[{ let whole = one.clone().or_silent(",
+        // TYPE-5. What the constructor leaves out is null.
+        "::std::option::Option<::hgl_engine::types::Str>>(vec![(0, None)])",
+        "::hgl_engine::types::Member>(vec![(0, ::hgl_engine::types::Member::new(0, \"Side.buy\"))])",
+    ] {
+        assert!(text.contains(part), "{part}\n{text}");
+    }
 }
 
 /// CTRL-14, TIME-9, TST-7. A silent result has no fields to unwrap.

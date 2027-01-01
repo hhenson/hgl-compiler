@@ -1,6 +1,7 @@
 //! Checks of the whole analysis over the body tree (#1437), and the inputs of the
 //! analyser's other unit tests.
 
+mod nesting;
 #[path = "../../../hgl_program/src/body/tests/inputs.rs"]
 mod test_inputs;
 use crate::obligations::ObligationReads;
@@ -10,7 +11,7 @@ use test_inputs::{built, parsed};
 
 use std::sync::Arc;
 
-use hgl_diagnostics::{Code, Diagnostics, Location};
+use hgl_diagnostics::{Category, Code, Diagnostics, Location, Severity};
 use hgl_lexer::lex;
 use hgl_parser::{Entry, HasSpan, Limits, parse};
 use hgl_source::{SourceMap, Span};
@@ -510,11 +511,70 @@ fn types_and_calls_read_only_the_published_term_bindings() {
         module.written.clear();
         module.call_arguments.clear();
     }
-    let _ = crate::read::read(&mut program, &mut diagnostics);
+    let indexed = crate::read::index(&mut program, &mut diagnostics);
+    let _ = crate::read::complete(&mut program, &indexed, &mut diagnostics);
     assert!(!diagnostics.has_errors(), "{diagnostics:?}");
     let reread = program.module("z").expect("the consumer");
     assert_eq!(reread.written, written);
     assert_eq!(reread.call_arguments, calls);
+}
+
+/// GEN-13, TYPE-7: the index numbers every enum and settles every kind
+/// before the types of any declaration are read. `Outer` stands in the
+/// module read first, and only `Inner` of the later one says what `N` is.
+#[test]
+fn every_declaration_is_indexed_before_one_is_complete() {
+    use crate::types::{Detail, GenericKind};
+
+    let mut sources = SourceMap::new();
+    let files = [
+        parsed(
+            &mut sources,
+            "a.hgl",
+            concat!(
+                "module a\n",
+                "use b as lib\n",
+                "export struct Outer<N> { inner: lib::Inner<N> }\n",
+            ),
+        ),
+        parsed(
+            &mut sources,
+            "b.hgl",
+            concat!(
+                "module b\n",
+                "export struct Inner<N> { items: list<f64, N> }\n",
+                "export enum Side { buy, sell }\n",
+            ),
+        ),
+    ];
+    let mut diagnostics = Diagnostics::new();
+    let mut program = crate::analyse(&files, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    for module in &mut program.modules {
+        module.details.clear();
+        module.written.clear();
+    }
+
+    let indexed = crate::read::index(&mut program, &mut diagnostics);
+    for module in &program.modules {
+        assert!(module.written.is_empty(), "{:?}", module.written);
+    }
+    let details = |path: &str| &program.module(path).expect("a module").details[..];
+    assert!(matches!(details("a"), [Detail::Plain]));
+    let [Detail::Plain, Detail::Enum(side)] = details("b") else {
+        panic!("only the enum has its detail: {:?}", details("b"));
+    };
+    let numbers: Vec<_> = side.members.iter().map(|member| member.value).collect();
+    assert_eq!(numbers, [Some(0), Some(1)]);
+
+    let _ = crate::read::complete(&mut program, &indexed, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    let outer = program.module("a").expect("the first module");
+    assert!(!outer.written.is_empty());
+    let [Detail::Struct(read)] = &outer.details[..] else {
+        panic!("a struct: {:?}", outer.details);
+    };
+    assert!(matches!(read.generics[0].kind, GenericKind::Value(_)));
 }
 
 /// Builds and analyses an operator whose callable parameter is
@@ -970,6 +1030,98 @@ fn selections_for_constants_grow_no_faster_than_the_program() {
     assert_eq!(more.selected, once.selected);
 }
 
+/// EXPR-5, EXPR-9, FN-8, FN-17 (#5298): what nests is not read again at each
+/// level, and neither is a call that is rejected. Four more levels may cost a few
+/// times what the four before them do, as the work at one level can grow with
+/// its depth. Two readings at each level would cost 16 times as much.
+#[test]
+fn readings_do_not_multiply_with_nesting() {
+    use crate::values::READS;
+
+    let dependent = nesting::dependent_calls("i64");
+    let mapped = "fn same(x: i64) -> i64 { when { return x } }\n\
+         fn nested(d: dict<str, i64>, x: i64) -> dict<str, i64> => NESTED\n";
+    let map = "map(same, HELD)";
+    // GEN-5: each level is tried as both lists, but its result is an `i64` in
+    // each, so its reading is kept (#1039).
+    let closed = "operator wrap<T>(values: T) -> i64\n\
+         impl const fn wrap(values: list<i64>) -> i64 => 0\n\
+         impl const fn wrap(values: list<f64>) -> i64 => 0\n\
+         const fn nested() -> i64 => NESTED\n";
+    for (text, level, innermost, rejected) in [
+        (dependent.as_str(), "pick(taken, 1, HELD)", "x", None),
+        (nesting::LATE_VALUE, "{1: HELD}", "late", None),
+        // EXPR-33: a key that is a connection makes each level a call.
+        (nesting::LATE_VALUE, "{k: HELD}", "late", None),
+        (mapped, map, "d", None),
+        (closed, "wrap([HELD])", "1", None),
+        // A name that is not defined, and a value that `map` cannot split (MAP-3).
+        (mapped, map, "missing", Some(codes::NAME_UNKNOWN)),
+        (mapped, map, "x", Some(codes::OPERATOR_NO_CANDIDATE)),
+    ] {
+        // The readings of Core are in each count.
+        let [first, second, third] = [12, 16, 20].map(|depth| {
+            let text = nesting::nested(text, (level, innermost), depth);
+            let (diagnostics, reads) = analyse_with_core(&text, || READS.set(0), || READS.get());
+            // No other error stands for the fault, a spent allowance least of all:
+            // it would end the readings early.
+            let mut errors: Vec<_> = (diagnostics.as_slice().iter())
+                .filter(|report| report.severity == Severity::Error)
+                .map(|report| report.code.as_str())
+                .collect();
+            errors.dedup();
+            assert_eq!(errors, Vec::from_iter(rejected), "{text}{diagnostics:?}");
+            reads
+        });
+        assert!(
+            second > first && third - second <= 4 * (second - first),
+            "{level} around {innermost}: {first}, {second} and {third} readings \
+             at 12, 16 and 20 levels"
+        );
+    }
+}
+
+/// EXPR-5: where each level has to be read again, the readings of a statement
+/// are counted and stop at its allowance. A value read before a generic
+/// struct's arguments are found is read again once they are (GEN-2), and an
+/// argument whose place decides its type is read for each candidate (GEN-5).
+#[test]
+fn readings_of_one_statement_are_bounded() {
+    use crate::values::READS;
+
+    // The allowance is some 10,000 readings again, each of at most the hundred
+    // or so expressions of the statement. Without it, 24 levels that double
+    // the work need more than 16 million readings: that ends, and fails here.
+    const DEPTH: usize = 24;
+    const BOUND: usize = 2_000_000;
+    let counted = |text: &str| analyse_with_core(text, || READS.set(0), || READS.get());
+    let (_, core) = counted("");
+    // The entries of two types give the sequence no type at any level.
+    let boxed = "struct Box<T> { value: T }\n\
+         const fn deep() {\n    let nested = NESTED\n}\n";
+    let picked = "operator pick<T>(values: list<T>) -> T\n\
+         impl const fn pick(values: list<i64>) -> i64 => values[0]\n\
+         impl const fn pick(values: list<f64>) -> f64 => values[0]\n\
+         const fn deep() {\n    let nested = NESTED\n}\n";
+    for (text, level, innermost) in [
+        (boxed, "Box(value: [HELD])", "1, \"x\""),
+        (picked, "pick([HELD])", "1"),
+    ] {
+        let text = nesting::nested(text, (level, innermost), DEPTH);
+        let (diagnostics, reads) = counted(&text);
+        // The statement is judged, not cut off by the parser.
+        assert!(
+            (diagnostics.as_slice().iter()).all(|report| report.category != Category::Parse),
+            "{diagnostics:?}"
+        );
+        let reads = reads - core;
+        assert!(
+            (DEPTH..BOUND).contains(&reads),
+            "{level}: {reads} readings at {DEPTH} levels"
+        );
+    }
+}
+
 /// OPS-12: a comparison that finds no candidate is not kept, so that a later
 /// reading, which can find one, selects it.
 #[test]
@@ -1201,23 +1353,18 @@ mod dependent_indices {
     }
 
     #[test]
-    fn discarded_callbacks_avoid_module_scans() {
-        // FN-7, EXPR-7: skip evidence for an unindexed callback and
-        // bound the lookup to the indexed callback's own lexical sites.
-        // A graph discards a direct call's body; value code closes it.
+    fn direct_calls_avoid_module_scans() {
+        // FN-7, EXPR-7: a graph's direct call keeps its body, as value
+        // code's does, so its indices are read there and not looked up.
         let program = analyse_module(concat!(
             "module m\n",
             "fn plain<T>(src: T?) -> i64 => (fn(i: i64) => i)(0)\n",
             "fn indexed<T>(xs: list<i64>) -> i64 => (fn(i: i64) => xs[i])(0)\n",
         ));
-        for (name, expected) in [("plain", 0), ("indexed", 2)] {
+        for name in ["plain", "indexed"] {
             hgl_program::lookup::LEXICAL_LOOKUPS.set(0);
             assert!(!dependent_index_for(&program, name));
-            assert_eq!(
-                hgl_program::lookup::LEXICAL_LOOKUPS.get(),
-                expected,
-                "{name}"
-            );
+            assert_eq!(hgl_program::lookup::LEXICAL_LOOKUPS.get(), 0, "{name}");
         }
     }
 

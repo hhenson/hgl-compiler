@@ -72,7 +72,7 @@ mod anonymous;
 pub(crate) use anonymous::{remap_locals, used_function_parameters};
 // The modules' declarations as each application sees them (UNIT-14).
 mod application_views;
-pub(crate) use application_views::declared_in_view;
+pub(crate) use application_views::{declared_in_view, told, unlike_released};
 // Arguments given to parameters or fields (EXPR-2, TYPE-5).
 mod arguments;
 // `getattr_(x, name)` with a constant name, the read `x.name` (GEN-19).
@@ -112,7 +112,7 @@ mod constants;
 pub(crate) use constants::SCOPES;
 // Constants, defaults and identities a declaration writes (UNIT-8, UNIT-13).
 mod defaults;
-pub(crate) use defaults::{ParameterDefaultRead, reread_parameter_default};
+pub(crate) use defaults::{ParameterDefaultRead, reread_generic_default, reread_parameter_default};
 // Blocks, `if`, `while`, `for` and `switch` (CTRL-5, CTRL-10 to CTRL-15).
 mod braces;
 mod callback_evidence;
@@ -151,6 +151,7 @@ mod graph_instance;
 pub(crate) use graph_instance::GraphDestinations;
 // The type of the value a connection holds, read or written whole (TYPE-9, TYPE-11).
 mod held;
+mod held_entries;
 pub(crate) use held::{
     check_omission_limits, connection_in_ordinary, struct_with_a_window,
     written_struct_with_a_window,
@@ -235,7 +236,12 @@ pub(crate) mod part_orders;
 mod slots;
 // Core's private `at_position`, selected by the compiler (MAP-2, FN-17).
 mod position_selection;
-pub(crate) use position_selection::{collection_callback, fixed_map_bindings, map_bindings};
+// What a core `map` or `reduce` gives its callback (CTRL-7, MAP-2, MAP-7).
+mod callback_bindings;
+pub(crate) use callback_bindings::{
+    collection_callback, fixed_map_bindings, map_bindings, native_collection_callback, set_member,
+    takes,
+};
 // `requires`, and what a generic body may call by it (GEN-3, GEN-7, GEN-16).
 mod provisional_types;
 mod quantifiers;
@@ -301,7 +307,8 @@ mod tables;
 pub(crate) use tables::INDEX_BUILDS;
 mod type_queries;
 pub(crate) use type_queries::{
-    query_type_of, resolve_declared_type_queries, settle_served_arguments,
+    query_type_of, resolve_declared_type_queries, settle_declared_comparisons,
+    settle_served_arguments,
 };
 // A type matched against a pattern that names generic parameters (GEN-2, GEN-10).
 mod unification;
@@ -712,6 +719,18 @@ fn read_constants(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The declarations and tests whose bodies were read on this test thread,
+    /// each by its module and name.
+    pub(crate) static BODY_READS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn count_body(module: &Module, name: &str) {
+    BODY_READS.with_borrow_mut(|read| read.push(format!("{}::{name}", module.path)));
+}
+
 /// The readers of one module share its lexical tables and report to
 /// the same diagnostics sink in the order in which they are called.
 struct ModuleRead<'a> {
@@ -852,6 +871,11 @@ impl ModuleRead<'_> {
     ) -> Option<crate::program_tables::GraphReturnCheck> {
         let module = self.module;
         let program = self.program;
+        if program.left_out.contains(&declaration.typing_owner()) {
+            return None;
+        }
+        #[cfg(test)]
+        count_body(module, &declaration.name);
         let index = self.index;
         let found = self.found;
         let reports = self.reports;
@@ -1055,6 +1079,12 @@ impl ModuleRead<'_> {
         // empty signature.
         let mut test_bodies = Vec::with_capacity(module.tests.len());
         for (owner, test) in module.tests.iter().enumerate() {
+            if program.left_out.contains(&test.owner) {
+                test_bodies.push(None);
+                continue;
+            }
+            #[cfg(test)]
+            count_body(module, &test.name);
             let mut stand_in = stand_in(tree, &test.name, test.at, test.file, test.owner, true);
             stand_in.test_owner = Some(owner);
             let body_kind = if test.integration {
@@ -2181,8 +2211,8 @@ fn stand_in(
 /// for each statement, in order (UNIT-14).
 ///
 /// Each statement is an owner of its own, with its own site index, so
-/// each is read under its own owner, and `Typer::node_at` finds a
-/// statement's written nodes in that statement's syntax (#1469). The
+/// each is read under its own owner, and a statement's written nodes
+/// are found in that statement (#1469). The
 /// statements still share one block: one reader, one flow.
 fn store_stand_ins(tree: &BodyStore, module: &Module) -> Vec<Declaration> {
     module

@@ -84,12 +84,18 @@ fn every_entry_is_a_native_candidate_of_core() {
     }
 
     let mut accounted = BTreeSet::new();
-    for (name, written, deferred) in [
-        ("numbers", numbers::WRITTEN, numbers::DEFERRED),
-        ("text", text::WRITTEN, text::DEFERRED),
-        ("temporal", temporal::WRITTEN, temporal::DEFERRED),
-        ("tenors", tenors::WRITTEN, tenors::DEFERRED),
-        ("later", later::WRITTEN, later::DEFERRED),
+    const TABLE: &[super::Elsewhere] = &[];
+    for (name, written, elsewhere, deferred) in [
+        ("numbers", numbers::WRITTEN, TABLE, numbers::DEFERRED),
+        ("text", text::WRITTEN, TABLE, text::DEFERRED),
+        ("temporal", temporal::WRITTEN, TABLE, temporal::DEFERRED),
+        (
+            "tenors",
+            tenors::WRITTEN,
+            tenors::ELSEWHERE,
+            tenors::DEFERRED,
+        ),
+        ("later", later::WRITTEN, later::ELSEWHERE, later::DEFERRED),
     ] {
         let mut implemented = BTreeSet::new();
         for (index, native) in written.iter().enumerate() {
@@ -121,7 +127,7 @@ fn every_entry_is_a_native_candidate_of_core() {
         }
         println!(
             "{name}: {} written, {} deferred",
-            implemented.len(),
+            implemented.len() + elsewhere.len(),
             deferred.len()
         );
         for key in implemented {
@@ -131,7 +137,7 @@ fn every_entry_is_a_native_candidate_of_core() {
                 key.join(" ")
             );
         }
-        for (declaration, reason) in deferred {
+        for (declaration, reason) in elsewhere.iter().chain(deferred) {
             assert!(!reason.trim().is_empty(), "missing reason: {declaration}");
             let key = declaration_tokens(declaration);
             assert!(accounted.insert(key), "duplicate row: {declaration}");
@@ -482,4 +488,186 @@ fn unsupported_calls_name_the_missing_type_or_candidate() {
         text.contains(&format!("\nfn f{}(", declined.len())),
         "{text}"
     );
+}
+
+/// Asserts that all of `source` is written, and that the text has each of `parts`.
+fn writes(source: &str, parts: &[&str]) {
+    let (text, said) = module(source);
+    assert_eq!(said, [""; 0]);
+    for part in parts {
+        assert!(text.contains(part), "no `{part}` in\n{text}");
+    }
+}
+
+/// TYPE-17, TEN-2 to TEN-4, TEN-9: a tenor is a value of value code, and no connection
+/// carries one.
+#[test]
+fn a_tenor_is_written_in_value_code() {
+    writes(
+        "module m
+const fn later(day: date, by: tenor) -> date => day + by
+const fn twice(by: tenor) -> tenor => 2 * by + 1Y6M
+const fn open(by: tenor) -> bool => by < 3B
+const fn told(by: tenor?) -> str => format(\"{}\", by)
+",
+        &[
+            "pub fn twice(mut by: ::hgl_value_rules::tenors::Tenor)",
+            "::hgl_value_rules::tenors::Tenor::Moves { months: 18, days: 0 }",
+            "::hgl_value_rules::tenors::Tenor::BusinessDays(3)",
+            "hgl_value_rules::tenors::Tenor::plus(lhs, rhs)",
+            "temp2.push_str(&::std::string::ToString::to_string(",
+        ],
+    );
+    let (_, said) = module("module m\nfn kept(by: tenor) -> tenor => by\n");
+    assert_eq!(said, ["2: the type `tenor`"]);
+}
+
+/// TYPE-7, OPS-6, OPS-7: a number that is written in the declaration is no place, and each
+/// policy has its own form.
+#[test]
+fn an_enum_converts_from_its_numbers() {
+    writes(
+        "module m
+enum Side { buy = -4, sell }
+enum Nothing { }
+const fn read(n: i64) -> result<Side, error> => convert<Side>(n)
+const fn forced(n: i64) -> Side => convert<Side>(n, invalid: .fail)
+const fn order(n: i64) -> CmpResult => convert<CmpResult>(n, invalid: .fail)
+const fn number(of: CmpResult) -> i64 => convert<i64>(of)
+const fn nothing(n: i64) -> Nothing? => convert<Nothing>(n)
+",
+        &[
+            "::hgl_engine::Outcome<::hgl_engine::types::Member>",
+            "::hgl_engine::Outcome::numbered(match temp3 { \
+             -4_i64 => Some(::hgl_engine::types::Member::new(0, \"Side.buy\")), \
+             -3_i64 => Some(::hgl_engine::types::Member::new(1, \"Side.sell\")), \
+             _ => None::<::hgl_engine::types::Member> })",
+            ").taken(crate::at(5))?",
+            "3_i64 => Some(::hgl_value_rules::compare::CmpResult::Unordered), ",
+            ").number()",
+            "match temp3 { _ => None::<::hgl_engine::types::Member> }",
+        ],
+    );
+}
+
+/// OPS-6, OPS-7, FN-6: the four conversions of an enum over a connection, each a node.
+#[test]
+fn a_lifted_conversion_of_an_enum_is_a_node() {
+    writes(
+        "module m
+enum Side { buy = 4, sell = 7 }
+fn told(side: Side) -> str => convert<str>(side)
+fn number(side: Side) -> i64 => convert<i64>(side)
+fn read(n: i64) -> result<Side, error> => convert<Side>(n)
+fn forced(n: i64) -> Side => convert<Side>(n, invalid: .fail)
+",
+        &[
+            "([\"buy\", \"sell\"] as [&str; 2])[(p0).index() as usize]",
+            "([4, 7] as [i64; 2])[(p0).index() as usize]",
+            "type Out = ::hgl_engine::Outcome<::hgl_engine::types::Member>;",
+            ").taken(Self::DESC.at)?",
+        ],
+    );
+}
+
+/// OPS-7, OPS-8: a native takes a member of core's enums as the Rust enum of the value rules,
+/// and the null of an option. The reason of a failed conversion of octets is kept.
+#[test]
+fn a_native_takes_core_enums_and_nulls() {
+    writes(
+        "module m
+const fn whole(x: f64, rounding: Rounding) -> i64 =>
+    convert<i64>(x, rounding: rounding, invalid: .fail)
+const fn octets(data: bytes, order: ByteOrder) -> result<i64, error> =>
+    convert<i64>{order: order}(data)
+",
+        &[
+            "rounding: ::hgl_value_rules::convert::Rounding",
+            "::hgl_value_rules::convert::Rounding::HalfEven, ",
+            "nan: ::std::option::Option<i64>",
+        ],
+    );
+}
+
+/// IDX-4: a read gives the value, a held null too, or the failure of a strict read as data.
+#[test]
+fn a_dictionary_read_gives_a_result() {
+    writes(
+        "module m
+const fn read(book: dict<str, i64>, id: str) -> result<i64, error> => get(book, id)
+const fn held(book: dict<str, i64?>, id: str) -> bool => is_ok(get(book, id))
+const fn rows(book: dict<str, list<i64>>, id: str) -> list<i64> => get(book, id)
+const fn among(ids: set<str>, id: str) -> bool => id in ids
+const fn named(book: dict<str, i64>, id: str) -> bool => is_ok(get(key: id, store: book))
+const fn earlier(a: set<i64>, b: set<i64>) -> bool => a < b
+",
+        &[
+            "::hgl_engine::Outcome<i64>",
+            "::hgl_engine::collections::get_result(temp3, &temp4)",
+            // EXPR-2. Each in the order written.
+            "{ let temp4: ::hgl_engine::types::Str = id.clone(); let temp3 = &book; ",
+            ".taken(crate::at(4))?",
+        ],
+    );
+}
+
+/// COLL-6: `id in ids` of a set is a call of core's function, which looks for each member,
+/// is true at the first that is found, and is false only after the last.
+#[test]
+fn a_set_is_asked_for_a_member() {
+    let source = "module m\nconst fn among(ids: set<str>, id: str) -> bool => id in ids\n";
+    writes(source, &["::core_::in_"]);
+    let (output, _) = written(&[("m.hgl", source)]);
+    let mut files = output.files.iter();
+    let core = files.find(|file| file.path == "crates/core_/src/lib.rs");
+    let core = &core.unwrap().text;
+    let (_, function) = core.split_once("fn in_").unwrap();
+    let (before, after) = function.split_once("for member in (").unwrap();
+    // The loop ends at the first brace that stands as far in as its line.
+    let tab = before.rsplit('\n').next().unwrap();
+    assert!(tab.trim().is_empty(), "{core}");
+    let (pass, rest) = after.split_once(&format!("\n{tab}}}\n")).unwrap();
+    let mut left = pass;
+    for part in [
+        "let temp4: ::hgl_engine::types::Str = member.clone(); ",
+        "::hgl_engine::collections::get_result(temp3, &temp4)",
+        ").is_ok() {",
+        "return Ok(true);",
+    ] {
+        // Each comes after the one before it.
+        let (_, after) = left
+            .split_once(part)
+            .unwrap_or_else(|| panic!("no `{part}` there in\n{core}"));
+        left = after;
+    }
+    assert!(!pass.contains("return Ok(false);"), "{core}");
+    assert!(rest.trim_start().starts_with("return Ok(false);"), "{core}");
+}
+
+/// IDX-10: a slice of a text and of octets, in value code and over a connection, whose ends
+/// and `closed` are settings then.
+#[test]
+fn a_slice_takes_its_ends() {
+    let source = "module m
+const fn middle(text: str, n: i64) -> str => text[1:n]
+const fn both(data: bytes) -> bytes => slice{closed: .both}(data, 1, 3)
+fn head(text: str) -> str => slice(text, 0, 1)
+";
+    writes(
+        source,
+        &[
+            ": ::hgl_engine::types::Member, ",
+            "::hgl_engine::types::Member::new(0, \"ClosedEnds.begin\")",
+        ],
+    );
+    let (output, _) = written(&[("m.hgl", source)]);
+    let texts: Vec<_> = output.files.iter().map(|file| &*file.text).collect();
+    let core = texts.concat();
+    for part in [
+        "hgl_value_rules::slices::slice_str(&text, step, closed, begin, end)",
+        "hgl_value_rules::slices::slice_bytes(&data, step, closed, begin, end)",
+        "closed: ::hgl_value_rules::slices::ClosedEnds",
+    ] {
+        assert!(core.contains(part), "no `{part}` in\n{core}");
+    }
 }

@@ -8,7 +8,7 @@
 use std::marker::PhantomData;
 
 use super::{DictDelta, Record, changed, dict_literal, holding, members_text, sorted};
-use crate::composite::{Described, EntryParts, InPlace, Moved, Names};
+use crate::composite::{Described, EntryParts, InPlace, Moved, Names, Told};
 use crate::piece::{Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
@@ -131,8 +131,7 @@ impl<K: Key, P: EntryParts, D: Described> EntriesRecord<K, P, D> {
 
 /// `"VOD": Quote(..)`
 fn entry_text<K: Value>(key: &K, entry: &str) -> String {
-    let mut text = String::new();
-    key.write_text(&mut text, true);
+    let mut text = key.literal();
     text.push_str(": ");
     text.push_str(entry);
     text
@@ -140,7 +139,7 @@ fn entry_text<K: Value>(key: &K, entry: &str) -> String {
 
 fn wholes_text<K: Value, P: EntryParts>(entries: &[(K, P::Value)], names: &Names) -> String {
     let entries = entries.iter();
-    let texts = entries.map(|(key, whole)| entry_text(key, &P::text(whole, names)));
+    let texts = entries.map(|(key, whole)| entry_text(key, &whole.told(names)));
     dict_literal(&sorted(texts.collect()))
 }
 
@@ -275,6 +274,10 @@ mod tests {
             kind: Kind::Tuple,
             parts: &[("", NUMBER), ("", NUMBER)],
         };
+        // TYPE-16d, TYPE-16i. A change takes a part away by its place.
+        let mut taken = change(Moved::Given(1), Moved::Kept);
+        <Quote as EntryParts>::take_part(&mut taken, 1);
+        assert_eq!(taken, change(Moved::Given(1), Moved::Lost));
         // FMT-5. An empty tuple expectation omits the all-null update.
         assert_eq!(
             <Quote as EntryParts>::describe_change(
@@ -285,7 +288,7 @@ mod tests {
             ),
             given("delta<tuple<i64, i64>>()")
         );
-        assert_eq!(<Quote as EntryParts>::text(&quote(1, 2), &pair), "(1, 2)");
+        assert_eq!(quote(1, 2).told(&pair), "(1, 2)");
         assert_eq!(
             <Quote as EntryParts>::change_text(&change(Moved::Lost, Moved::Given(2)), &pair),
             given("delta<tuple<i64, i64>>(updated: (null, 2), removed: {0,})")
@@ -296,10 +299,7 @@ mod tests {
             kind: Kind::List,
             parts: &[("", NUMBER)],
         };
-        assert_eq!(
-            <Three as EntryParts>::text(&Row([1, 2, 3]), &list),
-            "[1, 2, 3]"
-        );
+        assert_eq!(Row([1_i64, 2, 3]).told(&list), "[1, 2, 3]");
         assert_eq!(
             <Three as EntryParts>::change_text(
                 &Row([Moved::Kept, Moved::Given(5), Moved::Lost]),

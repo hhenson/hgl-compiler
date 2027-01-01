@@ -477,7 +477,7 @@ pub struct Local {
 
 /// The endpoint that an inferred `let` of a hook holds (ERR-14). An instance
 /// that reads an operand of a call again finds it here (GEN-7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Held {
     /// The whole temporal input declared here, `let x = a`. A use of the name
     /// is a use of that input, so no statement declares the local and no
@@ -486,6 +486,22 @@ pub enum Held {
     /// A child of an input, `let x = a[0]`. The local's type is the endpoint
     /// of the child, and an [`ExprKind::BoundChild`] reads it.
     Child,
+    /// A whole entry of a pack of temporal inputs, `let x = d[0]` (FN-19). The
+    /// local's type is the one the entry is declared with, and a use of the
+    /// name reads that entry, as a plain input is read.
+    Entry(HeldEntry),
+}
+
+/// The pack entry that a `let` holds ([`Held::Entry`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldEntry {
+    /// Where the pack is declared.
+    pub pack: Location,
+    /// The entry's key. `None` until an instance fits the pack: no statement
+    /// declares the local from then on.
+    pub key: Option<PackKey>,
+    /// Where the entry is selected, the initializer of the `let`.
+    pub at: Location,
 }
 
 /// As the derived form has it, with [`Local::holds`] only where there is one.
@@ -2366,6 +2382,12 @@ pub struct ReflectedInputs {
     /// Each fixed input's original key and type. An unapplied template
     /// can leave a name unknown until the static function is supplied.
     pub prefix: Vec<(Option<PackKey>, Type)>,
+    /// GEN-17a: a position among the keys is an input's place among all the
+    /// inputs reflected, names included, as where a function type does not
+    /// name it: `const fn(scale: f64, i64)` has the keys `scale, 1`. Where
+    /// false, it is an entry's place in the function's own pack:
+    /// `total(scale: f64, values: ...f64)` has the keys `scale, 0`.
+    pub numbered_by_place: bool,
     /// The name of the pack the function given forwards, when it forwards
     /// one: what follows the types of this reflection (GEN-17).
     pub forwarded: Option<String>,
@@ -2685,6 +2707,11 @@ pub enum Form {
     /// `x[a:b:c]`: the call of `slice` that brackets are (GEN-19f). In a
     /// graph they wait for what the call by name does not (GEN-21h).
     Slice,
+    /// `{a, b}` or `{k: v}`: the call of `make_set_` or `make_dict_` that a
+    /// set or a dictionary with a connection is (EXPR-33). Where core's
+    /// candidate is selected, or no entry turns out to be a connection, the
+    /// analyser puts the literal back.
+    Written,
     /// `left + right`: a symbol between two operands.
     Binary(BinaryOperator),
     /// `-value`: a symbol before one operand.
@@ -3659,6 +3686,17 @@ impl Expr {
             while let Some(value) = root.ordinary_nullable_base() {
                 root = value;
             }
+        }
+        root
+    }
+
+    /// The root of a place that a statement assigns: [`Self::place_root`], also
+    /// through a connection of a `T?`, which an assignment in a graph does not
+    /// read (GEN-21c, condition 7).
+    pub fn assigned_root(&self) -> &Expr {
+        let mut root = self.place_root();
+        while let ExprKind::NullRead { value, .. } = &root.kind {
+            root = value.place_root();
         }
         root
     }

@@ -164,8 +164,9 @@ hgl-rust: partial
   and a tuple. The five infallible conversions between `i64`, `f64` and `bool` also lift.
 - Shared cases test scalar text, UTC conversions on both sides of the epoch, UTF-8,
   integers and octets, and rounded conversions.
-- Left: a `tenor`, an enum from and to `i64`, `f64` to `i64`, and integers from and to
-  `bytes`.
+- Value code also writes the text of a `tenor`, an enum from and to `i64`, `f64` to `i64`,
+  and integers from and to `bytes`. An enum's three conversions also lift.
+- Left: the other lifted conversions, and the text of a `Type`.
 
 ## OPS-7
 
@@ -189,7 +190,8 @@ hgl-rust: partial
   message against pinned core.
 - Value code writes the conversions of a `str` to `i64`, `f64` and `bool` and of `bytes` to
   `str`. The `result` keeps its error, and a read of it as T fails at the read.
-- Left: `rounding` and `nan`, and the conversions of an enum and of integers and `bytes`.
+- It takes `rounding`, `nan` and the order of octets. A number of no member gives
+  `convert.invalid`, as data or under `.fail`, in value code and lifted.
 
 ## OPS-8
 
@@ -221,6 +223,11 @@ analyser: done
 hgraph: done
 
 - Writes the selected candidate as it writes any node. Neither operand need be valid: the node asks for both, then the left, then the right, which a difference negates, and with neither valid it invalidates its output. A null operand of a `T?` gives way to the other side. With no value on either side and a null on one, the result is null. Tests, of `i64` and `i64?`: `lifted_observations::an_identity_sum_admits_one_operand`, `an_identity_difference_negates_a_right_operand_alone`, `an_identity_operation_of_nullables_gives_null_for_no_value`.
+
+hgl-rust: partial
+
+- Writes core's candidates with `invalid: .identity` from their HGL bodies, as any graph and node (#5303). Tests: of scalars and a `T?` of one. Those of a set and a dictionary of scalars are written from the same bodies, with no case run yet.
+- Left: a struct, a fixed list and a nullable struct, which core reads as a `result` of what has parts or through `delta_value` (#5307), and an operation that the program declares, which core would call back (#5308).
 
 ## OPS-10
 
@@ -261,6 +268,8 @@ analyser: partial
 - Requirement tests keep every supplied result or nullable operand whole across concrete and generic candidates; required calls cannot materialize implicit reads. Ordinary comparisons still select payload reads, and an integer literal compared with a result stays `i64` before widening (ERR-12, ERR-15, GEN-5). Core's nullable mixed-tuple guard is tracked separately as hgl_core#212.
 - The mixed defaults preserve exact-match ranking and abstract-parent inference. A failed `compare_` or `eq_` requirement does not freeze integer-literal precision; the agreed `list<f64>` equality fragment and concrete comparison candidates widen their literals (EXPR-5, GEN-5).
 - A constant comparison of two concrete structs uses the selected `compare_` and its defaults when the operands are available. An evaluation failure is a required-constant failure where the value is needed (GEN-7l, ERR-9). Tests in `constant_parts`.
+- A constant `==`, `!=`, `<`, `<=`, `>` or `>=` of two scalars, or of two members of an enum, waits for the candidate selected in scope where the program declares a `compare_` that may take the two (GEN-5, TST-1). That holds in a generic argument, a guard, a `requires`, a type and a called value function, and after an instance supplies an operand. Core's own `==` of two numbers stays the one selected. Where the selected `compare_` is not worked out, the argument is `generic.argument_constant` (GEN-8c). Tests: `scalar_comparisons`, SDK `demo.scoped_comparisons` (#5429).
+- Left: two cases where a test or an application declares the `compare_` (TST-1, UNIT-14). A comparison inside a written type that an instance completes, `Flag<(N < 3)>`, is settled by the ordinary candidates. So is one of two known values in the body of a function that the test calls, `flag<(1 < 2)>()`.
 - Left: mixed-type and configured constant comparisons, selected generic comparisons before their typed bodies are available, selected comparisons with `expect` before their typed bodies and checked expectations are available (FN-20), full comparison-default conformance, and native outcome-reader execution (#1050).
 
 hgraph: partial
@@ -312,7 +321,7 @@ hgraph: partial
 hgl-rust: partial
 
 - The Rust engine compares lists by length then position, tuples through arity 12 by position and concrete structs in field order. A missing part comparison leaves the composite without one. Equality uses equivalence when comparison exists (OPS-12) and part equality otherwise (OPS-2).
-- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). Two lists, tuples and dictionaries whose `<=>` is core's are equal by their parts, planned from the selected candidates without the body of `<=>` (`hgl_lower::equality::ordered`, #5205). A dictionary looks a key up after the values of the key before it are compared, so a failure there is not passed over. General comparison calls, abstract structs, dictionary order and a comparison that finds an `f64` key or set member, also in a field, remain open.
+- Ordinary set equality uses membership, including in struct fields of dictionary values (OPS-12, COLL-11, #5085). Two lists, tuples and dictionaries whose `<=>` is core's are equal by their parts, planned from the selected candidates without the body of `<=>` (`hgl_lower::equality::ordered`, #5205). A dictionary looks a key up after the values of the key before it are compared, so a failure there is not passed over. Value code orders two sets and two dictionaries by core's `<=>`, which reads each key as a result (IDX-4). General comparison calls, abstract structs and a comparison that finds an `f64` key or set member, also in a field, remain open.
 
 ## OPS-15
 
@@ -343,3 +352,7 @@ hgraph: partial
 
 - The SDK case in `window_values` checks a tick window and its eviction.
   Duration windows through `convert` still need coverage.
+
+hgl-rust: partial
+
+- `convert` of a scalar connection to a window, by ticks and by a duration, from core's HGL (#5303). Left: a value with parts or a nullable, a `result` of which has no form here, and a window that is passed on (#5252).

@@ -642,7 +642,8 @@ pub type CompareConstants = fn(
 /// A scoped selection reused by all comparisons of one type.
 #[derive(Clone, Debug)]
 pub enum ComparisonSelection {
-    /// Core structural equality compares each part.
+    /// Core structural equality compares each part. Of two scalars, core's
+    /// own equality or order is the one selected.
     Structural,
     /// A selected compare_ candidate and the site of the comparison probe.
     Selected(Answer, Location),
@@ -661,7 +662,8 @@ pub struct ComparisonSelections {
 
 /// The result of checking a constant comparison in its candidate scope.
 pub enum Comparison {
-    /// Core equality may compare the fields directly.
+    /// Core equality may compare the fields directly, and core's order two
+    /// scalars.
     Structural,
     /// The selected candidate returned a value.
     Value(ConstantValue),
@@ -673,6 +675,9 @@ pub enum Comparison {
 
 /// An operator, with the candidates in view.
 type Comparing = (Option<crate::TestCandidateScope>, BinaryOperator);
+
+/// Declarations, each by its module and its position there.
+type Declared = Arc<[(usize, usize)]>;
 
 /// The selections of [`ConstantComparisons`] for types of one key.
 type KeptComparisons = Vec<(Type, Arc<ComparisonSelection>)>;
@@ -689,12 +694,42 @@ pub struct ConstantComparisons {
     selected: RefCell<HashMap<(Comparing, TypeKey), KeptComparisons>>,
     /// Whether a view has a candidate outside core for an operator.
     declared: RefCell<HashMap<Comparing, bool>>,
+    /// The candidates of `compare_` outside core, in every view.
+    outside: RefCell<Option<Declared>>,
+    /// The types of the scalars being compared, one inside another.
+    comparing: RefCell<Vec<Type>>,
 }
 
 impl ConstantComparisons {
     /// Keep what is selected from now on.
     pub fn settle(&mut self) {
         self.settled = true;
+    }
+
+    /// The candidates of `compare_` that the program declares outside core, by
+    /// module and declaration, which `find` looks for the first time.
+    pub fn outside_core(&self, find: impl FnOnce() -> Vec<(usize, usize)>) -> Declared {
+        let kept = self.outside.borrow().clone();
+        kept.unwrap_or_else(|| {
+            let found: Declared = find().into();
+            if self.settled {
+                *self.outside.borrow_mut() = Some(found.clone());
+            }
+            found
+        })
+    }
+
+    /// What `compare` gives for two scalars of `ty`. `None` while two of that
+    /// type are being compared: a `requires` of a candidate may compare two
+    /// (GEN-3), and its own selection would ask for it again without end.
+    pub fn compare_scalars<R>(&self, ty: &Type, compare: impl FnOnce() -> R) -> Option<R> {
+        if self.comparing.borrow().contains(ty) {
+            return None;
+        }
+        self.comparing.borrow_mut().push(ty.clone());
+        let compared = compare();
+        self.comparing.borrow_mut().pop();
+        Some(compared)
     }
 
     /// What was selected for two values of `ty` in `view`.
@@ -766,7 +801,8 @@ pub enum Read {
     Defaults,
     /// FN-1: a projected value read with substituted const inputs.
     Projection,
-    /// GEN-7, GEN-19: a dot awaiting the type of its base.
+    /// GEN-7, GEN-19: a dot awaiting the type of its base, or brackets that
+    /// a program's candidate may read.
     Member,
     /// CTRL-16: the selected branch can replace a written argument.
     Branch,
@@ -818,6 +854,18 @@ pub(crate) type ReadKey = (OwnerId, Read, Location);
 /// What is known at each entry kept for its graph instance (GEN-7).
 pub type KeptEntries = HashMap<(OwnerId, Location), Vec<hir::ArgumentFact>>;
 
+/// GEN-5, GEN-7: where brackets of a graph stand, for the instance that
+/// settles what they read and selects their candidate.
+#[derive(Clone, Debug)]
+pub struct KeptBrackets {
+    /// The type that the place expects, where it says one.
+    pub expected: Option<Type>,
+    /// Whether the place is one of a lifted call (FN-12).
+    pub lifted: bool,
+    /// Whether they are the place that an assignment writes (GEN-20a).
+    pub writing: bool,
+}
+
 /// The sources retained by one body reading. HIR clones keep their typed
 /// location and role. Only the typer keeps the corresponding use. A trial
 /// can fill this table without rollback because the site depends solely
@@ -833,12 +881,18 @@ pub struct ReadSources {
     /// (ERR-3, ERR-12, TIME-4). Two readings of one keep what both know.
     /// GEN-2e: also the block tails of a field that a later one can widen.
     pub entries: Option<Arc<KeptEntries>>,
+    /// The brackets that a program's candidate may read (GEN-19), each with
+    /// its place. The last reading of one says what its place expects.
+    pub brackets: Option<Arc<HashMap<(OwnerId, Location), KeptBrackets>>>,
+    /// The dictionaries given to a lifted call whose keys wait for the
+    /// instance (EXPR-33, GEN-7). The last reading of one says whether it is.
+    pub lifted_dictionaries: Option<Arc<HashSet<(OwnerId, Location)>>>,
 }
 
 impl ReadSources {
     /// Whether the lexical graph needs to pass anything to its instances.
     pub fn is_empty(&self) -> bool {
-        self.records.is_none()
+        self.records.is_none() && self.lifted_dictionaries.is_none()
     }
 }
 
@@ -920,16 +974,16 @@ pub struct Selecting {
     /// one, and the value the generic body reads it as.
     pub arguments: Vec<Given>,
     /// The output the call asks of a candidate in the generic body
-    /// (`values::candidates::Wanted::place`).
+    /// (`values::call_terms::Wanted::place`).
     pub place: Option<Type>,
     /// GEN-3, GEN-7: project each result membership before intersecting
     /// them in a trial or an instance.
     pub result_sets: Vec<Vec<Type>>,
     /// Whether `place` is the type the call writes for the operator's
-    /// result (`values::candidates::Wanted::explicit_result`).
+    /// result (`values::call_terms::Wanted::explicit_result`).
     pub explicit_result: bool,
     /// The parameter of a value function that takes the call's result as
-    /// lifting passes it (`values::candidates::Wanted::lifted`).
+    /// lifting passes it (`values::call_terms::Wanted::lifted`).
     pub lifted: Option<LiftedPlace>,
     /// True in composition, where a call selects among the temporal
     /// candidates too (GEN-5).

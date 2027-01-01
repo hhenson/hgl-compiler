@@ -1,0 +1,18 @@
+module review.capture_error_entries
+
+# ERR-7, RED-2, RED-5 (#5365): `.error` of a `capture` is a connection too.
+# hgl-rust does not fold a list of errors yet, so this is no part of
+# `review.capture_list_entries`, which both targets run.
+# `.error` has no value until the call fails, and the fold passes it over.
+fn share(x: i64) -> i64 { when { return 12 // x } }
+fn tally(total: i64, failure: error) -> i64 { when { return total + 1 } }
+fn failures(a: i64, b: i64) -> i64 {
+    let first = capture(share, a)
+    let second = capture(share, b)
+    return reduce(tally, [first.error, second.error], 0)
+}
+test an_error_in_a_list {
+    assert eval failures([2, 0, _], [1, _, 0]) == [0, 1, 2]
+}
+
+# eval-run: compiler, 1 test: lowering a list written out with the `.error` of a capture in it, on hgraph alone #5365

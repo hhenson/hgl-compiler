@@ -185,6 +185,7 @@ impl Program {
             instance_sites: _,
             pack_branch_reports: _,
             body_tree: _,
+            left_out: _,
         } = self;
         #[cfg(any(test, feature = "test_hooks"))]
         READ_APART.set({
@@ -299,12 +300,12 @@ impl Program {
     /// The uses that `owner` has of the requirements it states, to add one.
     pub fn requirement_uses_of(&self, owner: OwnerId) -> RefMut<'_, RequirementUses> {
         self.note_undo(|| {
-            let uses = self.requirement_uses.borrow();
-            let before = uses.get(&owner).map_or(0, RequirementUses::mark);
+            let stated = self.requirement_uses.borrow();
+            let before = stated.get(&owner).map_or(0, RequirementUses::mark);
             move |program: &Program| program.restore_requirement_uses(owner, before)
         });
-        RefMut::map(self.requirement_uses.borrow_mut(), |uses| {
-            uses.entry(owner).or_default()
+        RefMut::map(self.requirement_uses.borrow_mut(), |stated| {
+            stated.entry(owner).or_default()
         })
     }
 
@@ -539,8 +540,8 @@ mod tests {
                 }
             }
             assert_eq!(state(&program), stood);
-            let uses = program.requirement_uses.borrow();
-            assert_eq!(uses.get(&owner).map_or(0, RequirementUses::mark), before);
+            let stated = program.requirement_uses.borrow();
+            assert_eq!(stated.get(&owner).map_or(0, RequirementUses::mark), before);
         }
     }
 }

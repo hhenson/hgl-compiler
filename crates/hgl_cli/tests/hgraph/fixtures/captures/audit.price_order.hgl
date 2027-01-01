@@ -1,0 +1,117 @@
+module audit.price_order
+
+# TIME-2, CAP-6: the cases that hgl_core#664 proposes, here for #5347. Written out
+# in one graph, offer_price runs at rank 1, check_price at 2 and settle_price at 3.
+# In a child, the offer and the settlement both run at the rank of the child's host.
+# The tens digit is the offer that check_price read. The units digit is the checked
+# price that settle_price read. Each read gives zero before the first write.
+
+fn forward_price(x: i64) -> i64 { when { return x } }
+
+fn offer_price(x: i64) -> i64 {
+    inject global_state
+    when {
+        put(global_state, "offer", x)
+        return x
+    }
+}
+fn check_price(x: i64) -> i64 {
+    inject global_state
+    when {
+        put(global_state, "checked", x)
+        if has(global_state, "offer") { return get<i64>(global_state, "offer") }
+        return 0
+    }
+}
+fn settle_price(x: i64) -> i64 {
+    inject global_state
+    when {
+        if has(global_state, "checked") { return get<i64>(global_state, "checked") }
+        return 0
+    }
+}
+
+fn rank_trade(x: i64) -> i64 => settle_price(forward_price(offer_price(x)))
+
+fn plain_prices(x: i64) -> i64 {
+    let last = rank_trade(x)
+    let middle = check_price(forward_price(x))
+    return 10 * middle + last
+}
+
+fn protected_prices(x: i64) -> i64 {
+    let call = capture(rank_trade, x)
+    let middle = check_price(forward_price(x))
+    return 10 * middle + call.value
+}
+
+fn outside_first(x: i64) -> i64 {
+    let middle = check_price(forward_price(x))
+    let call = capture(rank_trade, x)
+    return 10 * middle + call.value
+}
+
+fn with_selection(on: bool, x: i64) -> i64 {
+    let last = if on { rank_trade(x) } else { x }
+    let middle = check_price(forward_price(x))
+    return 10 * middle + last
+}
+
+fn protected_middle(x: i64) -> i64 {
+    let last = rank_trade(x)
+    let call = capture(check_price, forward_price(x))
+    return 10 * call.value + last
+}
+
+fn list_trade(xs: list<i64>, x: i64) -> i64 {
+    let last = map(rank_trade, xs)
+    let middle = check_price(forward_price(x))
+    return 10 * middle + last[0]
+}
+fn book_trade(xs: dict<str, i64>, x: i64) -> i64 {
+    let last = map(rank_trade, xs)
+    let middle = check_price(forward_price(x))
+    return 10 * middle + last["X"]
+}
+
+fn late_offer(x: i64) -> i64 {
+    let call = capture(rank_trade, forward_price(forward_price(x)))
+    let middle = check_price(forward_price(x))
+    return 10 * middle + call.value
+}
+
+test a_store_read_sees_the_write_at_the_preceding_rank {
+    assert eval plain_prices([7, 8]) == [77, 88]
+}
+
+# A capture of one node takes what that node takes, so it has its rank.
+test a_captured_node_runs_at_its_own_rank {
+    assert eval protected_middle([7, 8]) == [77, 88]
+}
+
+# It settles at the price checked in the cycle before. Reversing the bindings
+# changes nothing.
+test a_captured_graph_runs_whole_before_a_later_rank {
+    assert eval protected_prices([7, 8]) == [70, 87]
+    assert eval outside_first([7, 8]) == [70, 87]
+}
+
+# With two extra steps before the capture, the check runs first.
+test a_later_offer_leaves_the_previous_price_for_the_check {
+    assert eval late_offer([7, 8]) == [7, 78]
+}
+
+test a_selected_branch_runs_whole_before_a_later_rank {
+    assert eval with_selection([true, _], [7, 8]) == [70, 87]
+    assert eval with_selection([false, true, _, false, true], [1, 2, 3, 4, 5]) == [1, 21, 32, 34, 54]
+}
+
+test a_list_member_runs_whole_before_a_later_rank {
+    assert eval list_trade([[2], [3]], [7, 8]) == [20, 37]
+}
+
+test a_dictionary_member_runs_whole_before_a_later_rank {
+    assert eval book_trade([{"X": 2}, {"X": 3}], [7, 8]) == [20, 37]
+}
+
+# eval-run: compiler, 7 tests: an Hgraph capture, branch or map member runs whole at the rank of its host #5347

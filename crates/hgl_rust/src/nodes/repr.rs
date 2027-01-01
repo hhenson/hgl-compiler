@@ -6,8 +6,8 @@
 //! enum Side                 Member
 //! i64?                      Option<i64>
 //! list<T>, list<T, 3>       Vec<T>
-//! set<T>                    Vec<T>, each member once
-//! dict<K, V>                Vec<(K, V)>, each key once
+//! set<T>                    Members<T>
+//! dict<K, V>                Entries<K, V>
 //! struct { a: A, b: B }     Both<A, Both<B, ()>>
 //! tuple<A, B>               the same
 //! error, and its context    CapturedError
@@ -22,8 +22,8 @@ use hgl_lower::types::fields_of;
 use hgl_lower::wire::shape::abstract_type;
 
 use crate::collections::{Entries, Keyed};
-use crate::composites::{ERROR, OUTCOME, PATH, Shape};
-use crate::graphs::{STR, scalar_type, single_type};
+use crate::composites::{ERROR, OUTCOME, PATH, Shape, nullable_scalar};
+use crate::graphs::{STR, single_type};
 
 /// The Rust type of a `bytes`.
 pub(super) const BYTES: &str = "::std::vec::Vec<u8>";
@@ -39,15 +39,17 @@ const DEPTH: usize = 64;
 pub(super) enum Repr {
     /// A scalar, by its Rust type.
     Scalar(&'static str),
-    /// ERR-2. A success with a scalar, or a failure as data. A checked read is one
-    /// too (ERR-14).
-    Checked(&'static str),
+    /// ERR-2. A success with such a value, or a failure as data. A checked read is one
+    /// too, also of the change of an input (ERR-14).
+    Checked(Box<Repr>),
     /// ERR-4. An `error`, or the context of one.
     Error,
     /// A nullable.
     Optional(Box<Repr>),
-    /// A list, of a fixed length too, or a set.
+    /// A list, of a fixed length too.
     Elements(Box<Repr>),
+    /// The members of a set.
+    Members(Box<Repr>),
     /// The entries of a dictionary.
     Entries(Box<Repr>, Box<Repr>),
     /// The fields of a struct or the positions of a tuple.
@@ -76,20 +78,23 @@ impl Repr {
         *left = left.checked_sub(1)?;
         Some(match ty {
             Type::Result { value, error } if **error == Type::Error => {
-                Self::Checked(scalar_type(value)?)
+                Self::Checked(Box::new(Self::read(program, value, left)?))
             }
             Type::Error | Type::ErrorContext => Self::Error,
             Type::Nullable(inner) => Self::Optional(Box::new(Self::read(program, inner, left)?)),
             Type::List { element, .. } => {
                 Self::Elements(Box::new(Self::read(program, element, left)?))
             }
-            Type::Set(member) => Self::Elements(key(program, member, left)?),
+            Type::Set(member) => Self::Members(Box::new(key_part(program, member, left)?)),
             Type::Dict { key: of, value } => Self::Entries(
-                key(program, of, left)?,
+                Box::new(key_part(program, of, left)?),
                 Box::new(Self::read(program, value, left)?),
             ),
             Type::Delta(of) => match Keyed::of(of) {
                 Some(keyed) => Self::Delta(keyed),
+                // TYPE-16g. What was published, a null among them. A place that can be
+                // without a change has a nullable around it.
+                None if nullable_scalar(of).is_some() => Self::read(program, of, left)?,
                 None => Self::moved(program, of, left)?,
             },
             Type::Tuple(positions) => Self::Parts(
@@ -114,6 +119,28 @@ impl Repr {
         })
     }
 
+    /// What is expected of a value that is written to a part of the shape `shape`.
+    pub(super) fn part(shape: &Shape) -> Self {
+        match shape {
+            Shape::Leaf(ty) => Self::Scalar(ty),
+            Shape::Nullable(ty) => Self::Optional(Box::new(Self::Scalar(ty))),
+            // As value code has it. What is written to it is a value that arrives.
+            Shape::Rolling(_, arrives) => Self::Elements(Box::new(Self::part(arrives))),
+            Shape::Members(_) | Shape::List(..) => Self::Composite,
+        }
+    }
+
+    /// Whether it is a list of scalars, of enums or of the nullables of those.
+    pub(super) fn is_leaf_list(&self) -> bool {
+        let Self::Elements(of) = self else {
+            return false;
+        };
+        match &**of {
+            Self::Optional(of) => matches!(**of, Self::Scalar(_)),
+            of => matches!(of, Self::Scalar(_)),
+        }
+    }
+
     /// The change of `of`, which has parts or is a dictionary of what has. Of a part that
     /// has parts itself the engine's change does not say whether it is null, so one
     /// with such a part has no form here.
@@ -131,10 +158,10 @@ impl Repr {
     fn depth(&self) -> usize {
         match self {
             Self::Moves(Entries { shape, .. }) | Self::Moved(shape) => 1 + shape.depth(),
-            Self::Scalar(_) | Self::Checked(_) | Self::Error | Self::Delta(_) | Self::Composite => {
-                1
+            Self::Scalar(_) | Self::Error | Self::Delta(_) | Self::Composite => 1,
+            Self::Optional(of) | Self::Elements(of) | Self::Members(of) | Self::Checked(of) => {
+                1 + of.depth()
             }
-            Self::Optional(of) | Self::Elements(of) => 1 + of.depth(),
             Self::Entries(key, value) => 1 + key.depth().max(value.depth()),
             // A part is one deeper than the part before it.
             Self::Parts(parts) => {
@@ -149,13 +176,17 @@ impl Repr {
     pub(super) fn text(&self) -> String {
         match self {
             Self::Scalar(ty) => (*ty).into(),
-            Self::Checked(ty) => format!("{OUTCOME}<{ty}>"),
+            Self::Checked(of) => format!("{OUTCOME}<{}>", of.text()),
             Self::Error => ERROR.into(),
             Self::Optional(of) => format!("::std::option::Option<{}>", of.text()),
             Self::Elements(of) => format!("::std::vec::Vec<{}>", of.text()),
-            Self::Entries(key, value) => {
-                format!("::std::vec::Vec<({}, {})>", key.text(), value.text())
-            }
+            Self::Members(of) => format!("{}::Members<{}>", crate::collections::PATH, of.text()),
+            Self::Entries(key, value) => format!(
+                "{}::Entries<{}, {}>",
+                crate::collections::PATH,
+                key.text(),
+                value.text()
+            ),
             Self::Parts(parts) => parts.iter().rev().fold("()".to_owned(), |rest, part| {
                 format!("{PATH}::Both<{}, {rest}>", part.text())
             }),
@@ -174,15 +205,6 @@ impl Repr {
             _ => false,
         }
     }
-}
-
-/// The form of a member of a set or a key of a dictionary. An `f64` is one by itself
-/// alone, and only where nothing hashes it.
-fn key(program: &Program, ty: &Type, left: &mut usize) -> Option<Box<Repr>> {
-    Some(Box::new(match ty {
-        Type::Scalar(Scalar::F64) => Repr::Scalar("f64"),
-        ty => key_part(program, ty, left)?,
-    }))
 }
 
 /// COLL-11, TYPE-1. Two keys are one where they have one type and the same parts at every
@@ -214,10 +236,12 @@ fn key_part(program: &Program, ty: &Type, left: &mut usize) -> Option<Repr> {
     })
 }
 
-/// The Rust type of a scalar, a `bytes` or a member of an enum.
+/// The Rust type of a scalar, a `bytes`, a `tenor` or a member of an enum. No connection
+/// carries a `bytes` or a `tenor`: `graphs::scalar_type` has neither.
 fn scalar(ty: &Type) -> Option<&'static str> {
     match ty {
         Type::Scalar(Scalar::Bytes) => Some(BYTES),
+        Type::Scalar(Scalar::Tenor) => Some("::hgl_value_rules::tenors::Tenor"),
         _ => single_type(ty),
     }
 }

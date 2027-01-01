@@ -738,11 +738,13 @@ impl Program {
             if let ExprKind::Index { base, index } = &mut expression.kind {
                 self.place_tuple_index(base, index);
             }
-            if let ExprKind::Narrowed(local) = expression.kind
-                && crate::values::non_null_read(&locals[local].ty).as_deref()
-                    != Some(&expression.ty)
-            {
-                expression.kind = ExprKind::Local(local);
+            // TYPE-12, TYPE-14: nor is there a null to rule out where the
+            // `?` only marks omission, as a struct's fields can say.
+            if let ExprKind::Narrowed(local) = expression.kind {
+                let published = crate::values::omission_removed(self, &locals[local].ty);
+                if crate::values::non_null_read(published).as_deref() != Some(&expression.ty) {
+                    expression.kind = ExprKind::Local(local);
+                }
             }
             if node {
                 place_hook_read(self, locals, expression);
@@ -1423,7 +1425,7 @@ fn open_part(expression: &Expr, discarded: bool) -> bool {
     let generic = expression.ty.any_part(
         &|part| match part {
             Type::Parameter { .. } | Type::PackMember { .. } => true,
-            Type::Unknown => !no_value,
+            Type::Unknown | Type::Hole => !no_value,
             _ => false,
         },
         &|constant| constant.value.key().is_none(),
@@ -1491,6 +1493,18 @@ fn hidden_captures(
 ) -> (Vec<(usize, Callee)>, Option<Vec<PackInput>>) {
     let mut functions = inputs.functions.to_vec();
     let mut entries = inputs.pack_inputs.map(<[PackInput]>::to_vec);
+    // FN-17e.1: an entry that is a function parameter of the caller is not
+    // known before the caller is given it. Its slot is the caller's, and would
+    // name another parameter here, so only its kind is kept.
+    for function in (entries.iter_mut().flatten()).filter_map(|entry| entry.function.as_mut()) {
+        if let Callee::Parameter { temporal, .. } = **function {
+            *function = std::sync::Arc::new(if temporal {
+                Callee::UnreadWithConnection
+            } else {
+                Callee::Unread
+            });
+        }
+    }
     // `Arc::make_mut` copies a function that something else holds too.
     let packed = (entries.iter_mut().flatten()).filter_map(|entry| {
         let function = std::sync::Arc::make_mut(entry.function.as_mut()?);

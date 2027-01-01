@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::common::members::{Act::Set, Count, Div, MAP, dict, drive, gives};
-use crate::common::{Alone, Step, Ticks, branches::Check};
+use crate::common::branch_parts::tell;
+use crate::common::members::{Act::Set, Count, Div, MAP, dict, drive, gives, said};
+use crate::common::{Alone, Step, Ticks, branches::Check, branches::IF};
 use crate::{CapturedError, Dict, In, Join, Wiring, trial};
 
 /// A million subsequent source publications. Neither the host nor any
@@ -40,6 +41,30 @@ fn permanent_failure_retires_the_host() {
         Some(1)
     );
     run.stop().unwrap();
+}
+
+/// ERR-8.5. Each graph is asked once for each leaf that it gives on, however deep the
+/// selections around it are.
+#[test]
+fn a_failure_asks_each_graph_once_for_a_leaf() {
+    const LEAVES: usize = 8;
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (1, 0)]);
+    let on = w.replay(vec![(0, true)]);
+    let c = w.capture_with_restart(MAP, false, |p| {
+        let (x, on) = (p.outer(x), p.outer(on));
+        p.node::<Check>((), (x,));
+        p.if_then(IF, on, |p| {
+            let (x, on) = (p.outer(x), p.outer(on));
+            p.if_then(IF, on, |p| [p.outer(x); LEAVES])
+        })
+    });
+    tell(&mut w, 0, c.value[0]);
+    w.result(c.error);
+    trial::counts();
+    drive::<CapturedError>(w, |_| {}, |_, _| {}).unwrap();
+    // The part, the selection in it, and the one in that.
+    assert_eq!(trial::counts().reached, 3 * LEAVES);
 }
 
 /// ERR-8. All readers of the source are due together. The first
@@ -97,4 +122,32 @@ fn paused_map_finishes_each_due_member_once() {
         w.result(c.value);
         gives::<Dict<i64, i64>>(w, &["0 {2: 103}", "1 {1: 102, 2: 103}"]);
     }
+}
+
+/// ERR-7, TIME-3. A tick of one part wakes no node of the other one. Both tick at first,
+/// then the second alone, then the first alone.
+#[test]
+fn a_part_wakes_its_own_readers() {
+    let mut w = Wiring::new();
+    let x = w.replay(vec![(0, 1), (2, 2)]);
+    let y = w.replay(vec![(0, 7), (1, 8)]);
+    let c = w.capture(MAP, |p| [p.outer(x), p.outer(y)]);
+    for (number, part) in c.value.into_iter().enumerate() {
+        tell(&mut w, number as i64, part);
+    }
+    w.result(x);
+    said();
+    let mut nodes = Vec::new();
+    drive(
+        w,
+        |_| {
+            trial::counts();
+        },
+        |_, _: In<'_, i64>| nodes.push(trial::counts().nodes),
+    )
+    .unwrap();
+    // Both sources and the host, then for each part its node and its reader. Later the
+    // source that ticks, the host, and the two of its part.
+    assert_eq!(nodes, [7, 4, 4]);
+    assert_eq!(said(), ["0 1", "1 7", "1 8", "0 2"]);
 }

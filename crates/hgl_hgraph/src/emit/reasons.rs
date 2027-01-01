@@ -7,26 +7,8 @@ use hgl_lower::reasons::Reason;
 
 use crate::codes;
 
-// Declare each reason and put it in the test inventory in the same place.
-macro_rules! catalogue {
-    ($($name:ident = $text:literal, $rule:expr, $issue:expr;)*) => {
-        $(
-            #[doc = $text]
-            pub(super) const $name: Reason = Reason {
-                name: stringify!($name),
-                text: $text,
-                rule: $rule,
-                issue: $issue,
-                untracked: None,
-            };
-        )*
-
-        #[cfg(test)]
-        const CATALOGUE: &[&Reason] = &[$(&$name),*];
-    };
-}
-
-catalogue! {
+hgl_lower::refusal_catalogue! {
+    pub(super) CATALOGUE:
     RESULT_VALUE = "a call's result connection taken as its T", Some("ERR-15"), None;
     RESULT_NULLABLE = "a result connection taken as its `T?`", Some("ERR-15"), None;
     NULLABLE_COMPARISON = "this connection", Some("OPS-2"), None;
@@ -36,7 +18,6 @@ catalogue! {
     REDUCTION_OUTSIDE = "an ordered reduction outside temporal composition", Some("RED-5"), None;
     ADAPTOR_INSTANCE = "an adaptor with these generic arguments", Some("GEN-2"), None;
     UNWIRED_CALL = "this call of connections", Some("NATIVE-7"), None;
-    DISPATCH_ROUND_TYPE = "a `{}` across a dispatch on a round", Some("GEN-39"), Some(4586);
     DISPATCH_UNUSED = "a dispatch outside a running program", Some("GEN-39"), None;
     MESH_ASK = "a mesh ask", Some("MESH-1"), None;
     CONNECTION_HERE = "a connection here", Some("FN-3"), None;

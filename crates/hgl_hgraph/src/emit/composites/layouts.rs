@@ -1026,9 +1026,8 @@ fn type_tag(
 /// text, `Two<"x, y", "z">` and `Timed<5m>`.
 ///
 /// For an ordinary value only: a temporal value of such a struct is still
-/// declined. A `str` is written with Rust's `Debug` escapes, as
-/// `ConstantValue::key` does, which differ from HGL's literal writer
-/// (U+0000 is `\0`; #1667).
+/// declined. The text of a `str` has FMT-5's escapes. Its identity need not:
+/// it only tells values apart.
 fn value_tag(program: &Program, value: &ConstantValue) -> Option<String> {
     let identity = hgl_analyser::canonical::canonical_value(program, value)?;
     let spelling = value

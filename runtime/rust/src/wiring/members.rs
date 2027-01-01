@@ -1,8 +1,10 @@
 //! What lies between a `map` and the graph of its member, where a connection is more
-//! than one value: each of these is a node that the program does not write.
+//! than one value, and core's `keys`: each of these is a node that the program does not
+//! write.
 //!
 //! ```text
 //! a set that is split    Wiring::members       the dictionary of its members (MAP-2)
+//! `keys(dictionary)`     Wiring::keys          the set of its keys (SET-1)
 //! an entry with parts    Wiring::entry_parts   a connection for each part (TYPE-5)
 //! a result with parts    Wiring::owned_parts   the parts as one output
 //! an input given on      Wiring::owned         a copy, as an output of the member
@@ -17,13 +19,13 @@ use std::marker::PhantomData;
 use super::parts::Nth;
 use super::{PartWires, Wire, Wiring};
 use crate::branch::Single;
-use crate::composite::{EntryParts, Group, InPlace};
+use crate::composite::{EntryParts, InPlace};
 use crate::memory::{In, Out, Stamped, Stored};
-use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, WithKeys};
+use crate::piece::{ByLeaf, Cx, Fault, NodeDesc, Piece, Place, Published, WithKeys};
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
-use crate::types::Value;
+use crate::table::slots::Seen;
 use crate::views::Edited;
 
 /// A node of this file, for reports.
@@ -39,6 +41,12 @@ impl Wiring {
     /// entry ticks as the member enters, and not where it stays.
     pub fn members<K: Key>(&mut self, set: Wire<Set<K>>) -> Wire<Dict<K, K>> {
         self.node::<Members<K>>((), (set,))
+    }
+
+    /// SET-1. The keys of a dictionary as a set, core's `keys(dictionary)`. It ticks as a key
+    /// comes or goes, also one whose entry has no value (MAP-10), and not with a value.
+    pub fn keys<K: Key, V: Stored>(&mut self, dict: Wire<Dict<K, V>>) -> Wire<Set<K>> {
+        self.written::<KeySet<K, V>, 1, 0>((), (dict,), [dict.node()], [])
     }
 
     /// The parts of the member's own entry of a dictionary whose entries have parts, each
@@ -68,7 +76,7 @@ impl Wiring {
     }
 
     /// Adds the node that follows the leaf `nth` of the member's own entry, a `T`.
-    pub(crate) fn own_leaf<P: EntryParts, T: Stored + Default + Value>(
+    pub(crate) fn own_leaf<P: EntryParts, T: Stored + Default + Clone>(
         &mut self,
         entry: Wire<InPlace<P>>,
         nth: u32,
@@ -124,19 +132,55 @@ impl<K: Key> Piece for Members<K> {
     }
 }
 
+/// The keys of a dictionary ([`Wiring::keys`]).
+struct KeySet<K, V> {
+    /// A dictionary can be replaced by another in the same place.
+    seen: Seen,
+    of: PhantomData<Follows<K, V>>,
+}
+
+registered! {
+    [K: Key, V: Stored] KeySet<K, V> { Self { seen, of } }
+}
+
+impl<K: Key, V: Stored> Piece for KeySet<K, V> {
+    const DESC: &'static NodeDesc = &desc("keys");
+    type Consts = ();
+    type In = (WithKeys<Dict<K, V>>,);
+    type Out = Set<K>;
+
+    fn init((): &()) -> Result<Self, Fault> {
+        Ok(KeySet {
+            seen: Seen::default(),
+            of: PhantomData,
+        })
+    }
+
+    fn run(
+        &mut self,
+        (): &(),
+        (dict,): (In<'_, Dict<K, V>>,),
+        out: &mut Out<'_, Set<K>>,
+        _: &mut Cx<'_>,
+    ) -> Result<(), Fault> {
+        out.follow_keys(dict, &mut self.seen);
+        Ok(())
+    }
+}
+
 /// One leaf of the member's own entry ([`Wiring::entry_parts`]). It publishes as that
 /// leaf does, so a tick of another part ends here (TIME-1), also on another walk at the
 /// same time (TIME-3).
 struct OwnLeaf<P, T>(PhantomData<Follows<P, T>>);
 
-/// Stands for the types of an entry and of one of its leaves.
+/// Stands for the types of a node: an entry and one of its leaves, or a key and its entry.
 type Follows<P, T> = fn((P, T)) -> (P, T);
 
 registered! {
     [P: EntryParts, T: Stored] OwnLeaf<P, T> { Self(of) }
 }
 
-impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
+impl<P: EntryParts, T: Stored + Default + Clone> Piece for OwnLeaf<P, T> {
     const DESC: &'static NodeDesc = &desc("entry part");
     type Consts = Nth;
     type In = (ByLeaf<P>,);
@@ -174,7 +218,8 @@ impl<P: EntryParts, T: Stored + Default + Value> Piece for OwnLeaf<P, T> {
     }
 }
 
-/// The parts of a member's result as one output ([`Wiring::owned_parts`]).
+/// The parts of a member's result as one output ([`Wiring::owned_parts`]). It publishes
+/// those alone that were published or lost on this walk (TIME-3).
 struct Gathered<P>(PhantomData<fn(P) -> P>);
 
 registered! {
@@ -184,7 +229,7 @@ registered! {
 impl<P: EntryParts> Piece for Gathered<P> {
     const DESC: &'static NodeDesc = &desc("result");
     type Consts = ();
-    type In = (Group<P>,);
+    type In = (Published<P>,);
     type Out = InPlace<P>;
 
     fn init((): &()) -> Result<Self, Fault> {
@@ -194,11 +239,11 @@ impl<P: EntryParts> Piece for Gathered<P> {
     fn run(
         &mut self,
         (): &(),
-        (parts,): (P::Views<'_>,),
+        (change,): (P::Change,),
         out: &mut Out<'_, InPlace<P>>,
-        _: &mut Cx<'_>,
+        cx: &mut Cx<'_>,
     ) -> Result<(), Fault> {
-        out.change_parts(P::moved(&parts));
+        out.change_parts(change, cx);
         Ok(())
     }
 }

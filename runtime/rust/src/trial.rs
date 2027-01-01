@@ -46,6 +46,8 @@ pub(crate) struct Counts {
     pub(crate) touches: usize,
     /// Slots of sets and dictionaries that a walk over a whole one gave.
     pub(crate) walked: usize,
+    /// Leaves of a result that a graph was asked for as a `capture` failed.
+    pub(crate) reached: usize,
 }
 
 thread_local! {
@@ -54,7 +56,7 @@ thread_local! {
         Cell::new(Counts {
             words: 0, members: 0, nodes: 0, filtered: 0, asked: 0, told: 0, resolved: 0, wakes: 0,
             translations: 0,
-            member_hints: 0, hint_lookups: 0, touches: 0, walked: 0,
+            member_hints: 0, hint_lookups: 0, touches: 0, walked: 0, reached: 0,
             pending_words: 0, cleared_words: 0, end_accesses: 0,
         })
     };

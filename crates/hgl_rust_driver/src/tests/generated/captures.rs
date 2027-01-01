@@ -14,9 +14,27 @@ const MODULE: &str = "crates/m/src/lib.rs";
 #[ignore = "needs Cargo, which builds the generated crates"]
 fn captures_have_one_record_on_both_targets() {
     one_record_on_both_targets(
-        include_str!("../../../tests/goldens/captures.hgl"),
-        include_str!("../../../tests/goldens/captures.txt"),
+        include_str!("../../../tests/goldens/captures/captures.hgl"),
+        include_str!("../../../tests/goldens/captures/captures.txt"),
     );
+}
+
+/// ERR-7, RED-3, RED-5, MAP-1: a `.value` in a list written out and given to `reduce` or
+/// `map`. The fixture holds the traces, and `fixtures::captures` of `hgl_cli` runs the same
+/// file on hgraph.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_list_written_out_takes_a_part_of_a_capture() {
+    let source = include_str!(
+        "../../../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl"
+    );
+    let directory = scratch();
+    let record = record(directory.path(), &[("entries.hgl", source)]);
+    for name in ["a_value_in_a_list", "control"] {
+        let case = format!("test review.capture_list_entries::{name}\n");
+        assert!(record.contains(&case), "{record}");
+    }
+    assert_eq!(record.matches("\npassed\n").count(), 2, "{record}");
 }
 
 /// ERR-5, ERR-7, ERR-17, MAP-7: the error of a captured graph has the line of the
@@ -108,4 +126,91 @@ test wired {
         &mut output,
         include_str!("../../../tests/goldens/captures_probe.rs"),
     );
+}
+
+/// A `capture` of each kind of composite, of one to four parts.
+const COMPOSITES: &str = "module m
+struct One { x: i64 }
+struct Quote {
+    x: i64
+    y: i64
+}
+struct Three {
+    x: i64
+    y: i64
+    z: i64
+}
+struct Four {
+    x: i64
+    y: i64
+    z: i64
+    w: i64
+}
+fn one(a: i64) -> One { when { return One(x: 12 // a) } }
+fn quote(a: i64) -> Quote { when { return Quote(x: 12 // a, y: a) } }
+fn three(a: i64) -> Three { when { return Three(x: 12 // a, y: a, z: a + 1) } }
+fn four(a: i64) -> Four { when { return Four(x: 12 // a, y: a, z: a + 1, w: a + 2) } }
+fn pair(a: i64) -> tuple<i64, i64> { when { return (12 // a, a) } }
+fn listed(a: i64) -> list<i64, 2> { when { return [12 // a, a] } }
+fn quoted(a: i64) -> Quote => quote(a)
+fn swapped(q: Quote) -> Quote { when all_valid(q) { return Quote(x: q.y, y: q.x) } }
+
+fn of_one(a: i64) -> One => capture(one, a).value
+fn of_quote(a: i64) -> Quote => capture(quote, a).value
+fn of_graph(a: i64) -> Quote => capture(quoted, a).value
+fn of_three(a: i64) -> Three => capture(three, a).value
+fn of_four(a: i64) -> Four => capture(four, a).value
+fn of_pair(a: i64) -> tuple<i64, i64> => capture(pair, a).value
+fn of_list(a: i64) -> list<i64, 2> => capture(listed, a).value
+fn of_field(a: i64) -> i64 => capture(quote, a).value.y
+fn of_two(a: i64) -> Quote => capture(swapped, capture(quote, a).value).value
+fn both(q: Quote, failure: error) -> i64 {
+    when valid(q) && all_valid(q) {
+        if modified(failure) { return -1 }
+        return q.x * 100 + q.y
+    }
+}
+fn with_error(a: i64) -> i64 {
+    let seen = capture(quote, a)
+    return both(seen.value, seen.error)
+}
+
+test one_or_two_parts {
+    assert eval of_one([2, 0, 3]) == [One(x: 6), _, One(x: 4)]
+    assert eval of_quote([2, 0, 3]) == [Quote(x: 6, y: 2), _, Quote(x: 4, y: 3)]
+    assert eval of_graph([2, 0, 3]) == [Quote(x: 6, y: 2), _, Quote(x: 4, y: 3)]
+    assert eval of_pair([2, 0, 3]) == [(6, 2), _, (4, 3)]
+    assert eval of_list([2, 0, 3]) == [[6, 2], _, [4, 3]]
+    assert eval of_field([2, 0, 3]) == [2, _, 3]
+    assert eval with_error([2, 0, 3]) == [602, -1, 403]
+}
+test three_parts {
+    assert eval of_three([2, 0, 3]) == [Three(x: 6, y: 2, z: 3), _, Three(x: 4, y: 3, z: 4)]
+}
+test four_parts {
+    assert eval of_four([2, 0, 3])
+        == [Four(x: 6, y: 2, z: 3, w: 4), _, Four(x: 4, y: 3, z: 4, w: 5)]
+}
+test one_feeds_another {
+    assert eval of_two([2, 0, 3]) == [Quote(x: 2, y: 6), _, Quote(x: 3, y: 4)]
+}
+";
+
+/// ERR-7, ERR-8.5, TYPE-5: every field and element of a composite `.value` ticks, for one
+/// to four of them, alone or with `.error` read, and where one `capture` feeds another
+/// (#5375).
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn a_captured_composite_gives_all_its_parts() {
+    let directory = scratch();
+    record(directory.path(), &[("m.hgl", COMPOSITES)]);
+}
+
+/// LEX-5, TYPE-5, TIME-1. The program of the test before this one checks, and the target writes it.
+#[test]
+fn a_captured_composite_is_written() {
+    let directory = scratch();
+    let file = directory.path().join("m.hgl");
+    fs::write(&file, COMPOSITES).unwrap();
+    assert_eq!(unwritten(&file), Ok(Vec::new()));
 }

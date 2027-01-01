@@ -3,15 +3,20 @@
 //! of them with Cargo.
 
 mod branches;
+mod candidates;
 mod captures;
 mod collections;
 mod composites;
+mod core_examples;
 mod format;
+mod hooks;
+mod limits;
 mod maps;
 mod ordinary;
 mod reductions;
 mod sources;
 mod structs;
+mod traces;
 mod windows;
 
 use std::fs;
@@ -21,6 +26,7 @@ use hgl_analyser::{ParsedFile, Program, analyse};
 use hgl_diagnostics::{Diagnostics, render};
 use hgl_lexer::{lex, literal};
 use hgl_lower::Lowered;
+use hgl_parser::documentation::parse_examples;
 use hgl_parser::{Entry, Limits, parse};
 use hgl_source::SourceMap;
 
@@ -38,6 +44,12 @@ pub(crate) fn lowered<T>(files: &[(&str, &str)], look: impl FnOnce(&Lowered) -> 
 /// Lexes, validates, parses and analyses `files` with bundled core. Returns
 /// the rendered diagnostics when the front end reports an error.
 pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), String> {
+    analysed_with(files, true)
+}
+
+/// As [`analysed`], where the compiler supplies core only if `supplied` says so. The
+/// documentation examples of `files` are tests, as `hgl test` has them (SDOC-9).
+fn analysed_with(files: &[(&str, &str)], supplied: bool) -> Result<(Program, SourceMap), String> {
     let mut sources = SourceMap::new();
     let mut diagnostics = Diagnostics::new();
     let mut parsed = Vec::new();
@@ -48,9 +60,13 @@ pub(crate) fn analysed(files: &[(&str, &str)]) -> Result<(Program, SourceMap), S
         let limits = Limits::default();
         let entry = Entry::SourceFile;
         let tree = parse(&sources, file, &tokens, entry, limits, &mut diagnostics);
-        parsed.push(ParsedFile::new(file, &tree).with_source(sources.file(file).clone()));
+        let mut read = ParsedFile::new(file, &tree).with_source(sources.file(file).clone());
+        read.examples = parse_examples(&sources, file, &read.root, limits, &mut diagnostics);
+        parsed.push(read);
     }
-    parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
+    if supplied {
+        parsed.extend(supply_core(&mut sources, &mut diagnostics).unwrap());
+    }
     let program = analyse(&parsed, &mut diagnostics);
     if diagnostics.has_errors() {
         return Err(render::to_string(&sources, &diagnostics));
@@ -194,6 +210,8 @@ fn the_golden_is_what_is_written_but_for_its_nodes() {
         [
             "crates/bench_common/src/lib.rs",
             "crates/bench_scalar/src/lib.rs",
+            // UNIT-11: what the programs reach of core.
+            "crates/core_/src/lib.rs",
             "program/src/main.rs"
         ]
     );
@@ -346,7 +364,8 @@ fn taken(x: i64) -> i64 {
 }
 
 /// TIME-5, TIME-9: the first value of a cell is made before any evaluation, where nothing
-/// says what woke the node. That is named where it stands, and no Rust is written for it.
+/// says what woke the node. The analyser leaves the call unread there, which is named where
+/// it stands, and no Rust is written for it.
 #[test]
 fn a_first_value_does_not_ask_what_woke_the_node() {
     let (text, said) = module(
@@ -359,7 +378,8 @@ fn woken(x: i64) -> bool {
 fn doubled(x: i64) -> i64 { when { return x + x } }
 ",
     );
-    assert_eq!(said, ["4: `scheduled()` in the first value of a cell"]);
+    // The analyser leaves the selector unread outside a hook.
+    assert_eq!(said, ["4: an unresolved call (Unread)"]);
     assert!(text.contains("fn doubled("), "{text}");
     assert!(!text.contains("_timer_woke"), "{text}");
 }
@@ -555,9 +575,9 @@ fn each_test_calls_its_own_helper() {
 #[test]
 fn what_reaches_a_form_left_out_is_left_out() {
     let source = "module m\n\
-        fn ticks(const n: i64) -> i64\n    \
-            expect n > 0 raises \"numeric.out_of_range\"\n\
-        { yield 1us: n }\n\
+        fn ticks(const n: i64) -> i64 {\n    \
+            state seen: any = 1\n    \
+            { yield 1us: n } }\n\
         fn inner(const n: i64) -> i64 => ticks(n)\n\
         fn outer(const n: i64) -> i64 => inner(n)\n\
         fn text(value: str) -> str => value\n\
@@ -579,10 +599,10 @@ fn what_reaches_a_form_left_out_is_left_out() {
     let blocked: Vec<_> = blocked.iter().map(Option::as_deref).collect();
     assert_eq!(
         blocked,
-        [Some("3: an `expect` check"), None, None, None, None,]
+        [Some("3: the `state` cell `seen`"), None, None, None, None,]
     );
     let (output, said) = written(&[("m.hgl", source)]);
-    assert_eq!(said, ["3: an `expect` check"]);
+    assert_eq!(said, ["3: the `state` cell `seen`"]);
     let text = &output.files[0].text;
     let functions = text.matches("fn ").count();
     // `text`, `kept`, `quiet`, the bounded eval’s `at` helper and four tests.
@@ -652,11 +672,11 @@ test unbound { eval client(1) }
 }
 
 /// FN-8, FN-17, FN-19, UNIT-8, CTRL-12 and EXPR-17: label the unsupported
-/// parameter, argument or graph construct at the location it was written.
+/// parameter, argument or graph construct at the location it was written. A refusal of
+/// `graphs.rs` carries its name in the catalogue, and one in free text has none.
 #[test]
 fn graph_refusals_name_the_construct() {
-    let (_, said) = module(
-        "module m
+    let source = "module m
 fn apply(callback: fn(i64) -> i64, x: i64) -> i64 => callback(x)
 fn collect(x: i64, items: ...i64) -> i64 => x
 fn call(x: i64) -> i64 => absent(x)
@@ -671,19 +691,33 @@ fn wait(x: i64, const again: bool) -> i64 {
 }
 fn call_implicit(x: i64) -> i64 => implicit(x)
 fn implicit(x: i64, const opt: i64?) -> i64 => x
-",
-    );
+";
+    let said = lowered(&[("m.hgl", source)], |lowered| {
+        let mut diagnostics = Diagnostics::new();
+        transpile(lowered, &mut diagnostics);
+        let reports = diagnostics.as_slice().iter();
+        reports
+            .map(|report| (report.unsupported_reason, said_at(lowered, report)))
+            .collect::<Vec<_>>()
+    });
+    let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
     assert_eq!(
         said,
         [
-            "2: the callable parameter `callback` of `apply`",
-            "3: the pack parameter `items` of `collect`",
-            "5: a `null` value",
-            "5: the type `i64?`",
-            "7: a list comprehension over a collection in a graph",
-            "11: a `while` loop in a graph",
-            "14: an omitted nullable argument supplied as `null`",
-            "15: the type `i64?`",
+            (None, "2: the callable parameter `callback` of `apply`"),
+            (None, "3: the pack parameter `items` of `collect`"),
+            (Some("NULL_VALUE"), "5: a `null` value"),
+            (Some("VALUE_TYPE"), "5: the type `i64?`"),
+            (
+                Some("COMPREHENSION_COLLECTION"),
+                "7: a list comprehension over a collection in a graph"
+            ),
+            (Some("WHILE_LOOP"), "11: a `while` loop in a graph"),
+            (
+                Some("NULL_ARGUMENT"),
+                "14: an omitted nullable argument supplied as `null`"
+            ),
+            (Some("VALUE_TYPE"), "15: the type `i64?`"),
         ]
     );
 }
@@ -891,7 +925,7 @@ fn constant(const n: i64) -> i64 => n
 fn above(value: i64) -> bool => value > 1
 fn selects(xs: rolling_window<i64, 3>, on: bool) -> rolling_window<i64, 3> => if on { xs }
 fn generic<T>(value: T) -> T => value
-struct Point { x: list<i64> }
+abstract struct Point { x: list<i64> }
 fn counts(value: i64) -> i64 {
     let n = 1 + 1
     return value
@@ -1062,39 +1096,16 @@ test t {
 fn a_trace_of_another_form_is_named() {
     let forms = [
         (
-            "eval passed(x: [1us + 1us: 5])",
-            "a nonliteral time of a trace",
-        ),
-        (
             "eval passed(x: [253402300799999999us: 5])",
             "a time of a trace past the year 9999",
-        ),
-        (
-            // TST-7, ERR-19: an early key cannot hide an unsupported value.
-            "eval passed(x: [@1970-01-01T00:00Z: 1 // 0])",
-            "a cell of a trace that is no literal",
-        ),
-        (
-            "eval passed(x: [1, 1 + 1])",
-            "a cell of a trace that is no literal",
-        ),
-        (
-            "eval passed(x: [N])",
-            "a cell of a trace that is no literal",
         ),
         (
             "eval passed(x: eval passed(x: [1]))",
             "a trace that is not written out",
         ),
-        ("eval price(x: [1])", "a cell of a trace that is no literal"),
-        ("let seen = eval passed([1])", "a `let` of a trace"),
-        (
-            "assert eval passed([1]) == [N]",
-            "a cell of a trace that is no literal",
-        ),
     ];
     let mut source = String::from(
-        "module m\nconst N: i64 = 1\nfn passed(x: i64) -> i64 => x\nfn price(x: f64) -> f64 => x\n\
+        "module m\nfn passed(x: i64) -> i64 => x\n\
          fn maybe(x: i64?) -> i64? => x\ntest good { eval maybe(x: [null]) }\n",
     );
     for (index, (eval, _)) in forms.iter().enumerate() {
@@ -1102,15 +1113,11 @@ fn a_trace_of_another_form_is_named() {
     }
     let (written, said) = evals(&source);
     assert_eq!(written.len(), 1);
-    let said: Vec<_> = said
-        .iter()
-        .filter(|said| !["2: ", "5: "].contains(&&said[..3]))
-        .collect();
-    let expected = forms.iter().zip(7..);
+    let expected = forms.iter().zip(5..);
     let expected: Vec<_> = expected
         .map(|((_, what), line)| format!("{line}: {what}"))
         .collect();
-    assert_eq!(said, expected.iter().collect::<Vec<_>>());
+    assert_eq!(said, expected);
 }
 
 /// CAP-6, ERR-15. A read of the store can start a block, where Rust takes a bare block for a
@@ -1129,9 +1136,11 @@ fn saved(probe: i64) -> i64 {
 ",
     );
     assert_eq!(said, [""; 0]);
+    // A block can stand over several lines.
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for read in [
         r#"({ _run.global_state().get::<i64>("last", crate::at(5)) }).ok()"#,
-        r#"{ ({ _run.global_state().get::<i64>("a", crate::at(6)) })? }"#,
+        r#"({ _run.global_state().get::<i64>("a", crate::at(6)) })?"#,
     ] {
         assert!(text.contains(read), "{read}\n{text}");
     }
@@ -1168,7 +1177,7 @@ fn recent(x: i64) -> rolling_window<i64, 2us, 0us> {
 }
 
 /// RUN-6, CRUN-3, TST-7. A bound is any ordinary value of the test. An instant in a trace
-/// is counted from a start that is written out.
+/// is counted from the start that the run then has.
 #[test]
 fn a_bound_of_a_run_is_worked_out_in_the_test() {
     let (tests, said) = evals(
@@ -1183,9 +1192,11 @@ test instant { let begins = @2026-01-05T09:30:00Z
     eval{start: begins} passed(x: [@2026-01-05T09:30:00Z: 1]) }
 ",
     );
-    assert_eq!(
-        said,
-        ["9: an instant in a trace of a run with a computed start"]
+    assert_eq!(said, [""; 0]);
+    assert!(
+        tests[2].contains("vec![((1767605400000000 - _started), 1)]"),
+        "{}",
+        tests[2]
     );
     assert!(tests[0].starts_with("test.reach(1);\n"), "{}", tests[0]);
     assert!(
@@ -1567,15 +1578,12 @@ fn a_reached_core_refusal_is_reported() {
     let (out, said) = written(&[(
         "m.hgl",
         "module m
-export fn keep(xs: set<i64>) { null_sink(xs) }
-fn again(xs: set<i64>) { keep(xs) }
-test t { eval again([{1,}]) }
+export fn keep(xs: list<i64>) { null_sink(xs) }
+fn again(xs: list<i64>) { keep(xs) }
+test t { eval again([[1]]) }
 ",
     )]);
-    assert_eq!(
-        said,
-        ["2: the type `set<i64>` in an instance of `null_sink`"]
-    );
+    assert_eq!(said, ["2: the type `list<i64>` of the input `value`"]);
     assert!(out.tests[0].blocked.is_some());
 }
 
@@ -1600,18 +1608,46 @@ fn g(xs: set<i64>) -> i64 => reduce{associative: true, commutative: true}(sum, x
     });
 }
 
-/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
-/// its run diagnostic. The module's own test is registered once.
+/// UNIT-13, UNIT-14, TST-1: a module's test that reads a constant is
+/// written once, with the value it has without the application (#5296).
 #[test]
-fn tests_of_applications_with_distinct_constants() {
+fn a_modules_test_reads_its_constant_without_an_application() {
+    let lib = "module z\nexport operator o<T>(x: T) -> T\nimpl const fn o<T>(x: T) -> T => x\nconst base: i64 = o(3)\ntest alone { assert base == 3 }\n";
+    let p = "application p\nuse z::{o}\nimpl const fn o(x: i64) -> i64 => x * 2\ntest own { assert o(3) == 6 }\nfn g() -> i64 => 1\neval g()\n";
+    let (output, _) = written(&[("z.hgl", lib), ("p.hgl", p)]);
+    let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
+    assert_eq!(tests, ["p::own", "z::alone"]);
+    // The first program is the modules alone, and the second the application's.
+    let files = output.files.iter();
+    let with_tests: Vec<_> = files
+        .filter(|file| file.text.contains("pub mod tests"))
+        .map(|file| file.path.as_str())
+        .collect();
+    let [alone, own] = with_tests.as_slice() else {
+        panic!("{with_tests:?}");
+    };
+    assert!(alone.contains("view0_z"), "{alone}");
+    assert!(own.contains("view1_p"), "{own}");
+}
+
+/// Two applications `p` and `q` in which a constant of the module `z` differs, so that
+/// each has a view of its own (UNIT-13, UNIT-14). The texts of `z`, `p` and `q`.
+fn two_applications() -> [String; 3] {
     let lib = "module z\nexport operator o(x: i64) -> i64\nconst base: i64 = o(3)\ntest shared { assert true }\n";
     let app = |name: &str, by: i64| {
         format!(
             "application {name}\nuse z::{{o}}\nimpl const fn o(x: i64) -> i64 => x * {by}\ntest own {{ assert true }}\nfn g() -> i64 => 1\neval g()\n"
         )
     };
-    let (p, q) = (app("p", 1), app("q", 7));
-    let (output, reports) = written(&[("z.hgl", lib), ("p.hgl", &p), ("q.hgl", &q)]);
+    [lib.to_owned(), app("p", 1), app("q", 7)]
+}
+
+/// UNIT-13, UNIT-14, TST-1: each application still has its tests and
+/// its run diagnostic. The module's own test is registered once.
+#[test]
+fn tests_of_applications_with_distinct_constants() {
+    let [z, p, q] = two_applications();
+    let (output, reports) = written(&[("z.hgl", &z), ("p.hgl", &p), ("q.hgl", &q)]);
     let tests: Vec<_> = output.tests.iter().map(crate::Test::identity).collect();
     assert_eq!(tests, ["p::own", "q::own", "z::shared"]);
     assert_eq!(

@@ -72,8 +72,7 @@ const fn same(a: tuple<Grade, i64>, b: tuple<Grade, i64>) -> bool => a == b
 
 /// OPS-12, OPS-14, COLL-11: two dictionaries and two tuples that have a `<=>` of core's are
 /// compared part by part, and the body of that `<=>` is not needed. The values of a key
-/// are compared before the next key is looked up. An `f64` key or member has no form, also
-/// in a field, since the engine has no hash of one.
+/// are compared before the next key is looked up.
 #[test]
 fn collections_that_core_orders_are_compared_by_their_parts() {
     let (text, said) = module(
@@ -95,21 +94,6 @@ const fn pair(a: tuple<i64, str>, b: tuple<i64, str>) -> bool => a == b
             "(temp3 == temp4)",
         ],
     );
-    let (text, _) = module(
-        "module m
-const fn levels(a: dict<f64, i64>, b: dict<f64, i64>) -> bool => a == b
-",
-    );
-    assert!(!text.contains("same_entries"), "{text}");
-    let (text, said) = module(
-        "module m
-struct Group { members: set<f64> }
-const fn grouped(a: dict<str, Group>, b: dict<str, Group>) -> bool => a == b
-const fn alike(a: Group, b: Group) -> bool => a == b
-",
-    );
-    assert!(!said.is_empty());
-    assert!(!text.contains("same_members"), "{text}");
 }
 
 /// UNIT-13: a constant that is computed is a function that keeps its value.
@@ -135,8 +119,7 @@ const fn total() -> i64 => TOTAL + STEP
     assert!(!text.contains("fn STEP("), "{text}");
 }
 
-/// What is left is named where it stands: a field that takes its default, and a call
-/// that changes a list.
+/// What is left is named where it stands: a field that takes its default.
 #[test]
 fn every_other_form_of_an_ordinary_value_is_named() {
     let (_, said) = module(
@@ -146,20 +129,9 @@ struct Point {
     y: i64 = 2
 }
 const fn point() -> Point => Point(x: 1)
-const fn grown(x: i64) -> list<i64> {
-    var xs: list<i64> = []
-    append(xs, x)
-    return xs
-}
 ",
     );
-    assert_eq!(
-        said,
-        [
-            "6: a `Typed` expression",
-            "9: `Pass::Place` in a call of `append`",
-        ]
-    );
+    assert_eq!(said, ["6: a `Typed` expression"]);
 }
 
 /// UNIT-13, CTRL-10: the statements of a block in an initializer are written.
@@ -290,17 +262,18 @@ fn a_function_that_is_left_out_makes_no_circle() {
         let head = "module grades\nuse lower::{same}\n";
         GRADES.replacen("module grades\n", head, 1) + more
     };
-    let grown = "const fn grown(x: i64) -> list<i64> {
-    var xs: list<i64> = []
-    append(xs, x)
-    return xs
+    // A field that takes its default is not written.
+    let unwritten = "struct Point {
+    x: i64
+    y: i64 = 2
 }
-const fn helper() -> bool => same(1, 1) && len(grown(1)) == 1
+const fn point() -> Point => Point(x: 1)
+const fn helper() -> bool => same(1, 1) && point().x == 1
 ";
     let helper = "const fn helper() -> bool => same(1, 1)\n";
     let back = Some(BACK.to_owned());
     let cases = [
-        (grades(grown), [None, None], true),
+        (grades(unwritten), [None, None], true),
         (grades(helper), [back.clone(), back], false),
     ];
     for (grades, wanted, used) in cases {
@@ -348,7 +321,7 @@ test other { assert same_right(Left(rank: 1, note: \"a\"), Left(rank: 1, note: \
     assert!(uses(&made, "left", "right") && !uses(&made, "right", "left"));
 }
 
-/// EXPR-9, ERR-6. Repeated reads of a value parameter share a lookup index.
+/// EXPR-9, ERR-6. Repeated reads use the index stored with the parameter.
 #[test]
 fn a_dictionary_loop_reuses_positions() {
     let (text, said) = module(
@@ -364,9 +337,8 @@ const fn total(d: dict<i64, i64>) -> i64 {
     holds(
         &text,
         &[
-            "OnceCell",
-            ".get_or_init(",
-            ".get(&temp4)",
+            "::hgl_engine::collections::Entries<i64, i64>",
+            "::hgl_engine::collections::entry(temp3, &temp4).cloned()",
             "value.missing_key",
         ],
     );

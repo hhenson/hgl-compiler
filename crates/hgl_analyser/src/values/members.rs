@@ -14,21 +14,22 @@ use std::collections::HashSet;
 use super::Written;
 use crate::body::{
     Site, Term, TermKey,
-    terms::{CoreName, Head, NameKey, Operand, Primitive},
+    terms::{Aggregate, CoreName, Head, NameKey, Operand, Primitive},
     walk,
 };
 use hgl_diagnostics::{Category, Location};
 use hgl_source::Span;
 
 use super::call_terms::GivenTerms;
-use super::candidates::Given;
+use super::candidates::{Given, Key};
 use super::constants::INTEGER;
 use super::dependent_packs::MemberFault;
 use super::expressions::ExpressionFit;
-use super::fit::{hook_payload_type, is_atomic_field, not_null, open, placed, whole};
+use super::fit::{hook_payload_type, is_atomic_field, no_context, not_null, placed, whole};
 use super::forms::{atomic_payload, index_collection, index_result, received_type};
-use super::held::{held_type, struct_with_a_window};
+use super::held::held_type;
 use super::pack_lengths::pack_member_at;
+use super::places::{missing_element, owner_shape, takes_brackets};
 use super::read_state::{BoundPack, PackSlice};
 use super::requirements::{HasPart, PartUse};
 use super::unification::type_pack;
@@ -40,6 +41,7 @@ use super::{Read, SourceUse, Typer};
 use crate::constant::Fault;
 use crate::hir::{Body, Callee, Expr, ExprKind, Hook, PackKey, Value, ValueCategory};
 use crate::program::{Binding, DeclarationKind, OperatorRef, Program};
+use crate::program_tables::KeptBrackets;
 
 use crate::types::{Argument, Constant, ConstantValue, Detail, NamedKind, Pack, Scalar, Type};
 use crate::{codes, error};
@@ -457,43 +459,6 @@ impl Typer<'_> {
         self.read_child_leaf(node, value, names_fields, admission)
     }
 
-    /// ERR-14, TIME-1: a read of the whole pack entry whose endpoint the
-    /// inferred `let` `local` holds, written at `node`. It is judged as a read
-    /// of the entry itself. A part of it, `held.bid`, is a child's read, and a
-    /// further `let` or an endpoint operation reads nothing.
-    pub(super) fn held_entry_read(&mut self, local: crate::hir::LocalId, node: Written<'_>) {
-        let at = node.at();
-        let Some(origin) = self.flow.bound_children().get(&local) else {
-            return;
-        };
-        let (pack, Some(key), Some([])) =
-            (origin.input, origin.entry.clone(), origin.steps.as_deref())
-        else {
-            return;
-        };
-        let ty = self.flow.locals()[local].ty.clone();
-        if self.is_reference(pack)
-            || self.modes.naming() == Some(at)
-            || self.modes.binding_child() == Some(at)
-            || self.reads_children()
-                && (self.continues_chain(node, &ty) || self.names_fields(node, &ty))
-        {
-            return;
-        }
-        let whole = self.requires_whole_admission(&ty)
-            && !self.modes.relays(at, &ty)
-            && !self.tested_for_null(node);
-        // The report names the entry, as the guard it asks for does.
-        let name = &self.flow.locals()[pack].name;
-        let written = match &key {
-            EntryKey::Key(PackKey::Position(position)) => format!("{name}[{position}]"),
-            EntryKey::Key(PackKey::Name(entry)) => format!("{name}[\"{entry}\"]"),
-            EntryKey::FromEnd(position) => format!("{name}[-{position}]"),
-            EntryKey::Parameter(_) | EntryKey::Sliced => node.text().to_string(),
-        };
-        self.admitted_payload_read(pack, at, whole, Some((Some(key), written)));
-    }
-
     /// FN-1: only a reread with substituted inputs can need the original
     /// binding of a projection base after it has become a typed aggregate.
     pub(super) fn projection_base(&mut self, base: Written<'_>) -> Expr {
@@ -591,7 +556,7 @@ impl<'a> Typer<'a> {
         let deferred_graph = self.modes.graph()
             && !matches!(base.kind, ExprKind::Unread)
             && not_null(Some(&base.ty)).is_some_and(|ty| match ty {
-                Type::Unknown => true,
+                Type::Unknown | Type::Hole => true,
                 // ERR-3: a lexical guard proves a variant only when the
                 // result settles to an ordinary value.
                 Type::Result { .. } if matches!(name, "value" | "error") => {
@@ -722,9 +687,75 @@ impl<'a> Typer<'a> {
             })
     }
 
+    /// GEN-7, GEN-19: the dot or the brackets `value`, read again where a
+    /// graph's instance has settled what it waited for. `None` where it
+    /// still waits, and for brackets that are the language's own.
+    pub(super) fn settle_projection(&mut self, value: &Expr) -> Option<(ExprKind, Type)> {
+        match &value.kind {
+            ExprKind::DeferredMember {
+                base,
+                name,
+                at,
+                variant_proven,
+                instance_name: None,
+                expected,
+                lifted_call,
+                writing,
+            } => self.settle_member(
+                base,
+                name,
+                *at,
+                *variant_proven,
+                (expected.as_deref(), *writing),
+                *lifted_call,
+            ),
+            ExprKind::Index { base, index } => self.settle_brackets(base, index, value.at),
+            _ => None,
+        }
+    }
+
+    /// GEN-5, GEN-7: selects the candidate of `getitem_` that brackets at
+    /// `at` call, once the types and the categories of both operands are
+    /// known. A key that takes its type from its place is read there.
+    fn settle_brackets(
+        &mut self,
+        base: &Expr,
+        index: &Expr,
+        at: Location,
+    ) -> Option<(ExprKind, Type)> {
+        let kept = self.kept_brackets(at)?.clone();
+        let node = self.retained_operand(Read::Member, at)?;
+        let (source, key) = (
+            node.operand(Operand::Base)?.retain(),
+            node.operand(Operand::Key)?.retain(),
+        );
+        if kept.writing || !self.asks_candidate(&source, base) {
+            return None;
+        }
+        let operator = self.bracket_operator()?;
+        let given = vec![
+            self.given_as_read(0, source, base.clone()),
+            self.given_as_read(1, key, index.clone()),
+        ];
+        if given.iter().any(|given| self.operand_waits(given, true)) {
+            return None;
+        }
+        // What takes its type from the candidate is read again there.
+        self.index_instance_locals();
+        let map: Vec<_> = (self.env.instance().iter())
+            .map(|(at, argument)| (*at, argument))
+            .collect();
+        let expected = kept.expected.map(|ty| substitute_within(&ty, &map));
+        let lifted = kept.lifted.then_some(at);
+        let called = (operator, CoreName::GetItem.identity());
+        Some(self.with_position(Modes::LIFTED_CALL, lifted, |typer| {
+            typer.call_part(called, given, at, expected.as_ref())
+        }))
+    }
+
     /// Replay a projection when its input becomes concrete. A saved
     /// ERR-3 guard can prove a variant only of an ordinary result.
-    pub(super) fn settle_member(
+    fn settle_member(
         &mut self,
         base: &Expr,
         name: &str,
@@ -956,7 +987,7 @@ impl<'a> Typer<'a> {
         } = whole
         else {
             let part = Part::Member(name, origin, writing);
-            let Some(stated) = self.known_part(&base, &part, at) else {
+            let Some(stated) = self.known_part(&base, &part, at, request.0) else {
                 return (ExprKind::Unread, Type::Unknown);
             };
             if self.defer_dependent_member(whole, origin, at)
@@ -1013,7 +1044,7 @@ impl<'a> Typer<'a> {
             // TYPE-9: an inferred field may become a scalar. Where
             // even its shape is open, wait to decide whether it is atomic.
             match &ty {
-                Type::Unknown => Type::Unknown,
+                Type::Unknown | Type::Hole => Type::Unknown,
                 Type::Nullable(payload) | Type::Delta(payload) if **payload == Type::Unknown => {
                     Type::Unknown
                 }
@@ -1138,7 +1169,8 @@ impl<'a> Typer<'a> {
         // diagnoses it at the member's name.
         let lifted = self.modes.lifts_call(projection_at).then_some(at);
         self.with_position(Modes::LIFTED_CALL, lifted, |typer| {
-            typer.call_member(operator, given, at, expected)
+            let called = (operator, CoreName::GetAttr.identity());
+            typer.call_part(called, given, at, expected)
         })
     }
 
@@ -1210,11 +1242,14 @@ impl<'a> Typer<'a> {
     /// a window, or the value a dictionary has for a key (EXPR-7; ERR-6: "Ordinary/atomic
     /// dictionary brackets ... are strict point-in-time reads"), or a
     /// pack entry under a constant key (FN-19).
-    /// `fixed_list_result` is the destination of a direct publication (TIME-7).
+    /// A program's candidate reads any other type (GEN-19), and is asked for
+    /// the type `expected` of the place. `publishes_list` marks the
+    /// destination of a direct publication (TIME-7).
     pub(super) fn index(
         &mut self,
         node: Written<'_>,
-        fixed_list_result: Option<&Type>,
+        expected: Option<&Type>,
+        publishes_list: bool,
     ) -> (ExprKind, Type) {
         let (Some(base), Some(index)) = (node.operand(Operand::Base), node.operand(Operand::Key))
         else {
@@ -1247,6 +1282,9 @@ impl<'a> Typer<'a> {
                 && input
                 && !child
                 && self.modes.naming() != Some(root.at())
+                // ERR-14: an inferred `let` holds the entry's endpoint and reads
+                // nothing. Each use of its name is judged ([`Typer::hold_entry`]).
+                && self.modes.binding_child() != Some(at)
             {
                 // FN-19 selects one input. In a hook its payload has
                 // the same admission and lifecycle requirements (TIME-1,
@@ -1273,18 +1311,10 @@ impl<'a> Typer<'a> {
                     // admission. A whole copy still needs all_valid (TIME-1).
                     let passes_on = self.reads_children()
                         && !self.is_reference(pack)
-                        && fixed_list_result == Some(&ty);
+                        && publishes_list
+                        && expected == Some(&ty);
                     let needs_all_valid = !passes_on && super::children::read_whole_all_valid(&ty);
-                    // ERR-14: an inferred `let` that keeps the entry's endpoint
-                    // reads nothing. Each use of the name is judged
-                    // ([`Typer::held_entry_read`]).
-                    let holds_endpoint = self.modes.binding_child() == Some(at)
-                        && key.is_some()
-                        && !self.is_reference(pack)
-                        && !matches!(struct_with_a_window(self.env.program, &ty), Ok(None));
-                    if !holds_endpoint {
-                        self.pack_input_read(pack, key, node, needs_all_valid);
-                    }
+                    self.pack_input_read(pack, key, node, needs_all_valid);
                 }
                 self.signal_read(pack, at, Some((&ty, node.text())));
             }
@@ -1297,24 +1327,168 @@ impl<'a> Typer<'a> {
             };
             return (kind, ty);
         }
-        let base = self.projection_base(base);
-        self.index_of(base, index, None)
+        let base = if self.modes.writing_member() == Some(node.at()) {
+            self.projection_base(base)
+        } else {
+            self.bracket_base(base)
+        };
+        if !index_collection(owner_shape(&base.ty)) {
+            self.keep_brackets(node, expected);
+        }
+        self.index_of(base, index, None, expected)
+    }
+
+    /// What brackets read, where no assignment writes them. GEN-5, GEN-19: a
+    /// container that takes its type from its place, `.buy` or
+    /// `Box(value: .buy)`, takes it from the candidate, as the argument of the
+    /// call by name does. It is then read with nothing expected of it. Any
+    /// other is read once.
+    fn bracket_base(&mut self, node: Written<'_>) -> Expr {
+        let source = node.retain();
+        let mark = self.mark();
+        let base = self.projection_base(node);
+        let clean = self.results.diagnostics.len() == mark.results.diagnostics;
+        if clean && !self.typed_in_place(&source, &base)
+            || index_collection(owner_shape(&base.ty))
+            || written_row(&source)
+            || source.projection()
+            || self.bracket_operator().is_none()
+            || !self.may_reread()
+        {
+            return base;
+        }
+        self.take_back(mark, false);
+        let mark = self.mark();
+        let read = self.read_source(&source, Some(&Type::Unknown));
+        if self.results.diagnostics.len() != mark.results.diagnostics {
+            return read;
+        }
+        if self.typed_in_place(&source, &read) {
+            // The candidate's reading is the one that stands.
+            self.take_back(mark, true);
+            return read;
+        }
+        if self.asks_candidate(&source, &read) {
+            return read;
+        }
+        // What the first reading reported is no candidate's to settle.
+        self.take_back(mark, false);
+        self.projection_base(node)
+    }
+
+    /// GEN-19, condition 5: whether brackets of `base`, written as `source`,
+    /// ask the candidates of a program: its type is none of the language's
+    /// own, or only a candidate says it.
+    fn asks_candidate(&self, source: &SourceUse, base: &Expr) -> bool {
+        takes_brackets(&base.ty)
+            || matches!(base.ty, Type::Unknown)
+                && !written_row(source)
+                && self.typed_in_place(source, base)
+    }
+
+    /// GEN-7, GEN-19: keeps the brackets `node`, which a program's candidate
+    /// may read: their source, which tells them from a written call, and for
+    /// a graph's instance the place they stand in.
+    fn keep_brackets(&mut self, node: Written<'_>, expected: Option<&Type>) {
+        let at = node.at();
+        self.retain_read(Read::Member, at, node);
+        if !self.modes.graph() {
+            return;
+        }
+        let kept = KeptBrackets {
+            expected: expected.filter(|ty| !no_context(ty)).cloned(),
+            lifted: self.modes.lifts_call(at),
+            writing: self.modes.writing_member() == Some(at),
+        };
+        let brackets = self.sources.brackets.get_or_insert_default();
+        std::sync::Arc::make_mut(brackets).insert((node.site().owner, at), kept);
+    }
+
+    /// The place kept of the brackets at `at` ([`Typer::keep_brackets`]).
+    fn kept_brackets(&self, at: Location) -> Option<&KeptBrackets> {
+        let owner = self.env.read_root().owner;
+        self.sources.brackets.as_ref()?.get(&(owner, at))
+    }
+
+    /// GEN-20a: whether the brackets at `at` are kept as an assigned place.
+    pub(super) fn assigns_brackets(&self, at: Location) -> bool {
+        self.kept_brackets(at).is_some_and(|kept| kept.writing)
+    }
+
+    /// Core's `getitem_`, where a program declares a candidate of it.
+    fn bracket_operator(&mut self) -> Option<OperatorRef> {
+        let operator = self
+            .selection
+            .identity(self.env.program, CoreName::GetItem.identity())?;
+        (!self.value_candidates(operator).is_empty()).then_some(operator)
+    }
+
+    /// GEN-19, condition 5: the call of `getitem_` that the brackets around
+    /// `index` are, of a `base` whose brackets are not the language's.
+    /// `read` is the key where it has been read. `None` leaves them to
+    /// [`Typer::check_index_base`]: no candidate is declared, or an
+    /// assignment writes them.
+    fn candidate_element(
+        &mut self,
+        base: &Expr,
+        index: Written<'_>,
+        read: Option<&Expr>,
+        (expected, writing): (Option<&Type>, bool),
+    ) -> Option<(ExprKind, Type)> {
+        let key = index.retain();
+        let place = key.parent()?;
+        let source = place.operand(Operand::Base)?;
+        // An assignment reads nothing (GEN-20e).
+        if writing || !self.asks_candidate(&source, base) {
+            return None;
+        }
+        let operator = self.bracket_operator()?;
+        let mark = self.mark();
+        let given = [
+            self.given_as_read(0, source, base.clone()),
+            match read {
+                Some(read) => self.given_as_read(1, key, read.clone()),
+                None => self.give(Key::Position(1), key),
+            },
+        ];
+        // GEN-7: an operand can gain its type from a selection that only an
+        // instance of this graph makes. The brackets wait for it.
+        if self.modes.graph() && given.iter().any(|given| self.operand_waits(given, false)) {
+            self.take_back(mark, false);
+            let (key, source) = self.index_key(index, &base.ty);
+            self.retain_read(Read::Key, key.at, index.to(source));
+            let kind = ExprKind::Index {
+                base: Box::new(base.clone()),
+                index: Box::new(key),
+            };
+            return Some((kind, Type::Unknown));
+        }
+        let called = (operator, CoreName::GetItem.identity());
+        Some(self.call_part(called, given.into(), place.at(), expected))
     }
 
     /// `base[index]` with `base` already read. GEN-19d: a call of
     /// `getitem_` by name reads through here as well, with the index read
     /// too, as `read`, where the call's arguments settled in a graph's
-    /// instance (GEN-7).
+    /// instance (GEN-7). `expected` is asked of a program's candidate alone.
     pub(super) fn index_of(
         &mut self,
         base: Expr,
         index: Written<'_>,
         read: Option<Expr>,
+        expected: Option<&Type>,
     ) -> (ExprKind, Type) {
+        let writing = self.modes.writing_member().is_some_and(|target| {
+            (index.retain().parent()).is_some_and(|place| place.at() == target)
+        });
+        let request = (expected, writing);
+        if let Some(called) = self.candidate_element(&base, index, read.as_ref(), request) {
+            return called;
+        }
         // ERR-15, ERR-12: what an index is read from expects the T: a
         // result's, and a nullable's of a type that brackets read.
         let base = self.index_receiver(base);
-        self.check_index_base(&base.ty, base.at);
+        let readable = self.check_index_base(&base.ty, base.at, writing);
         self.check_element_read(&base);
         let (mut value, source) = match read {
             Some(value) => (value, index.used),
@@ -1323,16 +1497,16 @@ impl<'a> Typer<'a> {
         // ERR-12, ERR-15: the index is fitted first, so a nullable or
         // result index is checked as the payload it reads (FN-3).
         value = self.fit_index_operand(value, &base.ty);
-        let writing = self.modes.writing_member().is_some_and(|target| {
-            (index.retain().parent()).is_some_and(|place| place.at() == target)
-        });
+        if !readable {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         let part = Part::Element {
             index,
             source,
             key: &value,
             writing,
         };
-        let Some(stated) = self.known_part(&base, &part, base.at) else {
+        let Some(stated) = self.known_part(&base, &part, base.at, expected) else {
             return (ExprKind::Unread, Type::Unknown);
         };
         let ty = if matches!(atomic_payload(&base.ty), Type::Tuple(_)) {
@@ -1357,7 +1531,15 @@ impl<'a> Typer<'a> {
     /// type that the `requires` lists is judged as the body written with it,
     /// and each instance judges the one it has (GEN-7e). The answer is the type
     /// that a named requirement gives the part, unknown where none does.
-    fn known_part(&mut self, base: &Expr, part: &Part<'_>, at: Location) -> Option<Type> {
+    /// A candidate is asked for the type `expected` of the place (GEN-5).
+    fn known_part(
+        &mut self,
+        base: &Expr,
+        part: &Part<'_>,
+        at: Location,
+        expected: Option<&Type>,
+    ) -> Option<Type> {
+        let expected = expected.filter(|ty| !no_context(ty));
         let of = index_base_shape(&base.ty);
         let declared = match of {
             Type::Parameter { at, .. } => *at,
@@ -1389,7 +1571,7 @@ impl<'a> Typer<'a> {
         } else if let Some(found) = self.known_parts.get(&written).and_then(|found| {
             found
                 .iter()
-                .find(|found| found.answers(&base.ty, key, writing))
+                .find(|found| found.answers(&base.ty, key, expected, writing))
         }) {
             // The key of an element is read again as the key of each listed
             // type, and several conditions can lead to one type.
@@ -1416,6 +1598,7 @@ impl<'a> Typer<'a> {
             of,
             operator,
             key,
+            expected,
             member: matches!(part, Part::Member(..)),
             writing,
             assigned: writing || changing.is_some() && changing == place,
@@ -1463,6 +1646,7 @@ impl<'a> Typer<'a> {
         found.push(KnownPart {
             base: base.ty.clone(),
             key: key.clone(),
+            expected: expected.cloned(),
             writing,
             known: known.clone(),
             read_only,
@@ -1569,7 +1753,7 @@ impl<'a> Typer<'a> {
         let key = match part {
             Part::Element {
                 index, source, key, ..
-            } => Given::read(1, index.to(*source).retain(), (*key).clone()),
+            } => self.given_as_read(1, index.to(*source).retain(), (*key).clone()),
             Part::Member(name, origin, _) => {
                 let (_, written, _) = self.member_operands(operator, *origin)?;
                 Given::read(1, written.retain(), written_name(name, at))
@@ -1603,7 +1787,12 @@ impl<'a> Typer<'a> {
         };
         let mark = self.mark();
         let reported = self.results.diagnostics.len();
-        self.call_member(operator, given, at, None);
+        self.call_part(
+            (operator, part_identity(part, wanted.writing)),
+            given,
+            at,
+            wanted.expected,
+        );
         let takes = self.results.diagnostics.len() == reported;
         self.take_back(mark, false);
         takes
@@ -1651,12 +1840,17 @@ impl<'a> Typer<'a> {
         let (kind, read) = match part {
             Part::Element { index, key, .. } => {
                 // A key that is already what the type takes is not read again.
-                let fits = index_operand(&base.ty)
-                    .is_some_and(|(expected, _)| expected.without_key_parts() == key.ty);
-                self.index_of(base.clone(), *index, fits.then(|| (*key).clone()))
+                // No candidate says more of one whose type is known.
+                let fits = match index_operand(&base.ty) {
+                    Some((expected, _)) => expected.without_key_parts() == key.ty,
+                    None => takes_brackets(&base.ty) && whole(&key.ty),
+                };
+                let read = fits.then(|| (*key).clone());
+                self.index_of(base.clone(), *index, read, wanted.expected)
             }
             Part::Member(name, origin, writing) => {
-                self.member_value(base.clone(), name, at, false, *origin, (None, *writing))
+                let request = (wanted.expected, *writing);
+                self.member_value(base.clone(), name, at, false, *origin, request)
             }
         };
         let has = self.results.diagnostics.len() == reported;
@@ -2030,31 +2224,15 @@ impl<'a> Typer<'a> {
         (ExprKind::DeferredPackRead, ty)
     }
 
-    /// EXPR-7: brackets read a type whose elements stand in an order, or a
-    /// dictionary. A base whose payload shape is known must be one of them.
-    pub(super) fn check_index_base(&mut self, ty: &Type, at: Location) {
-        let shape = index_base_shape(ty);
-        if open(shape)
-            || matches!(shape, Type::Parameter { .. } | Type::PackMember { .. })
-            || index_collection(shape)
-        {
-            return;
-        }
-        let message = if matches!(shape, Type::Set(_)) {
-            format!(
-                "this is `{shape}`, and a set has no element at an index: brackets read \
-                 {BRACKETS_READ}"
-            )
-        } else {
-            format!("this is `{shape}`. Brackets read {BRACKETS_READ}")
+    /// EXPR-7, GEN-19: brackets read a type whose elements stand in an order,
+    /// a dictionary, or a type that a candidate reads. False where the
+    /// shape of `ty` is known and is none of them, which is reported.
+    pub(super) fn check_index_base(&mut self, ty: &Type, at: Location, writing: bool) -> bool {
+        let Some(report) = missing_element(ty, at, writing) else {
+            return true;
         };
-        self.results.diagnostics.emit(error(
-            Category::Type,
-            codes::TYPE_MISMATCH,
-            at,
-            message,
-            "EXPR-7",
-        ));
+        self.results.diagnostics.emit(report);
+        false
     }
 
     /// GEN-19e, condition 3: "In composition, a read ... of an element of a
@@ -2211,9 +2389,9 @@ fn written_name(name: &str, at: Location) -> Expr {
 fn named_key(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Named { .. } => true,
-        ConstantValue::Unary(_, operand) | ConstantValue::Field(operand, _, _) => {
-            named_key(operand)
-        }
+        ConstantValue::Unary(_, operand)
+        | ConstantValue::Field(operand, _, _)
+        | ConstantValue::Compared(operand) => named_key(operand),
         ConstantValue::Binary(_, left, right) | ConstantValue::Entry(left, right, _) => {
             named_key(left) || named_key(right)
         }
@@ -2223,9 +2401,13 @@ fn named_key(value: &ConstantValue) -> bool {
 }
 
 impl KnownPart {
-    /// Whether this is the answer for a value of type `base`.
-    fn answers(&self, base: &Type, key: &Type, writing: bool) -> bool {
-        self.base == *base && self.key == *key && self.writing == writing
+    /// Whether this is the answer for a value of type `base`, in a place of
+    /// type `expected`.
+    fn answers(&self, base: &Type, key: &Type, expected: Option<&Type>, writing: bool) -> bool {
+        self.base == *base
+            && self.key == *key
+            && self.expected.as_ref() == expected
+            && self.writing == writing
     }
 
     /// The types that only read the part (GEN-20b) of those that `ty` can be,
@@ -2262,6 +2444,15 @@ impl KnownPart {
     }
 }
 
+/// Whether `node` writes a list or a tuple out, whose brackets are the
+/// language's own whatever its entries are (GEN-19, condition 7).
+fn written_row(node: &SourceUse) -> bool {
+    matches!(
+        node.ungrouped().view().aggregate(),
+        Some(Aggregate::Sequence | Aggregate::Product)
+    )
+}
+
 /// Where `part` is written: its index, or its name at `at`.
 fn part_location(part: &Part<'_>, at: Location) -> Location {
     match part {
@@ -2280,9 +2471,6 @@ fn part_identity(part: &Part<'_>, writing: bool) -> &'static str {
         (Part::Member(..), true) => "setattr_",
     }
 }
-
-/// GEN-19, condition 7: the types that brackets read, for a report.
-const BRACKETS_READ: &str = "a list, a tuple, a `str`, a `bytes`, a window, or a dictionary";
 
 /// EXPR-7: what type a bracket index must have for each collection.
 pub(super) fn index_operand(ty: &Type) -> Option<(&Type, &'static str)> {

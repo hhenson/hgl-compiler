@@ -10,13 +10,15 @@
 //! else, `constant_spelling` and the `ConstantValue` and `Type` methods
 //! among it, is reached here.
 
+use std::cell::RefCell;
+
 use hgl_diagnostics::Location;
 
 use crate::Program;
 use crate::hir::{CalendarDate, ClockTime, Expr, ExprKind, Temporal, Tenor};
 use crate::types::{
-    Argument, Constant, ConstantValue, EntryOrigin, EnumOf, NamedKind, Scalar, ScalarProperty,
-    Type, TypeAlias,
+    Argument, Constant, ConstantValue, Detail, EntryOrigin, EnumOf, NamedKind, Scalar,
+    ScalarProperty, StructType, Type, TypeAlias,
 };
 
 // ---- Temporal values ----
@@ -70,6 +72,150 @@ pub fn plain_value_type(ty: &Type) -> bool {
     }
 }
 
+// ---- The value a connection holds ----
+
+/// A struct's declaration: its module and its place there.
+pub type StructId = (usize, usize);
+
+/// The declaration of the struct `ty` is.
+pub fn declared_struct<'p>(program: &'p Program, ty: &Type) -> Option<(StructId, &'p StructType)> {
+    let Type::Named {
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        ..
+    } = ty
+    else {
+        return None;
+    };
+    let id = (*module, *declaration);
+    Some((id, structure(program, id)?))
+}
+
+/// The struct declared at `id`.
+pub fn structure(program: &Program, (module, declaration): StructId) -> Option<&StructType> {
+    match program.modules.get(module)?.details.get(declaration)? {
+        Detail::Struct(read) => Some(read),
+        _ => None,
+    }
+}
+
+/// Whether a part of a type names the generic parameter declared at `at`.
+pub fn names_at(at: Location) -> impl Fn(&Type) -> bool {
+    move |part| match part {
+        Type::Parameter { at: named, .. } | Type::PackMember { pack: named, .. } => *named == at,
+        _ => false,
+    }
+}
+
+/// True where a field of a struct has the struct's parameter inside a
+/// `delta`: its own, or that of a generic struct the field is given the
+/// parameter for. `asked` names the struct and the parameter's position.
+///
+/// A struct may hold itself (TYPE-6), so each parameter is looked at once.
+fn in_a_delta(program: &Program, asked: (StructId, usize)) -> bool {
+    // The test of a type's parts takes a shared closure, which adds to the
+    // list through this cell.
+    let seen = RefCell::new(vec![asked]);
+    let mut next = 0;
+    loop {
+        let Some((id, parameter)) = seen.borrow().get(next).copied() else {
+            return false;
+        };
+        next += 1;
+        let Some(read) = structure(program, id) else {
+            continue;
+        };
+        let named = names_at(read.generics[parameter].at);
+        let names = |ty: &Type| ty.any_part(&named, &|_| false);
+        let inside = |part: &Type| {
+            if let Type::Delta(of) = part {
+                return names(of);
+            }
+            if let Some((id, read)) = declared_struct(program, part)
+                && let Type::Named {
+                    arguments, widths, ..
+                } = part
+            {
+                for (index, argument) in arguments.iter().enumerate() {
+                    if let Argument::Type(given) = argument
+                        && names(given)
+                        && let Some(taken) = read.slot_in(index, arguments.len(), widths.as_deref())
+                        && !seen.borrow().contains(&(id, taken))
+                    {
+                        seen.borrow_mut().push((id, taken));
+                    }
+                }
+            }
+            false
+        };
+        if read
+            .members
+            .iter()
+            .any(|member| member.ty.any_part(&inside, &|_| false))
+        {
+            return true;
+        }
+    }
+}
+
+/// TYPE-9: `ty` as the ordinary value held: each `atomic<V>` in it is its V,
+/// in a collection and in a struct's type argument too. A key and a set's
+/// member are ordinary already (TYPE-12), and a `delta` is the type it is
+/// written as. With `deltas`, a struct keeps the argument that its fields have
+/// inside a `delta`. `window` gives what a window is taken as (TYPE-11).
+pub fn held_value(
+    program: &Program,
+    ty: &Type,
+    deltas: bool,
+    window: &dyn Fn(&Type) -> Type,
+) -> Type {
+    let value = |part: &Type| held_value(program, part, deltas, window);
+    match ty {
+        Type::Atomic(payload) => payload.as_ref().clone(),
+        Type::RollingWindow { .. } => window(ty),
+        Type::Nullable(inner) => match value(inner) {
+            held @ (Type::Unknown | Type::Hole | Type::Nullable(_)) => held,
+            held => Type::Nullable(Box::new(held)),
+        },
+        Type::Tuple(elements) => Type::Tuple(elements.iter().map(value).collect()),
+        Type::List { element, size } => Type::List {
+            element: Box::new(value(element)),
+            size: size.clone(),
+        },
+        Type::Dict { key, value: of } => Type::Dict {
+            key: key.clone(),
+            value: Box::new(value(of)),
+        },
+        Type::Named { .. } => {
+            let mut ty = ty.clone();
+            let Some((id, read)) = declared_struct(program, &ty) else {
+                return ty;
+            };
+            if let Type::Named {
+                arguments, widths, ..
+            } = &mut ty
+            {
+                let count = arguments.len();
+                for (index, argument) in arguments.iter_mut().enumerate() {
+                    let Argument::Type(given) = argument else {
+                        continue;
+                    };
+                    let held = value(given);
+                    if held != *given
+                        && let Some(parameter) = read.slot_in(index, count, widths.as_deref())
+                        && (!deltas || !in_a_delta(program, (id, parameter)))
+                    {
+                        *argument = Argument::Type(held);
+                    }
+                }
+            }
+            ty
+        }
+        other => other.clone(),
+    }
+}
+
 // ---- Queries ----
 
 /// True where `matches` holds of a leaf of `value`. It descends through a
@@ -115,6 +261,7 @@ fn contains_leaf(
         ConstantValue::Type(ty) => ty.any_part(&|_| false, &|c| nested(&c.value)),
         ConstantValue::Octets { .. } if !follow_octets => false,
         ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Compared(operand)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -333,6 +480,7 @@ impl ConstantValue {
             (V::BoxRead(a, left), V::BoxRead(b, right)) if a == b => {
                 alike(left.compared(right, floats))
             }
+            (V::Compared(operand), V::Compared(other)) => alike(operand.compared(other, floats)),
             (V::Unary(operator, operand), V::Unary(other_operator, other_operand))
                 if operator == other_operator =>
             {
@@ -467,6 +615,7 @@ impl ConstantValue {
                 | V::Named { .. }
                 | V::Constructed { .. }
                 | V::BoxRead(..)
+                | V::Compared(..)
                 | V::Unary(..)
                 | V::Binary(..)
                 | V::Choice(..)
@@ -541,6 +690,7 @@ pub fn symbolic(value: &ConstantValue) -> bool {
         ConstantValue::Boxed(_, value, _) => symbolic(value),
         ConstantValue::Parameter { .. } | ConstantValue::PackKeyMembership { .. } => true,
         ConstantValue::BoxRead(_, operand)
+        | ConstantValue::Compared(operand)
         | ConstantValue::Unary(_, operand)
         | ConstantValue::Field(operand, _, _)
         | ConstantValue::Octets { read: operand, .. }
@@ -791,8 +941,8 @@ impl ConstantValue {
             V::Float(value) if value.is_nan() => "NaN".to_string(),
             V::Float(value) => format!("{value:?}"),
             V::Bool(value) => value.to_string(),
-            // `{:?}` writes a string quoted, each character that needs
-            // it escaped.
+            // Rust's `{:?}` quotes and escapes, so no two strings share a
+            // key. A type's text has FMT-5's escapes (`str_spelling`).
             V::Str(value) => format!("{value:?}"),
             V::Null => "null".to_string(),
             V::Duration(microseconds) => format!("{microseconds}us"),
@@ -832,6 +982,7 @@ impl ConstantValue {
             | V::Named { .. }
             | V::Constructed { .. }
             | V::BoxRead(..)
+            | V::Compared(..)
             | V::Unary(..)
             | V::Binary(..)
             | V::Choice(..)
@@ -1016,6 +1167,7 @@ impl ConstantValue {
                 })
             }
             ConstantValue::BoxRead(_, operand)
+            | ConstantValue::Compared(operand)
             | ConstantValue::Unary(_, operand)
             | ConstantValue::Field(operand, _, _)
             | ConstantValue::Octets { read: operand, .. }
@@ -1164,6 +1316,7 @@ fn value_spelling<'a>(
             temporal_spelling(parts, alias.is_some())?
         }
         ConstantValue::Duration(microseconds) => duration_spelling(*microseconds),
+        ConstantValue::Str(text) => str_spelling(text),
         ConstantValue::Member(member) => match &member.of {
             Some(EnumOf { written, declared }) => {
                 let name = written.rsplit("::").next().unwrap_or(written);
@@ -1192,7 +1345,7 @@ fn value_spelling<'a>(
             set_spelling(&text, values.len())
         }
         ConstantValue::StringSet(values) => {
-            let members: Vec<_> = values.iter().map(|name| format!("{name:?}")).collect();
+            let members: Vec<_> = values.iter().map(|name| str_spelling(name)).collect();
             set_spelling(&members.join(", "), values.len())
         }
         ConstantValue::Dict(_, _) => {
@@ -1271,6 +1424,13 @@ fn duration_spelling(microseconds: i64) -> String {
         &mut out,
         hgl_value_rules::temporal::Duration::from_micros(microseconds),
     );
+    out
+}
+
+/// TYPE-18: a `str` as its literal, with the escapes of FMT-5.
+fn str_spelling(value: &str) -> String {
+    let mut out = String::new();
+    hgl_value_rules::text::quoted(&mut out, value);
     out
 }
 
@@ -1492,7 +1652,8 @@ impl Type {
             | Type::PackMember { .. }
             | Type::StripNull(_)
             | Type::Expansion { .. }
-            | Type::Unknown => return None,
+            | Type::Unknown
+            | Type::Hole => return None,
         })
     }
 }
@@ -1500,6 +1661,38 @@ impl Type {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// TYPE-2, LEX-11: a literal's instant counts from 1970-01-01T00:00Z,
+    /// less its offset, from the first date to the last ("years 1 to 9999").
+    #[test]
+    fn instants_are_counted_from_the_epoch() {
+        const DAY: i64 = 86_400_000_000;
+        let micros = |(year, month, day), hour, offset| {
+            Temporal {
+                date: Some(CalendarDate { year, month, day }),
+                time: Some(ClockTime {
+                    hour,
+                    minute: 0,
+                    second: 0,
+                    microsecond: 0,
+                }),
+                offset: Some(offset),
+                zone: None,
+            }
+            .epoch_micros()
+        };
+        for (date, days) in [
+            ((1970, 1, 1), 0),
+            ((2000, 3, 1), 11_017),
+            ((1969, 12, 31), -1),
+            ((2026, 9, 3), 20_699),
+            ((9999, 12, 31), 2_932_896),
+        ] {
+            assert_eq!(micros(date, 0, 0), Some(days * DAY), "{date:?}");
+        }
+        assert_eq!(micros((1, 1, 1), 0, 0), Some(-62_135_596_800_000_000));
+        assert_eq!(micros((1970, 1, 1), 1, 60), Some(0));
+    }
 
     /// TYPE-18, FMT-5 and EXPR-9: type text uses set literals for constant
     /// arguments, including the comma in singleton and empty sets.
@@ -1532,6 +1725,50 @@ mod tests {
             };
             assert_eq!(ty.canonical_spelling(), expected);
             assert_eq!(ty.to_string(), expected);
+        }
+    }
+
+    /// TYPE-18, FMT-5: a `str` argument has the escapes of its literal, alone
+    /// and inside a list, a tuple, a set and a dictionary.
+    #[test]
+    fn str_arguments_have_the_escapes_of_a_literal_in_type_text() {
+        for (value, literal) in [
+            ("a, b", r#""a, b""#),
+            ("a\t\n\r\"\\日", r#""a\t\n\r\"\\日""#),
+            ("\0", r#""\u{0}""#),
+            ("\u{1}\u{7f}", r#""\u{1}\u{7f}""#),
+            // Rust's `{:?}` escapes each of these; FMT-5 does not.
+            ("\u{85}", "\"\u{85}\""),
+            ("\u{ad}", "\"\u{ad}\""),
+            ("\u{200b}", "\"\u{200b}\""),
+            ("\u{301}", "\"\u{301}\""),
+            ("\u{feff}", "\"\u{feff}\""),
+            ("\u{e000}", "\"\u{e000}\""),
+            ("\u{378}", "\"\u{378}\""),
+        ] {
+            let text = || ConstantValue::Str(value.to_string());
+            let entry = ConstantValue::Tuple(vec![text(), text()]);
+            for (value, expected) in [
+                (text(), literal.to_string()),
+                (
+                    ConstantValue::List(vec![text(), ConstantValue::Null]),
+                    format!("[{literal}, null]"),
+                ),
+                (
+                    ConstantValue::Tuple(vec![text(), ConstantValue::Int(1)]),
+                    format!("({literal}, 1)"),
+                ),
+                (
+                    ConstantValue::set(vec![text()], Vec::new()),
+                    format!("{{{literal},}}"),
+                ),
+                (
+                    ConstantValue::Dict(vec![entry], Vec::new()),
+                    format!("{{{literal}: {literal}}}"),
+                ),
+            ] {
+                assert_eq!(value.canonical_spelling(), Some(expected));
+            }
         }
     }
 

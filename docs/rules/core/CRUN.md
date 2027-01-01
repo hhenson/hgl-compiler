@@ -51,7 +51,7 @@ runner: planned
 hgl-rust: partial
 
 - A start at or after `latest_end` with no end runs startup and shutdown without a cycle.
-- Checks the range of bounds and stops before the latest end even without a stated end. A trace with an instant needs a start that is written out (TST-7).
+- Checks the range of bounds and stops before the latest end even without a stated end. An instant in a trace counts from the start that the run has, written out or not (TST-7).
 - A duration window schedules its oldest arrival's exit one microsecond
   past the maximum age, excluding deadlines at or beyond `forever` (#3798).
 

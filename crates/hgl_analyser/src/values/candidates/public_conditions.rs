@@ -6,6 +6,7 @@ use super::packs::CandidateCall;
 use super::*;
 use crate::values::operands::DeclarationOperands;
 use crate::values::operands::SourceOperands;
+use crate::values::requirements::LawAnswer;
 use crate::values::unification::{
     incomplete, infer_candidate_result, infer_keeping_whole_packs, infer_place_with_parts,
     infer_with_parts, mentions_any,
@@ -405,18 +406,22 @@ impl<'a> Typer<'a> {
     }
 
     /// True when `part` of the `requires` of `callee` is false whatever
-    /// its quantifiers come to, each being left untold (GEN-15).
+    /// its quantifiers come to, each being left untold (GEN-15). `value_types`
+    /// is that of [`Typer::condition_part_with_reads`].
     pub(in crate::values) fn condition_refuses(
         &mut self,
         callee: (usize, usize),
         generics: (&[Argument], &[hir::TypePackArgument]),
-        laws: &[(crate::body::Site, Option<bool>)],
+        (laws, value_types): (&[LawAnswer], &[(usize, Type)]),
         part: &SourceUse,
     ) -> bool {
         let part = part.condition_term();
         // A part with no quantifier is judged as it is written.
         if part.operations().all(|node| node.quantifier().is_none()) {
-            return self.condition_part_holds(callee, generics, (laws, &[]), &part) == Some(false);
+            let facts = (laws, &[][..]);
+            let types = (None, value_types);
+            return self.condition_part_with_reads(callee, generics, facts, &part, types)
+                == Some(false);
         }
         let both = match part.predicate() {
             Some(Predicate::And) => true,
@@ -429,9 +434,144 @@ impl<'a> Typer<'a> {
             .filter_map(|slot| part.operand(slot));
         // A conjunction is refused by either side, a disjunction by both.
         if both {
-            sides.any(|side| self.condition_refuses(callee, generics, laws, &side))
+            sides.any(|side| self.condition_refuses(callee, generics, (laws, value_types), &side))
         } else {
-            sides.all(|side| self.condition_refuses(callee, generics, laws, &side))
+            sides.all(|side| self.condition_refuses(callee, generics, (laws, value_types), &side))
         }
+    }
+}
+
+impl<'a> Typer<'a> {
+    /// GEN-3, GEN-4: the operator "owns ... requirements", and a typed
+    /// call gives its public generic parameters the resolved argument
+    /// types, so the call must satisfy the public requirement with those
+    /// types. False when the requirement demonstrably fails with this
+    /// candidate's resolved inputs; an omitted generic value parameter
+    /// supplies the default the operator declares for it (GEN-2, GEN-6).
+    /// True when it holds or the operator states none. If the inputs
+    /// cannot settle it, keep any evaluated failure for ranking.
+    pub(super) fn public_requirement_holds(
+        &mut self,
+        (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
+        public: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
+        wanted: &Wanted,
+        given: &[Given],
+    ) -> (Option<bool>, Option<Unjudged>) {
+        let declaration =
+            &self.env.program.modules[operator.module].declarations[operator.declaration];
+        // GEN-6f: without a public requirement only the candidate's
+        // own options and defaults apply. A list reduction, for example,
+        // need not declare the operator's commutative option.
+        if declaration.requirement(self.env.program).is_none() {
+            return (Some(true), None);
+        }
+        let declared_at = declaration.at;
+        let asked = (wanted.place, wanted.said);
+        let ((arguments, packs), unstated) =
+            self.public_call_bindings(operator, public, taken, asked, given);
+        if unstated {
+            return (Some(false), None);
+        }
+        let mark = self.mark();
+        let _ = self.solver.replace_unjudged(None);
+        // GEN-17b.5: retain a reached lookup fault with this trial. Ranking
+        // decides whether the reading matters to the call.
+        let member_fault = RefCell::new(None);
+        let (held, unvalued) = self
+            .requires_told_with_options(
+                (operator.module, operator.declaration),
+                (&arguments, &packs),
+                (laws, &[]),
+                &[],
+                Some(&member_fault),
+                None,
+            )
+            .map_or((None, None), |(_, holds, why)| (holds, why));
+        let nested = self.solver.replace_unjudged(None);
+        self.take_back(mark, false);
+        let member_report = member_fault
+            .into_inner()
+            .map(|fault| std::rc::Rc::new(Self::pack_member_report(declared_at, &fault)));
+        let held = held.filter(|_| member_report.is_none());
+        let failure = (member_report.is_some() || unvalued == Some(Unvalued::FailedOption))
+            .then_some(Unjudged {
+                candidate: (operator.module, operator.declaration),
+                unvalued,
+                member_report,
+            });
+        // A nested answer matters only if the public condition remains untold.
+        let nested = nested.filter(|why| held.is_none() && why.member_report.is_some());
+        (held, failure.or(nested))
+    }
+
+    /// GEN-5j: true when the public requirement, which does not hold,
+    /// fails by a condition that counts with the types, so the candidate
+    /// takes no integer literal as this reading has it. False when only a
+    /// quantifier or a condition on an option failed.
+    pub(super) fn public_types_refuse(
+        &mut self,
+        (operator, laws): (OperatorRef, &[(crate::body::Site, Option<bool>)]),
+        public: &Signature,
+        taken: (&Signature, PackPlaces<'_>),
+        wanted: &Wanted,
+        given: &[Given],
+    ) -> bool {
+        let asked = (wanted.place, wanted.said);
+        let (arguments, packs) = self.public_bindings(operator, public, taken, asked, given);
+        // GEN-5j: use the same Boolean evaluation as for a candidate,
+        // including negations of mixed type and quantifier conditions.
+        self.types_told(
+            (operator.module, operator.declaration),
+            public,
+            (&arguments, &packs),
+            laws,
+        ) == literals::TypeCondition::Fails
+    }
+
+    /// The operator's generic arguments at a call that takes a candidate
+    /// as `taken` (GEN-2, GEN-4), before a requirement or default adds any.
+    pub(super) fn public_inputs_at_call(
+        &self,
+        public: &Signature,
+        taken: &Signature,
+        (expected, written): (Option<&Type>, Option<&[Option<Argument>]>),
+        given: &[Given],
+    ) -> Vec<Option<Argument>> {
+        // The public parameter each candidate parameter supplies, taken
+        // with its resolved type: the typed argument decides its generic
+        // (GEN-2).
+        let supplied: Vec<Option<&Type>> = public
+            .candidate_parameters(taken)
+            .map(|slot| slot.map(|slot| &taken.parameters[slot].ty))
+            .collect();
+        // GEN-2: what the call writes, then its place, then its arguments.
+        let mut found = written.map_or(vec![None; public.generics.len()], <[_]>::to_vec);
+        from_place(public, expected, &supplied, &mut found);
+        self.infer_operator_inputs(public, &mut found, &supplied);
+        let own: Vec<Location> = public.generics.iter().map(|generic| generic.at).collect();
+        // GEN-2, GEN-8: what the call writes of a public generic value
+        // parameter decides it, before any inferred type and its default.
+        for argument in given {
+            let Some(index) = argument.key.generic_parameter(public) else {
+                continue;
+            };
+            let GenericKind::Value(declared) = &public.generics[index].kind else {
+                continue;
+            };
+            // GEN-5 A6: the public guard reads the value in the type
+            // inferred from this candidate's inputs.
+            let expected = crate::values::inference::generic_value_place(declared, &own, &found);
+            let Some(node) = &argument.node else { continue };
+            let value = self
+                .option_constant(argument, whole(&expected).then_some(&expected))
+                .and_then(Result::ok)
+                .unwrap_or(ConstantValue::Unknown);
+            found[index] = Some(Argument::Constant(Constant {
+                text: constant_text(node),
+                value,
+            }));
+        }
+        found
     }
 }

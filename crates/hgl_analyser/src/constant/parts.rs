@@ -20,6 +20,9 @@
 //! computes, which has no value here. The octets of a `bytes` are worked
 //! out where it is core's `convert` of a constant `str`, or such joined
 //! with `+` ([`octets`]).
+//!
+//! An operand of a `requires` may also read an entry of a list or a tuple
+//! written in place ([`entry_of_literal`]).
 
 use crate::constant::ConstantSubstitution;
 use easy_ext::ext;
@@ -30,6 +33,7 @@ use std::rc::Rc;
 use hgl_diagnostics::Location;
 use hgl_source::FileId;
 
+use super::computed::{Chosen, chosen, failure};
 use super::{
     At, Comparison, ConstantValue, Constants, DeclarationKind, Fault, Keyed, Scope, Typed, bound,
     fit, fits, module_constant, name, names_constant_of, operand, value, written_inputs,
@@ -39,7 +43,7 @@ use crate::body::terms::{
     Binder, CoreName, Head, Input, Match, NameKey, Operand, Policy, Primitive, Role,
 };
 use crate::body::walk::{self, own};
-use crate::body::{Slot, Term, Use, WrittenForm};
+use crate::body::{OwnerId, Slot, Term, Use, WrittenForm};
 use crate::constant_terms::{
     Form, constant_expression, constant_type, default_of, generic_forms, type_input, type_parts,
 };
@@ -47,7 +51,7 @@ use crate::hir::BinaryOperator;
 use crate::octets::Octets;
 use crate::program::{Binding, LocalKind, Program};
 use crate::substitution::substitute_within;
-use crate::type_facts::{symbolic, temporal_type};
+use crate::type_facts::{held_value, plain_value_type, symbolic, temporal_type};
 use crate::types::{
     Argument, Constant, Detail, NamedKind, ProjectionType, Scalar, ScalarProperty, Type,
 };
@@ -79,6 +83,33 @@ impl Step {
     /// read that takes it (ERR-9).
     fn fails(&self) -> bool {
         matches!(self, Step::Entry(key) if key.failed)
+    }
+}
+
+/// EXPR-7, TYPE-14: what a read of a part of the type `ty` is known to be
+/// while it is held.
+fn projection_of(ty: &Type) -> ProjectionType {
+    ProjectionType {
+        nullable: matches!(ty, Type::Nullable(_)),
+        boxed: ty.is_any_box(),
+        dictionary: None,
+    }
+}
+
+/// LEX-12: `read`, a part of a base, with whether its evaluation needs the
+/// offset that an index (`keys`) or the base needs. A known part can settle
+/// independently. An unresolved projection still needs its base's offset.
+fn projected(mut read: Typed, (keys, base): (bool, bool)) -> Typed {
+    read.needs_offset |= keys || base && !super::worked_out(&read.value);
+    read
+}
+
+/// The read `held` of a part of the type `ty`, which is no constant where it
+/// has no value.
+fn held_read(held: ConstantValue, ty: Type, offsets: (bool, bool)) -> Result<Typed, Fault> {
+    match held {
+        ConstantValue::Unevaluated => Err(Fault::NotConstant),
+        held => Ok(projected(Typed::of(held, Some(ty)), offsets)),
     }
 }
 
@@ -242,6 +273,18 @@ impl<'b> Place<'b> {
         self
     }
 
+    /// TYPE-9: the type of the value read from a place of this type: of an
+    /// `atomic<T>`, its T.
+    fn held(self, scope: &Scope<'b>) -> Self {
+        let mut place = self.resolved(scope);
+        while place.at.form() == WrittenForm::AtomicType
+            && let Some(payload) = type_input(place.at.body, place.at.used)
+        {
+            place = place.to(payload).resolved(scope);
+        }
+        place
+    }
+
     /// The struct this type names, and what it gives the struct's generic
     /// parameters. Nothing is told of those where one is a pack, or where
     /// the type leaves them out.
@@ -323,6 +366,11 @@ pub(super) fn work_out(root: At, scope: &Scope) {
 /// constants is worked out once. So is one in an instance that names
 /// nothing the instance gives.
 pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
+    // Its type is that of the values it is given, and not a declared one, so
+    // it is not kept.
+    if let Some(path) = required_literal(at) {
+        return entry_of_literal(path, scope, &mut None);
+    }
     let constants = scope.constants;
     let key = (at.owner, at.used);
     if (!scope.arguments.is_empty() || !scope.type_packs.is_empty())
@@ -352,6 +400,134 @@ pub(super) fn part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     read
 }
 
+/// A list or a tuple written in place, and the reads taken of it, the
+/// outermost first: the last is the first to take.
+type LiteralPath<'b> = (At<'b>, Vec<At<'b>>);
+
+/// The literal that `at` reads an entry of, in a `requires`:
+/// `k == [low, high][m]`. GEN-3 compares constants there, and EXPR-7 reads
+/// the entry. FN-1 admits no such base in the argument of a `const`
+/// parameter, so it stays no constant anywhere else.
+fn required_literal(at: At<'_>) -> Option<LiteralPath<'_>> {
+    let mut reads = Vec::new();
+    let mut base = at;
+    while reads_a_part(base) {
+        reads.push(base);
+        base = base_of(base)?;
+    }
+    (matches!(
+        base.form(),
+        WrittenForm::Sequence | WrittenForm::Tuple | WrittenForm::SequencePair
+    ) && at.body.parents.root(at.used.term) == Some(Slot::Requires))
+    .then_some((base, reads))
+}
+
+/// What the read `at` of a part is taken of, without its parentheses.
+fn base_of(at: At<'_>) -> Option<At<'_>> {
+    let input = operand(at, Operand::Base)?;
+    Some(at.to(walk::ungrouped(at.body, input.value)))
+}
+
+/// EXPR-7: a known index that is outside the tuple written before it.
+pub(crate) struct OutsideTuple {
+    /// Where the index is written.
+    pub(crate) at: Location,
+    /// What it comes to.
+    pub(crate) index: i64,
+    /// How many elements the tuple has.
+    pub(crate) length: u64,
+}
+
+/// What the reads of a [`required_literal`] come to. Each is taken once, the
+/// innermost first. An index or an element that names a generic parameter
+/// with no argument yet keeps the read (GEN-3c). An index of a tuple that is
+/// not known yet selects no type, and is [`Fault::NotConstant`]; one outside
+/// the tuple fails, and is given to `outside`.
+fn entry_of_literal(
+    (literal, reads): LiteralPath,
+    scope: &Scope,
+    outside: &mut Option<OutsideTuple>,
+) -> Result<Typed, Fault> {
+    let mut of = value(literal, None, scope)?;
+    for at in reads.into_iter().rev() {
+        let Some((_, Step::Entry(key))) = step(at, scope)? else {
+            return Err(Fault::NotConstant);
+        };
+        if !index(&key) {
+            return Err(Fault::NotConstant);
+        }
+        let selected = match (of.ty(), &key.value) {
+            // ERR-9: a read fails where its index or its base does, also
+            // where no type is selected.
+            (Some(Type::Tuple(_)), _) if key.failed => None,
+            (None, _) if of.failed => None,
+            (Some(Type::List { element, .. }), _) => Some((**element).clone()),
+            // EXPR-7: a tuple's index selects the element's type.
+            (Some(Type::Tuple(types)), ConstantValue::Int(index)) => {
+                let selected = position(*index, types.len());
+                if selected.is_none() {
+                    *outside = operand(at, Operand::Key).map(|key| OutsideTuple {
+                        at: at.to(key.value).location(scope.file),
+                        index: *index,
+                        length: types.len() as u64,
+                    });
+                }
+                selected.map(|index| types[index].clone())
+            }
+            _ => return Err(Fault::NotConstant),
+        };
+        let Some(ty) = selected else {
+            of = failure(None);
+            continue;
+        };
+        if super::partly_unknown(&ty) {
+            return Err(Fault::NotConstant);
+        }
+        // ERR-9: the list and the index are evaluated before the read, which
+        // fails outside the list.
+        if of.failed || key.failed || matches!(of.value.entry(&key.value), Selected::Outside) {
+            of = failure(Some(&ty));
+            continue;
+        }
+        let offsets = (key.needs_offset, of.needs_offset);
+        let held = Step::Entry(key).project(&of.value, projection_of(&ty));
+        of = held_read(held, ty, offsets)?;
+    }
+    Ok(of)
+}
+
+/// EXPR-7: the first index in the `requires` written at `used` that is known
+/// and outside the tuple written before it.
+pub(crate) fn outside_literal_tuple(used: (OwnerId, Use), scope: &Scope) -> Option<OutsideTuple> {
+    let root = super::at(scope.program, used).ok()?;
+    let reads: Vec<_> = walk::written(root.body, [root.used])
+        .into_iter()
+        .map(|written| {
+            root.to(Use {
+                term: written.term,
+                at: written.site,
+            })
+        })
+        .filter(|at| reads_a_part(*at))
+        .collect();
+    // A path is evaluated from its outermost read alone, which takes each
+    // read inside it.
+    let inner: HashSet<_> = reads
+        .iter()
+        .filter_map(|at| Some(root.body.term_site(base_of(*at)?.used.term)))
+        .collect();
+    reads
+        .into_iter()
+        .filter(|at| !inner.contains(&at.used.at))
+        .filter_map(required_literal)
+        .find_map(|path| {
+            let mut outside = None;
+            // A read that is no constant may hold one that is outside.
+            let _ = entry_of_literal(path, scope, &mut outside);
+            outside
+        })
+}
+
 /// True where the expression `at` names a parameter or another local.
 fn names_a_local(at: At, program: &Program) -> bool {
     walk::written(at.body, [at.used]).iter().any(|written| {
@@ -367,13 +543,7 @@ fn names_a_local(at: At, program: &Program) -> bool {
 }
 
 fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
-    // The steps, the outermost first: the last is the first to take.
-    let mut steps = Vec::new();
-    let mut base = at;
-    while let Some((inner, step)) = step(base, scope)? {
-        steps.push(step);
-        base = inner;
-    }
+    let (base, mut steps) = read_steps(at, scope)?;
     if !matches!(base.form(), WrittenForm::Name | WrittenForm::NamedType) {
         return Err(Fault::NotConstant);
     }
@@ -381,11 +551,8 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     let root = name(base, scope)?;
     // ERR-9: an index whose evaluation fails, `XS[XS[9]]`, fails the read.
     if steps.iter().any(Step::fails) {
-        let ty = type_of_read(declared(base, scope), &mut steps, scope).map(|(ty, _)| ty);
-        return Ok(Typed {
-            failed: true,
-            ..Typed::unevaluated(ty)
-        });
+        let ty = type_of_steps(base, &mut steps, scope).map(|(ty, _)| ty);
+        return Ok(failure(ty.as_ref()));
     }
     // EXPR-7, LEX-12: every index is evaluated. Keep its dependency
     // before fitting dictionary keys or consuming the steps in followed.
@@ -393,8 +560,9 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         .iter()
         .any(|step| matches!(step, Step::Entry(key) if key.needs_offset));
     // A part whose type is not known here cannot be held to its place's.
-    let (ty, place) =
-        type_of_read(declared(base, scope), &mut steps, scope).ok_or(Fault::NotConstant)?;
+    let (ty, place) = type_of_steps(base, &mut steps, scope).ok_or(Fault::NotConstant)?;
+    // GEN-8: a followed call has given the `T` of `xs: list<T>` its type.
+    let ty = super::computed::with_given(ty, scope.arguments, scope).ok_or(Fault::NotConstant)?;
     if place.is_some_and(|place| place.at.owner != at.owner) && names_parameter(&ty) {
         return Err(Fault::NotConstant);
     }
@@ -404,10 +572,9 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
     // containing list or tuple gave it a nullable place.
     let mut held = root.value.clone();
     for (index, step) in steps.iter().enumerate().rev() {
-        let projection = ProjectionType {
-            nullable: index == 0 && matches!(ty, Type::Nullable(_)),
-            boxed: index == 0 && ty.is_any_box(),
-            dictionary: None,
+        let projection = match index {
+            0 => projection_of(&ty),
+            _ => ProjectionType::default(),
         };
         let mut selected = step.project(&held, projection);
         // GEN-8, EXPR-7: keep the entries for folding once a generic key
@@ -434,20 +601,14 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         }
         held = selected;
     }
-    // LEX-12: a known field can settle independently. An unresolved
-    // projection still needs its base's offset.
-    let projected = |mut read: Typed| {
-        read.needs_offset |=
-            key_needs_offset || (root.needs_offset && !super::worked_out(&read.value));
-        read
-    };
+    let offsets = (key_needs_offset, root.needs_offset);
     let depth = scope.constants.depth.get();
     if depth < DEPTH {
         scope.constants.depth.set(depth + 1);
         let read = followed(root.value, steps, (&ty, &held), scope);
         scope.constants.depth.set(depth);
         if let Some(read) = read? {
-            return Ok(projected(read));
+            return Ok(projected(read, offsets));
         }
     }
     let held = match held {
@@ -460,10 +621,7 @@ fn read_part(at: At, scope: &Scope) -> Result<Typed, Fault> {
         }
         held => held,
     };
-    match held {
-        ConstantValue::Unevaluated => Err(Fault::NotConstant),
-        held => Ok(projected(Typed::of(held, Some(ty)))),
-    }
+    held_read(held, ty, offsets)
 }
 
 /// The type of what `steps`, the last first, take of a value whose place has
@@ -485,8 +643,49 @@ fn type_of_read<'s>(
     {
         return Some((property.ty(), None));
     }
-    let place = place_of_part(place, last, scope)?;
+    // TYPE-9: what is read of an `atomic<i64>` field is an `i64`.
+    let place = place_of_part(place, last, scope)?.held(scope);
     Some((place_type(&place, scope)?, Some(place)))
+}
+
+/// The type of the field or the entry that `at` reads, without its value
+/// (TYPE-4, EXPR-7). `None` where `at` reads none of a constant or of a
+/// generic value parameter, and where the type is not told here.
+pub(super) fn type_of_part(at: At, scope: &Scope) -> Option<Type> {
+    let (base, mut steps) = read_steps(at, scope).ok()?;
+    if steps.is_empty() || !matches!(base.form(), WrittenForm::Name | WrittenForm::NamedType) {
+        return None;
+    }
+    let (ty, _) = type_of_steps(base, &mut steps, scope)?;
+    (!names_parameter(&ty)).then_some(ty)
+}
+
+/// What the read `at` takes its part from, and the steps it takes, the
+/// outermost first: the last is the first to take. No step where `at` reads no
+/// part.
+fn read_steps<'b>(at: At<'b>, scope: &Scope) -> Result<(At<'b>, Vec<Step>), Fault> {
+    let mut steps = Vec::new();
+    let mut base = at;
+    while let Some((inner, step)) = step(base, scope)? {
+        steps.push(step);
+        base = inner;
+    }
+    Ok((base, steps))
+}
+
+/// [`type_of_read`] from the type that `base`, a constant or a generic value
+/// parameter, is declared with.
+fn type_of_steps<'s>(
+    base: At<'s>,
+    steps: &mut [Step],
+    scope: &Scope<'s>,
+) -> Option<(Type, Option<Place<'s>>)> {
+    type_of_read(declared(base, scope), steps, scope)
+}
+
+/// TYPE-9: the type that a constant's field of the type `ty` is compared as.
+fn ordinary(program: &Program, ty: &Type) -> Type {
+    held_value(program, ty, true, &Type::clone)
 }
 
 /// `value` with each part it reads of a constant that is held by its name
@@ -525,6 +724,7 @@ pub(super) fn read_out(
             ConstantValue::Entry(boxed(of), Box::new(key), projection.clone())
         }
         ConstantValue::BoxRead(required, of) => return super::box_read(*required, part(of)),
+        ConstantValue::Compared(of) => return part(of).compared_operand(),
         ConstantValue::Boxed(ty, of, lifted) => {
             return super::box_value(ty.clone(), part(of), *lifted);
         }
@@ -535,6 +735,9 @@ pub(super) fn read_out(
                 return value;
             }
             let read = ConstantValue::Binary(*operator, left, right);
+            if let Some(value) = compare_scalars(&read, program, constants, select) {
+                return value;
+            }
             // TYPE-8, OPS-2: reading an operand drops its mark.
             return match value.required_boxes() {
                 Some(_) => read.with_required_boxes(),
@@ -652,6 +855,46 @@ fn compare(
     }
 }
 
+/// GEN-5, OPS-12: what the comparison `held` of two scalars, or of two
+/// members of an enum, comes to by the candidate selected in the view of
+/// `constants`. `None` for any other value, and where an operand or the
+/// selection is not known.
+fn compare_scalars(
+    held: &ConstantValue,
+    program: &Program,
+    constants: &Constants,
+    select: Option<super::CompareConstants>,
+) -> Option<ConstantValue> {
+    let (operator, left, right) = held.scoped_comparison()?;
+    if constants.defer_comparisons || [left, right].into_iter().any(super::needs_evaluation) {
+        return None;
+    }
+    let core = || Some(super::combined(operator, left, right));
+    // A null beside a `T`, and an `i64` beside an `f64`, whose candidates of
+    // core are exact: no candidate of the one type takes the two.
+    let (Some(ty), Some(other)) = (
+        super::given_type(program, left),
+        super::given_type(program, right),
+    ) else {
+        return core();
+    };
+    if ty != other {
+        return core();
+    }
+    let select = select?;
+    let view = constants.left_out.borrow().view();
+    let selections = super::ComparisonSelections::default();
+    let selected = program.comparisons.compare_scalars(&ty, || {
+        select(program, &ty, view, operator, [left, right], &selections)
+    })?;
+    match selected {
+        Comparison::Value(value) => Some(value),
+        Comparison::Failed => Some(super::computed::failing()),
+        Comparison::Deferred => None,
+        Comparison::Structural => core(),
+    }
+}
+
 /// UNIT-13, GEN-13: a named struct whose fields can all be read has
 /// the same generic value as the equivalent constructor.
 pub(crate) fn struct_argument(read: Typed, expected: Option<&Type>, scope: &Scope) -> Typed {
@@ -743,6 +986,69 @@ fn read_struct(
         })
         .collect::<Option<_>>()?;
     Some(ConstantValue::Struct(Box::new(ty.clone()), fields))
+}
+
+/// Whether [`compare`] tells how `==` has two constants of the type `ty`
+/// (OPS-2), at every depth. It compares an abstract struct by the fields of
+/// the parent alone, and the value of an `any` or of a `T?` with no `compare_`
+/// of its type, so a struct that may hold one is not told. TYPE-6: nor is one
+/// whose fields apply it to ever more arguments, `Grow<n + 1>` in `Grow<n>`,
+/// which is only rejected later.
+pub(super) fn compares_every_part(program: &Program, ty: &Type) -> bool {
+    let mut steps = super::computed::STEPS;
+    compares_parts(program, ty, &mut Vec::new(), DEPTH, &mut steps)
+}
+
+/// [`compares_every_part`] within the bounds of [`equal_fields`]: `depth`
+/// limits how far the parts nest, and `steps` how many there are in all. The
+/// struct types in `seen` are asked of already.
+fn compares_parts(
+    program: &Program,
+    ty: &Type,
+    seen: &mut Vec<Type>,
+    depth: usize,
+    steps: &mut usize,
+) -> bool {
+    let (Some(depth), Some(left)) = (depth.checked_sub(1), steps.checked_sub(1)) else {
+        return false;
+    };
+    *steps = left;
+    match ty {
+        Type::Nullable(payload) | Type::Set(payload) => plain_value_type(payload),
+        Type::Dict { key, value } => plain_value_type(key) && plain_value_type(value),
+        Type::List { element, .. } => compares_parts(program, element, seen, depth, steps),
+        Type::Tuple(entries) => entries
+            .iter()
+            .all(|entry| compares_parts(program, entry, seen, depth, steps)),
+        Type::Named {
+            module,
+            declaration,
+            arguments,
+            kind: NamedKind::Struct,
+            ..
+        } => {
+            // TYPE-4: a struct can hold a list of itself.
+            if seen.contains(ty) {
+                return true;
+            }
+            seen.push(ty.clone());
+            let of = (*module, *declaration);
+            let Detail::Struct(structure) = &program.modules[of.0].details[of.1] else {
+                return false;
+            };
+            let concrete = program.modules[of.0].declarations[of.1]
+                .owner
+                .and_then(|owner| super::body_of(program, owner))
+                .is_some_and(|body| !body.declaration.abstract_struct);
+            concrete
+                && structure.members.iter().all(|member| {
+                    member_type(program, of, arguments, &member.name).is_some_and(|ty| {
+                        compares_parts(program, &ordinary(program, &ty), seen, depth, steps)
+                    })
+                })
+        }
+        ty => plain_value_type(ty),
+    }
 }
 
 /// Candidate selection inherited from the comparison's caller.
@@ -841,6 +1147,7 @@ fn equal_fields(
         let fields = pair
             .map(|value| ConstantValue::field_of(value, &member.name, ProjectionType::default()));
         let ty = member_type(program, of, arguments, &member.name)?;
+        let ty = ordinary(program, &ty);
         let result = compare_part(&ty, [&fields[0], &fields[1]])?;
         match result {
             ConstantValue::Bool(value) => equal &= value,
@@ -1123,13 +1430,13 @@ fn index(key: &Typed) -> bool {
 /// part of its own, so such a step is the last one a read takes.
 fn reads_an_octet<'s>(place: &Place<'s>, step: &Step, scope: &Scope<'s>) -> bool {
     matches!(step, Step::Entry(key) if index(key))
-        && scalar(place.clone().resolved(scope).at) == Some(Scalar::Bytes)
+        && scalar(place.clone().held(scope).at) == Some(Scalar::Bytes)
 }
 
 /// The property `name` of a scalar (TYPE-2, TYPE-24). As an octet's, its
 /// type is written nowhere and has no part of its own.
 fn property<'s>(place: &Place<'s>, name: &str, scope: &Scope<'s>) -> Option<ScalarProperty> {
-    let scalar = scalar(place.clone().resolved(scope).at)?;
+    let scalar = scalar(place.clone().held(scope).at)?;
     Some(scalar.property(name)?.1)
 }
 
@@ -1138,7 +1445,7 @@ fn property<'s>(place: &Place<'s>, name: &str, scope: &Scope<'s>) -> Option<Scal
 /// where its type is not told by what is written there, as that of an
 /// octet is not ([`reads_an_octet`]).
 fn place_of_part<'s>(place: Place<'s>, step: &mut Step, scope: &Scope<'s>) -> Option<Place<'s>> {
-    let place = place.resolved(scope);
+    let place = place.held(scope);
     let at = place.at;
     match (at.form(), step) {
         (WrittenForm::NamedType, Step::Field(name)) => {
@@ -1198,7 +1505,7 @@ fn place_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
 }
 
 /// True where `ty` names a generic parameter.
-fn names_parameter(ty: &Type) -> bool {
+pub(super) fn names_parameter(ty: &Type) -> bool {
     ty.any_part(
         &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
         &|constant| symbolic(&constant.value),
@@ -1341,10 +1648,7 @@ fn followed(
     scope: &Scope,
 ) -> Result<Option<Typed>, Fault> {
     let program = scope.program;
-    let failed = Typed {
-        failed: true,
-        ..Typed::unevaluated(Some(ty.clone()))
-    };
+    let failed = failure(Some(ty));
     let mut source = Source::Value(root);
     // An expression that is reached again reads itself, through a constant
     // (UNIT-13) or a default (UNIT-8), which is reported there. Any other
@@ -1464,18 +1768,11 @@ fn followed(
 /// Whether the expression `at` is a read of a part of a constant that is
 /// declared with the type `ty`.
 fn reads_a_part_of<'s>(at: At<'s>, ty: &Type, scope: &Scope<'s>) -> bool {
-    let mut steps = Vec::new();
-    let mut base = at;
-    while reads_a_part(base) {
-        let Ok(Some((inner, step))) = step(base, scope) else {
-            return false;
-        };
-        steps.push(step);
-        base = inner;
-    }
+    let Ok((base, mut steps)) = read_steps(at, scope) else {
+        return false;
+    };
     names_constant_of(base, scope).is_some()
-        && type_of_read(declared(base, scope), &mut steps, scope)
-            .is_some_and(|(read, _)| read == *ty)
+        && type_of_steps(base, &mut steps, scope).is_some_and(|(read, _)| read == *ty)
 }
 
 /// The value `given` gives the generic value parameter that `at` names.
@@ -1518,10 +1815,7 @@ fn whole(at: At, ty: &Type, scope: &Scope) -> Result<Option<Typed>, Fault> {
         Err(_) => return Err(Fault::Reported),
     };
     if read.failed {
-        return Ok(Some(Typed {
-            failed: true,
-            ..Typed::unevaluated(Some(ty.clone()))
-        }));
+        return Ok(Some(failure(Some(ty))));
     }
     let read = super::computed::placed(read, ty, scope).map_err(|_| Fault::Reported)?;
     // The default of a generic struct's field may name the struct's own
@@ -1614,7 +1908,10 @@ pub(super) fn inline_struct<'s>(
             head: Head::Callable(_),
             inputs,
         } => {
+            // GEN-8: in a function a call gives T, `Box<T>(value: x)` is of
+            // the type it gives.
             let ty = applied_struct(at, scope)?;
+            let ty = super::computed::with_given(ty, scope.arguments, scope)?;
             let mut fields = Vec::new();
             for input in inputs {
                 match &input.role {
@@ -1751,16 +2048,26 @@ pub(super) fn inline_struct<'s>(
 /// known here.
 pub(super) type Inside<'s> = Vec<(At<'s>, Option<Type>)>;
 
+/// What a constructor of a struct writes.
+pub(super) struct Constructed<'s> {
+    /// Each field, with the type it is declared with.
+    pub(super) fields: Inside<'s>,
+    /// Whether the type of its place decides them all: it is of that struct,
+    /// and writes no generic argument.
+    placed: bool,
+}
+
 /// Each field the constructor `at` of a struct writes, with the type it is
 /// declared with where that is known here: `{width: 3}` constructs what
 /// `expected`, the type of its place, is. A generic parameter of the struct
-/// is what that type gives it, or what the constructor writes for it (GEN-2).
+/// is what that type gives it, or what the constructor writes for it
+/// (GEN-2), and stays in the type where neither does.
 /// `None` where `at` constructs none.
 pub(super) fn constructed_fields<'s>(
     at: At<'s>,
     expected: Option<&Type>,
     scope: &Scope<'s>,
-) -> Option<Inside<'s>> {
+) -> Option<Constructed<'s>> {
     let program = scope.program;
     let Term::Apply { head, inputs } = at.term() else {
         return None;
@@ -1793,28 +2100,136 @@ pub(super) fn constructed_fields<'s>(
     let given = place.filter(|(named, _)| *named == of);
     let constructor = Place::new(at, scope.file);
     let supplied = constructor.supplied(of, program);
+    let (body, file) = body_of_declaration(program, of)?;
+    let own: Vec<Location> = (generic_forms(body.body).iter())
+        .map(|(_, name, _)| Location::new(file, name.span))
+        .collect();
     let declared = |name: &str| {
         let ty = match given {
             Some((_, arguments)) => member_type(program, of, arguments, name)?,
             None => {
                 let written = field_annotation(of, supplied.clone(), name, program)?;
-                let ty = place_type(&written, scope)?;
-                let own: Vec<(Location, Argument)> = supplied
-                    .iter()
-                    .filter_map(|one| Some((one.at, one.argument(scope)?)))
-                    .collect();
-                let own: Vec<_> = own.iter().map(|(at, given)| (*at, given)).collect();
-                substitute_within(&ty, &own)
+                applied_type(&written, scope)?
             }
         };
-        Some(substitute_within(&ty, scope.arguments)).filter(|ty| !names_parameter(ty))
+        let ty = substitute_within(&ty, scope.arguments);
+        // What a parameter of another declaration gives is not told.
+        let of_another = |part: &Type| match part {
+            Type::Parameter { at, .. } => !own.contains(at),
+            _ => false,
+        };
+        (given.is_some() || !ty.any_part(&of_another, &|_| false)).then_some(ty)
     };
-    Some(
-        written
-            .into_iter()
-            .map(|(name, used)| (at.to(used), declared(name)))
-            .collect(),
+    let fields: Inside = written
+        .into_iter()
+        .map(|(name, used)| (at.to(used), declared(name)))
+        .collect();
+    Some(Constructed {
+        placed: given.is_some()
+            && inputs.iter().all(|input| input.role != Role::Generic)
+            && fields.iter().all(|(_, ty)| ty.is_some()),
+        fields,
+    })
+}
+
+/// The type written at `place`, with what is given for the generic parameters
+/// in it. A parent's are what the struct below writes for them (TYPE-4). Only
+/// those that the type names are read: each may name all of the next struct's,
+/// so that reading every one would double the work at each parent.
+fn applied_type<'s>(place: &Place<'s>, scope: &Scope<'s>) -> Option<Type> {
+    let place = place.clone().resolved(scope);
+    let ty = place_type(&place, scope)?;
+    let sized = ty.any_part(&|_| false, &|constant| symbolic(&constant.value));
+    let named = |one: &Supplied| match one.annotation {
+        Some(_) => sized,
+        None => ty.any_part(
+            &|part| matches!(part, Type::Parameter { at, .. } if *at == one.at),
+            &|_| false,
+        ),
+    };
+    let given: Vec<(Location, Argument)> = (place.given.iter())
+        .filter(|one| named(one))
+        .filter_map(|one| {
+            let given = match one.annotation {
+                Some(_) => one.argument(scope)?,
+                None => Argument::Type(applied_type(&one.source, scope)?),
+            };
+            Some((one.at, given))
+        })
+        .collect();
+    let given: Vec<_> = given.iter().map(|(at, given)| (*at, given)).collect();
+    Some(substitute_within(&ty, &given))
+}
+
+/// Adds to `places` the expression `at`, given to a place of the type `ty`.
+/// Where a generic parameter leaves a part of that type open, and `at` writes
+/// the parts, itself or in the arm of an `if` that is taken, each is added with
+/// its own type instead. Returns whether a guard of such an `if` fails: to
+/// evaluate it again could pass the limits, and lose that (CTRL-10, ERR-9).
+pub(super) fn typed_parts<'s>(
+    at: At<'s>,
+    ty: Type,
+    scope: &Scope<'s>,
+    places: &mut Vec<(At<'s>, Type)>,
+) -> bool {
+    let at = constructor(at.to(walk::ungrouped(at.body, at.used)));
+    let whole = super::unknown(super::non_null(&ty)) || !names_a_type(&ty);
+    if !whole {
+        // A guard that waits for an instance is met again where `at` is judged.
+        match chosen(at, scope, &mut Vec::new()) {
+            Some(Chosen::Fails) => return true,
+            Some(Chosen::Arm(taken)) => return typed_parts(taken, ty, scope, places),
+            Some(Chosen::Open) | None => {}
+        }
+    }
+    let inside = (!whole)
+        .then(|| {
+            elements(at, Some(&ty)).or_else(|| {
+                constructed_fields(at, Some(&ty), scope)
+                    .filter(|written| written.placed)
+                    .map(|written| written.fields)
+            })
+        })
+        .flatten();
+    let Some(inside) = inside else {
+        places.push((at, ty));
+        return false;
+    };
+    let mut fails = false;
+    for (part, ty) in inside {
+        if let Some(ty) = ty {
+            fails |= typed_parts(part, ty, scope, places);
+        }
+    }
+    fails
+}
+
+/// Whether a generic parameter decides a type in `ty`, and not a size alone.
+pub(super) fn names_a_type(ty: &Type) -> bool {
+    ty.any_part(
+        &|part| matches!(part, Type::Parameter { .. } | Type::PackMember { .. }),
+        &|_| false,
     )
+}
+
+/// Whether one generic parameter decides a type in both. A member of a pack
+/// may be any.
+pub(super) fn share_a_type(one: &Type, other: &Type) -> bool {
+    let member = |part: &Type| matches!(part, Type::PackMember { .. });
+    one.any_part(&member, &|_| false)
+        || other.any_part(&member, &|_| false)
+        || one.any_part(
+            &|part| {
+                let Type::Parameter { at, .. } = part else {
+                    return false;
+                };
+                other.any_part(
+                    &|part| matches!(part, Type::Parameter { at: given, .. } if given == at),
+                    &|_| false,
+                )
+            },
+            &|_| false,
+        )
 }
 
 /// The type of the field `name` of the struct `of`, a parent's among them,
@@ -1872,6 +2287,30 @@ pub(super) fn elements<'s>(at: At<'s>, expected: Option<&Type>) -> Option<Inside
     }
 }
 
+/// Each entry that the collection or the tuple written at `at` holds, a key
+/// and a value apart, where its place gives them no type. `None` for anything
+/// else.
+pub(super) fn entries(at: At<'_>) -> Option<Inside<'_>> {
+    let Term::Apply {
+        head: Head::Primitive(Primitive::Aggregate(_)),
+        ..
+    } = at.term()
+    else {
+        return None;
+    };
+    let mut inside = Vec::new();
+    for input in written_inputs(at) {
+        let entry = at.to(input.value);
+        match (operand(entry, Operand::Key), operand(entry, Operand::Value)) {
+            (Some(key), Some(given)) => {
+                inside.extend([key, given].map(|side| (entry.to(side.value), None)));
+            }
+            _ => inside.push((entry, None)),
+        }
+    }
+    Some(inside)
+}
+
 /// The date or clock property `name` of `value`, an `i64` (TYPE-2). `None`
 /// for any other member, and of a value that is not known.
 fn property_of(value: &ConstantValue, name: &str) -> Option<ConstantValue> {
@@ -1898,7 +2337,7 @@ fn written_property<'s>(
     if property(place, name, scope).is_none() {
         return Ok(None);
     }
-    let Some(of) = scalar(place.clone().resolved(scope).at) else {
+    let Some(of) = scalar(place.clone().held(scope).at) else {
         return Ok(None);
     };
     let read = with_supplied(given, scope, |values| whole(at, &Type::Scalar(of), values))?;
@@ -1927,7 +2366,7 @@ fn argument<'s>(
     let Term::Apply { head, inputs } = at.term() else {
         return Selected::Untold;
     };
-    let place = place.map(|place| place.resolved(scope));
+    let place = place.map(|place| place.held(scope));
     let mut given = None;
     let of = match head {
         // `Settings(width: 3)`, `Box<i64>(value: 3)`.
@@ -1982,7 +2421,7 @@ fn argument<'s>(
         // "An optional field with no default may be left out too, and is
         // then null."
         Some(Field { annotation, .. })
-            if annotation.at.own().form() == WrittenForm::NullableType =>
+            if annotation.clone().held(scope).at.form() == WrittenForm::NullableType =>
         {
             Selected::Value(Source::Value(ConstantValue::Null))
         }
@@ -2001,7 +2440,7 @@ fn entry<'s>(
     within: &Given<'s>,
     (scope, values): (&Scope<'s>, &Scope<'_>),
 ) -> Result<Selected<Source<'s>>, Fault> {
-    let Some(place) = place.map(|place| place.resolved(scope)) else {
+    let Some(place) = place.map(|place| place.held(scope)) else {
         return Ok(Selected::Untold);
     };
     // EXPR-7: a character of a `str` is no expression of its own, so the
@@ -2231,6 +2670,7 @@ pub(super) fn has_boolean_index(value: &ConstantValue) -> bool {
         ConstantValue::Field(base, _, _)
         | ConstantValue::Boxed(_, base, _)
         | ConstantValue::BoxRead(_, base)
+        | ConstantValue::Compared(base)
         | ConstantValue::Unary(_, base)
         | ConstantValue::Constructed { from: base, .. } => has_boolean_index(base),
         ConstantValue::Binary(_, left, right) | ConstantValue::RangeLength(left, right) => {

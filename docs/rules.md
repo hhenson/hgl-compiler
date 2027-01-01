@@ -32,22 +32,25 @@ module names of a library (LIB-16) are implemented. LIB-15 is partial: `hgl prep
 writes [a provider's header](architecture/cli.md#preparing-providers)
 (LIB-15e), and a build validates, compiles and links
 [the provider](hgraph-target.md#providers) (LIB-15a, LIB-15b, LIB-15f,
-LIB-15g), for value functions and native adaptors. External packages (LIB-15c, #2355) and the
-digest in `hgl.lock` (LIB-15d, #2356) are left.
+LIB-15g), for native value functions, adaptors and types (NATIVE-6).
+External packages (LIB-15c, #2355) and the digest in `hgl.lock` (LIB-15d, #2356) are left.
 
 ## What an entry holds
 
-Keep the stage, the state and what is left. An entry does not have to say
-what the rule means: a reading of the rule is best an issue of the repository
-that owns the rule, `hgl_spec` or `hgl_core`, one for each rule. Until the
-rule says it, the entry can name the issue in a line of its own:
+An entry holds its stage, its state and what is left. It does not say what
+the rule means, nor retell how the rule was built: the code's documentation
+and the tests hold that. Before a fact is cut from an entry, see that one of
+them holds it. A fact that nothing holds stays, or becomes an issue.
+
+A reading of the rule is an issue of the repository that owns the rule,
+`hgl_spec` or `hgl_core`, one for each rule. While the issue is open, the
+entry names it in a line of its own:
 
 ```text
 - Reading: hgl_spec#N
 ```
 
-An entry longer than its rule often repeats the rule or another entry. This
-is advice: no check measures an entry.
+No check measures an entry: a reviewer holds it to this rule.
 
 ## Stages
 
@@ -66,13 +69,13 @@ is advice: no check measures an entry.
 | diagnostics | `hgl_diagnostics` | The diagnostic model every stage reports through |
 | docs | none | Documentation extraction |
 
-A `lowering` entry says what `hgl_lower` decides for a rule, which every
-target takes; an `hgraph` entry says what the hgraph target writes and its
+A `lowering` entry is for what `hgl_lower` decides for a rule, which every
+target takes; an `hgraph` entry is for what the hgraph target writes and its
 runtime library does, which another engine implements again. A rule with an
 `hgraph` entry and no `lowering` entry is one for which `hgl_lower` decides
-nothing of its own: another engine implements what the `hgraph` entry says,
+nothing of its own: another engine implements what the hgraph target does,
 beside what the analyser records. A `lowering` entry names lowering's own
-refusals. What a check has already rejected is no such form: lowering reports
+refusals where they are left. What a check has already rejected is no such form: lowering reports
 it as `RULED_OUT`, with the rule and the code `compiler.fault`. A `partial` entry says what is left, or points to the other stage's
 entry where that one does.
 `rule_table.rs` counts a `done` or `partial` `hgraph` entry's rule as cited
@@ -179,8 +182,7 @@ for each family, such as [`NUM.md`](rules/core/NUM.md). A new rule of such a
 chapter goes in the folder. The other chapters hold their rules themselves.
 
 A rule is a `## RULE` heading, given once; under it, each stage's entry is a
-line `stage: state`, then a line `- ...` for each fact of what the stage
-does. Two changes to one rule, made apart, then merge as long as they change
+line `stage: state`, then a line `- ...` for each part that is left. Two changes to one rule, made apart, then merge as long as they change
 different lines.
 
 The units and names chapter records nearest lexical binding and callable
@@ -345,7 +347,7 @@ the runtime case counts.
 | Loss of a published empty list when it grows to vacant positions after a skipped evaluation or a same-cycle clear | TIME-3, TIME-7, END-7, ERR-8 | `list_endpoints.h`, `timing.cpp` | `timing_run_tests.cpp`, `review.write_after_invalidate.hgl` |
 | The first failure reports its HGL operation, including through capture and a later raise | ERR-4, ERR-17 | `failure.cpp`, `capture.cpp`, `testing.cpp` | `capture_tests.cpp`, `audit.failure_places.hgl` |
 | A capture starts with its parent, stops the failed part and restarts on input unless disabled. It exposes its value, and its error ticked with each failure and where it failed; a failure of `start` escaping it; a child's key-set projection forwarded by hgraph; a `result` published whole | ERR-2, ERR-4, ERR-7, ERR-8, SET-1 | `capture.h`, `capture.cpp`, `key_sets.h` | `capture_tests.cpp` |
-| What a `ref` parameter designates: the reference its `REF` input holds, present from the start where it is given a connection, one made of separate connections included, or none, which an ordinary reader of the result it is published to observes; a position of a fixed list designated, the index checked, `value.index_out_of_range` outside it; a dictionary's entry selected by key, what its reader observes as the key and the membership change, including reuse of a watched slot; the child of a growing list an index names, one below zero counted from the end the list has; an endpoint operation on a child of a reference, which observes the reference | FN-16, TIME-10, IDX-6, END-10, EXPR-3, EXPR-7 | `references.h` | `references_tests.cpp`; the index below zero in `hgl_cli`'s `tests/hgraph/list_indices.rs`, the child of a reference in its `demo.ref_children.hgl` |
+| What a `ref` parameter designates: the reference its `REF` input holds, present from the start where it is given a connection, one made of separate connections included, or none, which an ordinary reader of the result it is published to observes; a position of a fixed list designated, the index checked, `value.index_out_of_range` outside it; a dictionary's entry selected by key, what its reader observes as the key and the membership change, including reuse of a watched slot; the child of a growing list an index names, one below zero counted from the end the list has; an endpoint operation on a child of a reference, which observes the reference; one net change of several designations, and the refresh as a failure leaves | FN-16, TIME-7, TIME-10, IDX-6, END-5, END-10, ERR-8, EXPR-3, EXPR-7 | `references.h` | `references_tests.cpp`; the index below zero in `hgl_cli`'s `tests/hgraph/list_indices.rs`, the child of a reference in its `demo.ref_children.hgl` |
 | The services an adaptor of HGL serves, a `feed`, a `subscribe` and a `request`, with clients in the root graph and in children at any depth: ids, `keys` and `requests`, replies, time-outs, removal of a client, and what crosses a feedback, at core's times | SVC-9, CSVC-5 to CSVC-7, CSVC-14 to CSVC-17, CSVC-23 to CSVC-27, CSVC-29, CSVC-32, CSVC-35, CSVC-36 | `services.h` | `services_tests.cpp`, `services_streams_tests.cpp`, `services_integration_tests.cpp`, `demo.service_replies.hgl` (crossed client and request IDs) |
 | A `publish`: a client's id and entry, joins, leaves and removals alone, an argument that changes its source, a key that comes or goes with no value, and the dictionary one smallest step later through a feedback, windows included, over the forms an argument has | SVC-50 to SVC-53, SVC-55, CSVC-5, CSVC-43 to CSVC-47, TYPE-11, END-5, SET-1 | `services.h`, `crossing.cpp`, `map_entries.cpp` | `publish_tests.cpp`, the `publish_crossing` tests, `services_integration_tests.cpp`, `demo.publishes.hgl`, `demo.publish_types.hgl`, `demo.publish_windows.hgl`, `demo.service_choice.hgl` |
 | A native channel carrying a delta value in either direction, including the removal of a struct field | CSVC-9, CSVC-20, TYPE-16a, TYPE-16i | `channel_calls.h` | `demo.channels/shapes.hgl`, `shapes.cpp` |

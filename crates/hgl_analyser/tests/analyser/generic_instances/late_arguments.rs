@@ -49,6 +49,7 @@ fn assert_settled(instance: &Body, call: &str) {
 }
 
 const MISMATCH: &[&str] = &["type/type.mismatch"];
+const NO_CANDIDATE: &[&str] = &["operator/operator.no_candidate"];
 
 /// GEN-2, GEN-12, EXPR-5: a tuple beside an earlier argument that settles
 /// late decides none of what that one does (#2095).
@@ -2217,4 +2218,64 @@ fn a_partial_tuple_can_widen_the_same_parameter_twice() {
             &[],
         )],
     );
+}
+
+/// GEN-2, EXPR-5, EXPR-9 (#5277): the settled place reaches an operator's call
+/// beside it through the operand that reads by its place.
+#[test]
+fn a_settled_place_reaches_an_operand_of_a_symbol() {
+    let cases = [
+        ("1.5", "let a = Two(first: chosen, second: id(1) + 2)"),
+        ("1.5", "let b = {1: chosen, 2: id(1) + 2}"),
+        ("1.5", "let c = same(chosen, id(1) + 2)"),
+        // What the operands have alone stays where it is the settled type.
+        ("1", "let a = Two(first: chosen, second: id(1) + 2)"),
+        ("true", "let a = Two(first: chosen, second: id(1) == 2)"),
+    ];
+    for checked in both_readings(&cases) {
+        assert_eq!(checked.summary(), NONE, "{}", checked.report);
+    }
+}
+
+/// GEN-2, EXPR-5, ERR-9 (#5277): an operator's call beside a settled place is
+/// accepted or rejected in the graph as it is directly, and reported once.
+#[test]
+fn an_operand_in_a_settled_place_is_judged_as_in_a_direct_reading() {
+    check(
+        "operator plus<V>(a: V, b: V) -> V\n\
+         impl const fn plus(a: i64, b: i64) -> i64 => a\n\
+         impl const fn plus(a: f64, b: f64) -> f64 => a\n",
+        &[
+            ("1.5", "same(chosen, id(1) + 2)", &[]),
+            ("1.5", "same(chosen, 2 + id(1))", &[]),
+            ("1.5", "same(chosen, plus(id(1), 2))", &[]),
+            // GEN-5: no candidate gives the type that the place asks for.
+            ("1.5", "same(chosen, -id(1))", NO_CANDIDATE),
+            ("\"a\"", "same(chosen, -id(1))", NO_CANDIDATE),
+            ("\"a\"", "same(chosen, id(1) + 2)", NO_CANDIDATE),
+        ],
+    );
+}
+
+/// GEN-2, EXPR-5, EXPR-9 (#5298): in a dictionary inside another, the type of the
+/// column reaches the calls inside an entry, also where the entry has that type
+/// alone.
+#[test]
+fn a_nested_column_decides_the_calls_inside_its_entries() {
+    for (chosen, ty) in [("1.5", "f64"), ("1", "i64")] {
+        let statement = "let d = {1: {1: mk(chosen), 2: mk(id(1))}}";
+        let [direct, graph] = both_readings(&[(chosen, statement)]);
+        for checked in [&direct, &graph] {
+            assert_eq!(checked.summary(), NONE, "{chosen}\n{}", checked.report);
+        }
+        let instance = instance_called_by(&graph, body(&graph, "run_0"));
+        for (checked, read) in [(&direct, body(&direct, "direct_0")), (&graph, &instance)] {
+            assert_dictionary(read, chosen, &format!("dict<i64, dict<i64, Box<{ty}>>>"));
+            let mut calls = super::called(checked, read);
+            calls.retain(|call| call.starts_with("mk(") || call.starts_with("id("));
+            calls.sort();
+            let [id, mk] = ["id", "mk"].map(|name| format!("{name}(V) <{ty}>"));
+            assert_eq!(calls, [id, mk.clone(), mk], "{chosen}");
+        }
+    }
 }

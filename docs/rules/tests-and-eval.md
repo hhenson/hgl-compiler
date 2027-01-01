@@ -60,7 +60,8 @@ analyser: partial
 hgl-rust: partial
 
 - Executes statements in order through the first failure. This includes ordinary assertions, `let`, `var`, assignments, expression statements, `if`, `for`, `while` and `switch`, with assertions and evals inside them (#4682).
-- Left: a `let` of a trace, a `bind`, and locals of a type with no ordinary form there: an `any`, a `result`, an `atomic`, an abstract or a recursive struct, and what holds one.
+- A `let` of an `eval`, or of another such `let`, keeps what the run recorded (TST-16).
+- Left: a `let` of a trace that is written out or chosen by an `if` or a `switch`, or of a `run` in real time; a `bind`; and locals of a type with no ordinary form there: an `any`, a `result`, an `atomic`, an abstract or a recursive struct, and what holds one.
 
 ## TST-4
 
@@ -89,7 +90,11 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results. Comparisons between runs and tolerances remain unsupported.
+- Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results.
+- Compares two recordings of scalars, enums or nullables of them by their instants, each an `eval` or a `let` of one. Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
+- A failed comparison and a record write a `date`, a `time` and a `datetime` as its literal at any depth (LEX-11, LEX-12), and a set and a dictionary in the order of that text. Tested in `temporal_records.hgl`.
+- A failed comparison names the updated and the removed positions of a list's delta in the order of their numbers, in the record and in the trace written out. Tests: `listed::tests::a_written_change_names_its_positions_in_order`, `listed::tests::a_shrink_names_the_tail_that_it_drops`.
+- Left: tolerances, and two recordings of any other type.
 
 ## TST-5
 
@@ -160,7 +165,9 @@ hgl-rust: partial
 
 - A nullable scalar cell publishes or expects a value or null. A fixed list, tuple or concrete struct of supported scalars compares a literal whole with the held value and a literal delta with the exact change (#4692).
 - A null property in a struct delta omits that update. An expectation with an explicitly empty nested delta is declined because leaf updates cannot distinguish it from an omitted child.
-- Left: removal literals, growing lists, nullable parts and nullable composites.
+- A cell, or a member, a key, a value or a field of one, can be any ordinary value of its type: a local, a constant or a call. It is worked out once, in the order written. That of an input is worked out as the run is wired, after its bounds are checked, and its failure is the run's (RUN-4). A whole set, dictionary, list, struct or tuple can be such a value.
+- A change takes parts of a struct, a tuple or a fixed list away by their written names or positions, in the same cycle as what it gives (TYPE-16i, #5307). An expectation with a loss inside a part that has parts itself is declined.
+- Left: a change (`delta<T>`) that is not written out, nullable parts and nullable composites.
 
 ## TST-6
 
@@ -175,7 +182,7 @@ runner: planned
 
 hgl-rust: partial
 
-- Compares dense publications by microsecond offset, skipping placeholders including trailing ones. Bound traces remain unsupported.
+- Compares dense publications by microsecond offset, skipping placeholders including trailing ones. A recording that a `let` keeps is compared with cells in the same way.
 
 ## TST-7
 
@@ -198,7 +205,8 @@ hgraph: done
 
 hgl-rust: partial
 
-- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Earlier replay inputs raise `trace.before_start` during construction (CEVAL-2, ERR-19). Computed keys remain unsupported.
+- Reads literal duration and datetime keys relative to the simulation start. Expectations can compare keys before the start. Earlier replay inputs raise `trace.before_start` during construction (CEVAL-2, ERR-19).
+- A key can be any `duration` or `datetime` of the test. Its offset from the start, and whether the keys rise, are found as the test runs. Keys that do not rise fail with no code, as on hgraph.
 
 ## TST-8
 
@@ -296,6 +304,7 @@ parser: done
 runner: done
 
 - Rejection owners excluded (including whole-file owners), by `test` and by `check`, `doc`, `emit`, `build` and `run`, which report a met annotation's error as expected (#1940, hgl_spec#504); each case checked beside the whole surviving source, its tests and documentation examples among it, by every command; diagnostics and annotations matched one to one; an error inside a text block or block/documentation comment (including EOF inside an unclosed one) matches at the line it begins on, and an error in a declaration's documentation comment matches at the declaration's line where TST-12 redirects annotations there (hgl_spec#445); duplicate-file diagnostics for a file owner report once in the owner's file (hgl_spec#446)
+- A case leaves unread the surviving bodies that its item neither reaches nor changes; its errors are those of the whole check (#5260)
 
 ## TST-14
 
@@ -363,8 +372,14 @@ runner: planned
 hgl-rust: partial
 
 - Records a nullable scalar publication even when null. Records a fixed composite’s changes together, with the held value when all leaves are valid (#4692).
-- A count or duration window replays and records scalar arrivals. A departure
-  alone gives no trace cell. Passing a trace to a value function remains open (#4524).
+- A count or duration window replays and records arrivals that are scalars (#4524), members of an
+  enum, or the nullable of one, a null among them (#5316). A departure alone gives no trace cell.
+  Left: arrivals that are collections or composites, and a trace of what holds a window.
+- A recording that a `let` keeps is compared with cells or another recording, replayed in
+  another `eval` at its instants, also as a nullable (TYPE-14), or given to a `const fn`.
+- Left: a kept recording of a type that is no scalar, an enum, a nullable of one or a
+  window of scalars or of nullable scalars is only compared with cells; one of a nullable
+  is given to no `const fn` (#5467); and an `eval` written as an argument.
 
 ## TST-17
 

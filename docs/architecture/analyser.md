@@ -134,7 +134,9 @@ candidate contracts, typed bodies, warnings and instances remain local to
 each program. This keeps user candidates and inherited structures visible
 to every type-dependent check.
 The [design](../design/checked-once.md) for sharing typed bodies and
-instances too waits for sign-off (#4678).
+instances too waits for sign-off (#4678). So does the
+[design](../design/compiled-modules.md) for writing an analysed module to a
+file and reading it back (#132).
 
 Debug builds check each user file and all cross-file invariants on each
 build. The first check of each supplied file records its local verification
@@ -247,7 +249,9 @@ worked out, `generic.argument_constant`.
 
 A type the pass cannot know, because nothing binds its name or
 it has been reported, is `Unknown`. Nothing more is reported of it
-(ERR-9), and what holds it is still checked.
+(ERR-9), and what holds it is still checked. A type still to be
+inferred is `Hole`, of which nothing has been reported. Nothing makes one
+yet.
 
 Each of these rejections has a row of the catalogue, and is reported
 under its code.
@@ -530,7 +534,15 @@ alone (`values/application_views.rs`).
 A parameter default is read again where a call in a testing run's view
 leaves it out (`DefaultInputs::test_candidates`): it is part of the
 function a test calls (TST-1). A module constant and a field default have
-one value in every view.
+one value in a program. Where the modules' tests reach one that selects
+otherwise without an application, the modules alone are one more program,
+which has those tests (`unlike_released`, `pipeline::Apart`). What is in
+error only there, and no test evaluates, is left out of it: `cycles::Needed`
+follows the typed tests to the candidates they select and the defaults they
+leave out. A production build makes that reading for its reports alone. Where
+programs are read apart, the store keys of the modules' tests are compared with
+those of each application, each with the types of its own reading
+(`ReadKeys::check_tests`, TIME-12).
 
 A test's block is then read as value code (`Typer::test`, into
 `Module::test_bodies`), as an application's statements are (TST-3,
@@ -593,7 +605,7 @@ what an application has that a module has not:
 
 | Check | Rule | Code |
 | --- | --- | --- |
-| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order. Each starts from the unbound store with just its own application header | UNIT-13, UNIT-14, GEN-5 | none |
+| A module value that selects different implementations needs independent signatures. `Program::application_views` holds these readings in path order, after one of the modules alone where their tests need it. Each starts from the unbound store with just its own application header, or none | UNIT-13, UNIT-14, GEN-5 | none |
 | Its path is no other file's. The first file of a path is the unit; each later one is reported and left out | UNIT-14 | `application.duplicate_path` |
 | It exports nothing | UNIT-14 | `application.export` |
 | No `use` names one. The names of such a line are bound to nothing | UNIT-14 | `application.import` |
@@ -1243,6 +1255,22 @@ written. Not read yet: whether a `switch` label is a constant. The warning
 for a statement with no effect (ERR-10) is given once the program is typed
 (`warnings.rs`).
 
+`return case default:` in a `switch` returns `case` (CTRL-6). The parser keeps
+the other reading, a bare `return` and the label `case default:`, and the
+builder lists each such `return` in its owner (`label_returns`). Where an
+accepted program has one, `return_labels` has the builder make the store in
+which that `return` ends before the name, and has the passes read it. Only the
+file that holds it is built again. An accepted reading is warned of
+(`switch.return_value`).
+
+Each `return` is judged alone, with the others as they stand. Several ended
+together would show nothing of each: what one of them conflicts with can go away
+with any of the others. Its function is to the rest of the program what the item
+of a rejection case is (TST-13). So the bodies that it neither reaches nor
+changes are left unread, and all are read where a store key may have another
+type (TIME-12, `rejection_cases`). The reading of the modules alone (UNIT-14)
+leaves none unread: what a module's test needs is in the test's own body.
+
 A call of a generic value function resolves each of its generic
 parameters (GEN-1, GEN-2, GEN-8), from these in order:
 
@@ -1514,7 +1542,9 @@ that fits. Both targets allow 200,000 nodes
 per request and 2,000,000 across the pass. Each new instance spends its
 forecast once. Reusing a key or declining a request spends nothing.
 The search continues with the remaining budget, including when it
-resumes for service adaptors.
+resumes for service adaptors. The target of an eval is asked for as any
+other call is: what its run is wired with (`run_wiring`, CEVAL-1) reads
+the types of its signature and makes no instance.
 
 What an instance reads again is what its declaration recorded
 (`obligations`, GEN-7's instance entries I1 to I6 and I8 to I11). Each

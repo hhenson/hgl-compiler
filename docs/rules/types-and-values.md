@@ -106,8 +106,16 @@ hgraph: partial
   A null field can require a generic leaf before any constructor runs.
   Registration follows substituted fields. The analyser infers leaf arguments
   from the parent and checks pack bounds, repeated captures, sizes and requirements.
-- Left: Reports self-containing structs (TYPE-6), plain (non-atomic) abstract temporal
-  structs (#2778 part 2), unsupported fields or bases, and
+  Where the parent is reached through the fields of imported structs, the header of the
+  module that uses them registers the leaf, for its tests and for an application (#5579).
+  Tests: `whole_forms::a_leaf_behind_modules_of_types_is_registered_where_it_is_linked`,
+  `demo.parent_nodes`.
+- Writes a plain (non-atomic) abstract struct as a connection of the fields it declares,
+  and takes a concrete child for it (TIME-9a). A child with a nullable struct field, its
+  own or a parent's, is one too: its separate bundle names its parents
+  (`hglrt::parted`, #5343). Tests: `fixtures/struct_connections`, `given.nullable_fields`.
+- Left: Reports self-containing structs (TYPE-6), a plain connection of a struct with a
+  nullable tuple field (#5464), unsupported fields or bases, and
   template applications that lose window identity or would duplicate nullability.
   An argument that holds an atomic is declined where the struct has the parameter
   in a `delta<T>` field, or a list or a dictionary of a struct of it that holds
@@ -171,6 +179,13 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A struct that value code can hold as a whole is written there, though no connection of it
+  is: one with a list, a nullable or a window field, the window as a list (TYPE-11). A
+  connection of it is reported where it stands. A struct is reported at its declaration
+  only where both checks fail: value code cannot hold it as a whole, and a connection of it
+  cannot be written. An abstract struct with a list field fails both; one of scalars alone
+  has a connection, and so has one of scalars past the size limits of a value (#5367).
+  Tested in `every_other_struct_form_is_named` and `a_struct_is_held_as_a_whole`.
 - A node puts a struct, a tuple or a fixed list together with every part
   written, and each part of the result is a connection of its own (#4543).
   The engine indexes fixed-list positions by the number of leaves per element
@@ -178,8 +193,13 @@ hgl-rust: partial
 - Value code puts together and reads a struct or a tuple of any ordinary values, a
   generic struct too, and a node gives one that a function made (#4683).
 - A field of a struct and a position of a tuple, in a local, can be assigned (#5199).
-- Left: a field left to its default, and in a connection
-  a generic or an abstract struct and a struct in a tuple or a list.
+- A connection of a struct can be of a generic one, with its arguments in its identity, and
+  have a field that is an enum, a nullable of a scalar or an enum, a tuple or a fixed
+  list. A tuple or a list can hold structs. An optional field that a trace leaves
+  out is null. The change of such a field in a record is that of the nullable (#5302).
+- Left: a field that a node leaves out or to its default, and in a connection an abstract
+  struct in a tuple or a list, and a field that is a nullable struct, a list that grows,
+  a set, a dictionary or a window.
 
 ## TYPE-6
 
@@ -273,6 +293,8 @@ hgraph: done
 
 - Emits enum members and constructs members from names or numbers. Supplies enum
   payload, constant and trace forms.
+- Names the runtime library's enum only for one that core exports and the library declares for it.
+  An enum of a program, or one private to core or to its tests, is written as its own, whatever its name (#5341).
 - Supplies the enum's source names and numbers to Core's conversion natives.
 - Writes scalar and nullable ports for empty enums. In a lifted conversion
   a number gives an Err in a checked result, raises `convert.invalid` with
@@ -284,8 +306,11 @@ hgl-rust: partial
 
 - A member is its place and its name, on a connection and in value code. A node takes, keeps and
   gives one, a branch gives one, and a test's trace and record have one (#5200).
-- Left: a member as a field of a struct on a connection, as a key, and as a `const` argument of a node or a
-  graph; a construction from a number or a name; and a lifted call over one.
+- A member is a part of a struct, a tuple or a fixed list on a connection too (#5302).
+- A member converts from and to its number, and to its name, in value code and lifted
+  (OPS-6, OPS-7). A lifted function takes a member as a setting.
+- Left: a member as a key, and as a `const` argument of a node or a
+  graph; and a construction from a number or a name.
 
 ## TYPE-8
 
@@ -541,7 +566,7 @@ hgraph: partial
   through a supported parent. Nested list and dictionary fields, atomic
   tuples (including fixed lists) and nullable atomic tuple entries in
   dictionaries preserve a field's concrete leaf.
-- Left: Reports plain (non-atomic) abstract temporal structs (#2778 part 2), structs with unsupported generic value
+- Left: Reports plain connections of structs with a nullable tuple field (#5464), structs with unsupported generic value
   argument kinds (such as `str`, non-finite `f64`, or a pack beside a generic
   value), a tuple field with an atomic position, a tuple as a
   bundled list's element, or as that of a window inside a field's tuple, list or
@@ -565,7 +590,15 @@ hgl-rust: partial
 
 - An `atomic` struct or tuple is one value: an input and a result of a node, and a
   trace. A graph reads a part of it at each publication (#4543).
-- Left: an `atomic` of any other type, and of a part that has parts itself in a graph.
+- An `atomic` of a struct, a tuple or a fixed list that holds a list that grows, a set or a
+  dictionary is one too, in the form of value code, and so is one of a list that grows. A
+  graph reads a list in it, and an element of a list at a literal index. A test gives one and
+  records it, in any order of a set or a dictionary in it (#5302).
+- A field of a struct, a position of a tuple and an entry of a dictionary can be a window of
+  scalars, of enums or of the nullables of those, by count or by duration. It is a connection of
+  its own, and lies in place in the result of a node (`composite::rolled`, #5316).
+- Left: an `atomic` of any other type; of one that holds itself (TYPE-6); in a graph, a part
+  that is a set or a dictionary, and an index that is no literal.
 
 ## TYPE-10
 
@@ -606,10 +639,11 @@ analyser: partial
   Outside a written list size, a generic argument spelled `unbounded` uses
   ordinary name lookup.
 - Left: A temporal candidate over `list<T>` does not take a fixed-size
-  connection until Core's reduction candidates allow it (#1045, hgl_core#748).
+  connection until Core's reduction candidates allow it (#2995, hgl_core#748).
   An unsized pattern does not
   reach an element's type (`list<list<i64>>` given `list<list<i64, 2>, 3>`)
-  (#1046). A live
+  (#1046). A fixed-size constant that a call gives to a node's or a graph's
+  `list<T>` input is refused, where a default is taken (#5406). A live
   local list extent can pass source checking (#929).
 
 lowering: partial
@@ -634,8 +668,10 @@ hgraph: partial
   For a nullable fixed list in a value call, only a present payload is copied,
   including when the argument comes from a default (UNIT-8).
   Tested in `fixed_lists` and `examples.sized_batches` (GEN-5d, #2467).
-- Left: a fixed-size connection given to an unsized input of a node or a graph
-  is reported even when the input is nullable (`WIRE_FIXED_LIST`, #1045, #2587).
+- A fixed-size connection given to an unsized input of a node or a graph is the growing list of its positions (`wire::Wired::Unsized`,
+  `hglrt::unsized_list`), each with its own validity and ticks, so a whole read needs
+  `valid` only (FN-3, TIME-1). A nullable one keeps its null (TYPE-14). Tested in
+  `fixed_lists`, `nullable_collections` and `probe.fixed_list_parameters` (#1045, #2587).
 - Left: A zero-size fixed list in a form the target does not write yet follows
   that form's limit, and a live designation of a position of one is reported
   (it has no position). Temporal element forms follow TYPE-9.
@@ -650,7 +686,8 @@ hgl-rust: partial
   its positions (MAP-6, #5192). A test gives and expects one (`collections::listed`), and
   `map` splits and gives one.
 - Left: `append` and `extend`, and as a connection an empty fixed list, a growing one in a
-  node or of anything but scalars, and one of structs, `len` of a fixed list, and a list held in a local as a node's result.
+  node or of anything but scalars, and one of structs, `len` of a fixed list, a fixed list given to an
+  unsized input of a node or a graph, and a list held in a local as a node's result.
 
 ## TYPE-11
 
@@ -743,8 +780,14 @@ hgl-rust: partial
 - A window also holds nullable scalars, lists, sets and dictionaries of scalars,
   tuples and structs with supported fields. A scalar window supplies a lifted
   list reader and an arrival trace (#4524).
-- Left: windows as struct fields, `CmpResult`, arbitrary nested payloads and
-  traces of non-scalar arrivals.
+- A window that is a field or an entry is read as the list that it holds, by index and by length,
+  from its minimum on. Those of a duration share one wake of the node that writes them (#5316).
+- A window holds the members of an enum too. A test replays, records and compares arrivals that
+  are scalars, members of an enum or the nullable of one, a null among them (TST-16, #5316).
+- Left: a window in a fixed list, in a trace or a record of what holds it, in the result of a
+  source, and in what a branch, a `capture` or a split `map` takes or gives. Also a window of a
+  collection or a composite as a part, `CmpResult`, arbitrary nested payloads and traces of
+  arrivals that are collections or composites.
 
 ## TYPE-12
 
@@ -822,7 +865,8 @@ analyser: partial
 
 lowering: partial
 
-- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark.
+- A connection seen as nullable is a view step of the same publications; a graph call's input is widened from `T` to `T?` where its parameter asks (`hgl_lower::wire`, `wire::Builder::connection`), read from the analyser's `Expr::widened` mark. That mark is for the same T. A connection of a struct that inherits from T has none, and `Builder::connection` finds it by the struct's parents: a `Round` given for a `Shape?` is the same view (TYPE-3, #5369). Its own fields neither hold back nor wake a reader of the parent's (TIME-9a, #5435). Tests: `a_composite_connection_is_widened_to_its_nullable` of `emit/nullable_structs.rs`, `given.nullables`.
+- Left: a `Round` that a `map` gives to a child's `Shape?` is not tested.
 - Left: the forms the `hgraph` entry lists.
 
 hgraph: partial
@@ -862,7 +906,8 @@ hgraph: partial
   from a delta and routes its reply by that key.
 - Writes `Shape?`, `Shape` a plain abstract struct, in the same form, with the fields that
   `Shape` declares (TYPE-9, TIME-9a). A graph keeps the struct it was given, and a lifted call,
-  a comparison and a lifted test read its whole value, or the null. Tests: `given.nullables` (#5243).
+  a comparison and a lifted test read its whole value, or the null. It keeps the struct through a
+  capture and an ordered `reduce`, and into a `dispatch`, whose result has the declared one. Tests: `given.nullables` (#5243), `given.crossings` (#5250).
 - Compares a nullable of an abstract struct with a struct that inherits from it, or a
   nullable of one, a recursive struct's among them, as the ancestor's nullable (TYPE-3, OPS-2, #2308).
 - Widens a struct or its nullable to a recursive abstract parent's nullable
@@ -883,8 +928,8 @@ hgraph: partial
   (TYPE-16, #1605).
 - A delta that removes a field or a position withdraws it alone, and the last one
   takes the value with it (TYPE-16i, END-7, #3908). Tests: `review.lost_children`.
-- Left: a `Shape?` connection given to or by a `capture` or an ordered `reduce`, or given to a
-  `dispatch` (#5250), and the nullable of an abstract struct with no field;
+- Left: a `Shape?` connection beside the selector of a `dispatch` on a round, or in a fold that
+  gives gaps as null (#5387), and the nullable of an abstract struct with no field;
   a standalone nullable tuple with service ID positions, a nullable
   of a struct with a tuple field other than the request key,
   an optional struct field (deferred in
@@ -1001,6 +1046,7 @@ hgraph: partial
 - The delta of a generic struct applied to an atomic holds the atomic's: `delta<Box<atomic<S>>>` has a whole S (`hglrt::applied_t`, #2593).
 - Removing an invalid list position preserves the size held by an inner growing list, in publication and trace replay (TYPE-16h.6).
 - Publishing a computed fixed size change raises `value.size_mismatch` after position checks (TYPE-16e, ERR-18).
+- A list's `removed` names each position in bounds that held a value before the cycle and ends with none, and each that a shrink drops, with a value or not (TYPE-16e.1, TYPE-16e.6, #5346). See END-3 and TIME-7. Tests: `demo.resized_lists`, `list_endpoints_tests.cpp`.
 - List delta positions are absolute. Publication fails with `value.index_out_of_range` for a negative position, a position outside a fixed list, or an `updated` position at or past the size given by the same delta's `size_modified` (hgl_spec#341). A fixed list checks updates against both its declared size and the resulting size, including reductions, before refusing a resize (TYPE-16e.3, TYPE-16f.3,7, END-3).
 - A generic struct with a parameter under `delta` takes a window for it. `hglrt::windowed` keeps
   the window's identity, its samples for a field `value: T` and its arrival for `delta<T>`.
@@ -1027,12 +1073,21 @@ hgl-rust: partial
   (#5212).
   A trace gives and expects a change of a list of scalars that grows, with its
   `size_modified` (`table::endpoint::positions`, #5192).
+  A node writes a change of a struct, a tuple or a fixed list, with what it takes away and
+  with computed positions and names. One that the type does not have fails the write
+  (TYPE-16f, TYPE-16i). A trace takes parts away too, and its record names them
+  (`replay_moves`, #5307). Tests: `deltas.hgl`, which hgraph is held to as well.
   Left: `updated` of a dictionary whose entries have a part that has parts itself, a read
-  of `size_modified`, a change that names what a struct lost, a change of a dictionary of
-  anything else, and one of a list that grows in a node.
+  of `size_modified`, a change of a dictionary of anything else, and one of a list that
+  grows in a node. A change of a composite is held in a local, and its properties are read,
+  only where each part is a scalar. A computed position is refused in a change that is not
+  written where it stands, and in one that lies in another change. A loss inside a part that has parts itself is not expected by a
+  trace.
 - The engine dictionary applies disjoint updates and removals and ignores absent removals. It reports whole entry values. Recursive child deltas remain open.
-- Count window reads distinguish a null arrival or departure from none. Emitting
-  window deltas and propagating them to parents remain open.
+- Count window reads distinguish a null arrival or departure from none. A node passes a
+  window input on by its arrival, a null too (TIME-7, #5252). An arrival in a window that
+  is a part is in the change of its parent, and a value that only leaves one is not (#5316).
+  Written deltas of a window of nullable values remain open.
 
 ## TYPE-17
 
@@ -1049,8 +1104,9 @@ hgraph: done
 hgl-rust: partial
 
 - The lexer, analyser and Rust value rules share `Tenor` and its two forms
-  with signed 64-bit counts. The Rust target still needs to emit tenor
-  values and calls.
+  with signed 64-bit counts. Value code writes the literals, the values and core's
+  operations on them (TEN-1), and a node keeps one in a cell.
+- Left: a connection, a setting and a trace of a tenor.
 
 ## TYPE-18
 
@@ -1075,6 +1131,7 @@ analyser: partial
 - An inherited operator default reconstructs the public operator’s bound pack from its tuple argument, including for a selected candidate with no generic parameters (GEN-6). Its query agrees with a body query, and explicit configuration bypasses the default.
 - Type constants compare and form collection keys by canonical type identity (GEN-13), independently of their text. The type of a value annotated `any` is `any`.
 - A generic-type diagnostic writes a constant argument by its canonical value, the spelling a Type's conversion gives (FMT-5): `W<5m>` for `W<300s>` (a duration as FMT-5 writes it, in its largest units: `1h30m`, `1s500ms`, `-250ms`, `0s`), `Scaled<1.0>` for `Scaled<1>` of a `const k: f64`, and the source text where no value is known (#909).
+- A `str` argument, alone or inside a list, a tuple, a set or a dictionary, is written as its literal with FMT-5's escapes, `Named<"\u{0}">`. Test `str_arguments_have_the_escapes_of_a_literal_in_type_text` (#1667).
 - Constant set arguments use EXPR-9 braces in type text, including `Tab<{"a", "b"}>`, `Tab<{"a",}>` and `Tab<{,}>`. Tested in `hgl_program` (#4620).
 - `Type`-valued generic arguments (in calls, written struct applications, signatures, struct fields and parents, native properties, and defaults) defer `type(...)` evaluation past `read` so same-module calls, constructors, annotated or inferred locals, declared unassigned locals, and module `Type` constants derived from them resolve with full lexical context while preserving operand diagnostics (GEN-8, GEN-13). Delayed declaration dependencies resolve to a fixed point. In a generic body, the concrete instance determines an overload-dependent query used as an argument.
 - Cold `type(...)` queries of typed module constants (including self-referential `const SELF: Type = type(SELF)` and mutually queried constants) read the constant's declared type without evaluating its value or reporting `constant.cycle`, while expressions, sizes, and generic value arguments that read the constant's value still reject cycles (UNIT-13). A declared type that names a struct without generic arguments depends on the struct's omitted generic defaults (GEN-2), not its field types, the same as the spelled default (#1198).
@@ -1085,7 +1142,7 @@ analyser: partial
 hgraph: partial
 
 - Emits ordinary Type values, equality, inequality, set elements and dictionary keys. Core's native conversion returns canonical diagnostic spelling (FMT-5). Queries in constants, parameter and field defaults, generic functions, node handlers and graph composition execute without evaluating the operand.
-- Emits `Type`-valued generic struct parameters and applications as C++23 structural `hglrt::type_tag` non-type template arguments carrying canonical type identity, preserving distinct cross-module declaration identities and generic forwarding (GEN-13). A `str` or `duration` value parameter takes the same tag, its identity the value's key and its spelling FMT-5's, so a local of `Two<"x, y", "z">` or `Timed<5m>` is written and its type text is the one a direct `type(...)` gives (#1676). Scope: an ordinary value (a local, a `const fn` parameter or return, a field); the connection gate still declines a temporal value of a struct with such an argument (`the hgraph target does not write a temporal value of ...`). Limits: a `str` is written with Rust's `Debug` escapes, which are not HGL's literal writer (U+0000 is `\0`, #1667), in the key and in the text.
+- Emits `Type`-valued generic struct parameters and applications as C++23 structural `hglrt::type_tag` non-type template arguments carrying canonical type identity, preserving distinct cross-module declaration identities and generic forwarding (GEN-13). A `str` or `duration` value parameter takes the same tag, its identity the value's key and its spelling FMT-5's, so a local of `Two<"x, y", "z">` or `Timed<5m>` is written and its type text is the one a direct `type(...)` gives (#1676). Scope: an ordinary value (a local, a `const fn` parameter or return, a field); the connection gate still declines a temporal value of a struct with such an argument (`the hgraph target does not write a temporal value of ...`). The text of a `str` has FMT-5's escapes; its key is not text and may differ. Tested in `demo.type_values`.
 - Ordinary structs holding Type retain their value layout and omit auxiliary delta layouts under the proposed TYPE-16 rule. Storage dependencies are computed once after fields resolve and reused across emitted modules. Indexed dependencies retain their source keys and use concrete generic/pack projection at each application; unselected Type members do not count as stored. The existing GEN-13 instance/type-size bounds produce a checked limit result and a source diagnostic or clean target decline.
 - Reflected types print key paths in declaration order and temporal arguments by value (TYPE-25.6, FMT-5, TEN-9). Tested in `demo.type_values`.
 - Enum generic arguments use their declared enum name in text; qualified identity remains separate, including inside compound constant arguments.

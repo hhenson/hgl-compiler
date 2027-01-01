@@ -5,11 +5,13 @@
 
 use std::collections::HashMap;
 
-use super::SourceUse;
 use super::read_state::Step;
+use super::written::OperandUses;
+use super::{SourceUse, Written};
 use crate::body::{
     Slot, Term, TokenSite,
     terms::{Head, Hook as BodyHook, Operand, Policy, Primitive, Role},
+    walk,
 };
 use crate::declared::{same_type, substitute_within};
 use crate::layout_queries::LayoutChecks;
@@ -28,10 +30,10 @@ use super::{Fact, Typer, children, invalidated};
 use crate::RUN_CONFIG;
 use crate::hir::{
     self, Body, ConfigEntry, EndpointOperation, Expr, ExprKind, Hook, LocalId, Publication, Stmt,
-    ValueCategory,
+    Value, ValueCategory,
 };
-use crate::program::{Injectable, LocalKind};
-use crate::types::{Argument, Detail, Scalar, Type};
+use crate::program::{Binding, Injectable, LocalKind};
+use crate::types::{Argument, ConstantValue, Detail, Scalar, Type};
 use crate::{codes, error, warning};
 
 impl<'a> Typer<'a> {
@@ -119,7 +121,9 @@ impl<'a> Typer<'a> {
                 .iter()
                 .map(|(at, arg)| (*at, arg))
                 .partition(|(_, arg)| matches!(arg, Argument::Constant(_)));
-            let inputs = self.invalidation_inputs(&values);
+            let mut inputs = self.invalidation_inputs(&values);
+            let held = self.held_entry_inputs(&inputs);
+            inputs.extend(held);
             // TYPE-16, END-11: projected keys must share one pool across
             // invalidations, direct writes and delta updates.
             let keys = std::cell::RefCell::new(super::collection_constants::KeyPool::new(
@@ -131,8 +135,9 @@ impl<'a> Typer<'a> {
             let node = invalidated::Node {
                 key: &|ty, index| {
                     let written = self.index_source(index, None)?;
-                    let value =
-                        self.constant_key(written, ty, Some(index), &mut keys.borrow_mut())?;
+                    let mut keys = keys.borrow_mut();
+                    keys.enter_pass(self.pass_keys(written, index)?);
+                    let value = self.constant_key(written, ty, Some(index), &mut keys)?;
                     let slot = value.key().and_then(|key| {
                         let mut slots = slots.borrow_mut();
                         let next = i64::try_from(slots.len()).ok()?;
@@ -141,6 +146,7 @@ impl<'a> Typer<'a> {
                     Some(super::list_extent::Key { value, slot })
                 },
                 fields: &|ty| self.env.program.field_types(ty),
+                omission_removed: &|ty| super::omission_removed(self.env.program, ty).clone(),
                 locals: self.flow.locals(),
                 typed_lets: self.flow.typed_lets(),
                 out,
@@ -159,11 +165,7 @@ impl<'a> Typer<'a> {
                     may_match(place)
                         || matches!(place, Type::Nullable(payload) if may_match(payload))
                 },
-                entry: &|read| {
-                    self.pack_endpoint_selection(read)
-                        .and_then(|entry| inputs.get(&entry.pack).cloned())
-                        .or_else(|| self.packed_input(read))
-                },
+                entry: &|read| self.entry_input(read, &inputs),
                 constants: &self.delta_constants,
                 position: &|of, index| match self.step(of, index) {
                     Some(Step::Position(position) | Step::DependentPosition(position)) => {
@@ -184,6 +186,50 @@ impl<'a> Typer<'a> {
             locals: self.flow.take_locals(),
             statements,
         })
+    }
+
+    /// CTRL-16, GEN-17: each loop name over `arg_keys(Ps)` in the key
+    /// `written`, with what it is in the pass that `index` was read in.
+    /// The passes are over by now, and the source names the same binding in
+    /// each. The expression holds the key of its own pass, as a literal.
+    /// `None` where it does not say which key that is: the run then checks
+    /// the write (TIME-7).
+    fn pass_keys(
+        &self,
+        written: Written<'_>,
+        index: &Expr,
+    ) -> Option<Vec<(Location, ConstantValue)>> {
+        let program = self.env.program;
+        let mut keys: Vec<(Location, ConstantValue)> = Vec::new();
+        for read in walk::references(written.body(), written.used) {
+            let Some(Binding::Local {
+                at: name,
+                kind: LocalKind::PackIterationKey,
+            }) = program.binding_of(written.owner, read)
+            else {
+                continue;
+            };
+            let at = program.operand_use(written.owner, read).at();
+            let mut found = Vec::new();
+            index.walk(&mut |part| {
+                if part.at == at {
+                    match &part.kind {
+                        ExprKind::Literal(Value::Int(key)) => found.push(ConstantValue::Int(*key)),
+                        ExprKind::Literal(Value::Str(key)) => {
+                            found.push(ConstantValue::Str(key.clone()));
+                        }
+                        _ => {}
+                    }
+                }
+            });
+            let key = found.pop()?;
+            // A loop inside the index has several keys at one place.
+            if found.iter().any(|other| other.equals(&key) != Some(true)) {
+                return None;
+            }
+            keys.push((*name, key));
+        }
+        Some(keys)
     }
 
     /// TIME-7, GEN-7q.5: keep ordinary type parameters symbolic throughout
@@ -220,6 +266,27 @@ impl<'a> Typer<'a> {
                     _ => parameter.ty.clone(),
                 };
                 Some((local, ty))
+            })
+            .collect()
+    }
+
+    /// The declared type of the temporal input that `read`, a read of an entry of
+    /// an argument pack, names (FN-19). `inputs` has the packs of one type.
+    fn entry_input(&self, read: &Expr, inputs: &HashMap<LocalId, Type>) -> Option<Type> {
+        self.pack_endpoint_selection(read)
+            .and_then(|entry| inputs.get(&entry.pack).cloned())
+            .or_else(|| self.packed_input(read))
+    }
+
+    /// TIME-7, FN-19: each `let` that holds a whole entry of a pack, with the
+    /// type of that input. Once an instance fits the pack, no statement declares
+    /// the `let` (`holds_fitted_entry`), so the pass is told of it here.
+    fn held_entry_inputs(&self, inputs: &HashMap<LocalId, Type>) -> Vec<(LocalId, Type)> {
+        let locals = self.flow.locals().iter().enumerate();
+        locals
+            .filter_map(|(local, binding)| {
+                let read = self.entry_endpoint(local, binding.at)?;
+                Some((local, self.entry_input(&read, inputs)?))
             })
             .collect()
     }

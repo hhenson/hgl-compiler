@@ -46,6 +46,7 @@ mod rejections;
 mod solving;
 mod stated;
 mod stated_types;
+mod trials;
 mod type_pass;
 mod type_tests;
 mod unmatched;
@@ -64,11 +65,9 @@ pub(super) use constants::{
 use constants::{compared, one_of, unworked};
 pub(in crate::values) use equated::ParameterLinks;
 pub(super) use listed_results::{intersect_results, projected_results};
-use of_callee::{ToldOfCallee, conjuncts_of_spreads};
+use of_callee::ToldOfCallee;
 pub(crate) use omitted::default_arguments_settled;
-pub(super) use omitted::{
-    concrete_default_calls, default_passes_arguments, dependent_default_call_sites,
-};
+pub(super) use omitted::{default_passes_arguments, settled_argument};
 pub(super) use omitted_arguments::{Omitted, take_defaults};
 pub(super) use options::{asks_as_graph, requirement_inputs};
 use options::{check_options, options_of_operator};
@@ -90,11 +89,8 @@ pub(crate) use categories::Categories;
 pub(super) use categories::category_disjunction;
 pub(super) use fields::{field_types, field_view, named_subject, over_fields, tests_its_body};
 use finite::FiniteDomains;
+pub(in crate::values) use finite::admitted_identities;
 pub(in crate::values) use instances::unmet_reported;
-use instances::{
-    ConstArguments, argument_fails, fixed_result, forwarded_parameter, given_in, instance_limit,
-    limit_reported, made_by, pack_types, packs_pass_on, passes_on, plain_forwarding, reflects,
-};
 pub(in crate::values) use instances::{
     Made, MakingPath, PACK_GROWTH, PackShape, contains_location, cycle, cycle_flip, cycle_reported,
     emit_instance_report, made_forwarded_callee, passes_value_on, past_pack_growth_limit,
@@ -102,6 +98,10 @@ pub(in crate::values) use instances::{
 };
 pub(crate) use instances::{
     MakingCall, emit_labeled_instance_report, has_generic_value_label, instance_name,
+};
+use instances::{
+    fixed_result, forwarded_parameter, instance_limit, limit_reported, pack_types, packs_pass_on,
+    passes_on, reflects,
 };
 pub(in crate::values) use rejections::{past_part_nesting, rejected_call, rejected_reading};
 use solving::TrialFacts;
@@ -127,10 +127,9 @@ use hgl_source::FileId;
 use super::Typer;
 use super::call_terms::Wanted;
 use super::candidates::{Given, unreadable};
-use super::constants::equal_operands;
+use super::constants::{equal_operands, outside_tuple, requirement_tuple_index};
 use super::dependent_packs::PackTypes;
 use super::fit::{no_context, placed, whole};
-use super::forwarded_packs::visit_anonymous_bodies;
 use super::inference::{fixed, mentions, unsaid};
 use super::operands::ungrouped;
 pub(super) use super::operands::{conjoined_terms, pack_view, view_operands};
@@ -138,9 +137,7 @@ use super::pack_lengths::pack_lengths;
 use super::read_state::PackEntry;
 use super::requests::{Requested, from_place};
 use crate::constant::requirement_connective;
-use crate::declared::{
-    names_parameter, same_type, substitute_with_members, substitute_within, weight,
-};
+use crate::declared::{names_parameter, same_type, substitute_within};
 use crate::hir::{self, Callee, Expr, ExprKind, ValueCategory};
 pub(super) use crate::instance_set::bounded_instance_key;
 use crate::instance_set::{ARGUMENTS, InstanceKey, NESTING};
@@ -157,13 +154,14 @@ use facts::{
     CategorySubject, category_facts, conjoined_relations, guaranteed_member, implied_terms,
 };
 pub(super) use facts::{EachMemberSet, category_holds, each_member_sets, result_sets};
-pub(super) use holds::{
-    CandidateOption, Condition, GuardFacts, LawAnswer, given_law_unmet, holds, required,
-};
 use holds::{
-    ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered, constraint_constant,
-    constraint_key, declared_value_type, holds_with_packs, law_unknown, queried_parameter,
-    requires_holds,
+    AskedArguments, ConstraintKey, LAW_UNKNOWN, PackScope, Told, after_unresolved, answered,
+    constraint_constant, constraint_key, holds_with_packs, law_unknown, queried_parameter,
+    requires_holds, with_open_values,
+};
+pub(super) use holds::{
+    CandidateOption, Condition, GuardFacts, LawAnswer, declared_value_type, given_law_unmet, holds,
+    queried_values, required,
 };
 use named_operators::{
     Read, Requirement, RequirementType, Stating, names_operator, read_requirement, required_calls,
@@ -175,6 +173,26 @@ use stated_types::{MemberChoices, StatedMemberTypes, StatedPackKey, StatedPackMe
 
 /// GEN-3: a predicate site and its trial answer, if known.
 type PredicateAnswer = (crate::body::Site, Option<bool>);
+
+/// GEN-7c: a part of a callee's condition that the caller's `requires`
+/// settles, and whether it holds or fails for everything the caller admits.
+pub(super) type StatedPart = (crate::body::Site, bool);
+
+/// What `stated` says of the part at `site`. A part left to the instance
+/// counts as holding here, also where the caller states the opposite: the
+/// instance judges it.
+fn stated_answer(stated: &[StatedPart], site: crate::body::Site) -> Option<bool> {
+    let answers = stated.iter().filter(|(at, _)| *at == site);
+    // `true` is the greater of the two.
+    answers.map(|(_, held)| *held).max()
+}
+
+/// The parts at `sites` as ones that hold.
+fn stated_to_hold(
+    sites: impl IntoIterator<Item = crate::body::Site>,
+) -> impl Iterator<Item = StatedPart> {
+    sites.into_iter().map(|site| (site, true))
+}
 
 /// GEN-3, GEN-7c: occurrences under opposite negations need a single
 /// consistent answer for each binding of the caller.
@@ -759,11 +777,8 @@ impl<'a> Typer<'a> {
                     // One no report of its own would leave to the instances
                     // of the declaration is rejected here too (#1740).
                     let why = (laws, unvalued, misdeclared);
-                    if self
-                        .undecided(at, callee, generics, &condition, why)
-                        .is_some()
-                    {
-                        self.record_rejected(at, callee, generics, &[]);
+                    if let Some(report) = self.undecided(at, callee, generics, &condition, why) {
+                        self.reject_beside_unmet(report, callee, (generics, &[]));
                     }
                 }
             }
@@ -853,6 +868,9 @@ impl<'a> Typer<'a> {
                 LAW_UNKNOWN,
             ));
         }
+        if let Some(report) = self.outside_applied_tuple(at, callee, (generics, &[])) {
+            return report;
+        }
         if let Some(why) = unvalued
             && !passes_on(generics, &self.env.generic_locations())
         {
@@ -862,6 +880,63 @@ impl<'a> Typer<'a> {
             && self.solver.misdeclared() == misdeclared
             && !rejected_where_written(self.results.diagnostics, condition))
         .then(|| unjudged(program, callee, at, condition))
+    }
+
+    /// True where a call or an application is given something of the
+    /// declaration being read, which each instance of it supplies (GEN-7).
+    fn passes_own_on(&self, generics: &[Argument], type_packs: &[hir::TypePackArgument]) -> bool {
+        let own = self.stated_for();
+        passes_on(generics, &own) || reflects(generics, &own) || packs_pass_on(type_packs, &own)
+    }
+
+    /// [`Typer::outside_written_tuple`] with what a whole call or application
+    /// gives. GEN-10c: a struct's application can write its pack's types among
+    /// its arguments, so each is first placed at its parameter.
+    fn outside_applied_tuple(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        given: (&[Argument], &[hir::TypePackArgument]),
+    ) -> Option<Option<Diagnostic>> {
+        let program = self.env.program;
+        let (slots, _) = arguments_by_slot(program, callee, given);
+        let parameters = holds::condition_parameters(program, callee)
+            .filter(|parameters| parameters.len() == slots.len())?;
+        let given: Vec<_> = slots
+            .iter()
+            .map(|slot| (!matches!(slot, Argument::Type(Type::Unknown))).then(|| slot.clone()))
+            .collect();
+        self.outside_written_tuple(at, callee, parameters, &given)
+    }
+
+    /// EXPR-7: whether an index in the `requires` of `callee` is outside the
+    /// tuple written before it, with what the call or application at `at` has
+    /// `found`. It holds the rejection, or `None` where the index names no
+    /// parameter and is rejected where it is written (ERR-9).
+    pub(super) fn outside_written_tuple(
+        &self,
+        at: Location,
+        callee: (usize, usize),
+        generics: &[GenericParameter],
+        found: &[Option<Argument>],
+    ) -> Option<Option<Diagnostic>> {
+        let program = self.env.program;
+        let condition =
+            program.modules[callee.0].declarations[callee.1].written_condition(program)?;
+        let outside = |given: &[(Location, &Argument)]| {
+            requirement_tuple_index(&condition, generics, given, (program, &self.constants))
+        };
+        let arguments = solving::trial_arguments(generics, found);
+        let own = generics.iter().map(|generic| generic.at);
+        let given: Vec<_> = own.zip(&arguments).collect();
+        let found = outside(&given)?;
+        Some(outside(&[]).is_none().then(|| {
+            // The value tells two applications at one place apart.
+            outside_tuple(at, Some(found.length)).with_related(
+                found.at,
+                format!("the index is {} with the arguments given here", found.index),
+            )
+        }))
     }
 
     /// GEN-7b, GEN-7e: a call at `at` whose `requires`, `condition`, holds
@@ -1070,6 +1145,13 @@ impl<'a> Typer<'a> {
         if unmet_reported(self.results.diagnostics, at) {
             if held == Some(false) {
                 self.record_rejected(at, callee, generics, type_packs);
+            } else if held.is_none()
+                && !law_unknown(laws)
+                && !self.passes_own_on(generics, type_packs)
+                && let Some(Some(report)) =
+                    self.outside_applied_tuple(at, callee, (generics, type_packs))
+            {
+                self.reject_beside_unmet(report, callee, (generics, type_packs));
             }
             return true;
         }
@@ -1083,7 +1165,10 @@ impl<'a> Typer<'a> {
         // GEN-7c: one entry stands for a pack passed on, which cannot refute
         // what the body states of two, `!(each T { each X { X == T } })`.
         let given = (generics, type_packs);
-        let states = || !(self.stated_parts(callee, given, &condition)).is_empty();
+        let states = || {
+            let stated = self.stated_parts(callee, given, &condition);
+            stated.iter().any(|(_, held)| *held)
+        };
         let held = held.filter(|held| *held || !packs_pass_on(type_packs, &own) || !states());
         let report = match held {
             Some(true) => {
@@ -1091,10 +1176,7 @@ impl<'a> Typer<'a> {
                 return true;
             }
             Some(false) => rejected(self, unmet(program, callee, at, &condition)),
-            None if passes_on(generics, &own)
-                || reflects(generics, &own)
-                || packs_pass_on(type_packs, &own) =>
-            {
+            None if self.passes_own_on(generics, type_packs) => {
                 return self.check_stated_requirements(
                     at,
                     callee,
@@ -1111,6 +1193,16 @@ impl<'a> Typer<'a> {
             }
             None if law_unknown(laws) => {
                 untold_with_reason(program, callee, at, &condition, LAW_UNKNOWN)
+            }
+            // EXPR-7: one that names no parameter is reported where it is
+            // written.
+            None if let Some(report) =
+                self.outside_applied_tuple(at, callee, (generics, type_packs)) =>
+            {
+                match report {
+                    Some(report) => report,
+                    None => return true,
+                }
             }
             None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
             // GEN-7a.1, GEN-17a: a tuple equality may leave only the
@@ -1317,46 +1409,6 @@ impl<'a> Typer<'a> {
             .collect()
     }
 
-    /// The rejection of a call at `at`, in the generic body being read, of
-    /// `callee` with `generics`, which pass on the body's own generic
-    /// parameters, where what the body's `requires` states of those does
-    /// not make the callee's `requires`, `condition`, known to hold.
-    /// `None` where it does.
-    ///
-    /// GEN-7: "It is judged once, where it is declared, by what its
-    /// `requires` states" (hhenson/hgl_spec#144: a call of another generic
-    /// function whose `requires` the body's own stated requirements do not
-    /// make known to hold rejects where the body is declared). What the
-    /// body states: an equality that binds a parameter (GEN-3), or a bound
-    /// on the type of a value parameter (GEN-7c, GEN-13), and a
-    /// membership, every member of which, and every combination of them
-    /// for two parameters, must make the callee's `requires` hold. So under
-    /// `requires Y in {i64, f64}` a call of `inner<X>` under `requires X in
-    /// {i64, f64}` holds, and under a superset it does not; under
-    /// `requires Y == 1.0` one of `one_only` under `requires X == 1.0`
-    /// holds. A named operator requirement the callee states is answered
-    /// by the body's own (GEN-16).
-    fn check_stated_requirements(
-        &mut self,
-        at: Location,
-        callee: (usize, usize),
-        arguments: (&[Argument], &[hir::TypePackArgument]),
-        condition: &SourceUse,
-        laws: &[LawAnswer],
-        pending: &Reflection,
-    ) -> bool {
-        let before = self.results.diagnostics.len();
-        let ordinary =
-            self.check_requirement_trials(at, callee, arguments, condition, laws, pending);
-        // GEN-7e, GEN-16: the types a trial lists may each select another
-        // candidate for a requirement of the callee. Each instance reads
-        // the call again and answers it with its own.
-        if self.results.diagnostics.len() == before && names_operator(self.env.program, condition) {
-            self.defer_use(condition, crate::program_tables::Entry::Select, at);
-        }
-        ordinary
-    }
-
     /// `judge`, with which generic parameters of `callee` the call it is of
     /// leaves to their own defaults, `slots`, for the reports of them.
     pub(super) fn with_defaulted<R>(
@@ -1375,477 +1427,6 @@ impl<'a> Typer<'a> {
     fn defaulted_of(&self, callee: (usize, usize)) -> Vec<usize> {
         let judged = self.defaulted.iter().filter(|(of, _)| *of == callee);
         judged.flat_map(|(_, slots)| slots).copied().collect()
-    }
-
-    fn check_requirement_trials(
-        &mut self,
-        at: Location,
-        callee: (usize, usize),
-        (generics, type_packs): (&[Argument], &[hir::TypePackArgument]),
-        condition: &SourceUse,
-        laws: &[LawAnswer],
-        pending: &Reflection,
-    ) -> bool {
-        let program = self.env.program;
-        let own = self.stated_for();
-        let evidence_types = generics
-            .iter()
-            .filter_map(|argument| match argument {
-                Argument::Type(ty) => Some(ty),
-                _ => None,
-            })
-            .chain(type_packs.iter().flat_map(|pack| &pack.types))
-            .collect::<Vec<_>>();
-        let values: Vec<_> = own
-            .iter()
-            .copied()
-            .filter(|at| passes_value_on(generics, *at))
-            .collect();
-        let dependencies = self.stated_member_dependencies(&evidence_types, &values);
-        let reflected = evidence_types.iter().any(|ty| {
-            ty.any_part(
-                &|part| matches!(part, Type::PackMember { pack, .. } if own.contains(pack)),
-                &|_| false,
-            )
-        });
-        let relevant: Vec<_> = own
-            .iter()
-            .copied()
-            .filter(|parameter| {
-                passes_on(generics, &[*parameter]) || packs_pass_on(type_packs, &[*parameter])
-            })
-            .collect();
-        let domains = self.finite_domains();
-        let choices = self.call_trials(&domains, &relevant, &dependencies, &values);
-        let (memberships, past_limit) = (choices.memberships, choices.past_limit);
-        let mut combinations = choices.trials;
-        let mut stated = self.stated_parts(callee, (generics, type_packs), condition);
-        // GEN-7c, condition 6: what the callee asks of an operator is judged
-        // in each instance.
-        stated.extend(
-            self.conjuncts_of_operators(callee, (generics, type_packs))
-                .iter()
-                .map(SourceUse::site),
-        );
-        stated.extend(
-            self.conjuncts_of_field_names(callee, (generics, type_packs))
-                .iter()
-                .chain(&conjuncts_of_spreads(
-                    program,
-                    callee,
-                    (generics, type_packs),
-                ))
-                .chain(&self.conjuncts_of_selected_types(callee, (generics, type_packs)))
-                .map(SourceUse::site),
-        );
-        stated.extend(&self.left_to_instance);
-        if !memberships.is_empty() && combinations.is_empty() {
-            self.report_branch_admission(untold_with_reason(
-                program,
-                callee,
-                at,
-                condition,
-                "no combination satisfies the stated finite requirements",
-            ));
-            return !reflected;
-        }
-        if memberships.is_empty() {
-            combinations.push(Vec::new());
-        }
-        let bound = self.flow.bound().to_vec();
-        let name = &program.modules[callee.0].declarations[callee.1].name;
-        let body = &self.env.declaration.name;
-        // OnceCell delays the product of value types until a trial needs it.
-        let value_trials = std::cell::OnceCell::new();
-        let mut remaining = crate::INSTANCES;
-        let limit = || untold_with_reason(program, callee, at, condition, TRIAL_LIMIT);
-        if combinations.len() > remaining {
-            self.report_branch_admission(limit());
-            return !reflected;
-        }
-        // Past the limit a trial may be one that the `requires` excludes.
-        // Where the call is not proved, what the trials observed and reported is
-        // taken back: the limit is the reason.
-        let speculative = past_limit.then(|| self.mark());
-        for combination in &combinations {
-            let given: Vec<(Location, &Argument)> = bound
-                .iter()
-                .chain(combination)
-                .map(|(at, argument)| (*at, argument))
-                .collect();
-            let projected = domains.with_trial_keys(&given);
-            let domains = projected.as_ref().unwrap_or(&domains);
-            let Some(member_choices) =
-                self.stated_member_choices(&evidence_types, &given, &relevant, &values, domains)
-            else {
-                continue;
-            };
-            // ERR-9: "Failure during argument evaluation precedes later
-            // admission checks": a generic argument worked out from the
-            // body's parameters that fails for what the body admits.
-            let made = Made {
-                rejected: false,
-                callee,
-                generics: generics.to_vec(),
-                type_packs: type_packs.to_vec(),
-                defaulted: self.defaulted_of(callee),
-                constants: ConstArguments::default(),
-                answers: Vec::new(),
-                laws: Vec::new(),
-                test_candidates: self.env.test_candidates,
-                required: None,
-                at,
-                via: None,
-            };
-            if let Some(report) = argument_fails(program, &made, &given, &own, &self.constants) {
-                if let Some(mark) = speculative {
-                    self.take_back(mark, false);
-                    self.report_branch_admission(limit());
-                    return !reflected;
-                }
-                self.results.diagnostics.emit(if combination.is_empty() {
-                    report
-                } else {
-                    report.with_note(format!(
-                        "for {}, which the `requires` of `{body}` admits",
-                        self.members_named(combination).join(" and ")
-                    ))
-                });
-                return true;
-            }
-            let mut member_trials = domains.member_trials(&member_choices);
-            if member_choices.is_empty() {
-                member_trials.push(Vec::new());
-            }
-            let Some(rest) = remaining.checked_sub(member_trials.len()) else {
-                if let Some(mark) = speculative {
-                    self.take_back(mark, false);
-                }
-                self.report_branch_admission(limit());
-                return !reflected;
-            };
-            remaining = rest;
-            let cycles_before = self.solver.cycles();
-            let failed = member_trials.iter().find_map(|members| {
-                let member_type = |pack, _: &str, key: &Constant| {
-                    members.iter().find_map(|((at, stated), ty)| {
-                        (*at == pack && stated.value.same(&key.value) == Some(true))
-                            .then(|| ty.clone())
-                    })
-                };
-                let bound = members.iter().map(|(_, ty)| weight(ty)).max().unwrap_or(1);
-                let project = |ty: &Type| {
-                    // GEN-7: a parameter of the body no trial chooses a type
-                    // for keeps its identity ([`identity`]).
-                    substitute_with_members(ty, &given, &member_type, bound)
-                };
-                let placed_generics = generics
-                    .iter()
-                    .map(|argument| match argument {
-                        Argument::Type(ty) => Argument::Type(project(ty)),
-                        _ => given_in((program, &self.constants), argument, &given, &own),
-                    })
-                    .collect::<Vec<_>>();
-                let placed_packs = type_packs
-                    .iter()
-                    .cloned()
-                    .map(|mut pack| {
-                        pack.infer_from_arguments = false;
-                        pack.place_types(project);
-                        pack
-                    })
-                    .collect::<Vec<_>>();
-                let before = self.solver.past_requiring();
-                let reports = self.results.diagnostics.len();
-                // GEN-7c.2: when a value type still has choices, leave
-                // reflection open until each of those choices is tried.
-                let wait_for_types = !pending.favourable.is_empty()
-                    && value_trials
-                        .get_or_init(|| self.stated_type_trials(generics))
-                        .is_some();
-                let empty = Reflection::default();
-                let held = self.binding_holds(
-                    callee,
-                    (&placed_generics, &placed_packs),
-                    laws,
-                    (&stated, if wait_for_types { &empty } else { pending }),
-                    (&[], None),
-                );
-                if held == Some(Some(true)) {
-                    return None;
-                }
-                // GEN-7c.2: try the value types alongside this ordinary
-                // choice. Cache the domains, never a verdict for another choice.
-                if self.solver.cycles() == cycles_before
-                    && self.solver.past_requiring() == before
-                    && self.results.diagnostics.len() == reports
-                    && let Some(trials) =
-                        value_trials.get_or_init(|| self.stated_type_trials(generics))
-                {
-                    let Some(rest) = remaining.checked_sub(trials.len().saturating_sub(1)) else {
-                        return Some(Err(()));
-                    };
-                    remaining = rest;
-                    let mark = self.mark();
-                    if self.prove_stated_types(
-                        callee,
-                        (&placed_generics, &placed_packs),
-                        trials,
-                        laws,
-                        (&stated, pending),
-                    ) && self.results.diagnostics.len() == reports
-                    {
-                        return None;
-                    }
-                    self.take_back(mark, false);
-                }
-                Some(Ok((held, before)))
-            });
-            let Some(outcome) = failed else {
-                continue;
-            };
-            if let Some(mark) = speculative {
-                self.take_back(mark, false);
-                self.report_branch_admission(limit());
-                return !reflected;
-            }
-            let Ok((held, before)) = outcome else {
-                self.report_branch_admission(limit());
-                return !reflected;
-            };
-            // GEN-16: a cycle found under a member's trial is its
-            // rejection, already reported where the test began.
-            if self.solver.cycles() > cycles_before {
-                return !reflected;
-            }
-            // GEN-13: where the member's trial is not told for a
-            // requirement tested past [`REQUIRING`], that is the reason,
-            // as it is at a call that gives the member itself.
-            if held != Some(Some(false)) && self.report_past_requiring(before, at) {
-                return !reflected;
-            }
-            let members = self.members_named(combination);
-            let message = match (held, members.is_empty()) {
-                (Some(Some(false)), false) => format!(
-                    "the `requires` of `{name}` does not hold for this call for {}, which the \
-                     `requires` of `{body}` admits",
-                    members.join(" and ")
-                ),
-                (_, false) => format!(
-                    "the `requires` of `{name}` is not known to hold for this call for {}, which \
-                     the `requires` of `{body}` admits",
-                    members.join(" and ")
-                ),
-                (Some(Some(false)), true) => format!(
-                    "the `requires` of `{name}` does not hold for this call with what the \
-                     `requires` of `{body}` binds"
-                ),
-                (_, true) => format!(
-                    "the `requires` of `{name}` is not known to hold for this call under what the \
-                     `requires` of `{body}` states"
-                ),
-            };
-            let declared_in = &program.modules[callee.0];
-            let declared = &declared_in.declarations[callee.1];
-            // GEN-3, ERR-9: this reading's call is rejected, as one whose
-            // `requires` does not hold is, so a part check of it, kept to
-            // be replayed, finds it so (CTRL-12).
-            self.record_rejected(at, callee, generics, type_packs);
-            let mut report = error(
-                Category::Constraint,
-                codes::REQUIRES_UNMET,
-                at,
-                message,
-                "GEN-7",
-            )
-            .with_related(
-                Location::new(declared_in.files[declared.file].file, condition.span()),
-                "the condition that is not known to hold",
-            )
-            .with_note(format!(
-                "a generic body is judged once, where it is declared, by what its \
-                         `requires` states (GEN-7): state of `{body}`'s generic parameters what \
-                         makes this hold"
-            ));
-            if law_unknown(laws) {
-                report = report.with_note(format!(
-                    "{LAW_UNKNOWN}: state by itself, in the `requires` of `{body}`, the law \
-                     asked of the function it gives (GEN-18)"
-                ));
-            }
-            self.report_branch_admission(report);
-            return !reflected;
-        }
-        if !combinations.is_empty() && remaining == crate::INSTANCES {
-            self.report_branch_admission(untold_with_reason(
-                program,
-                callee,
-                at,
-                condition,
-                "no combination satisfies the stated reflected member bounds",
-            ));
-            return !reflected;
-        }
-        true
-    }
-
-    /// GEN-7c, GEN-17: try this binding with reflection left open.
-    /// Only an unknown verdict needs a second pass that gives unresolved
-    /// reflected predicates the answers most favourable to the caller.
-    fn binding_holds(
-        &mut self,
-        callee: (usize, usize),
-        given: (&[Argument], &[hir::TypePackArgument]),
-        laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &Reflection),
-        (value_types, used_value_type): (&[(usize, Type)], Option<&Cell<bool>>),
-    ) -> Option<Option<bool>> {
-        let judge = |typer: &mut Self,
-                     deferred: &[PredicateAnswer],
-                     reflected_views: &[hir::TypePackArgument]| {
-            typer
-                .requires_for_trial(
-                    callee,
-                    given,
-                    None,
-                    TrialFacts {
-                        laws,
-                        stated,
-                        deferred,
-                        reflected_views,
-                        value_types,
-                        used_value_type,
-                        ..TrialFacts::default()
-                    },
-                )
-                .map(|(_, held, _)| held)
-        };
-        let held = judge(self, &[], &[]);
-        if held != Some(None) || pending.favourable.is_empty() {
-            return held;
-        }
-        // GEN-10a: one choice of input types serves every witness and
-        // universal check, including every pass of an enclosing quantifier.
-        if let Some(views) = &pending.views
-            && let Some(trials) = reflected_types::trials(self, callee, given, views)
-        {
-            for selection in &trials.selections {
-                let mark = self.mark();
-                let result = judge(self, &trials.other, selection);
-                if result == Some(Some(true)) {
-                    return result;
-                }
-                self.take_back(mark, false);
-            }
-            return held;
-        }
-        if pending.both_ways.is_empty() {
-            return judge(self, &pending.favourable, &[]);
-        }
-        let found = Self::consistent_answers(
-            &pending.both_ways,
-            &mut Vec::new(),
-            &pending.favourable,
-            &mut |answers| {
-                let mark = self.mark();
-                let met = judge(self, answers, &[]) == Some(Some(true));
-                self.take_back(mark, false);
-                met
-            },
-        );
-        match found {
-            AnswersFound::Met(answers) => judge(self, &answers, &[]),
-            AnswersFound::Unmet(_) => held,
-        }
-    }
-
-    /// GEN-7c: try direct value-type evidence on the arguments of the
-    /// call after substituting the ordinary D3 trial.
-    fn prove_stated_types(
-        &mut self,
-        callee: (usize, usize),
-        (generics, packs): (&[Argument], &[hir::TypePackArgument]),
-        trials: &[Vec<(usize, Type)>],
-        laws: &[LawAnswer],
-        (stated, pending): (&[crate::body::Site], &Reflection),
-    ) -> bool {
-        let program = self.env.program;
-        let own = self.env.generic_locations();
-        let used_value_type = Cell::new(false);
-        trials.iter().all(|types| {
-            let mut types = types.clone();
-            plain_forwarding(program, callee, generics, &mut types, &own)
-                && self.binding_holds(
-                    callee,
-                    (generics, packs),
-                    laws,
-                    (stated, pending),
-                    (&types, Some(&used_value_type)),
-                ) == Some(Some(true))
-        }) && (used_value_type.get() || !pending.favourable.is_empty())
-    }
-
-    /// Reports a `requires` that does not hold, or is not told for a
-    /// constant this compiler does not work out, for an instance a call
-    /// at `at` makes: `callee` with `generics`, called at `made` in the
-    /// body of what `at` calls ([`super::instance_walk::instances_hold`]). `path` gives the calls
-    /// from that body's instance out to `at`, which the report names from
-    /// the outside in (GEN-7p). True where the application is rejected: it
-    /// makes no instance, and what its fields apply is not judged (ERR-9).
-    fn instance_met(
-        &mut self,
-        (at, made): (Location, Location),
-        callee: (usize, usize),
-        (generics, packs): (&[Argument], &[hir::TypePackArgument]),
-        path: &dyn Fn() -> Vec<MakingCall>,
-    ) -> bool {
-        let past_requiring = self.solver.past_requiring();
-        let misdeclared = self.solver.misdeclared();
-        let cycles_before = self.solver.cycles();
-        let slots = requirement_slots(self.env.program, callee, generics, packs);
-        let Some((condition, held, unvalued)) =
-            self.requires_told_with_packs(callee, &slots, packs, None)
-        else {
-            return false;
-        };
-        // GEN-16: a cycle found under the test of this `requires` is
-        // its rejection, already reported where the test began.
-        if self.solver.cycles() > cycles_before {
-            return false;
-        }
-        let program = self.env.program;
-        let report = match held {
-            Some(false) => unmet(program, callee, at, &condition),
-            // GEN-13: a requirement tested past [`REQUIRING`] is why it
-            // is not told, at the application that makes the instance. A
-            // call rejected already is not told of the bound too (ERR-9).
-            None => match self.past_requiring_since(past_requiring, at) {
-                Some(report)
-                    if !limit_reported(self.results.diagnostics, at)
-                        && !unmet_reported(self.results.diagnostics, at) =>
-                {
-                    report
-                }
-                Some(_) => return false,
-                None if let Some(why) = unvalued => why.report(program, callee, at, &condition),
-                None if judgeable(program, callee, generics, packs)
-                    && self.solver.misdeclared() == misdeclared
-                    && !rejected_where_written(self.results.diagnostics, &condition) =>
-                {
-                    unjudged(program, callee, at, &condition)
-                }
-                None => return false,
-            },
-            Some(true) => return false,
-        };
-        let rejected = report.code == Code::Catalogued(codes::REQUIRES_UNMET);
-        let name = &program.modules[callee.0].declarations[callee.1].name;
-        let applied = format!(
-            "`{name}` is called here, with the generic arguments this call gives the \
-             function it calls"
-        );
-        line_reports::tell_application(report, (made, applied), path(), self.results.diagnostics);
-        rejected
     }
 
     /// Whether the `requires` of `callee` holds with `generics` for its
@@ -1985,7 +1566,7 @@ impl<'a> Typer<'a> {
         }
         let given = (generics, placed.as_slice());
         let mut stated = self.stated_parts(callee, given, &condition);
-        stated.extend(&self.left_to_instance);
+        stated.extend(stated_to_hold(self.left_to_instance.iter().copied()));
         let mut parts = Vec::new();
         conjoined_terms(
             &condition,
@@ -2101,6 +1682,13 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             });
         for (declaration, generics, clause) in conditions {
             let file = module.files[declaration.file].file;
+            // EXPR-7: an index that names no parameter is judged here.
+            let constants = crate::constant::Constants::default();
+            if let Some(found) =
+                requirement_tuple_index(&clause, generics, &[], (program, &constants))
+            {
+                diagnostics.emit(outside_tuple(found.at, Some(found.length)));
+            }
             let uncallable = |name: &TokenSite, rule| {
                 crate::local_error(
                     Category::Constraint,
@@ -2126,6 +1714,21 @@ pub(crate) fn check_requirement_operands(program: &Program, diagnostics: &mut Di
             }
             for call in clause.operations().filter(|node| node.constraint_call()) {
                 if named_operator(program, &call).is_none() {
+                    // GEN-25: a modifier asks how a candidate takes an
+                    // argument, and a law has no candidate.
+                    if crate::laws::requirement(module, (call.owner, call.body()), call.used)
+                        .is_some()
+                    {
+                        for (_, word) in options::written_marks(&call).flatten() {
+                            diagnostics.emit(crate::local_error(
+                                Category::Constraint,
+                                codes::local::REQUIREMENT_CALLEE,
+                                Location::new(file, word.span),
+                                format!("a law predicate takes no `{}`", word.text),
+                                "GEN-25",
+                            ));
+                        }
+                    }
                     // GEN-16a, GEN-18: a law takes no options, even empty
                     // braces. Keep its argument in the law's value scope.
                     if call.configured()

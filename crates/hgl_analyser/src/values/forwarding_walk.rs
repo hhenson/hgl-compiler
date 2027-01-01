@@ -318,7 +318,7 @@ impl ForwardingInstance {
         {
             return None;
         }
-        let pack_inputs = program.call_pack_inputs(callee, signature, arguments);
+        let pack_inputs = program.call_pack_inputs(callee, callee.generics(), signature, arguments);
         if pack_inputs.iter().any(|entry| !known(&entry.ty)) {
             return None;
         }
@@ -1213,6 +1213,7 @@ fn live(t: i64) -> i64 => apply(fn(n) => t + n)
         reflected.reflected = Some(ReflectedInputs {
             fixed: 1,
             prefix: vec![(None, ty.clone())],
+            numbered_by_place: true,
             forwarded: None,
         });
         let mut instance = ForwardingInstance {

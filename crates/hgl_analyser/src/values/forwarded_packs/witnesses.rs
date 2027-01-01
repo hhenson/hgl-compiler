@@ -366,7 +366,7 @@ impl Typer<'_> {
         let (generics, _) = said(asked.signature, &found, &call.type_packs);
         let given = (&generics[..], &call.type_packs[..]);
         if (group.terms.iter())
-            .any(|term| self.condition_refuses(asked.callee, given, &asked.laws, term))
+            .any(|term| self.condition_refuses(asked.callee, given, (&asked.laws, &[]), term))
         {
             return false;
         }
@@ -596,7 +596,7 @@ impl Typer<'_> {
         // GEN-17a: a key is a `str` or an `i64` by the pack it is of.
         let positional = index.is_some_and(|index| asked.counts(index));
         let fits = match &generic.kind {
-            GenericKind::Value(Type::Unknown) => keys,
+            GenericKind::Value(Type::Unknown | Type::Hole) => keys,
             GenericKind::Value(Type::Scalar(Scalar::Str)) => keys && only_names(program, pack),
             GenericKind::Value(Type::Scalar(Scalar::I64)) => keys && positional,
             GenericKind::Type => !keys,

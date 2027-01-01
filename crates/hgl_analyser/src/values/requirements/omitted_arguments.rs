@@ -90,12 +90,27 @@ impl Typer<'_> {
                 }
             }
         }
+        let known: Vec<bool> = found.iter().map(Option::is_some).collect();
+        self.bind_unheld(declaration, generics, (packs, &held), found);
+        let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
+        // GEN-2d.2, GEN-10b: a default does not stand in for a witness that
+        // only the caller's instances can choose.
+        if (found.iter().zip(defaults)).any(|(found, default)| found.is_none() && default.is_some())
+        {
+            let search = quantifiers::Witnesses {
+                program: self.env.program,
+                declaration,
+                generics,
+                packs,
+                held: &held,
+                typer: Some(self),
+            };
+            let withheld = search.withheld(found);
+            held.extend(withheld.into_iter().map(|slot| generics[slot].at));
+        }
         let bind = |found: &mut [Option<Argument>]| {
             self.bind_unheld(declaration, generics, (packs, &held), found);
         };
-        let known: Vec<bool> = found.iter().map(Option::is_some).collect();
-        bind(found);
-        let before_defaults: Vec<bool> = found.iter().map(Option::is_some).collect();
         let own: Vec<Location> = generics.iter().map(|generic| generic.at).collect();
         let mut defaulted = vec![false; generics.len()];
         take_defaults(
@@ -580,24 +595,37 @@ impl Typer<'_> {
         {
             return None;
         }
-        self.instance_value_with_keys(
-            crate::values::part_equalities::compare_constants,
-            constant.view(),
-            expected,
-            bindings,
-            keys,
-        )
-        .ok()
-        .filter(|value| {
-            !crate::constant::contains_unknown(value)
-                && crate::constant::worked_out(value)
-                && !value.names_one_of(own)
-        })
-        .map(|value| {
-            Argument::Constant(Constant {
-                text: constant.text().trim().to_string(),
-                value,
+        let read = |keys: &[(Location, &Argument)]| {
+            self.instance_value_with_keys(
+                crate::values::part_equalities::compare_constants,
+                constant.view(),
+                expected,
+                bindings,
+                keys,
+            )
+        };
+        read(keys)
+            .or_else(|fault| {
+                // GEN-3c.1, EXPR-7: what the call has resolved is known. A
+                // tuple's index needs its value before its element has a type.
+                if fault != crate::constant::Fault::NotConstant {
+                    return Err(fault);
+                }
+                let own = bindings.0.iter().map(|generic| generic.at);
+                let known: Vec<_> = own.zip(bindings.1).chain(keys.iter().copied()).collect();
+                read(&known)
             })
-        })
+            .ok()
+            .filter(|value| {
+                !crate::constant::contains_unknown(value)
+                    && crate::constant::worked_out(value)
+                    && !value.names_one_of(own)
+            })
+            .map(|value| {
+                Argument::Constant(Constant {
+                    text: constant.text().trim().to_string(),
+                    value,
+                })
+            })
     }
 }

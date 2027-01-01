@@ -6,12 +6,15 @@
 //! ([`crate::monomorphise`]) finds the instances these ask for, and a
 //! transpiler writes each call with them (`hgl_lower::calls`).
 
-use crate::const_inputs::{collection_callback, map_bindings};
 use crate::instance::{DefaultInputs, InstanceDefaults, InstanceReads};
 pub use crate::layout_queries::fields_of;
 use crate::values::FieldDefaultInstances;
 use crate::values::FieldDefaults;
 use crate::values::omission_removed;
+use crate::values::{
+    collection_callback, fixed_map_bindings, map_bindings, native_collection_callback, set_member,
+    takes,
+};
 use std::borrow::Cow;
 use std::ops::Deref;
 
@@ -75,23 +78,6 @@ pub fn result_steps<'a>(
         steps.clear();
     }
     (promised, steps)
-}
-
-/// Find the checked static callback of a native core map or reduce (CTRL-7).
-pub(crate) fn native_collection_callback<'p, 'a>(
-    program: &'p Program,
-    callee: &Callee,
-    arguments: &'a [Argument],
-    name: &str,
-) -> Option<(&'p Signature, &'a Expr, &'a Callee)> {
-    let (module, declaration) = callee.declaration()?;
-    if !matches!(
-        program.modules[module].declarations[declaration].kind,
-        DeclarationKind::NativeCandidate(Role::Temporal, _)
-    ) {
-        return None;
-    }
-    collection_callback(program, (module, declaration), arguments, name)
 }
 
 /// A reduction and its combiner (RED-2 through RED-5). One over a list or a set is
@@ -398,22 +384,6 @@ fn deferred_map_splits_dictionary(
     arguments.iter().filter_map(split).reduce(|a, b| a && b) == Some(true)
 }
 
-/// MAP-2: whether a callback's parameter takes the given connection.
-/// TYPE-14: remove omission markers before checking for ordinary widening.
-fn takes(ty: &Type, given: &Type) -> bool {
-    let (ty, given) = (ty.omission_removed(), given.omission_removed());
-    ty == given || matches!(ty, Type::Nullable(payload) if payload.as_ref() == given)
-}
-
-/// MAP-2: "A `set<K>` for a parameter that is a K or an `atomic<K>` is split
-/// too". The type that a child reads its member as, where `ty` is one of these
-/// or the `T?` of one. TYPE-25: the member has none of the parts of its key.
-fn set_member(ty: &Type, key: &Type) -> Option<Type> {
-    let member = key.without_key_parts();
-    let whole = Type::atomic(member.clone());
-    [member, whole].into_iter().find(|given| takes(ty, given))
-}
-
 /// MAP-2, MAP-7: the inputs of an anonymous fixed-position callback.
 pub(crate) struct FixedInputs<'a> {
     /// The anonymous function supplied to core's map.
@@ -431,8 +401,7 @@ pub(crate) fn fixed_map_inputs<'a>(program: &Program, expr: &'a Expr) -> Option<
     else {
         return None;
     };
-    let (Callee::Anonymous(function), bindings) =
-        crate::values::fixed_map_bindings(program, callee, arguments)?
+    let (Callee::Anonymous(function), bindings) = fixed_map_bindings(program, callee, arguments)?
     else {
         return None;
     };
@@ -974,6 +943,28 @@ pub fn left_out_with_parameter<'p, 'a>(
     (parameter, omitted)
 }
 
+/// The default that the callable `owner` declares for parameter `index`.
+fn declared_default(
+    program: &Program,
+    (module, declaration): (usize, usize),
+    index: usize,
+) -> Option<&DefaultExpr> {
+    let defaults = program.modules[module].defaults.get(declaration)?;
+    defaults.get(index)?.as_ref()
+}
+
+/// True where the default that the callable `owner` declares for parameter
+/// `index` names a generic parameter of `owner` (UNIT-8, GEN-2). It has a
+/// value only with the generic arguments of a call in place.
+pub fn default_names_generics(program: &Program, owner: (usize, usize), index: usize) -> bool {
+    let Some(Detail::Callable(signature)) = program.modules[owner.0].details.get(owner.1) else {
+        return false;
+    };
+    let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
+    declared_default(program, owner, index)
+        .is_some_and(|default| default.names_generic_parameter(&own))
+}
+
 /// UNIT-8: select the default against the parameter as taken at this call.
 fn default_for_parameter<'p>(
     program: &'p Program,
@@ -1007,13 +998,9 @@ fn default_for_parameter<'p>(
             .then(|| DefaultValue::Specialized(Box::new(default)).taken_by(parameter))
             .map(LeftOut::Default);
     }
-    let default = callee.declaration().and_then(|(module, declaration)| {
-        program.modules[module]
-            .defaults
-            .get(declaration)
-            .and_then(|defaults| defaults.get(index))
-            .and_then(Option::as_ref)
-    });
+    let default = callee
+        .declaration()
+        .and_then(|owner| declared_default(program, owner, index));
     if let Some(default) = default {
         // UNIT-8, GEN-2: a default that names the owner's generic
         // parameters, `helper<T>()` or `Skip || x`, is taken with this
@@ -1021,15 +1008,9 @@ fn default_for_parameter<'p>(
         // (`specialize_parameter_default`) is placed without type packs, as
         // an operator default is; a pack type left open is still declined.
         let names_generics = || {
-            callee.declaration().is_some_and(|(module, declaration)| {
-                let Some(Detail::Callable(signature)) =
-                    program.modules[module].details.get(declaration)
-                else {
-                    return false;
-                };
-                let own: Vec<Location> = signature.generics.iter().map(|g| g.at).collect();
-                default.names_generic_parameter(&own)
-            })
+            callee
+                .declaration()
+                .is_some_and(|owner| default_names_generics(program, owner, index))
         };
         let given = DefaultInputs {
             generics: callee.generics(),

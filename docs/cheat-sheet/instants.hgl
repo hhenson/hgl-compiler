@@ -154,7 +154,8 @@ fn prices_by_key(price: f64) -> dict<str, rolling_window<f64, 2>> {
 }
 fn sum_prices(price: f64) -> f64 => sum_a(prices_by_key(price))
 
-# TIME-7: an input passed on publishes the arrival it received.
+# TIME-7, TYPE-9: an input passed on publishes the arrival it received, on hgraph and hgl-rust.
+# A whole dictionary of windows has no arrival, so neither target publishes one.
 fn recent_by_key(price: f64) -> dict<str, rolling_window<f64, 2, 1>> {
     when { return delta<dict<str, rolling_window<f64, 2, 1>>>(updated: {"a": price}) }
 }
@@ -163,7 +164,7 @@ fn passed_on(held: dict<str, rolling_window<f64, 2, 1>>) -> dict<str, rolling_wi
 }
 fn last_pair(price: f64) -> rolling_window<f64, 2, 1> { when { return price } }
 fn window_passed_on(held: rolling_window<f64, 2, 1>) -> rolling_window<f64, 2, 1> { when { return held } }
-fn sum_window_passed_on(price: f64) -> f64 => sum_a({"a": window_passed_on(last_pair(price))})
+fn sum_window_passed_on(price: f64) -> f64 => total(window_passed_on(last_pair(price)))
 fn sum_passed_on(price: f64) -> f64 => sum_a(passed_on(recent_by_key(price)))
 
 # GEN-5c, FN-12: the operator gives a window, and total takes its list.
@@ -327,6 +328,46 @@ test a_field_of_the_result_is_asked {
     assert eval first_as_ask(bid: [1.0, 2.0]) == [Sides(bid: 1.0, ask: 1.0), delta<Sides>(bid: 2.0)]
 }
 
+struct BidLadder {
+    levels: list<f64>
+    first: f64
+}
+
+/** The first bid beside a list with the last one: a part of a result that holds a list is asked the same way. */
+fn bid_ladder(bid: f64) -> BidLadder {
+    inject out
+    when {
+        if last_modified(out.levels) == null { out.first = bid }
+        out.levels[0] = bid
+    }
+}
+
+test a_list_in_the_result_is_asked {
+    assert eval bid_ladder(bid: [1.0, 2.0]) ==
+        [BidLadder(levels: [1.0], first: 1.0), delta<BidLadder>(levels: delta<list<f64>>(updated: {0: 2.0}))]
+}
+
+/** The two prices first chosen. A part of a `ref` result has the time of the reference, null while there is none. */
+fn first_choice(second: bool, near: Sides, far: Sides) -> ref Sides {
+    inject out
+    when modified(second) && valid(second) {
+        if last_modified(out.bid) == null {
+            if second { out = far } else { out = near }
+        }
+    }
+}
+
+fn first_choice_bid(second: bool, near: Sides, far: Sides) -> f64 => first_choice(second, near, far).bid
+
+# TIME-9, TIME-10: once the result holds a reference, its time is not null, so a later choice is ignored.
+test a_part_of_a_ref_result_is_asked {
+    assert eval first_choice_bid(
+        second: [false, true, _],
+        near: [Sides(bid: 1.0, ask: 3.0), _, delta<Sides>(bid: 2.0)],
+        far: [Sides(bid: 5.0, ask: 6.0)],
+    ) == [1.0, _, 2.0]
+}
+
 /** Each name's last price, and the newest name's first: an entry's own write does not move its time. */
 fn with_opening(name: str, price: f64) -> dict<str, f64> {
     inject out
@@ -342,6 +383,34 @@ test an_entry_of_the_result_is_asked {
         delta<dict<str, f64>>(updated: {"a": 2.0}),
         delta<dict<str, f64>>(updated: {"b": 3.0, "opening": 3.0}),
     ]
+}
+
+# TIME-1, TIME-7: the ask is unset when the bid is read.
+fn copied_bid(name: str, bid: f64) -> dict<str, Sides> {
+    inject out
+    when {
+        out[name].bid = bid
+        if valid(out[name].bid) { out["copy"].bid = out[name].bid }
+    }
+}
+
+test a_field_just_written {
+    assert eval copied_bid(name: ["a"], bid: [1.0]) == [
+        delta<dict<str, Sides>>(updated: {"a": delta<Sides>(bid: 1.0), "copy": delta<Sides>(bid: 1.0)}),
+    ]
+}
+
+# TIME-1, TIME-7: a position of a list in an entry is read alone.
+fn copied_level(name: str, price: f64) -> dict<str, list<f64>> {
+    inject out
+    when {
+        out[name][0] = price
+        if valid(out[name][0]) { out["copy"][0] = out[name][0] }
+    }
+}
+
+test a_position_just_written {
+    assert eval copied_level(name: ["a"], price: [1.0]) == [{"a": [1.0], "copy": [1.0]}]
 }
 
 /** Each name's two prices, never more than 2.0 apart: the entry just written is read whole. */
@@ -464,6 +533,17 @@ fn cleared_entry(price: f64) -> dict<i64, f64> {
         out[0] = price
     }
 }
+
+# TIME-7, CTRL-16. Each pass names an entry of its own.
+fn numbers_only<...Ps>(price: f64, sides: ...{Ps}) -> dict<str, f64> {
+    inject out
+    when valid(price) {
+        for side in arg_keys(Ps) {
+            if Ps[side] is str { invalidate(out[side]) } else { out[side] = price }
+        }
+    }
+}
+fn priced_sides(price: f64, note: str) -> dict<str, f64> => numbers_only(price, bid: note, ask: price)
 
 # END-4, END-11. A repeated clear wakes no reader.
 fn ask_available(price: f64) -> bool {

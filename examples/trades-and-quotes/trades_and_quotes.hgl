@@ -6,17 +6,17 @@ abstract struct Reading { unit: str }
 abstract struct Measurement : Reading { value: f64 }
 struct Temperature : Measurement {}
 struct Count : Reading { value: i64 }
+
 struct Scaled : Reading {
     factor: f64
     source_reading: atomic<Reading?> = null
 }
 
-# LEX-5: the declaration continues on the next line.
-dispatch
-    magnitude(sample: atomic<Reading>) -> f64
+dispatch magnitude(sample: atomic<Reading>) -> f64
 # GEN-39c. A candidate for a parent covers Temperature too.
 impl fn magnitude(sample: atomic<Measurement>) -> f64 => sample.value
 impl fn magnitude(sample: atomic<Count>) -> f64 => convert<f64>(sample.value)
+
 # GEN-39g. Each call strips off one scale factor.
 impl fn magnitude(sample: atomic<Scaled>) -> f64 =>
     sample.factor * magnitude(not_null(sample.source_reading))
@@ -72,6 +72,24 @@ test a_symbol_arrives_before_its_price {
     assert eval early_symbol(quote: [named, priced]) == ["GBP", _]
 }
 
+/** The later of two quotes, each of any kind. */
+fn later_quote(held: MarketQuote?, next: MarketQuote?) -> MarketQuote? => next
+
+/** The symbol of the last quote in a row of two kinds. */
+fn last_symbol(named: SymbolQuote, priced: PricedQuote) -> str {
+    let quotes: list<MarketQuote?> = [named as MarketQuote, priced as MarketQuote]
+    let nothing: MarketQuote? = null
+    let last = reduce<MarketQuote?, MarketQuote?, list<MarketQuote?>>(later_quote, quotes, nothing)
+    return quoted_symbol(last)
+}
+
+# RED-5, TIME-9a: the fold passes over a quote until its symbol arrives.
+test the_last_quote_gives_the_symbol {
+    let named = SymbolQuote(symbol: "GBP")
+    let priced = delta<PricedQuote>(symbol: "EUR")
+    assert eval last_symbol(named: [named, _], priced: [_, priced]) == ["GBP", "EUR"]
+}
+
 /** The two prices of one venue. */
 struct VenueQuote {
     bid: f64
@@ -113,6 +131,21 @@ test a_steady_quote_is_taken_as_an_optional_one {
     assert eval steady_bid(quote: [quote, moved]) == [99.5, _]
 }
 
+/** The quote of a venue with the desk's own bid in place of the venue's. */
+fn with_own_bid(own: f64, quote: VenueQuote?) -> VenueQuote? {
+    var next = quote
+    next.bid = own
+    return next
+}
+
+# GEN-21c, GEN-21g: the venue stops quoting, and the desk's bid stays.
+test an_own_bid_outlives_the_venue_quote {
+    let quote = VenueQuote(bid: 99.5, ask: 100.5)
+    assert eval with_own_bid(own: [99.75], quote: [quote, null])
+        == [VenueQuote(bid: 99.75, ask: 100.5), delta<VenueQuote>(removed: {"ask",})]
+    assert eval with_own_bid(own: [_, 99.75], quote: [null]) == [null, delta<VenueQuote>(bid: 99.75)]
+}
+
 # GEN-19: a constant member name selects the program's candidate.
 enum FillSide { buy, sell }
 
@@ -123,6 +156,25 @@ test reads_a_fill_side_member {
     let side = FillSide.buy
     assert side.is_buy
     assert getattr_(side, "is_buy")
+}
+
+# GEN-19: brackets select the program's candidate, by the type of the key.
+struct FillPrices {
+    bought: f64
+    sold: f64
+}
+
+impl const fn getitem_(container: FillPrices, key: FillSide) -> f64 =>
+    if key == FillSide.buy { container.bought } else { container.sold }
+
+/** The price of the side that filled, each time the prices or the side tick. */
+fn filled_at(prices: atomic<FillPrices>, side: FillSide) -> f64 => prices[side]
+
+test reads_a_fill_price_by_side {
+    let prices = FillPrices(bought: 100.5, sold: 99.5)
+    assert prices[.buy] == 100.5
+    assert getitem_(prices, .sell) == 99.5
+    assert eval filled_at(prices: [prices, _], side: [FillSide.buy, FillSide.sell]) == [100.5, 99.5]
 }
 
 /** The magnitude of any reading, whatever its kind. */

@@ -607,7 +607,7 @@ impl Checker {
                         self.result(space, key);
                     }
                     Selector::At { index, .. } => self.value(space, index),
-                    Selector::Member { .. } | Selector::Payload => {}
+                    Selector::Member { .. } | Selector::Payload { .. } => {}
                 }
             }
             Wired::Made { parts, .. } => match &**parts {
@@ -661,9 +661,10 @@ impl Checker {
                 self.child(space, "child", &capture.child, capture.inputs.len());
             }
             Wired::Captured { capture, .. } => self.operand(space, capture),
-            Wired::Alias { of } | Wired::Struct { of, .. } | Wired::View { of, .. } => {
-                self.result(space, of)
-            }
+            Wired::Alias { of }
+            | Wired::Struct { of, .. }
+            | Wired::View { of, .. }
+            | Wired::Unsized { of, .. } => self.result(space, of),
             Wired::Call { call } => self.call(space, call),
             Wired::Ask { ask } => {
                 // MESH-9, condition 2: each option is fixed as the graph is
@@ -1023,6 +1024,9 @@ pub fn nodes(nodes: &[crate::nodes::Node]) -> Result<(), (usize, &'static str)> 
         for check in &node.checks {
             if !check.reads.iter().all(input) {
                 return Err((index, "check names a non-input"));
+            }
+            if !is_condition(&check.holds) {
+                return Err((index, "non-boolean check"));
             }
         }
         for input in &node.inputs {
@@ -1580,7 +1584,7 @@ fn expression(
         }
         K::TestNull(of, _, test) => {
             exits |= child(of)?;
-            if value.ty != boolean || *test != of.tested_as(|id| &code.locals[id].ty) {
+            if value.ty != boolean || *test != of.tested_as(|id| code.locals[id].published()) {
                 return Err("invalid null test");
             }
         }
@@ -1630,15 +1634,8 @@ fn expression(
                     continue;
                 };
                 // UNIT-7. A default reads the locals of its own expression.
-                let locals: Vec<_> = (scoped.body.locals.iter())
-                    .map(|local| crate::nodes::Local {
-                        name: local.name.clone(),
-                        ty: local.ty.clone(),
-                        role: crate::nodes::Role::Plain,
-                    })
-                    .collect();
                 let scope = Code {
-                    locals: &locals,
+                    locals: &scoped.locals,
                     output: None,
                     // A block of a default may end its own evaluation.
                     gives: code.gives,

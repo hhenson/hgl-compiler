@@ -15,7 +15,8 @@ use crate::{CapturedError, NodeDesc};
 /// child's result: a [`Wire`], or that of each part of a composite.
 #[derive(Clone, Copy)]
 pub struct Captured<W> {
-    /// Publications of the child, including those before a failure.
+    /// Publications of the child, including those before a failure, and after one those
+    /// of an endpoint outside the child that its result observed.
     pub value: W,
     /// Each captured failure, held across restarts.
     pub error: Wire<CapturedError>,
@@ -141,9 +142,12 @@ impl<V: BranchResult> Kind for Hosts<V> {
         let result = plan.has_result().then(|| plan.take_result());
         // Error, key, value. Every combination the host can announce
         // is one contiguous range, including a failure after a write.
-        let errors = readers.all.len() - readers.values;
+        // The lists of a composite are in order: its parts, then the error.
+        let errors = readers.only_names;
         let mut ordered = readers.all.to_vec();
-        ordered.rotate_right(errors);
+        if !readers.grouped {
+            ordered.rotate_right(errors);
+        }
         to.push(
             Host::<V> {
                 desc: host.desc,
@@ -153,6 +157,7 @@ impl<V: BranchResult> Kind for Hosts<V> {
                 plan,
                 ports,
                 errors,
+                grouped: readers.grouped,
                 splitters: readers.splitters,
             },
             &ordered,
@@ -207,7 +212,7 @@ impl Called for Notify {
             Job::Init(start) => start.make(self.0, ()),
             Job::Run(..) => return Flow::Ran(readers),
             Job::Describe(desc) => *desc = Some(self.1),
-            Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Mesh(..) => {}
+            Job::Start(..) | Job::Stop(..) | Job::Find(..) | Job::Mesh(..) | Job::Beyond(..) => {}
         }
         Flow::Idle
     }

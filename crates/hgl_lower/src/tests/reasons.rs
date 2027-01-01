@@ -150,27 +150,11 @@ fn g(x: i64) -> i64 {
 fn same(x: i64) -> i64 => x
 fn g(x: i64) -> i64 => grown(same, x, 2)",
     ),
-    // TYPE-10.
-    (
-        "WIRE_FIXED_LIST",
-        "fn first(xs: list<i64>) -> i64 => xs[0]
-fn g(xs: list<i64, 2>) -> i64 => first(xs)",
-    ),
     // FN-3. ERR-10 asks for a warning, `statement.no_effect`, and no refusal.
     (
         "CONNECTION_HERE",
         "fn g(x: i64) -> i64 {
     x
-    return x
-}",
-    ),
-    // EXPR-3, GEN-21c.
-    (
-        "PLACE_ASSIGNMENT",
-        "struct Pair { a: i64 }
-fn g(x: i64) -> i64 {
-    var pair: Pair? = Pair(a: x)
-    pair.a = x
     return x
 }",
     ),
@@ -255,6 +239,7 @@ fn a_report_gives_the_issue_that_tracks_its_form() {
     );
     let issue = "tracked by https://github.com/hhenson/hgl-compiler/issues/370";
     assert_eq!(report.notes, [issue]);
+    assert_eq!(report.unsupported_reason, Some("MAP_KEYS"));
     let form = WIRE_CHILD.form(None);
     let report = WIRE_CHILD.report("some", "target.unsupported", at, form);
     assert_eq!(report.notes, Vec::<String>::new());
@@ -274,4 +259,5 @@ fn a_form_ruled_out_is_reported_as_a_fault() {
          which a check should have reported"
     );
     assert!(report.unsupported_form.is_none());
+    assert!(report.unsupported_reason.is_none());
 }

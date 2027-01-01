@@ -25,6 +25,10 @@
 //!   asks for, and what an eval's run is wired with (GEN-2, CEVAL-1);
 //! * [`calls`]: what a call gives a parameter it leaves out, and a
 //!   field's default (UNIT-7, UNIT-8, TYPE-5);
+//! * [`facts`]: names, kinds, fields and signatures of declarations, with no
+//!   body, for a target's writers (UNIT-4, FN-1, TYPE-4);
+//! * [`vocabulary`]: the types, constants and literals that facts and lowered
+//!   forms are said with;
 //! * [`canonical`]: the analyser's canonical type text, for names;
 //! * [`graphs`]: what a graph's branches and loops over connections
 //!   take, bind and return, as child graphs (CTRL-7, CTRL-14);
@@ -41,6 +45,8 @@
 //!   for, and which meshes a run joins (MESH-2, MESH-3, MESH-8, MESH-9);
 //! * [`capabilities`]: what a node asks of its run, itself and through the value
 //!   functions it reaches, for a target's marks (TIME-8, CAP-3, CAP-4);
+//! * [`store`]: which keys a node's or source's configuration fixes for
+//!   checks at attachment, including keys passed to helpers (CAP-6, TIME-8, TIME-12);
 //! * [`nodes`]: what a node's handlers subscribe to and require, and
 //!   which inputs a `ref` result designates (TIME-3, TIME-4, FN-16);
 //! * [`operations`]: the checked list of core's native functions, by which
@@ -84,6 +90,7 @@ mod dropped_calls;
 pub mod each;
 pub mod endpoints;
 pub mod equality;
+pub mod facts;
 pub mod graphs;
 pub mod instances;
 pub mod meshes;
@@ -106,15 +113,17 @@ pub mod statement;
 pub mod store;
 pub mod text;
 pub mod types;
+pub mod vocabulary;
 pub mod wire;
 mod wired_calls;
 mod work;
 pub mod writes;
 
 use hgl_analyser::{CallableLimits, Program};
-use hgl_diagnostics::{Category, Diagnostics};
+use hgl_diagnostics::Diagnostics;
 
 use crate::body::Graphs;
+use crate::facts::Facts;
 use crate::instances::Instances;
 use crate::meshes::Meshes;
 use crate::runs::Runs;
@@ -137,7 +146,9 @@ pub struct Lowered<'a> {
     /// UNIT-14: the caller's inventory, before selecting the first view.
     inventory: &'a Program,
     /// UNIT-14: the remaining applications when module values differ.
-    /// The first application uses the ordinary fields of this record.
+    /// The first view uses the ordinary fields of this record: the first
+    /// application's, or the modules' own where their tests need one
+    /// (`Program::application_views`).
     pub other_applications: Vec<Lowered<'a>>,
     /// The analysed program, as the analyser handed it over.
     pub program: &'a Program,
@@ -168,6 +179,15 @@ pub struct Lowered<'a> {
     pub constants: code::Functions,
     /// Which of core's operations each of its native functions is (NATIVE-7).
     pub operations: operations::Operations,
+}
+
+impl<'a> Lowered<'a> {
+    /// What the program's declarations are: names, kinds, fields and
+    /// signatures, and no body. For a target's writers, in place of
+    /// [`Lowered::program`].
+    pub fn facts(&self) -> Facts<'a> {
+        Facts::of(self.program)
+    }
 }
 
 /// Lowers `program` under a target's `limits` (FN-17) and `passes`, how many
@@ -208,7 +228,7 @@ pub fn lower<'a>(
         graphs,
         readers,
         operations,
-    } = graph_plans(program, limits, passes, false, diagnostics);
+    } = graph_plans(program, limits, passes, diagnostics);
     let readers = readers.finish();
     let nodes = nodes::Nodes::of(program, &instances, &readers, &operations);
     let functions = code::Functions::of(program, &instances, &operations);
@@ -257,7 +277,7 @@ pub fn check_program(
     diagnostics: &mut Diagnostics,
 ) {
     if program.application_views.is_empty() {
-        graph_plans(program, limits, passes, true, diagnostics);
+        graph_plans(program, limits, passes, diagnostics);
     } else {
         for view in &program.application_views {
             in_view(diagnostics, |local| {
@@ -281,17 +301,12 @@ fn graph_plans(
     program: &Program,
     limits: CallableLimits,
     passes: usize,
-    checking: bool,
     diagnostics: &mut Diagnostics,
 ) -> GraphPlans {
     let (made, mut services) = Services::of(program, limits, diagnostics);
     let meshes = Meshes::of(program, &made, &mut services);
     let instances = Instances::of(program, made);
-    if checking {
-        admit_runs(program, &instances, &mut services, &meshes, diagnostics);
-    } else {
-        services.time(program, &instances, &meshes, diagnostics);
-    }
+    services.time(program, &instances, &meshes, diagnostics);
     meshes.warn(program, &services, diagnostics);
     let readers = Collector::default();
     let operations = operations::Operations::of(program);
@@ -322,33 +337,9 @@ pub fn admit(program: &Program, limits: CallableLimits, diagnostics: &mut Diagno
     if Services::declared(program) {
         let (made, mut services) = Services::of(program, limits, diagnostics);
         let meshes = Meshes::of(program, &made, &mut services);
-        admit_runs(
-            program,
-            &Instances::of(program, made),
-            &mut services,
-            &meshes,
-            diagnostics,
-        );
+        let instances = Instances::of(program, made);
+        services.time(program, &instances, &meshes, diagnostics);
         meshes.warn(program, &services, diagnostics);
-    }
-}
-
-fn admit_runs(
-    program: &Program,
-    instances: &Instances,
-    services: &mut Services,
-    meshes: &Meshes,
-    diagnostics: &mut Diagnostics,
-) {
-    let mut timed = Diagnostics::new();
-    services.time(program, instances, meshes, &mut timed);
-    // A run that is only not written yet is admitted.
-    for failure in timed
-        .as_slice()
-        .iter()
-        .filter(|report| report.category != Category::Build)
-    {
-        diagnostics.emit(failure.clone());
     }
 }
 

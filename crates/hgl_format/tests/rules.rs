@@ -248,6 +248,21 @@ fn a_blank_line_that_ends_a_statement_of_an_application_stays() {
 }
 
 #[test]
+fn a_blank_line_that_ends_an_inject_list_stays() {
+    // LEX-6: after a comma the list takes a name on the next line, and `bind`,
+    // `run` and a call begin with one.
+    for next in ["bind b::c at \"venue.b\"", "run b::c()", "put(b::c, 1)"] {
+        for end in ["", "  # one", "\n# one"] {
+            let source = format!("application a.b\n\ninject run_config,{end}\n\n{next}\n");
+            assert_eq!(formatted(&source), source);
+        }
+    }
+    // Without the comma nothing goes on, and the statements stand together.
+    let source = "application a.b\n\ninject run_config\n\nbind b::c at \"venue.b\"\n";
+    assert_eq!(formatted(source), source.replace("config\n\n", "config\n"));
+}
+
+#[test]
 fn two_breaks_below_an_annotation_at_the_end_stay_two() {
     // LEX-15: the space keeps the carriage return and the line feed apart.
     let source = "module m\n# expect-error(name, \"a.b\")\r \n";

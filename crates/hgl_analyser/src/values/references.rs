@@ -31,12 +31,13 @@ impl<'a> Typer<'a> {
             && (self.is_temporal_input(local) || Some(local) == self.flow.out())
     }
 
-    /// True when `local` is a temporal input of a temporal function.
+    /// True when `local` is a temporal input of a temporal function. A `let`
+    /// that holds an entry of a pack of them is that input (ERR-14, FN-19).
     pub(super) fn is_temporal_input(&self, local: LocalId) -> bool {
         self.env
             .signature
             .parameters
-            .get(local)
+            .get(self.entry_pack(local).unwrap_or(local))
             .is_some_and(|parameter| {
                 !parameter.constant && !matches!(parameter.ty, Type::Function(_))
             })
@@ -48,7 +49,7 @@ impl<'a> Typer<'a> {
         self.env
             .signature
             .parameters
-            .get(local)
+            .get(self.entry_pack(local).unwrap_or(local))
             .is_some_and(|parameter| !parameter.constant && parameter.reference)
     }
 

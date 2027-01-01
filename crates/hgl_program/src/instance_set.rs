@@ -99,7 +99,8 @@ fn nesting<'t>(ty: &'t Type) -> usize {
             | Type::Signal
             | Type::Error
             | Type::ErrorContext
-            | Type::Unknown => {}
+            | Type::Unknown
+            | Type::Hole => {}
         }
     }
     deepest
@@ -149,7 +150,7 @@ fn generic_instance_key(
                     .iter()
                     .map(|(key, ty)| (key, by_value(ty)))
                     .collect::<Vec<_>>();
-                (inputs.fixed, prefix)
+                (inputs.fixed, prefix, inputs.numbered_by_place)
             });
             (
                 pack.parameter,
@@ -517,6 +518,28 @@ impl ConstantValue {
         }
     }
 
+    /// GEN-5, OPS-12: this operand of a comparison, marked to wait for the
+    /// candidate that is selected in scope ([`Self::Compared`]). One with no
+    /// value gives none to the comparison either, and is not marked.
+    pub fn compared_operand(self) -> Self {
+        match self {
+            Self::Unevaluated | Self::Unknown | Self::Compared(_) => self,
+            value => Self::Compared(Box::new(value)),
+        }
+    }
+
+    /// The operator and the operands, without their marks, of a comparison
+    /// that [`Self::compared_operand`] marked.
+    pub fn scoped_comparison(&self) -> Option<(hir::BinaryOperator, &Self, &Self)> {
+        match self {
+            Self::Binary(operator, left, right) => match (&**left, &**right) {
+                (Self::Compared(left), Self::Compared(right)) => Some((*operator, left, right)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The operands of a comparison that [`Self::with_required_boxes`]
     /// marked, without their marks.
     pub fn required_boxes(&self) -> Option<(&Self, &Self)> {
@@ -716,13 +739,16 @@ pub struct PackArg {
     pub keys: Vec<PackKey>,
     /// Each entry's type, in binding order.
     pub types: Vec<TypeKey>,
-    /// A reflected pack's fixed inputs: how many, and each one's key and type.
+    /// A reflected pack's fixed inputs: how many, each one's key and type,
+    /// and how the positions among the keys count.
     pub reflected: Option<Reflected>,
 }
 
 /// A reflected pack's fixed inputs: how many, and each one's key, where
-/// it has one, and type (GEN-17).
-pub type Reflected = (usize, Vec<(Option<PackKey>, TypeKey)>);
+/// it has one, and type (GEN-17). The last part says how positions count
+/// ([`ReflectedInputs::numbered_by_place`](crate::hir::ReflectedInputs)):
+/// a function given on with the same keys can have others there (GEN-17a).
+pub type Reflected = (usize, Vec<(Option<PackKey>, TypeKey)>, bool);
 
 impl PackArg {
     fn of(program: &Program, pack: &TypePackArgument) -> PackArg {
@@ -741,6 +767,7 @@ impl PackArg {
                         .iter()
                         .map(|(key, ty)| (key.clone(), TypeKey::in_pack(program, ty)))
                         .collect(),
+                    inputs.numbered_by_place,
                 )
             }),
         }
@@ -1112,7 +1139,8 @@ fn anonymous_key(
                     .flat_map(|inputs| &inputs.prefix)
                     .map(|(key, ty)| Some((key, payload(ty)?)))
                     .collect::<Option<Vec<_>>>()?;
-                Some((pack.parameter, &pack.keys, types, prefix))
+                let by_place = (pack.reflected.as_ref()).map(|inputs| inputs.numbered_by_place);
+                Some((pack.parameter, &pack.keys, types, prefix, by_place))
             })
             .collect::<Option<Vec<_>>>()?;
         let pack_inputs = function
@@ -1823,6 +1851,7 @@ impl CheckedInstance {
 #[cfg(test)]
 mod tests {
     use super::{AnswerKey, GenericArg, TypeKey, bounded_instance_key};
+    use crate::hir::{PackKey, ReflectedInputs, TypePackArgument};
     use crate::types::{Argument, Constant, ConstantValue, Type};
 
     fn candidate(requirements: Vec<AnswerKey>) -> AnswerKey {
@@ -1847,6 +1876,25 @@ mod tests {
             assert_eq!(answer.text().unwrap().len(), leaf + depth * step);
             assert!(answer.is_whole());
         }
+    }
+
+    // GEN-17a (#5283): `scale, 0` of a function's own pack and of an input
+    // with no name are given on with different keys, so they are two instances.
+    #[test]
+    fn instance_keys_tell_how_a_reflected_position_counts() {
+        let key = |numbered_by_place: bool| {
+            let real = || Type::Scalar(crate::Scalar::F64);
+            let mut pack = TypePackArgument::positional(0, vec![real()]);
+            pack.reflected = Some(ReflectedInputs {
+                fixed: 1,
+                prefix: vec![(Some(PackKey::Name("scale".to_string())), real())],
+                numbered_by_place,
+                forwarded: None,
+            });
+            bounded_instance_key((0, 2), &[], &[pack], &[]).unwrap()
+        };
+        assert_eq!(key(true), key(true));
+        assert_ne!(key(true), key(false));
     }
 
     // GEN-16: sibling answers and a candidate's own answers are distinct.

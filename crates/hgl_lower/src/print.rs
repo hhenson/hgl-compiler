@@ -709,6 +709,10 @@ impl<'a> Printer<'a> {
                 let of = self.result(line, of);
                 format!("view {of} as {}", self.ty(ty))
             }
+            Wired::Unsized { of, from, ty } => {
+                let of = self.result(line, of);
+                format!("unsized {of}: {} as {}", self.ty(from), self.ty(ty))
+            }
         }
     }
 
@@ -860,7 +864,9 @@ impl<'a> Printer<'a> {
 
     fn selector(&self, line: &mut Line, selector: &Selector) -> String {
         match selector {
-            Selector::Payload => "payload".to_string(),
+            Selector::Payload { save_parent } => {
+                format!("payload{}", if *save_parent { " saved" } else { "" })
+            }
             Selector::Member {
                 save_parent,
                 index,
@@ -881,7 +887,7 @@ impl<'a> Printer<'a> {
                 let by = match by {
                     Follow::Position => "position".to_string(),
                     Follow::Offset(ty) => format!("offset {}", self.ty(ty)),
-                    Follow::Key => "key".to_string(),
+                    Follow::Key(_) => "key".to_string(),
                 };
                 format!("followed {by} {} {}", self.result(line, key), at(*from))
             }
@@ -963,6 +969,7 @@ impl<'a> Printer<'a> {
 
     fn position(&self, line: &mut Line, position: &Position) -> String {
         match position {
+            Position::Payload => "payload".to_string(),
             Position::Member(index) => index.to_string(),
             Position::Indexed { key, source, .. } => {
                 format!("index {source:?} {}", self.result(line, key))

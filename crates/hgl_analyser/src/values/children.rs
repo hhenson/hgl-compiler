@@ -47,7 +47,7 @@ use super::{BOOL, Fact, Read, Typer};
 use crate::constant::Fault;
 use crate::declared::agree;
 use crate::hir::{
-    BinaryOperator, EndpointOperation, Expr, ExprKind, Hook, LabelValue, Local, LocalId,
+    BinaryOperator, EndpointOperation, Expr, ExprKind, HeldEntry, Hook, LabelValue, Local, LocalId,
     PackEndpointSelection, PackKey, ValueCategory,
 };
 
@@ -399,7 +399,9 @@ impl<'a> Typer<'a> {
             ExprKind::Local(_) | ExprKind::Narrowed(_) => {
                 // ERR-14: a whole-input alias is a plain local. Start
                 // its fields and indices at the original input too.
-                let origin = self.whole_input_origin(value)?;
+                let mut origin = self.whole_input_origin(value)?;
+                // The path from here on is one of known steps.
+                origin.deferred = None;
                 let ty = match &origin.entry {
                     Some(EntryKey::Key(key)) if self.env.inputs.pack_inputs.is_some() => {
                         self.packed_input_type(origin.input, Some(key))?
@@ -471,7 +473,10 @@ impl<'a> Typer<'a> {
                             kind: NamedKind::Struct,
                             ..
                         } => None,
-                        Type::Unknown | Type::Parameter { .. } | Type::PackMember { .. } => None,
+                        Type::Unknown
+                        | Type::Hole
+                        | Type::Parameter { .. }
+                        | Type::PackMember { .. } => None,
                         _ => return None,
                     }
                 } else {
@@ -559,21 +564,26 @@ impl<'a> Typer<'a> {
     /// A structural entry has children of its own (FN-19, TIME-1).
     /// Use the input's endpoint type before any hook payload projection.
     fn packed_child_root(&self, value: &Expr, dependent: bool) -> Option<(ChildOrigin, Location)> {
-        let written = self.retained_operand(Read::Pack, value.at)?;
-        let root = written.operand(Operand::Base)?.ungrouped();
-        let input = self.pack_entries_of(root)?;
-        let (key, ty) = match &value.kind {
+        let written = self.retained_operand(Read::Pack, value.at);
+        let root = written
+            .and_then(|written| written.operand(Operand::Base))
+            .map(Written::ungrouped);
+        let (input, key, ty) = match &value.kind {
             ExprKind::PackEntry { pack, key, .. } => (
+                // An entry that a `let` names has no selection where it is
+                // read, and is known by its pack (ERR-14).
+                root.map_or(Some(*pack), |root| self.pack_entries_of(root))?,
                 EntryKey::Key(key.clone()),
                 self.packed_input_type(*pack, Some(key))?,
             ),
             ExprKind::DeferredPackRead => {
+                let input = self.pack_entries_of(root?)?;
                 // A homogeneous pack can already expose its child shape
                 // where the declaration is read, before any call. Keep a
                 // negative position on a positional pack relative to the end.
                 let ty = self.packed_input_type(input, None)?;
-                let key = self.entry_key(input, written)?;
-                (key, ty)
+                let key = self.entry_key(input, written?)?;
+                (input, key, ty)
             }
             _ => return None,
         };
@@ -589,7 +599,7 @@ impl<'a> Typer<'a> {
                     parent: None,
                     may_be_absent: false,
                 },
-                root.at(),
+                root.map_or(value.at, |root| root.at()),
             )
         })
     }
@@ -655,7 +665,7 @@ impl<'a> Typer<'a> {
         {
             root = base;
         }
-        if let ExprKind::BoundChild(local) = root.kind {
+        if let ExprKind::BoundChild(local) | ExprKind::Local(local) = root.kind {
             let origin = self.flow.bound_children().get(&local)?;
             origin.deferred.as_ref()?;
             return Some(PackEndpointSelection {
@@ -1531,9 +1541,12 @@ impl<'a> Typer<'a> {
                 let front = element(*front);
                 match front {
                     None
-                    | Some(Type::Parameter { .. } | Type::PackMember { .. } | Type::Unknown) => {
-                        element(*back).or(front)
-                    }
+                    | Some(
+                        Type::Parameter { .. }
+                        | Type::PackMember { .. }
+                        | Type::Unknown
+                        | Type::Hole,
+                    ) => element(*back).or(front),
                     _ => front,
                 }
             }
@@ -1823,6 +1836,11 @@ impl<'a> Typer<'a> {
         let root = self.named_root(named)?;
         let local = self.pack_entries_of(root)?;
         let projection = self.read_base(named).is_some();
+        // ERR-14, FN-19: a `let` that holds a pack entry names an input, and a
+        // part of it a child.
+        if !projection && self.entry_pack(local).is_some() {
+            return None;
+        }
         if !self.flow.bound_children().contains_key(&local)
             && !(projection && self.is_temporal_input(local))
         {
@@ -2121,6 +2139,7 @@ impl<'a> Typer<'a> {
         let root = self.named_root(node)?;
         if let Some(origin) = self.flow.bound_children().get(&self.local_use(root)?) {
             let mut origin = origin.clone();
+            origin.steps = None;
             origin
                 .deferred
                 .as_mut()?
@@ -2157,8 +2176,10 @@ impl<'a> Typer<'a> {
         let mut suffix = Vec::new();
         loop {
             match &root.kind {
-                ExprKind::BoundChild(local) => {
+                ExprKind::BoundChild(local) | ExprKind::Local(local) => {
                     let mut origin = self.flow.bound_children().get(local)?.clone();
+                    // Only the instance says which steps the path takes.
+                    origin.steps = None;
                     origin.deferred.as_mut()?.extend(suffix.into_iter().rev());
                     return Some(origin);
                 }
@@ -2713,6 +2734,70 @@ pub(super) fn label(program: &Program, value: &ConstantValue, ty: &Type) -> Opti
     })
 }
 
+/// What [`Typer::hold_entry`] finds of the entry a `let` holds.
+pub(super) struct EntryBinding {
+    /// What the local keeps of it.
+    pub(super) held: HeldEntry,
+    /// Its identity, which a guard and a read of it share.
+    pub(super) origin: ChildOrigin,
+    /// The type it is declared with.
+    pub(super) ty: Type,
+}
+
+impl Typer<'_> {
+    /// What a `let` given `value` holds, where that is an entry of a pack of
+    /// temporal inputs. `None` for every other value.
+    pub(super) fn hold_entry(&self, value: &Expr) -> Option<EntryBinding> {
+        let known = match &value.kind {
+            ExprKind::PackEntry { key, .. } => Some(key),
+            ExprKind::DeferredPackRead => None,
+            _ => return None,
+        };
+        let mut origin = self.whole_input_origin(value)?;
+        let pack = origin.input;
+        if known.is_none()
+            && let Some(written) = self.selected_entry(value.at)
+        {
+            origin.sliced = self.selects_in_slice(written.view());
+            // A child read through the name keeps the selector it waits for.
+            origin.entry = self.constant_entry_key(pack, written.view());
+        }
+        let ty = if known.is_none() && value.ty == Type::Unknown {
+            // GEN-7: the instance gives the entry's shape, so a path through
+            // the name is kept as it is written.
+            origin.deferred = Some(Vec::new());
+            Type::Unknown
+        } else {
+            self.packed_input_type(pack, known)
+                .unwrap_or(&value.ty)
+                .clone()
+        };
+        Some(EntryBinding {
+            held: HeldEntry {
+                pack: self.flow.locals()[pack].at,
+                key: known.cloned(),
+                at: value.at,
+            },
+            origin,
+            ty,
+        })
+    }
+
+    /// GEN-7: whether the name `local`, written at `node`, is the base of a
+    /// child whose shape the instance gives, and that child settles the read,
+    /// as it does in `d[0].bid`.
+    pub(super) fn defers_entry_child(&mut self, local: LocalId, node: Written<'_>) -> bool {
+        if self.env.inputs.pack_inputs.is_some() || self.flow.locals()[local].ty != Type::Unknown {
+            return false;
+        }
+        let Some(pack) = self.entry_pack(local) else {
+            return false;
+        };
+        let key = (self.flow.bound_children().get(&local)).and_then(|origin| origin.entry.clone());
+        self.deferred_child_read(node, pack, key.as_ref())
+    }
+}
+
 impl<'a> Typer<'a> {
     /// FN-19: a direct selection of one of this node's temporal inputs.
     /// A subsequent field or index is handled by the child endpoint reader.
@@ -2903,6 +2988,20 @@ impl<'a> Typer<'a> {
     /// on a positional pack relative to the end until fitting (FN-19, TIME-4).
     /// Only an instance says which entry a position in a slice is (FN-19d).
     pub(super) fn entry_key(&self, pack: LocalId, written: super::Written<'_>) -> Option<EntryKey> {
+        let key = match self.held_entry_origin(written) {
+            Some(held) => held.entry.clone(),
+            None => self.constant_entry_key(pack, written),
+        };
+        // GEN-7a: keep the identity of an unresolved selector on a
+        // child path. A bare entry still awaits its fitted key.
+        key.filter(|key| {
+            !matches!(key, EntryKey::Parameter(_)) || self.following_read(written).is_some()
+        })
+    }
+
+    /// [`Typer::entry_key`] of a written selection, a selector that waits for
+    /// the instance among them.
+    fn constant_entry_key(&self, pack: LocalId, written: super::Written<'_>) -> Option<EntryKey> {
         if self.selects_in_slice(written) {
             return None;
         }
@@ -2917,17 +3016,17 @@ impl<'a> Typer<'a> {
                 Some(EntryKey::FromEnd(position.unsigned_abs()))
             }
             ConstantValue::Str(name) => Some(EntryKey::Key(PackKey::Name(name))),
-            // GEN-7a: keep the identity of an unresolved selector on a
-            // child path. A bare entry still awaits its fitted key.
-            ConstantValue::Parameter { at, .. } if self.following_read(written).is_some() => {
-                Some(EntryKey::Parameter(at))
-            }
+            ConstantValue::Parameter { at, .. } => Some(EntryKey::Parameter(at)),
             _ => None,
         }
     }
 
-    /// Whether the pack selection `written` is one of a slice (FN-19d).
+    /// Whether the pack selection `written`, or the one that the `let` it names
+    /// holds, is one of a slice (FN-19d).
     fn selects_in_slice(&self, written: super::Written<'_>) -> bool {
+        if let Some(held) = self.held_entry_origin(written) {
+            return held.sliced;
+        }
         (written.operand(crate::body::terms::Operand::Base))
             .is_some_and(|base| self.sliced_pack(base).is_some())
     }
@@ -2996,6 +3095,17 @@ impl<'a> Typer<'a> {
         needs_all_valid: bool,
         packed: Option<(Option<EntryKey>, String)>,
     ) {
+        // ERR-14: a read by the name of a `let` is one of the entry it holds.
+        if packed.is_none()
+            && let Some(read) = self.entry_read(local)
+        {
+            // The instance knows the key, and judges the read.
+            if read.key.is_some() || !matches!(self.modes.hook(), Some(Hook::When | Hook::Stop)) {
+                let packed = Some((read.key, read.name));
+                self.admitted_payload_read(read.pack, at, needs_all_valid, packed);
+            }
+            return;
+        }
         let is_packed = packed.is_some();
         let (key, name) = packed.unwrap_or_else(|| (None, self.flow.locals()[local].name.clone()));
         if self.modes.initializer() == Some(Initializer::State) {

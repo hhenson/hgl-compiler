@@ -4,11 +4,11 @@ use hgl_analyser::LayoutChecks;
 use std::ptr;
 
 use hgl_analyser::hir::{Argument, Callee, ExprKind, PackKey, walk_statements};
-use hgl_analyser::{Detail, Program, Scalar, Type};
+use hgl_analyser::{Constant, ConstantValue, Detail, Program, Scalar, Type};
 
-use crate::instances::{CallableLimits, Suffixes};
+use crate::instances::{CallableLimit, CallableLimits, Suffixes};
 
-use super::{PASSES, body, declaration, program, returned};
+use super::{LIMITS, PASSES, body, declaration, program, returned};
 
 const TEST_CALLABLE_LIMITS: CallableLimits = CallableLimits {
     size: 1,
@@ -700,6 +700,227 @@ const fn again() -> i64 => outer(identity, 5)
     )));
 }
 
+/// FN-17, CEVAL-1: the target of a generic eval spends the budget of the pass
+/// as any other call does: what the same call costs in a graph is what it
+/// costs here. Where it is declined, wiring the eval copies no function for
+/// it, and its trace is still replayed as what the input is.
+#[test]
+fn a_generic_evals_target_spends_the_budget_of_the_pass() {
+    const DECLARED: &str = r#"module m
+fn applied<T>(f: const fn(T) -> T, x: atomic<T>) -> atomic<T> { when { return f(x) } }
+const fn same(xs: list<i64>) -> list<i64> => xs
+const fn other(xs: list<i64>) -> list<i64> => xs
+"#;
+    const ORDINARY: &str =
+        "fn ordinary(x: atomic<list<i64>>) -> atomic<list<i64>> => applied(same, x)\n";
+    const EVALS: &str = r#"test budget {
+    assert eval applied(same, [[1, 2]]) == [[1, 2]]
+    assert eval applied(other, [[3, 4]]) == [[3, 4]]
+    assert eval applied(same, [[5, 6]]) == [[5, 6]]
+}
+"#;
+    let with = |rest: &str| program(&[("m.hgl", &format!("{DECLARED}{rest}"))]);
+    let fixture = || with(EVALS);
+    let limits = |total: usize| CallableLimits {
+        size: 1000,
+        total,
+        depth: 64,
+        growth: 4,
+    };
+    // The evals of the test, each with its type and its target's call.
+    let evals = |program: &Program| {
+        let unit = program.module("m").expect("fixture module");
+        let body = unit.test_bodies[0].as_ref().expect("a test body");
+        let mut found = Vec::new();
+        walk_statements(&body.statements, &mut |value| {
+            if let ExprKind::Eval { call, .. } = &value.kind {
+                found.push((value.ty.clone(), (**call).clone()));
+            }
+        });
+        assert_eq!(found.len(), 3);
+        found
+    };
+    // How many instances of `applied` with its function the table has.
+    let copies = |program: &Program| {
+        let module = program.module_index("m").expect("fixture module");
+        let applied = declaration(&program.modules[module], "applied");
+        let table = program.instances();
+        let made = table.instances().iter();
+        made.filter(|made| {
+            let key = made.key();
+            key.declaration == (module, applied) && !key.functions.is_empty()
+        })
+        .count()
+    };
+    // The instance that each eval's target has in a pass with `total` nodes to
+    // spend, and where the pass declined one.
+    let pass = |program: &Program, total: usize| {
+        let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+        let made = hgl_analyser::monomorphise(program, limits(total), &mut diagnostics);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let (core, replay) =
+            crate::instances::core_function(program, "replay").expect("core has a replay");
+        let (_, record) =
+            crate::instances::core_function(program, "record").expect("core has a record");
+        let whole = Type::Atomic(Box::new(Type::List {
+            element: Box::new(Type::Scalar(Scalar::I64)),
+            size: None,
+        }));
+        let targets: Vec<_> = evals(program)
+            .iter()
+            .map(|(ty, call)| {
+                let wiring = crate::instances::run_wiring(program, call, ty).expect("a wiring");
+                let [(_, input)] = wiring.inputs.as_slice() else {
+                    panic!("one trace is replayed")
+                };
+                assert_eq!(*input, whole);
+                assert_eq!(wiring.result.as_ref(), Some(&whole));
+                for function in [replay, record] {
+                    let generics = [hgl_analyser::Argument::Type(whole.clone())];
+                    assert!(made.find(program, (core, function), &generics).is_some());
+                }
+                let ExprKind::Call {
+                    callee, arguments, ..
+                } = &call.kind
+                else {
+                    panic!("an eval takes a call")
+                };
+                made.find_call(program, callee, arguments)
+            })
+            .collect();
+        (targets, made.declined())
+    };
+    let total = CallableLimit::Total;
+    let places = |program: &Program| -> Vec<_> {
+        let calls = evals(program).into_iter();
+        calls.map(|(_, call)| (call.at, total)).collect()
+    };
+
+    // What the call costs, from a program with no eval: the least total that
+    // admits it where a graph makes it.
+    let plain = with(ORDINARY);
+    let (callee, arguments) = call(body(&plain, "m", "ordinary"));
+    let cost = (0..1000)
+        .find(|&nodes| {
+            let made = crate::tests::typed(&plain, limits(nodes));
+            made.find_call(&plain, callee, arguments).is_some()
+        })
+        .expect("a total that admits the call");
+    assert!(cost > 1);
+
+    // One node short, in a program that no pass has run on.
+    let short = fixture();
+    let (targets, declined) = pass(&short, cost - 1);
+    assert_eq!(targets, [None; 3]);
+    assert_eq!(declined, places(&short));
+    assert_eq!(copies(&short), 0);
+
+    // The exact fit: the first target takes the whole budget, the second has
+    // none left, and the third is the first again, which is free.
+    let exact = fixture();
+    let (targets, declined) = pass(&exact, cost);
+    assert!(targets[0].is_some());
+    assert_eq!(targets, [targets[0], None, targets[0]]);
+    assert_eq!(declined, [places(&exact)[1]]);
+    assert_eq!(copies(&exact), 1);
+
+    // Twice that admits both, each charged once.
+    let (targets, declined) = pass(&fixture(), 2 * cost);
+    assert!(targets.iter().all(Option::is_some));
+    assert_eq!(targets[0], targets[2]);
+    assert_ne!(targets[0], targets[1]);
+    assert!(declined.is_empty());
+}
+
+/// CEVAL-1, GEN-2d: a generic default that was still open when the eval was
+/// read is completed for its wiring as for the request of its target. The
+/// replay and the record have the types that the admitted instance has, a
+/// fixed input's and a pack entry's (FN-8), whose `atomic` no trace tells.
+#[test]
+fn an_evals_wiring_completes_an_open_generic_default() {
+    let sized = |value: ConstantValue| Type::List {
+        element: Box::new(Type::Scalar(Scalar::I64)),
+        size: Some(Constant {
+            text: String::new(),
+            value,
+        }),
+    };
+    let three = || sized(ConstantValue::Int(3));
+    let open_type = sized(ConstantValue::Unevaluated);
+    let number = || Type::Scalar(Scalar::I64);
+    for (source, input, result, read) in [
+        (
+            "fn held<const N: i64 = three()>(xs: list<i64, N>) -> list<i64, N> { when { return xs } }
+test lengths { assert eval held<3>([[1, 2, 3]]) == [[1, 2, 3]] }
+",
+            three(),
+            three(),
+            open_type,
+        ),
+        (
+            "fn packed<const N: i64 = three()>(xs: ...atomic<list<i64, N>>) -> i64 { when { return N } }
+test lengths { assert eval packed<3>([[1, 2, 3]]) == [3] }
+",
+            Type::Atomic(Box::new(three())),
+            number(),
+            number(),
+        ),
+    ] {
+        let text = format!("module m\nconst fn three() -> i64 => 3\n{source}");
+        let program = program(&[("m.hgl", &text)]);
+        let unit = program.module("m").expect("fixture module");
+        let test = unit.test_bodies[0].as_ref().expect("a test body");
+        let mut found = None;
+        walk_statements(&test.statements, &mut |value| {
+            if let ExprKind::Eval { call, .. } = &value.kind {
+                found = Some((value.ty.clone(), (**call).clone()));
+            }
+        });
+        let (trace, written) = found.expect("an eval");
+        // The same call as a reading leaves it that could not work out
+        // `three()`, with the type `read` for its result.
+        let mut open = written.clone();
+        open.ty = read;
+        let ExprKind::Call {
+            callee:
+                Callee::Function {
+                    generics,
+                    defaulted,
+                    ..
+                },
+            ..
+        } = &mut open.kind
+        else {
+            panic!("an eval takes a call of a function")
+        };
+        generics[0] = hgl_analyser::Argument::Constant(Constant {
+            text: "three()".to_owned(),
+            value: ConstantValue::Unevaluated,
+        });
+        *defaulted = vec![0];
+
+        let instances = crate::tests::typed(&program, LIMITS);
+        let mut targets = Vec::new();
+        for call in [&written, &open] {
+            let wiring = crate::instances::run_wiring(&program, call, &trace).expect("a wiring");
+            assert_eq!(wiring.inputs, [(0, input.clone())], "{source}");
+            assert_eq!(wiring.result.as_ref(), Some(&result), "{source}");
+            let ExprKind::Call {
+                callee, arguments, ..
+            } = &call.kind
+            else {
+                unreachable!("matched above")
+            };
+            let target = instances
+                .find_call(&program, callee, arguments)
+                .expect("the target is admitted");
+            assert_eq!(target.signature.parameters[0].ty, input, "{source}");
+            targets.push(target.id);
+        }
+        assert_eq!(targets[0], targets[1], "{source}");
+    }
+}
+
 /// GEN-7, FN-17: the monomorphisation pass records the call outside every
 /// instance that makes one (a root), the instances each body makes, and
 /// each request the target's limits decline, with the limit.
@@ -1203,4 +1424,26 @@ const fn relayed() -> bool => relay<LIFTED>()
     }
     reads.sort();
     assert_eq!(reads, [(false, true), (true, false), (true, true)]);
+}
+
+/// MAP-2, FN-8, UNIT-8: the function given to a map takes its own default for
+/// an input that the map leaves out. What the default calls has its instance,
+/// over a list of a fixed size, one that grows and a dictionary.
+#[test]
+fn a_default_that_a_map_leaves_out_has_its_instance() {
+    for ty in ["list<f64, 2>", "list<f64>", "dict<str, f64>"] {
+        let program = program(&[(
+            "m.hgl",
+            &format!(
+                "module m\n\
+                 const fn spare<T>() -> i64 => 3\n\
+                 fn kept<T>(x: T, tag: i64 = spare<T>()) -> T => x\n\
+                 fn entry(xs: {ty}) -> {ty} => map(kept<f64>, xs)\n"
+            ),
+        )]);
+        let module = program.module_index("m").expect("fixture module");
+        let spare = declaration(&program.modules[module], "spare");
+        let instances = crate::tests::typed(&program, LIMITS);
+        assert_eq!(instances.declared(module, spare).len(), 1, "{ty}");
+    }
 }

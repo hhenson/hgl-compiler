@@ -29,7 +29,7 @@ use super::repr::Repr;
 use super::values::evaluation;
 use super::{Cycle, Writer};
 use crate::composites::{OUTCOME, PATH};
-use crate::graphs::{MEMBER, enum_member, scalar_type};
+use crate::graphs::{enum_member, scalar_type};
 use crate::program::place;
 
 /// The run, as the body of a hook asks it. `names` keeps this name and the next three from
@@ -143,14 +143,6 @@ impl Given<'_> {
 }
 
 impl Writer<'_> {
-    /// SOURCE-1. The capabilities of a source, none of which is written yet.
-    pub(super) fn refuse_injected(&mut self, node: &Node) {
-        for supplied in &node.injected {
-            let what = format!("the capability `{}`", self.bindings[supplied.local].name);
-            self.decline(supplied.at, what);
-        }
-    }
-
     /// What of the node's capabilities is not written, each where it stands.
     pub(super) fn refuse_capabilities(&mut self, node: &Node, instance: Option<&Instance>) {
         let program = self.lowered.program;
@@ -162,7 +154,7 @@ impl Writer<'_> {
                 self.decline(supplied.at, what);
             }
             // TIME-7. The output has a timer of its own there.
-            if self.inline_time && supplied.kind.is_timer() {
+            if (self.inline_time || self.exits) && supplied.kind.is_timer() {
                 let what = format!("`{}` beside a window of a duration", binding.name);
                 self.decline(supplied.at, what);
             }
@@ -258,12 +250,17 @@ impl Writer<'_> {
     }
 
     /// What a hook has before its statements: the run, and what woke the node. That is read
-    /// once: a handler can ask for another wake or switch an input (TIME-9).
-    pub(super) fn run_entry(&self, node: &Node, edits: bool) -> String {
+    /// once: a handler can ask for another wake or switch an input (TIME-9). `context` names
+    /// the hook's `Cx`, which the edit of a result with parts borrows where `edits` is set.
+    pub(super) fn run_entry(&self, node: &Node, context: &str, edits: bool) -> String {
         if node.injected.is_empty() {
             return String::new();
         }
-        let run = if edits { "&temp2.aside()" } else { "&*temp2" };
+        let run = if edits {
+            format!("&{context}.aside()")
+        } else {
+            format!("&*{context}")
+        };
         let mut text = format!("            let {CONTEXT} = {run};\n");
         let Some((timer, local)) = node.timer.filter(|_| self.within == Within::Handler) else {
             return text;
@@ -287,21 +284,25 @@ impl Writer<'_> {
         text
     }
 
-    /// The `start` and the `stop` of the piece, where the node has them (TIME-5). `given`
+    /// The `start` and the `stop` of the piece, where the node has them (TIME-5), and a
+    /// `start` for the checks that read no input. `given`
     /// binds its settings, and `inputs` is the pattern of its views.
     pub(super) fn lifecycle(&mut self, node: &Node, given: &str, inputs: &str) -> String {
         let mut text = String::new();
         // FMT-9. Neither hook binds the time of the cycle for a text.
         self.cycle = Cycle::None;
-        if let Some(start) = &node.start {
+        if node.start.is_some() || self.checks_start() {
             self.within = Within::Start;
-            let body = self.block(&start.code, 3);
-            let entry = self.run_entry(node, false);
+            // FN-20. The checks come before the hook's own statements.
+            let checks = self.start_checks(3);
+            let hook = node.start.as_ref();
+            let body = hook.map_or_else(String::new, |start| self.block(&start.code, 3));
+            let entry = self.run_entry(node, "temp2", false);
             let _ = write!(
                 text,
                 "        const STARTS: bool = true;
         fn start(&mut self, temp1: &Self::Consts, temp2: &mut Cx<'_>) -> Result<(), Fault> {{
-{entry}{given}{body}            Ok(())
+{entry}{given}{checks}{body}            Ok(())
         }}
 "
             );
@@ -309,7 +310,7 @@ impl Writer<'_> {
         if let Some(stop) = &node.stop {
             self.within = Within::Stop;
             let body = self.block(&stop.code, 3);
-            let entry = self.run_entry(node, false);
+            let entry = self.run_entry(node, "temp2", false);
             let _ = write!(
                 text,
                 "        const STOPS: bool = true;
@@ -542,8 +543,9 @@ impl Writer<'_> {
         self.missing(at, "the property `level`")
     }
 
-    /// A call of one of core's operations on a capability, or of `convert` for the number
-    /// of a member, such as that of a level (OPS-4). `None` for any other call.
+    /// A call of one of core's operations on a capability, or of a conversion between a
+    /// member of an enum and its number (`enums`), such as that of a level. `None` for any
+    /// other call.
     fn run_operation(&mut self, call: &Call, depth: usize) -> Option<String> {
         let Ok(Target::Operation(id)) = call.target else {
             return None;
@@ -557,6 +559,10 @@ impl Writer<'_> {
         Some(match (row.name, first) {
             ("convert", "E") if row.result == Some("i64") => {
                 return self.member_number(call, depth);
+            }
+            ("rolling_number", "Rolling") => return self.member_number(call, depth),
+            ("convert", "i64") if matches!(row.result, Some("E" | "result<E, error>")) => {
+                return self.numbered_member(call, row.result == Some("E"), depth);
             }
             ("log", "Logger") => {
                 let given = self.given(call, depth);
@@ -710,39 +716,6 @@ impl Writer<'_> {
             given.named.push((name.clone(), text));
         }
         given
-    }
-
-    /// OPS-4, TYPE-7. The number of a member of an enum, whose place a `Member` has.
-    fn member_number(&mut self, call: &Call, depth: usize) -> Option<String> {
-        let [argument] = call.arguments.as_slice() else {
-            return None;
-        };
-        let ty = &argument.value.ty;
-        let Type::Named {
-            module,
-            declaration,
-            ..
-        } = ty
-        else {
-            return None;
-        };
-        let read = &self.lowered.program.modules[*module].details[*declaration];
-        let (Detail::Enum(read), Some(Repr::Scalar(MEMBER))) = (read, self.repr(ty)) else {
-            return None;
-        };
-        let numbers: Option<Vec<i64>> = read.members.iter().map(|member| member.value).collect();
-        let numbers = numbers?;
-        let member = self.value(&argument.value, depth);
-        Some(
-            if (0..).zip(&numbers).all(|(place, number)| place == *number) {
-                format!("i64::from(({member}).index())")
-            } else {
-                format!(
-                    "({numbers:?} as [i64; {}])[({member}).index() as usize]",
-                    numbers.len()
-                )
-            },
-        )
     }
 }
 

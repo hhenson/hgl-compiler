@@ -97,6 +97,21 @@ fn a_branch_takes_one_connection_of_a_capture() {
     holds(&text, &[taken]);
 }
 
+/// ERR-7, RED-3, RED-5, MAP-1: a part in a list written out is one of its connections, and
+/// the ordered fold, the tree and the `map` over that list are wired in the graph around.
+/// The driver runs the same file: `generated::captures`.
+#[test]
+fn a_list_written_out_takes_a_part_of_a_capture() {
+    let (text, said) = module(include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/captures/review.capture_list_entries.hgl"
+    ));
+    assert_eq!(said, [""; 0]);
+    let calls = |name: &str| text.matches(&format!("wiring.{name}(")).count();
+    assert_eq!(calls("reduce_fixed_ordered"), 6, "{text}");
+    assert_eq!(calls("reduce_fixed"), 1, "{text}");
+    assert_eq!(calls("each_position::<_, 2>"), 1, "{text}");
+}
+
 /// ERR-2 to ERR-5, ERR-15, ERR-17.3: in a value function a failure is that of its result,
 /// and in a node it is raised at the line that reads the value.
 #[test]

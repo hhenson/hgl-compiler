@@ -14,6 +14,11 @@ analyser: partial
   struct test proves its fact of the name it tested alone (ERR-3, ERR-12). A
   written type or a `var` reads the input there. `start` may hold an input so
   too, and a use there that reads or asks it is `input.lifecycle` (TIME-5).
+- An inferred `let` of a whole pack entry, `let v = d[0]`, holds that input so,
+  whatever its type (FN-19, #5246). `valid`, `all_valid` and the other endpoint
+  operations take the name, a guard on `v` or on `d[0]` holds for both, and
+  `v.bid` is the child `d[0].bid`. Where only an instance knows the entry, the
+  instance judges each use.
 - A whole `ref` parameter or a `signal` is held so too. A use of the name that
   requires a value is refused where it stands, as one of the parameter's own
   name is (`ref.read`, `type.not_ordinary`; FN-16, TYPE-12, #2463).
@@ -52,3 +57,7 @@ hgl-rust: partial
   below the minimum, an absent arrival or an absent departure (#3798).
   Generated nodes can retain that fault in a scalar result for either
   change (#4524). Checked whole-window results remain open.
+- A `delta_value` of an input of any other type fails with `value.unset_read` in a cycle in
+  which that published nothing. A `T?` place takes null for it, and a
+  `result<delta<T>, error>` the failure, which is not the `ok` of a published null (#5307).
+  Left: an input that holds a window in a field or an entry. Its `delta_value` is refused by name.

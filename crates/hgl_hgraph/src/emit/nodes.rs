@@ -200,7 +200,6 @@ impl Context {
     fn prepare_output(
         &mut self,
         program: &hgl_analyser::Program,
-        reference: bool,
         running: &[When<'_>],
         written: &mut String,
     ) {
@@ -210,7 +209,7 @@ impl Context {
             .iter()
             .position(|role| *role == Role::Out)
             .is_some_and(|out| {
-                hgl_lower::writes::stages_writes(
+                hgl_hgraph_plan::writes::stages_writes(
                     running
                         .iter()
                         .map(|handler| (handler.body, handler.conditions.iter().copied())),
@@ -219,8 +218,7 @@ impl Context {
             });
         // TIME-9: a write published where it is made would move the time of a
         // part, so a node that asks for one holds even a single write.
-        self.multiple_writes =
-            !reference && (writes_twice || asks(running, &|value| self.own_part_time(value)));
+        self.multiple_writes = writes_twice || asks(running, &|value| self.own_part_time(value));
         self.marks_invalidation = marks_invalidation(program, &self.roles, running);
         if self.marks_invalidation {
             written.push_str(&format!(
@@ -1341,7 +1339,7 @@ impl Emitter<'_> {
             }
             self.node_guards(&context, expectations, &local_names, &guards, &mut written);
         }
-        context.prepare_output(program, reference, &running, &mut written);
+        context.prepare_output(program, &running, &mut written);
         let mut handlers = String::new();
         for handler in &running {
             if !self.handler(&mut context, body, &valid, handler, &mut handlers) {
@@ -1351,6 +1349,12 @@ impl Emitter<'_> {
         // END-5: a result's form may hold what the evaluation publishes,
         // and publish it once the handlers have run.
         match result {
+            // FN-16: a `ref` result publishes a designation, whatever its type.
+            Some(_) if reference => written.push_str(
+                &context
+                    .staged_handlers("Reference", "reference", &handlers)
+                    .unwrap_or(handlers),
+            ),
             Some(result) => {
                 let mut evaluated = String::new();
                 self.in_context(&mut context, |emitter| {
@@ -1849,7 +1853,7 @@ impl Emitter<'_> {
         // to the node input and the value port to its follower(s) without
         // changing the existing `w_::*` signature.
         let split_params = if wired.starts_with("::hglrt::shared_node<") {
-            hgl_lower::references::node_split_ref_params(signature, body)
+            hgl_hgraph_plan::references::node_split_ref_params(signature, body)
         } else {
             std::collections::BTreeSet::new()
         };
@@ -2219,31 +2223,6 @@ impl Emitter<'_> {
             .then(|| LAST_MODIFIED.to_string())
     }
 
-    /// The report of `operation` on `child` where it asks for the time of a part of
-    /// `out` in a handler and no evaluation holds the node's writes (TIME-9): a
-    /// write already published has moved that time. `None` for anything else.
-    pub(super) fn own_part_left(
-        &mut self,
-        operation: EndpointOperation,
-        child: &Expr,
-    ) -> Option<String> {
-        let local = child.place_root().local_read()?;
-        if self.role(local) != Role::Out
-            || operation != EndpointOperation::LastModified
-            || self.kind() != Some(Kind::Hook(Hook::When))
-        {
-            return None;
-        }
-        let held = self.temporal.as_ref().is_some_and(|context| {
-            context.multiple_writes
-                && context
-                    .result
-                    .as_ref()
-                    .is_some_and(|result| super::parts::holds_writes(self.program, result))
-        });
-        (!held).then(|| self.missing(child.at, "`last_modified` of a part of this `out`"))
-    }
-
     /// Invalidate the declared output and each field that is published with
     /// it, when the output has contextual result forms (END-4).
     pub(super) fn invalidate_result(&self) -> Option<String> {
@@ -2607,7 +2586,7 @@ fn stop_hooks(
     code: &str,
 ) -> bool {
     let indent = INDENT.repeat(2);
-    let readers: Vec<_> = hgl_lower::references::stop_inputs(physical, statements)
+    let readers: Vec<_> = hgl_hgraph_plan::references::stop_inputs(physical, statements)
         .into_iter()
         .filter(|&i| matches!(physical.parameters[i].ty, Type::Scalar(_)))
         .collect();

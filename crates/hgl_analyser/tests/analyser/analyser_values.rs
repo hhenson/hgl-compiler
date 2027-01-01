@@ -4,6 +4,7 @@ mod common;
 
 mod atomic_field_constructors;
 mod atomic_parents;
+mod bracket_candidates;
 mod bracket_warnings;
 mod buffer_pools;
 mod bytes_members;
@@ -30,6 +31,7 @@ mod references;
 mod reread_budget;
 mod result_places;
 mod results;
+mod scalar_comparisons;
 mod sizes_given;
 mod slices;
 mod specifiers;

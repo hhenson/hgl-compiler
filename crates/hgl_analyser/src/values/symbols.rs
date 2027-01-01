@@ -1143,7 +1143,7 @@ impl<'a> Typer<'a> {
                     Some(&BOOL),
                 )
             }
-            Form::Named | Form::Slice => {
+            Form::Named | Form::Slice | Form::Written => {
                 unreachable!("a Boolean symbol has an operator token")
             }
         }
@@ -1354,7 +1354,7 @@ impl<'a> Typer<'a> {
         let what = match form {
             Form::Binary(operator) => format!("an operand of `{}`", operator.symbol()),
             Form::Unary(operator) => format!("the operand of `{}`", operator.symbol()),
-            Form::Named | Form::Slice => {
+            Form::Named | Form::Slice | Form::Written => {
                 unreachable!("a Boolean symbol has an operator token")
             }
         };
@@ -1393,7 +1393,7 @@ impl<'a> Typer<'a> {
                     operator,
                     operand: Box::new(first),
                 },
-                Form::Named | Form::Slice => {
+                Form::Named | Form::Slice | Form::Written => {
                     unreachable!("a Boolean symbol has an operator token")
                 }
             };
@@ -2289,10 +2289,11 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// GEN-19: select the call of core's `getattr_` that a dot denotes.
-    pub(super) fn call_member(
+    /// GEN-19: select the call of core's `identity` that a dot or brackets
+    /// denote.
+    pub(super) fn call_part(
         &mut self,
-        operator: OperatorRef,
+        (operator, identity): (OperatorRef, &'static str),
         given: Vec<Given>,
         at: Location,
         expected: Option<&Type>,
@@ -2307,7 +2308,7 @@ impl<'a> Typer<'a> {
         );
         let symbol = Symbol {
             form: Form::Named,
-            text: CoreName::GetAttr.identity(),
+            text: identity,
             at,
             rule: "GEN-19",
             unjudged: Type::Unknown,
@@ -2329,7 +2330,7 @@ impl<'a> Typer<'a> {
         place: Option<&Type>,
     ) -> (ExprKind, Type) {
         let symbol = Symbol {
-            form: Form::Named,
+            form: Form::Written,
             text: name,
             at,
             rule: "EXPR-33",
@@ -2403,7 +2404,7 @@ impl<'a> Typer<'a> {
     /// named arguments of a call of it: to the operator's parameters
     /// and the options its candidates declare (GEN-6), with their
     /// roles, defaults, and ordinary argument checks."
-    fn configuration(
+    pub(super) fn configuration(
         &mut self,
         symbol: &str,
         config: &SourceUse,
@@ -2819,6 +2820,14 @@ impl<'a> Typer<'a> {
         if let Some(place) = &symbol.place {
             takes = format!("{takes} to give `{place}`");
         }
+        // GEN-19, condition 5: brackets of the language's own types keep
+        // EXPR-7's code.
+        if selected.is_empty()
+            && symbol.text == CoreName::GetItem.identity()
+            && self.missing_brackets(&given[0].value)
+        {
+            return (ExprKind::Unread, Type::Unknown);
+        }
         let missing = if selected.is_empty()
             && symbol.text == CoreName::GetAttr.identity()
             && let [base, name] = given.as_slice()
@@ -2977,7 +2986,7 @@ fn boolean_symbol(form: Form, at: Location) -> Symbol {
     let text = match form {
         Form::Binary(operator) => operator.symbol(),
         Form::Unary(operator) => operator.symbol(),
-        Form::Named | Form::Slice => {
+        Form::Named | Form::Slice | Form::Written => {
             unreachable!("a Boolean symbol has an operator token")
         }
     };

@@ -2,7 +2,7 @@
 //! COLL-1 to COLL-3), what it publishes (TIME-7), and an `invalidate` (END-11).
 //!
 //! An input is read in place, through the engine's view: a loop, a size, a key and
-//! an entry copy nothing else. A whole one in a local is a list of its own. The
+//! an entry copy nothing else. A whole one in a local owns an indexed snapshot. The
 //! engine finds the net change of an evaluation, and refuses a write after an
 //! `invalidate` (END-4, END-5). What a dictionary needs whose entries have parts is in
 //! `entries`.
@@ -10,14 +10,14 @@
 use std::fmt::Write as _;
 
 use hgl_analyser::hir::{EndpointOperation, LocalId};
-use hgl_analyser::{DeclarationKind, Scalar, Type};
+use hgl_analyser::{DeclarationKind, Type};
 use hgl_diagnostics::Location;
 use hgl_lower::code::{Call, Changes, Collection, Part, Place as To, Step, Value, ValueKind};
 use hgl_lower::nodes::Role;
 
 use super::repr::Repr;
 use super::{CLEARED, Writer, indent};
-use crate::collections::{Keyed, PATH};
+use crate::collections::{Keyed, PATH, hashed};
 use crate::program::place;
 
 impl Writer<'_> {
@@ -46,16 +46,25 @@ impl Writer<'_> {
         Some(self.held_whole(local, value.at))
     }
 
+    /// TIME-1. Even a size or key lookup reads the dictionary whole. Entries
+    /// with parts need the same check as a loop. The TIME-9a exception for
+    /// plain abstract structs lies outside the shapes that `entries_of` accepts.
     fn held_whole(&self, local: LocalId, at: Location) -> String {
         let view = self.view(local);
-        self.take(format!("{view}.value()"), "value.unset_read", at)
+        let read = if self.entries_of(local).is_some() {
+            "whole_value"
+        } else {
+            "value"
+        };
+        self.take(format!("{view}.{read}()"), "value.unset_read", at)
     }
 
-    /// TIME-1. `local` read whole, as a list of its own. `None` where it is no
+    /// TIME-1. `local` read whole, as an indexed snapshot. `None` where it is no
     /// endpoint that is a set or a dictionary.
     pub(super) fn read_keyed(&self, local: LocalId, at: Location) -> Option<String> {
         let each = self.each_of(local, at)?;
-        Some(format!("{each}.collect::<::std::vec::Vec<_>>()"))
+        let ty = self.repr(&self.bindings[local].ty)?.text();
+        Some(format!("{each}.collect::<{ty}>()"))
     }
 
     /// An iterator over the members or the entries of the endpoint `local`.
@@ -69,7 +78,7 @@ impl Writer<'_> {
 
     /// CTRL-12, CTRL-17. What a loop over `value` goes through, where that is an
     /// input: no statement changes one, so it is read in place.
-    pub(super) fn looped(&self, value: &Value) -> Option<String> {
+    pub(super) fn looped(&mut self, value: &Value) -> Option<String> {
         match value.kind {
             ValueKind::Read(local) if self.bindings[local].role == Role::Input => {
                 let wholes = self.whole_entries(local, value.at);
@@ -93,12 +102,17 @@ impl Writer<'_> {
         let entries = self.entries(&held.value.ty);
         let (ty, listed) = match self.repr(&held.value.ty) {
             _ if let Some(entries) = &entries => (Box::new(Repr::Scalar(entries.key)), LISTED),
-            Some(Repr::Elements(ty)) => (ty, "temp3.contains(&temp4)"),
+            Some(Repr::Members(ty)) => (ty, "temp3.contains(&temp4)"),
             Some(Repr::Entries(ty, _)) => (ty, LISTED),
             _ => {
                 let what = format!("the argument type `{}` of `has`", held.value.ty);
                 return self.missing(call.site, what);
             }
+        };
+        let listed = if self.property_place(&held.value).is_some() {
+            listed
+        } else {
+            "temp3.has(&temp4)"
         };
         let (from, test) = match self.keyed_view(&held.value) {
             Some(view) => (view, "temp3.has(&temp4)"),
@@ -109,8 +123,36 @@ impl Writer<'_> {
         format!("{{ let temp3 = {from}; let temp4: {ty} = {key}; {test} }}")
     }
 
+    /// IDX-4. The value that the dictionary in `call` has for a key, a held null too, or
+    /// for a key that is not there a failure as data.
+    pub(super) fn dictionary_get(&mut self, call: &Call, depth: usize) -> String {
+        let (held, key, key_first) = match call.arguments.as_slice() {
+            [held, key] if (held.parameter, key.parameter) == (0, 1) => (held, key, false),
+            [key, held] if (held.parameter, key.parameter) == (0, 1) => (held, key, true),
+            _ => return self.missing(call.site, "this call of `get`"),
+        };
+        let Some(Repr::Entries(ty, _)) = self.repr(&held.value.ty) else {
+            let what = format!("the argument type `{}` of `get`", held.value.ty);
+            return self.missing(call.site, what);
+        };
+        // EXPR-2. Each is evaluated once, in the order written. The dictionary is copied
+        // where a key after it can change it, and the key is a value of its own.
+        let changes = !key_first && key.value.changes;
+        let read = if self.property_place(&held.value).is_some() && !changes {
+            "delta_get_result"
+        } else {
+            "get_result"
+        };
+        let from = self.list(&held.value, changes, depth);
+        let from = format!("let temp3 = &{from}; ");
+        let key = self.argument(key, &ty, depth);
+        let key = format!("let temp4: {} = {key}; ", ty.text());
+        let (first, second) = if key_first { (key, from) } else { (from, key) };
+        format!("{{ {first}{second}{PATH}::{read}(temp3, &temp4) }}")
+    }
+
     /// IDX-4. Whether `id` is core's `get` of a dictionary with a fallback. Its body
-    /// goes through a `result`, which has no form here.
+    /// goes through a `result`, which is not needed here.
     pub(super) fn gets(&self, (module, declaration): (usize, usize)) -> bool {
         let program = self.lowered.program;
         let declared = &program.modules[module].declarations[declaration];
@@ -167,8 +209,8 @@ impl Writer<'_> {
         }
         match of {
             Collection::Set(members) => {
-                let members_of = self.repr(&value.ty).filter(|_| hashed(value));
-                let Some(Repr::Elements(ty)) = members_of else {
+                let members_of = self.repr(&value.ty).filter(|_| hashed(&value.ty));
+                let Some(Repr::Members(ty)) = members_of else {
                     return self.unheld(value);
                 };
                 let members: Vec<_> = members
@@ -179,7 +221,7 @@ impl Writer<'_> {
                 format!("{PATH}::set::<{ty}>(::std::vec![{}])", members.join(", "))
             }
             Collection::Dict(entries) => {
-                let entries_of = self.repr(&value.ty).filter(|_| hashed(value));
+                let entries_of = self.repr(&value.ty).filter(|_| hashed(&value.ty));
                 let Some(Repr::Entries(key_ty, value_ty)) = entries_of else {
                     return self.unheld(value);
                 };
@@ -215,23 +257,39 @@ impl Writer<'_> {
                         return self.unheld(from);
                     };
                     let from = self.fitted(from, Some(&repr), depth);
-                    let _ = write!(text, "let {name}: {} = {from}; ", repr.text());
+                    let _ = write!(
+                        text,
+                        "let {name}: {} = {from}; let {name} = {name}.into_vec(); ",
+                        repr.text()
+                    );
                     parts[nth] = name;
                 }
                 let [given, removed] = parts;
                 text + &keyed.delta(given, removed) + " }"
             }
-            Collection::Received(input) => {
-                if self.keyed(*input).is_none() {
+            Collection::Moves(moves) => match self.repr(&value.ty) {
+                Some(Repr::Moved(shape)) => self.moves(moves, &shape, value, false, depth),
+                _ => self.unheld(value),
+            },
+            Collection::Published(given) => {
+                let Some(repr @ Repr::Optional(_)) = self.repr(&value.ty) else {
                     return self.unheld(value);
+                };
+                match given {
+                    Some(given) => self.fitted(given, Some(&repr), depth),
+                    None => format!("<{} as ::std::default::Default>::default()", repr.text()),
                 }
-                let view = self.view(*input);
-                self.take(format!("{view}.delta()"), "value.unset_read", value.at)
             }
+            Collection::Received(input) => self.received(*input, value),
             Collection::Invalidate(None)
                 if self.publishes_keyed().is_some() || self.publishes_entries().is_some() =>
             {
-                "temp0.invalidate()".to_owned()
+                // END-9. What was to leave a window in an entry wakes the node no more.
+                if self.exits {
+                    "temp0.invalidate_timed(&mut self.temp6)".to_owned()
+                } else {
+                    "temp0.invalidate()".to_owned()
+                }
             }
             // END-4. The engine bars no later write of a whole value: the node does.
             Collection::Invalidate(None) if self.clears => {
@@ -249,7 +307,11 @@ impl Writer<'_> {
                     return self.missing(value.at, "an `invalidate` of this part of the result");
                 };
                 let key = self.fitted(key, Some(&Repr::Scalar(ty)), depth);
-                format!("temp0.invalidate_entry({key})")
+                if self.exits {
+                    format!("temp0.invalidate_timed_entry({key}, &mut self.temp6)")
+                } else {
+                    format!("temp0.invalidate_entry({key})")
+                }
             }
         }
     }
@@ -261,13 +323,14 @@ impl Writer<'_> {
 
     /// TIME-7. An input passed on is published as the change it received, and where it
     /// received none nothing is written. `same` says whether an input has the type of
-    /// the result. The two methods give its change and publish that. `None` where
+    /// the result. The two methods give its change and publish
+    /// that, the second with the arguments `with` after its own. `None` where
     /// `value` is another one, which is to be written to the whole.
     pub(super) fn passed_on(
         &mut self,
         (to, value): (&To, &Value),
         same: impl Fn(&Self, LocalId) -> bool,
-        [received, publish]: [&str; 2],
+        [received, publish, with]: [&str; 3],
         at: Location,
         depth: usize,
     ) -> Option<String> {
@@ -284,7 +347,7 @@ impl Writer<'_> {
         let place = place(self.lowered, self.module, at);
         Some(format!(
             "{tab}if let Some(temp2) = {view}.{received}() {{\n{tab}    \
-             temp0.{publish}(temp2, {place})?;\n{tab}}}\n"
+             temp0.{publish}(temp2, {place}{with})?;\n{tab}}}\n"
         ))
     }
 
@@ -310,28 +373,24 @@ impl Writer<'_> {
             );
         }
         let same = |writer: &Self, local| writer.keyed(local) == Some(keyed);
-        if let Some(passed) = self.passed_on((to, value), same, ["delta", "apply"], at, depth) {
+        if let Some(passed) = self.passed_on((to, value), same, ["delta", "apply", ""], at, depth) {
             return passed;
         }
         let held = |ty| Box::new(Repr::Scalar(ty));
         let (repr, method) = match (&value.ty, keyed) {
             (Type::Delta(_), _) => (Repr::Delta(keyed), "apply"),
-            (_, Keyed::Set(member)) => (Repr::Elements(held(member)), "replace"),
+            (_, Keyed::Set(member)) => (Repr::Members(held(member)), "replace"),
             (_, Keyed::Dict(key, value)) => (Repr::Entries(held(key), held(value)), "replace"),
         };
         let from = self.fitted(value, Some(&repr), depth);
+        let drop_index = if method == "replace" {
+            ".into_vec()"
+        } else {
+            ""
+        };
         format!(
-            "{tab}let temp2: {} = {from};\n{tab}temp0.{method}(temp2, {place})?;\n",
+            "{tab}let temp2: {} = {from};\n{tab}temp0.{method}(temp2{drop_index}, {place})?;\n",
             repr.text()
         )
-    }
-}
-
-/// COLL-7. Whether the engine can find two equal members or keys of `value`, a set or
-/// a dictionary written out. It has no hash of an `f64`.
-fn hashed(value: &Value) -> bool {
-    match &value.ty {
-        Type::Set(key) | Type::Dict { key, .. } => **key != Type::Scalar(Scalar::F64),
-        _ => false,
     }
 }

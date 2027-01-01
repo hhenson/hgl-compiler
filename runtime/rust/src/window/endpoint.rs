@@ -2,19 +2,55 @@
 //! even below the minimum. Only followers see arrivals and departures.
 
 use super::Window;
+use crate::composite::Told;
 use crate::stored::registered;
-use crate::{Fault, In, Out, Place, Time};
+use crate::{Fault, In, Out, Place, Stored, Time};
+
+/// What a window that is a part of a composite is to the engine, by count or by
+/// duration ([`Rolled`](crate::composite::Rolled)).
+pub trait Rolling: Stored + Default + Clone {
+    /// What arrives in it.
+    type Item: Stored + Default + Told;
+    /// Whether what it holds leaves it with time (END-9).
+    const TIMED: bool;
+    /// What it holds, valid or not.
+    #[doc(hidden)]
+    fn window(&self) -> &Window<Self::Item>;
+    /// The same to write.
+    #[doc(hidden)]
+    fn window_mut(&mut self) -> &mut Window<Self::Item>;
+}
 
 // TYPE-11. Keep the two kinds and their resolved bounds in the wire's
 // type. Counts are usize and durations are signed microseconds.
 macro_rules! endpoint {
-    ($(#[$doc:meta])* $name:ident, $size:ty, $make:ident) => {
+    ($(#[$doc:meta])* $name:ident, $size:ty, $make:ident, $timed:literal) => {
         $(#[$doc])*
         pub struct $name<T: Clone + 'static, const MAX: $size, const MIN: $size = MAX>(Box<Window<T>>);
 
         registered! {
             @checked [T: Clone + 'static + Send + Sync, const MAX: $size, const MIN: $size]
             $name<T, MAX, MIN> { Self(window) }
+
+            // TIME-1, TIME-9. As a part of a composite it is read from its minimum on.
+            fn readable(&self) -> bool {
+                self.0.all_valid()
+            }
+        }
+
+        impl<T: Stored + Default + Told, const MAX: $size, const MIN: $size> Rolling
+            for $name<T, MAX, MIN>
+        {
+            type Item = T;
+            const TIMED: bool = $timed;
+
+            fn window(&self) -> &Window<T> {
+                &self.0
+            }
+
+            fn window_mut(&mut self) -> &mut Window<T> {
+                &mut self.0
+            }
         }
 
         impl<T: Clone + 'static, const MAX: $size, const MIN: $size> Clone for $name<T, MAX, MIN> {
@@ -94,8 +130,9 @@ macro_rules! endpoint {
                 self.arrival().ok_or_else(|| unset(at))
             }
 
-            /// TST-16. A recorder omits a missing arrival.
-            pub(crate) fn arrival(self) -> Option<&'c T> {
+            /// TIME-7, TST-16. What arrived in this cycle. An input passed on and a
+            /// recorder both omit a missing arrival.
+            pub fn arrival(self) -> Option<&'c T> {
                 self.following().and_then(|w| w.arrived(self.now()))
             }
 
@@ -120,12 +157,12 @@ fn unset(at: Place) -> Fault {
 
 endpoint! {
     /// TYPE-11. A window bounded by number of arrivals.
-    CountWindow, usize, by_count
+    CountWindow, usize, by_count, false
 }
 endpoint! {
     /// TYPE-11. A window bounded by age in microseconds, made by
     /// [`Wiring::time_window`](crate::Wiring::time_window).
-    TimeWindow, Time, by_time
+    TimeWindow, Time, by_time, true
 }
 
 impl<T: Clone + 'static, const MAX: usize, const MIN: usize> Out<'_, CountWindow<T, MAX, MIN>> {

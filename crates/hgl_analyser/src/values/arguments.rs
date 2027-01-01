@@ -1293,7 +1293,8 @@ impl<'a> Typer<'a> {
             // FN-17: a parameter whose type was rejected may take a function.
             Some((
                 Slot {
-                    ty: Type::Unknown, ..
+                    ty: Type::Unknown | Type::Hole,
+                    ..
                 },
                 _,
             )) if self.deferred_function(node) => self.unknown_operand(node),
@@ -1531,6 +1532,13 @@ impl<'a> Typer<'a> {
         self.composes(value)
             && (self.lifted_atomic(expected, true, value, Takes::Parameters)
                 || self.lifted_window(expected, true, value, Takes::Parameters))
+    }
+
+    /// EXPR-33, FN-12: the type of the value that lifting passes for `entry`,
+    /// an entry of a set or a dictionary that is a call: an `atomic<V>` is
+    /// its V, and a window the list of its values.
+    pub(super) fn passed_entry(&self, entry: &Expr) -> Type {
+        self.inferred_from(true, entry, Takes::Parameters)
     }
 
     /// FN-12, TYPE-10: a parameter or block tail may also give a fixed list.
@@ -1857,6 +1865,23 @@ impl<'a> Typer<'a> {
         // TIME-9: "a child of one, `parts[1]`, `quote.bid` or
         // `parts[i]`", in a hook.
         let reported = self.results.diagnostics.len();
+        // ERR-14, FN-19: the name of a pack entry gives the entry's endpoint.
+        if self.modes.hook().is_some()
+            && let Some(local) = self.held_entry_named(&named)
+            && let Some(entry) = self.entry_endpoint(local, at)
+        {
+            if self.modes.hook() == Some(Hook::Start) {
+                let name = self.flow.locals()[local].name.clone();
+                self.input_lifecycle(at, &name);
+            }
+            return Expr {
+                ty: Type::Endpoint(Box::new(entry.ty.clone())),
+                kind: ExprKind::ChildEndpointOf(Box::new(entry)),
+                at,
+                category: ValueCategory::Unsettled,
+                widened: false,
+            };
+        }
         if self.modes.hook().is_some()
             && let Some(found) = self.read_child_endpoint(named.view(), defer_child, true)
         {

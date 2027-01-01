@@ -187,6 +187,50 @@ const fn pick(var items: list<i64>) -> i64 => items[replace(items, 0)]
     assert_eq!(of.hold, crate::code::ElementHold::Own);
 }
 
+/// EXPR-7: an index inside an index of a local is lowered once, and both plans of the
+/// read share it. Lowered once for each, 30 levels would take 2^30 steps (#5296).
+#[test]
+fn a_nested_index_of_a_local_is_lowered_once() {
+    const LEVELS: usize = 30;
+    let read = (0..LEVELS).fold("i".to_string(), |index, _| format!("zs[{index}].f"));
+    let source = format!(
+        "module m
+struct S {{
+    f: i64
+    g: i64
+}}
+const fn n(ys: list<S, 2>, i: i64) -> i64 {{
+    let zs = ys
+    return {read}
+}}
+"
+    );
+    super::on_sized_stack(|| {
+        let program = program(&[("m.hgl", &source)]);
+        let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+        let module = program.module_index("m").unwrap();
+        let id = (module, declaration(&program.modules[module], "n"));
+        let function = lowered.functions.get(id, None).unwrap();
+        let last = function.body.statements.last().unwrap();
+        let StatementKind::Give(Some(value)) = &last.kind else {
+            panic!("expected a return");
+        };
+        let mut value = value;
+        for _ in 0..LEVELS {
+            let part = value.part.as_ref().unwrap();
+            let [Step::Position(index), Step::Member(0)] = part.path.as_slice() else {
+                panic!("{:?}", part.root);
+            };
+            let ValueKind::Element(element) = &value.member.as_ref().unwrap().of.kind else {
+                panic!("expected an element read");
+            };
+            assert!(std::sync::Arc::ptr_eq(index, &element.index));
+            value = index;
+        }
+        assert!(value.local().is_some());
+    });
+}
+
 /// TIME-1, TIME-9, TYPE-5, EXPR-2: a read and a question of a part of an input
 /// have the way to it beside the typed leaf, and a value put together its parts in
 /// the order written. A field left to its default has a scope of its own, so that
@@ -324,6 +368,17 @@ fn hook_statements<'l>(lowered: &'l crate::Lowered<'_>, name: &str) -> &'l [Stat
         panic!("a node with handlers")
     };
     &handlers[0].body.code.statements
+}
+
+/// What the first statement of that handler publishes.
+fn published<'l>(lowered: &'l crate::Lowered<'_>, name: &str) -> &'l Value {
+    match &hook_statements(lowered, name)[0].kind {
+        StatementKind::Publish {
+            change: Change::Whole(value),
+            ..
+        } => value,
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The C++ writer reads each of `statements` as it is typed, beside its plan.
@@ -592,6 +647,52 @@ fn total(book: dict<str, Row>) -> i64 {
     assert!(matches!(part.path.as_slice(), [Step::Member(1)]));
 }
 
+/// END-3, TYPE-16d: what an input of any type but a window published, and a change that names
+/// positions or what it takes away, have plans beside the typed leaves.
+#[test]
+fn a_delta_of_any_type_has_a_plan() {
+    use crate::code::Move;
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn scalar(x: i64) -> i64 { when { return delta_value(x) } }
+fn parts(q: Quote) -> Quote { when { return delta_value(q) } }
+fn window(w: rolling_window<i64, 2>) -> i64 { when modified(w) { return delta_value(w) } }
+fn placed(i: i64, x: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(removed: {1,}, updated: {i: x}) }
+}
+fn cut(x: i64) -> Quote { when { return delta<Quote>(ask: x, removed: {\"bid\",}) } }
+fn kept(x: i64) -> Quote { when { return delta<Quote>(ask: x) } }
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let published = |name: &str| published(&lowered, name);
+    for name in ["scalar", "parts"] {
+        let plan = published(name).collection.as_deref();
+        assert!(matches!(plan, Some(Collection::Received(0))), "{plan:?}");
+    }
+    assert!(published("window").collection.is_none());
+    let Some(Collection::Moves(moves)) = published("placed").collection.as_deref() else {
+        panic!("a change with a plan");
+    };
+    let [Move::Lost(_), Move::Element(position, given)] = moves.as_slice() else {
+        panic!("{moves:?}");
+    };
+    assert_eq!((position.local(), given.local()), (Some(0), Some(1)));
+    let cut = published("cut");
+    assert!(cut.make.is_none());
+    assert!(matches!(
+        cut.collection.as_deref(),
+        Some(Collection::Moves(moves)) if matches!(moves.as_slice(), [Move::Part(1, _), Move::Lost(_)])
+    ));
+    let kept = published("kept");
+    assert!(kept.make.is_some() && kept.collection.is_none());
+}
+
 /// TIME-7, TYPE-16, END-6, END-8, END-11: a write and an `invalidate` of an entry of
 /// `out`, a read and a question of one of an input, a change and what an input published have plans beside the typed
 /// leaves. A property that is read of a change has none yet.
@@ -622,22 +723,9 @@ fn cleared(x: i64) -> i64 {
 ",
     )]);
     let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
-    let module = program.module_index("m").unwrap();
-    let statements = |name: &str| {
-        let id = (module, declaration(&program.modules[module], name));
-        let Work::Handlers(handlers) = &lowered.nodes.declared(id, None)[0].work else {
-            panic!("a node with handlers")
-        };
-        &handlers[0].body.code.statements
-    };
-    let published = |name: &str| match &statements(name)[0].kind {
-        StatementKind::Publish {
-            change: Change::Whole(value),
-            ..
-        } => value,
-        other => panic!("{other:?}"),
-    };
-    let [write, clear, choice, change, ..] = statements("kept").as_slice() else {
+    let statements = |name: &str| hook_statements(&lowered, name);
+    let published = |name: &str| published(&lowered, name);
+    let [write, clear, choice, change, ..] = statements("kept") else {
         panic!("four statements");
     };
     assert!(matches!(write.kind, StatementKind::Typed(_)));

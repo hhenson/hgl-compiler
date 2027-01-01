@@ -25,13 +25,19 @@ kinds that are safe as keys.
 - A `PricedQuote` connection given where a `MarketQuote?` is expected. Its
   symbol is read before its price arrives ([TYPE-9][types],
   [TIME-9a][temporal]).
+- An ordered `reduce` over optional quotes of two kinds, which starts from null
+  ([RED-5][mapping], [TIME-9a][temporal]).
 - A list of optional quotes, `list<VenueQuote?, 2>`, one for each venue. A
   venue that stops quoting is null, and the others keep their quotes
   ([TYPE-9][types], [TIME-9][temporal]).
 - A plain `VenueQuote` connection given where a `VenueQuote?` is expected
   ([TYPE-14][types]).
+- A field of an optional quote replaced in a graph, `next.bid = own`, which a
+  null does not stop ([GEN-21c][generics], [GEN-21g][generics]).
 - A member of an enum value from the program's own `getattr_`,
   `side.is_buy` ([GEN-19][generics]).
+- Brackets on a struct from the program's own `getitem_`, `prices[side]`
+  ([GEN-19][generics]).
 - A native signature whose `requires` is written in two equal ways
   ([NATIVE-2][natives], [GEN-3][generics]).
 - Value tests ([TST-3][tests]) and `assert eval` over dense traces
@@ -120,6 +126,29 @@ test a_symbol_arrives_before_its_price {
 }
 ```
 
+A row can hold quotes of two kinds. `last_symbol` folds over it from null, and
+passes over a quote that has nothing yet ([RED-5][mapping], [TIME-9a][temporal]).
+
+```hgl
+/** The later of two quotes, each of any kind. */
+fn later_quote(held: MarketQuote?, next: MarketQuote?) -> MarketQuote? => next
+
+/** The symbol of the last quote in a row of two kinds. */
+fn last_symbol(named: SymbolQuote, priced: PricedQuote) -> str {
+    let quotes: list<MarketQuote?> = [named as MarketQuote, priced as MarketQuote]
+    let nothing: MarketQuote? = null
+    let last = reduce<MarketQuote?, MarketQuote?, list<MarketQuote?>>(later_quote, quotes, nothing)
+    return quoted_symbol(last)
+}
+
+# RED-5, TIME-9a: the fold passes over a quote until its symbol arrives.
+test the_last_quote_gives_the_symbol {
+    let named = SymbolQuote(symbol: "GBP")
+    let priced = delta<PricedQuote>(symbol: "EUR")
+    assert eval last_symbol(named: [named, _], priced: [_, priced]) == ["GBP", "EUR"]
+}
+```
+
 Each venue has a position in a list, and its quote is optional. When the
 first venue stops quoting, its position becomes null. The count of quoting
 venues falls, and `venues[0].ask` has no value until the venue quotes again
@@ -174,6 +203,28 @@ test a_steady_quote_is_taken_as_an_optional_one {
 }
 ```
 
+The desk can put its own bid into a venue's quote. The assignment reads no
+quote, so a venue that stops quoting fails nothing. The ask goes and the
+desk's bid stays. Until the desk has a bid, the quote stays null
+([GEN-21c][generics], [GEN-21g][generics]).
+
+```hgl
+/** The quote of a venue with the desk's own bid in place of the venue's. */
+fn with_own_bid(own: f64, quote: VenueQuote?) -> VenueQuote? {
+    var next = quote
+    next.bid = own
+    return next
+}
+
+# GEN-21c, GEN-21g: the venue stops quoting, and the desk's bid stays.
+test an_own_bid_outlives_the_venue_quote {
+    let quote = VenueQuote(bid: 99.5, ask: 100.5)
+    assert eval with_own_bid(own: [99.75], quote: [quote, null])
+        == [VenueQuote(bid: 99.75, ask: 100.5), delta<VenueQuote>(removed: {"ask",})]
+    assert eval with_own_bid(own: [_, 99.75], quote: [null]) == [null, delta<VenueQuote>(bid: 99.75)]
+}
+```
+
 A fill side can expose `is_buy` through a program-defined member
 candidate. Dot syntax and the constant-name call select the same
 candidate ([GEN-19][generics]).
@@ -192,6 +243,32 @@ test reads_a_fill_side_member {
 }
 ```
 
+`FillPrices` has no brackets of the language's. The program's candidate of
+`getitem_` gives it some, with a side as the key. In value code they call it
+at once. Of a connection, as in `filled_at`, the call is lifted and ticks
+with the prices and with the side ([GEN-19][generics], [FN-6][functions]).
+
+```hgl
+# GEN-19: brackets select the program's candidate, by the type of the key.
+struct FillPrices {
+    bought: f64
+    sold: f64
+}
+
+impl const fn getitem_(container: FillPrices, key: FillSide) -> f64 =>
+    if key == FillSide.buy { container.bought } else { container.sold }
+
+/** The price of the side that filled, each time the prices or the side tick. */
+fn filled_at(prices: atomic<FillPrices>, side: FillSide) -> f64 => prices[side]
+
+test reads_a_fill_price_by_side {
+    let prices = FillPrices(bought: 100.5, sold: 99.5)
+    assert prices[.buy] == 100.5
+    assert getitem_(prices, .sell) == 99.5
+    assert eval filled_at(prices: [prices, _], side: [FillSide.buy, FillSide.sell]) == [100.5, 99.5]
+}
+```
+
 ### Checking a native signature
 
 This two-file fixture checks two native signatures. The first declaration in
@@ -199,7 +276,8 @@ This two-file fixture checks two native signatures. The first declaration in
 ([GEN-3][generics], [GEN-3c][generics]).
 
 ```hgl
-export native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64 requires T == U && U == V
+export native const fn spread<T, U, V>(bid: T, ask: U, last: V) -> i64
+    requires T == U && U == V
 ```
 
 The [provider part](spread_provider.hgl) renames the generic parameters and
@@ -207,7 +285,9 @@ reverses both the conjunct order and the operands of each equality
 ([NATIVE-2][natives], [GEN-8][generics]).
 
 ```hgl
-native const fn spread<A, B, C>(bid: A, ask: B, last: C) -> i64 requires C == B && B == A {}
+native const fn spread<A, B, C>(bid: A, ask: B, last: C) -> i64
+    requires C == B && B == A
+{}
 ```
 
 For `mixed_spread`, the bid and ask must have different types.
@@ -215,11 +295,14 @@ The declaration uses `!=` and the provider negates equality. Both test
 the types without binding them ([GEN-36][generics], [NATIVE-2][natives]).
 
 ```hgl
-export native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64 requires T != U
+export native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64
+    requires T != U
 ```
 
 ```hgl
-native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64 requires !(T == U) {}
+native const fn mixed_spread<T, U>(bid: T, ask: U) -> i64
+    requires !(T == U)
+{}
 ```
 
 The project check covers both files. Removing either provider's
@@ -246,6 +329,8 @@ no lock file.
 [types]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/types-and-values.md
 [temporal]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/temporal-model.md
 [generics]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/generics-and-operators.md
+[functions]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/functions-and-phases.md
 [natives]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/native-boundaries.md
 [meshes]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/meshes.md
+[mapping]: https://github.com/hhenson/hgl_core/blob/main/spec/mapping.md
 [tests]: https://github.com/hhenson/hgl_spec/blob/main/spec/language/tests-and-eval.md

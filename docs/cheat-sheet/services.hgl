@@ -11,6 +11,11 @@ channel wire(command: str) -> i64
 channel maybe<T>(send: atomic<T>?)
 adaptor numbers serves maybe<i64> { }
 
+# GEN-17, SVC-41. The key can choose the i64 that stands before the forwarded pack.
+struct Pick<const k: i64, ...Us> { value: Us[k] }
+struct HeadPrefix<const k: i64, H, ...Us> { inner: Pick<k, H, ...Us> }
+channel headed<const k: i64, ...Ts>(send: HeadPrefix<k, i64, ...tuple<Ts, atomic<Event>>>?)
+
 const fn quoted(symbols: set<str>, prices: dict<str, i64>) -> dict<str, i64> {
     var quotes: dict<str, i64> = {:}
     for symbol in symbols { quotes[symbol] = prices[symbol] }
@@ -185,6 +190,28 @@ test the_state_of_the_link {
     bind recorded
     bind watcher
     assert eval shown() == ["connected"]
+}
+
+# SVC-39, SVC-40. A temporal `if` is one node. The first sends a code made
+# outside it. The second reads what that send leads to.
+channel relay(code: i64) -> i64
+feed relayed() -> i64
+adaptor exchange serves relay, relayed {
+    relay = relay.code * 10
+    relayed = relay.code
+}
+fn ready() -> bool { yield 0s: true }
+fn code() -> i64 { yield 0s: 4 }
+adaptor parted serves seen {
+    let number = code()
+    let got = if ready() { relay(number) } else { 0 }
+    let sent = if ready() { relayed() } else { 0 }
+    seen = got + sent
+}
+test send_in_one_if_and_read_in_another {
+    bind exchange
+    bind parted
+    assert eval reader() == [_, 44]
 }
 
 struct Listing {

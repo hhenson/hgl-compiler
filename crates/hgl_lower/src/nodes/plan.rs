@@ -4,14 +4,16 @@
 
 use hgl_analyser::hir::{
     Body, Callee, EndpointOperation, Expectation, Expectations, Expr, ExprKind, Header, Hook,
-    LocalId, Stmt, walk_statements,
+    Local as HirLocal, LocalId, Stmt, walk_statements,
 };
-use hgl_analyser::{DeclarationKind, Injectable, LocalKind, Phase, Program, Type};
+use hgl_analyser::{
+    DeclarationKind, Injectable, LocalKind, Phase, Program, Type, omission_removed,
+};
 use hgl_diagnostics::Location;
 
 use super::{Stages, Timer, guard_inputs, is_input, is_reference};
 use crate::capabilities::Uses;
-use crate::code::{Block, Calls, Lower, Pending, Returns, Value};
+use crate::code::{self, Block, Calls, Lower, Pending, Returns, Value};
 use crate::copies::Copies;
 use crate::instances::Instances;
 use crate::operations::Operations;
@@ -57,6 +59,9 @@ pub struct Node {
     pub uses: Uses,
     /// The node's preconditions in written order (FN-20).
     pub checks: Vec<Check>,
+    /// What [`Check::holds`] reads by index: the parameters, in the places that they have
+    /// in `locals`, then the bindings of the conditions. Each is an ordinary value (FN-20).
+    pub checked: Vec<Local>,
     /// The hook after initialisation, if written (TIME-5).
     pub start: Option<HookBody>,
     /// What an evaluation runs.
@@ -76,6 +81,29 @@ pub struct Local {
     pub ty: Type,
     /// What supplies the local.
     pub role: Role,
+    /// TYPE-12, TYPE-14. The `?` of `ty` only marks that it may be left out, as
+    /// the analyser has it: a field of a struct can say so.
+    pub omission: bool,
+}
+
+impl Local {
+    /// The lowered form of `local`, a local of `program`, in `role`.
+    pub(crate) fn of(program: &Program, local: &HirLocal, role: Role) -> Self {
+        Local {
+            name: local.name.clone(),
+            ty: local.ty.clone(),
+            role,
+            omission: *omission_removed(program, &local.ty) != local.ty,
+        }
+    }
+
+    /// The type without a `?` that only marks omission (TYPE-14).
+    pub(crate) fn published(&self) -> &Type {
+        match &self.ty {
+            Type::Nullable(payload) if self.omission => payload,
+            ty => ty,
+        }
+    }
 }
 
 /// The role of a node local (FN-3, TIME-6 to TIME-8).
@@ -181,6 +209,9 @@ pub struct Check {
     pub line: Expectation,
     /// Empty for a start check, otherwise the inputs of an evaluation check.
     pub reads: Vec<LocalId>,
+    /// The condition as value code, whose locals are [`Node::checked`]. The hgraph target
+    /// writes the typed one of `line`.
+    pub holds: Value,
 }
 
 /// The work of a written node.
@@ -480,11 +511,7 @@ impl Node {
                     LocalKind::Let if matches!(binding.ty, Type::Endpoint(_)) => Role::Held,
                     _ => Role::Plain,
                 };
-                Local {
-                    name: binding.name.clone(),
-                    ty: binding.ty.clone(),
-                    role,
-                }
+                Local::of(lower.program, binding, role)
             })
             .collect();
         let output = signature.result.clone().map(|ty| Output {
@@ -582,14 +609,19 @@ impl Node {
             }
         }
         // FN-20. Start checks do not take part in evaluation admission.
-        let checks: Vec<_> = expectations
-            .into_iter()
-            .flat_map(|lines| &lines.lines)
-            .map(|line| Check {
-                reads: guard_inputs(&inputs, &line.condition),
-                line: line.clone(),
+        let (checks, checked): (Vec<_>, _) = expectations
+            .filter(|lines| !lines.lines.is_empty())
+            .map(|lines| {
+                code::within_checks(lower, lines, |guard| {
+                    let checks = lines.lines.iter().map(|line| Check {
+                        reads: guard_inputs(&inputs, &line.condition),
+                        line: line.clone(),
+                        holds: guard.values().value(&line.condition),
+                    });
+                    (checks.collect(), code::locals(guard.program, guard.body))
+                })
             })
-            .collect();
+            .unwrap_or_default();
         let switched = changed_inputs(&inputs, body, EndpointOperation::Activate);
         let paused = changed_inputs(&inputs, body, EndpointOperation::Passivate);
         // TIME-4. Only executable handlers contribute to either aggregate.
@@ -645,6 +677,7 @@ impl Node {
             timer,
             uses,
             checks,
+            checked,
             start,
             work: if source {
                 Work::Source(Stages::of(lower))

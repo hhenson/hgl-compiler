@@ -20,13 +20,14 @@ use super::control::{
     comprehension_extent_error, covers_every_value, duplicate_switch_label, range_connection,
     selector_type_error,
 };
+use super::expressions::ExpressionFit;
 use super::fit::{field_value_type, not_null, open, whole};
 use super::forms::{
     atomic_payload, index_collection, indexed_payload, iterates, read_source, tagged_side,
 };
 use super::lifting::{
     assignment_category, block_tail, composed_extent, contextual_tail_use, counted_when_built,
-    iteration_types, record, record_with, resolve_contextual_tail,
+    iteration_types, join_categories, record, record_with, resolve_contextual_tail,
 };
 use super::members::{index_operand, index_uses_generic_value};
 use super::operands::ungrouped;
@@ -67,6 +68,9 @@ pub(crate) struct GraphDestinations {
     list_assignments: HashSet<Location>,
     /// The sets and dictionaries whose key type the source did not know (EXPR-9).
     unsettled_keys: HashSet<Location>,
+    /// EXPR-33: the values of dictionaries that fit only where a key, whose
+    /// category awaited selection, is a connection ([`waiting_values`]).
+    waiting_values: HashSet<Location>,
     unsettled_iterations: HashSet<Location>,
     /// The sequences of loops already reported in source (CTRL-12, CTRL-15).
     rejected_sequences: HashSet<Location>,
@@ -86,6 +90,42 @@ fn pending_captures(body: &Body) -> HashSet<Location> {
     captures
 }
 
+/// EXPR-33, EXPR-9: the values of the dictionary `value` whose type is not
+/// its column's, where no key is known to be a connection and one may be. A
+/// call takes what lifting passes of them (FN-12), and a literal the
+/// connections as they are.
+fn waiting_values(value: &Expr) -> Vec<Location> {
+    let Type::Dict { value: column, .. } = &value.ty else {
+        return Vec::new();
+    };
+    let pairs: Vec<(&Expr, &Expr)> = match &value.kind {
+        ExprKind::Pairs(entries) => entries.iter().map(|(key, held)| (key, held)).collect(),
+        // A program's candidate takes each pair as a tuple.
+        ExprKind::Call {
+            arguments,
+            form: hir::Form::Written,
+            ..
+        } => arguments
+            .iter()
+            .filter_map(|argument| match &argument.value.kind {
+                ExprKind::Tuple(parts) => Some((parts.first()?, parts.get(1)?)),
+                _ => None,
+            })
+            .collect(),
+        _ => return Vec::new(),
+    };
+    let keys = pairs.iter().map(|(key, _)| key.category);
+    if keys.fold(ValueCategory::Value, join_categories) != ValueCategory::Unsettled {
+        return Vec::new();
+    }
+    pairs
+        .into_iter()
+        .filter(|(_, held)| held.category == ValueCategory::Connection)
+        .filter(|(_, held)| whole(&held.ty) && held.ty != **column)
+        .map(|(_, held)| held.at)
+        .collect()
+}
+
 impl GraphDestinations {
     /// Remembers what the generic body could not check before selection.
     pub(crate) fn pending(body: &Body, sources: super::ReadSources, compound_reads: bool) -> Self {
@@ -98,6 +138,7 @@ impl GraphDestinations {
         let mut unsettled_indices = HashSet::new();
         let mut list_assignments = HashSet::new();
         let mut unsettled_keys = HashSet::new();
+        let mut waiting = HashSet::new();
         let mut unsettled_iterations = HashSet::new();
         let mut rejected_sequences = HashSet::new();
         hir::walk_statement_nodes(&body.statements, &mut |node| {
@@ -132,6 +173,7 @@ impl GraphDestinations {
             {
                 unsettled_keys.insert(value.at);
             }
+            waiting.extend(waiting_values(value));
             match &value.kind {
                 ExprKind::Range { lower, upper } => {
                     for bound in [lower, upper] {
@@ -218,6 +260,8 @@ impl GraphDestinations {
             });
         // EXPR-9: so does a dictionary key or value kept for its column's type.
         replay_source |= sources.entries.is_some();
+        // GEN-5: so do brackets whose key takes its type from a candidate.
+        replay_source |= sources.brackets.is_some();
         Self {
             sources,
             expressions,
@@ -230,6 +274,7 @@ impl GraphDestinations {
             unsettled_indices,
             list_assignments,
             unsettled_keys,
+            waiting_values: waiting,
             unsettled_iterations,
             rejected_sequences,
             replay_source,
@@ -355,6 +400,7 @@ impl GraphDestinations {
             || !self.list_assignments.is_empty()
             || !self.unsettled_indices.is_empty()
             || !self.unsettled_iterations.is_empty()
+            || !self.waiting_values.is_empty()
         {
             let mut matched = HashSet::new();
             hir::walk_statement_nodes_mut(&mut body.statements, &mut |node| {
@@ -715,6 +761,10 @@ impl GraphDestinations {
                 let settled = self.expressions.contains(at);
                 let element = &element.without_key_parts();
                 for entry in entries {
+                    // EXPR-33, FN-12: lifting passes its value.
+                    if typer.lifted_entry(entry, element) {
+                        continue;
+                    }
                     self.fit_entry(typer, entry, element, "an element", (settled, false));
                 }
                 return;
@@ -726,18 +776,43 @@ impl GraphDestinations {
                 ..
             }) => {
                 self.check_key(typer, ty, *at, matched);
-                let Type::Dict { key, value } = &*ty else {
+                let Type::Dict { key, value } = ty else {
                     unreachable!("the pattern names a dictionary");
                 };
                 let settled = (self.expressions.contains(at), true);
                 let key = &key.without_key_parts();
+                // EXPR-33, FN-12: a key that is a connection makes this a
+                // call, and lifting passes the value of each part.
+                let called = entries.iter().any(|(key, _)| typer.composes(key));
+                let passed = |typer: &Typer<'_>, entry: &Expr, ty: &Type| {
+                    called && typer.lifted_entry(entry, ty)
+                };
+                // EXPR-9, GEN-5c.6: with ordinary keys, the connections of one
+                // given to a lifted call are wired, and have to be of one type.
+                let waited = |(_, held): &(Expr, Expr)| self.waiting_values.contains(&held.at);
+                let wired =
+                    if !called && typer.kept_lifted_dictionary(*at) && entries.iter().any(waited) {
+                        let values = entries.iter().map(|(_, held)| held);
+                        typer.wired_element(values, value, ExpressionFit::LiftedParameter)
+                    } else {
+                        None
+                    };
+                let judged = wired.is_some();
+                if let Some(wired) = wired {
+                    **value = wired;
+                }
+                let value = &**value;
                 for (entry_key, entry_value) in entries {
-                    if whole(key) {
+                    if whole(key) && !passed(typer, entry_key, key) {
                         self.fit_entry(typer, entry_key, key, "a dictionary's key", settled);
                     }
-                    if whole(value) {
+                    if !judged && whole(value) && !passed(typer, entry_value, value) {
                         let place = "a dictionary's value";
-                        self.fit_entry(typer, entry_value, value, place, settled);
+                        if !called && self.waiting_values.contains(&entry_value.at) {
+                            *entry_value = typer.fit(entry_value.clone(), value, place);
+                        } else {
+                            self.fit_entry(typer, entry_value, value, place, settled);
+                        }
                     }
                 }
                 return;
@@ -751,7 +826,8 @@ impl GraphDestinations {
                     self.index_bases.contains(at),
                     self.unsettled_indices.contains(at),
                 );
-                self.fit_index(typer, base, index, pending);
+                let writing = typer.assigns_brackets(*at);
+                self.fit_index(typer, base, index, (pending, writing));
                 return;
             }
             _ => return,
@@ -867,12 +943,12 @@ impl GraphDestinations {
         typer: &mut Typer<'_>,
         base: &mut Expr,
         index: &mut Expr,
-        (base_kind_pending, category_pending): (bool, bool),
+        ((base_kind_pending, category_pending), writing): ((bool, bool), bool),
     ) {
         let base_settled = self.known(base);
         let received = indexed_payload(&base.ty);
         if base_kind_pending {
-            typer.check_index_base(received, base.at);
+            typer.check_index_base(received, base.at, writing);
         }
         if base_settled && received != &base.ty && index_collection(received) {
             *base = typer.index_receiver(base.clone());
@@ -1170,9 +1246,7 @@ impl GraphDestinations {
             } else if completed && whole(&value.ty) && value.ty != field_expected {
                 // An earlier argument may decide a field's type only
                 // now, even when this sibling was already known.
-                if matches!(value.kind, ExprKind::Block { .. } | ExprKind::If { .. }) {
-                    check_widened_tails(typer, value, &field_expected);
-                }
+                typer.check_widened_parts(value, &field_expected);
                 *value = typer.fit_parts(value.clone(), &field_expected, &place);
             } else {
                 self.fit(typer, value, &field_expected, &place, false);
@@ -1305,24 +1379,16 @@ impl GraphDestinations {
             .collect();
         let packs =
             super::dependent_packs::PackTypes::new(&signature.generics, callee.type_packs());
-        let mut positions = HashMap::<usize, usize>::new();
-        for argument in arguments {
+        let entries = super::shared_packs::entry_types(signature, callee.type_packs(), arguments);
+        for (argument, entry) in arguments.iter_mut().zip(entries) {
             let Some(slot) = argument.parameter else {
                 continue;
             };
             let Some(parameter) = signature.parameters.get(slot) else {
                 continue;
             };
-            let ty = if let Some(generic) = type_pack(parameter, &signature.generics) {
-                let position = positions.entry(slot).or_default();
-                let index = *position;
-                *position += 1;
-                let Some(ty) = callee
-                    .type_packs()
-                    .iter()
-                    .find(|pack| pack.parameter == generic)
-                    .and_then(|pack| pack.types.get(index))
-                else {
+            let ty = if type_pack(parameter, &signature.generics).is_some() {
+                let Some(ty) = entry else {
                     continue;
                 };
                 ty.clone()
@@ -1408,50 +1474,6 @@ fn report_unfit_branch(typer: &mut Typer<'_>, value: &Expr, expected: &Type, apa
     }
 }
 
-/// GEN-1c, CTRL-10: a widened field supplies the schema of keyed literals
-/// at its value tails. Their operands have already been checked with the
-/// facts established by the block statements and branch conditions (ERR-3).
-/// A constructor that names its struct was read again before this, where
-/// the fields settled ([`Typer::replay_widened_tails`], GEN-2e).
-fn check_widened_tails(typer: &mut Typer<'_>, value: &Expr, expected: &Type) {
-    match &value.kind {
-        ExprKind::Block {
-            value: Some(tail), ..
-        } if whole(&value.ty) => {
-            check_widened_tails(typer, tail, expected);
-        }
-        ExprKind::If {
-            then,
-            otherwise,
-            inference,
-            ..
-        } => {
-            for branch in inference.value_branches(&**then, otherwise.as_deref()) {
-                check_widened_tails(typer, branch, expected);
-            }
-        }
-        ExprKind::Construct { .. } | ExprKind::Call { .. } => {
-            // TYPE-5, TYPE-14: a keyed literal takes the non-null schema.
-            // The ordinary constructor check rejects an abstract one (TYPE-3).
-            let schema = not_null(Some(expected)).unwrap_or(expected);
-            let provisional = not_null(Some(&value.ty)).unwrap_or(&value.ty);
-            if let Type::Named {
-                module,
-                declaration,
-                ..
-            } = schema
-                && typer.widens(provisional, schema)
-                && let Some(node) = contextual_tail_use(typer, value).map(ungrouped)
-                && node.view().keyed()
-            {
-                let declared = &typer.env.program.modules[*module].declarations[*declaration];
-                typer.report_abstract_construction(declared, node.list_at());
-            }
-        }
-        _ => {}
-    }
-}
-
 /// GEN-2 and CTRL-10: complete a field's contextual leaf without
 /// rereading statements that already have their own scope and flow.
 fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) -> Option<Expr> {
@@ -1479,8 +1501,8 @@ fn contextual_field_tail(typer: &mut Typer<'_>, tail: &Expr, expected: &Type) ->
         let mut value = (**payload).clone();
         if let Some(read) = contextual_field_tail(typer, block_tail(&value), side) {
             resolve_contextual_tail(&mut value, (read.kind, read.ty));
-        } else if matches!(value.kind, ExprKind::Block { .. }) {
-            check_widened_tails(typer, &value, side);
+        } else {
+            typer.check_widened_tails(&value, side);
         }
         let payload = Box::new(typer.fit(value, side, place));
         return Some(Expr {

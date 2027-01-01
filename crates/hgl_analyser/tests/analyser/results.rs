@@ -7,6 +7,7 @@
 use crate::common;
 
 use common::{body, check, locals, module};
+use hgl_analyser::Role;
 use hgl_analyser::hir::{Callee, ExprKind, Stmt};
 
 /// No lines.
@@ -2126,5 +2127,63 @@ fn wired(step: const fn(i64) -> i64, x: i64) -> i64? =>
             "{}",
             checked.report
         );
+    }
+}
+
+/// ERR-7, RED-3, RED-5, MAP-1, GEN-5: `.value` and `.error` are connections, so a
+/// list written out with one in it selects the temporal candidate of `reduce`
+/// and `map`. The capture itself has no type, which the call does not await.
+#[test]
+fn a_part_of_a_capture_in_a_list_settles_the_call_around_it() {
+    let uses = [
+        ("i64", "reduce(dig, [v.value, a], 0)"),
+        ("i64", "reduce(dig, [capture(neg, a).value, a], 0)"),
+        ("i64", "reduce(dig, [neg(v.value), a], 0)"),
+        ("i64", "reduce(dig, [if c { v.value } else { a }, a], 0)"),
+        ("i64", "reduce(add_, [v.value, a], 0)"),
+        ("i64", "reduce(tally, [v.error, v.error], 0)"),
+        ("list<i64, 2>", "map(neg, [v.value, a])"),
+    ];
+    for (result, call) in uses {
+        let checked = module(&format!(
+            "fn neg(a: i64) -> i64 {{ when {{ return 0 - a }} }}
+fn dig(t: i64, d: i64) -> i64 {{ when {{ return t * 10 + d }} }}
+fn tally(t: i64, e: error) -> i64 {{ when {{ return t + 1 }} }}
+fn f(a: i64, c: bool) -> {result} {{
+    let v = capture(neg, a)
+    return {call}
+}}
+"
+        ));
+        // GEN-5: over `add_` a warning says that a set reading also fits.
+        assert!(
+            !checked.report.contains("error["),
+            "{call}: {}",
+            checked.report
+        );
+        let Some(Stmt::Return {
+            value: Some(value), ..
+        }) = body(&checked, "f").statements.last()
+        else {
+            panic!("`f` ends in its result");
+        };
+        let ExprKind::Call {
+            callee:
+                Callee::Candidate {
+                    module,
+                    declaration,
+                    ..
+                },
+            ..
+        } = &value.kind
+        else {
+            panic!("{call} selects a candidate: {:?}", value.kind);
+        };
+        let kind = checked.program.modules[*module].declarations[*declaration].kind;
+        assert!(
+            matches!(kind.candidate(), Some((Role::Temporal, _))),
+            "{call}: {kind:?}"
+        );
+        assert_eq!(value.ty.to_string(), result, "{call}");
     }
 }

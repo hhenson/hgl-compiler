@@ -7,7 +7,7 @@
 
 use super::{Dict, Key, Store};
 use crate::collections::DictDelta;
-use crate::composite::{EntryParts, InPlace, Taken};
+use crate::composite::{EntryParts, InPlace, Seen, Taken};
 use crate::piece::{Fault, Place};
 use crate::table::EntryId;
 use crate::table::reads::walked;
@@ -16,10 +16,7 @@ use crate::views::{In, News, Out};
 impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
     /// TIME-3, TIME-10. Did the latest evaluation touch this leaf of a published entry?
     pub(crate) fn touched_leaf(&self, entry: EntryId, nth: u32) -> bool {
-        self.slots().look(entry.slot).news == News::Value
-            && self
-                .edited(entry.slot)
-                .is_none_or(|leaves| leaves[nth as usize].is_some())
+        self.slots().look(entry.slot).news == News::Value && self.edited_leaf(entry, nth)
     }
 
     /// Its entries, each whole, for a reader who sees it as `view`. `None` where one
@@ -34,17 +31,21 @@ impl<K: Key, P: EntryParts> Dict<K, InPlace<P>> {
         entries.collect()
     }
 
-    /// Whether each of its entries has a value in every part. It copies no value.
+    /// Whether the last walk that edited this entry edited the leaf `nth` of it, as far as
+    /// a stamp does not say so.
+    pub(crate) fn edited_leaf(&self, entry: EntryId, nth: u32) -> bool {
+        let leaves = self.edited(entry.slot);
+        leaves.is_none_or(|leaves| leaves.get(nth as usize).is_some_and(Option::is_some))
+    }
+
+    /// Whether each of its entries can be read whole (TIME-1). It copies no value.
     fn all_whole<'c, V>(&'c self, view: In<'c, V>) -> bool {
-        let mut bits = Vec::with_capacity(P::LEAVES as usize);
         (0..self.slots().count()).all(|at| {
             let Some(entry) = self.value(at) else {
                 return true;
             };
             walked();
-            bits.clear();
-            P::validity(&P::views(Some(&entry.0), view), &mut bits);
-            bits.iter().all(|valid| *valid)
+            P::views(Some(&entry.0), view).complete()
         })
     }
 }
@@ -100,6 +101,13 @@ impl<K: Key, P: EntryParts> Out<'_, Dict<K, InPlace<P>>> {
         self.replace(entries.collect(), at)
     }
 
+    /// TIME-1. Borrow the dictionary after the writes so far if every held entry
+    /// is whole. This lets a reader count or find keys without copying entries.
+    pub fn whole_value(&self) -> Option<&Dict<K, InPlace<P>>> {
+        self.value()
+            .filter(|dict| dict.all_whole(In::<()>::gone(self.now())))
+    }
+
     /// Its entries after the writes so far, as [`In::wholes`] gives those of an input.
     pub fn wholes(&self) -> Option<Vec<(K, P::Value)>> {
         self.value()?.wholes(In::<()>::gone(self.now()))
@@ -129,9 +137,14 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
         self.value()?.wholes(self)
     }
 
+    /// TIME-1. Borrow the dictionary if [`wholes`](Self::wholes) would give a value.
+    pub fn whole_value(self) -> Option<&'c Dict<K, InPlace<P>>> {
+        self.value().filter(|dict| dict.all_whole(self))
+    }
+
     /// Whether it has a value and [`wholes`](Self::wholes) would give one (FN-11, LIFT-11).
     pub fn all_whole(self) -> bool {
-        self.value().is_some_and(|dict| dict.all_whole(self))
+        self.whole_value().is_some()
     }
 
     /// What it published in this cycle, with what each entry did (END-3, TYPE-16c), or
@@ -140,9 +153,15 @@ impl<'c, K: Key, P: EntryParts> In<'c, Dict<K, InPlace<P>>> {
         if !self.modified() {
             return None;
         }
-        let updated = self.updated().map(|(key, entry)| {
+        let updated = self.updated().filter_map(|(key, entry)| {
             let parts = entry.value().map(|entry| &entry.0);
-            (key, P::moved(&P::views(parts, entry)))
+            let change = P::moved(&P::views(parts, entry));
+            // END-9. A value that only left a window is no change of the entry.
+            let mut told = !P::TIMED;
+            if !told {
+                P::visit(&change, 0, &mut |_, _| told = true);
+            }
+            told.then_some((key, change))
         });
         Some(DictDelta {
             updated: updated.collect(),
@@ -235,6 +254,7 @@ mod tests {
         let mut place = Stamped::never(Book::default());
         let seen = cycle(&mut place, 1, |out| {
             out.change_entry(7, bid(1), AT)?;
+            assert!(out.whole_value().is_none());
             assert_eq!(out.parts(&7).first.value(), Some(&1));
             assert_eq!(out.parts(&7).rest.first.value(), None);
             Ok(())
@@ -244,6 +264,7 @@ mod tests {
         assert!(view.child(7).valid());
         assert!(view.all_valid());
         assert_eq!(view.wholes(), None);
+        assert!(view.whole_value().is_none());
         assert!(!view.all_whole());
     }
 

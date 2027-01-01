@@ -147,7 +147,8 @@ fn an_endpoint_operation_with_a_generic_argument_is_the_same_form() {
 /// the enclosing node by its name, or `out`, and nothing else ... Every
 /// other function takes the payload". TYPE-12: "`endpoint<T>` is the
 /// endpoint of a temporal value of T, for a function that takes the
-/// endpoint and not its payload".
+/// endpoint and not its payload". Core's LIFT-15 keeps the view borrowed:
+/// a held payload cannot supply the endpoint.
 #[test]
 fn an_endpoint_parameter_takes_an_input_by_its_name() {
     let checked = module(concat!(
@@ -241,7 +242,6 @@ fn cold_endpoint_defaults_cannot_supply_an_ordinary_value() {
         "native const fn observe(input: endpoint<i64> = null) -> bool\n",
         "const ordinary: i64 = 1\nnative const fn observe(input: endpoint<i64> = ordinary) -> bool\n",
         "native const fn observe<T>(input: endpoint<T> = 1) -> bool\n",
-        "operator observe<T>(input: T) -> bool\nnative impl const fn observe(input: endpoint<i64> = 1) -> bool\n",
     ] {
         let checked = module(source);
         assert_eq!(checked.findings.len(), 1, "{source}\n{}", checked.report);
@@ -252,6 +252,21 @@ fn cold_endpoint_defaults_cannot_supply_an_ordinary_value() {
         );
         assert_eq!(checked.findings[0].rule, "TIME-9");
     }
+    // GEN-6c.5: a candidate takes no plain endpoint (#5479), and the default
+    // that it writes for one is still judged.
+    let checked = module(concat!(
+        "operator observe<T>(input: T) -> bool\n",
+        "native impl const fn observe(input: endpoint<i64> = 1) -> bool\n",
+    ));
+    assert_eq!(
+        checked.summary(),
+        [
+            "m.hgl:3:30 operator/impl.parameter GEN-6",
+            "m.hgl:3:53 phase/endpoint.argument TIME-9",
+        ],
+        "{}",
+        checked.report
+    );
 }
 
 /// TIME-9 and UNIT-8: an explicitly supplied endpoint is still borrowed,

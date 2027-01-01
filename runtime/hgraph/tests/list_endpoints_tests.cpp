@@ -246,11 +246,69 @@ struct ShrinkTupleRows {
     }
 };
 
-TEST_CASE("shrinking past an already vacant tuple loses only the live row (TIME-7, TYPE-16, #2907)") {
+TEST_CASE("a shrink names each row it drops, an already vacant tuple too (TYPE-16e.6)") {
     const auto& changes = changes_of<TupleRows, ShrinkTupleRows>(Dense<i64>{0, 1, 2});
     REQUIRE(changes.size() == 2);
     CHECK(changes.front().removed.empty());
-    CHECK(changes.back() == ShrinkTupleRows::Delta{.removed = {1}, .size_modified = 0});
+    CHECK(changes.back() == ShrinkTupleRows::Delta{.removed = {0, 1}, .size_modified = 0});
+}
+
+/// Gives position 1 of a growing list of scalars a value and takes it in one
+/// evaluation: as the list grows by it, and where it is there with no value.
+struct TransientPosition {
+    static constexpr auto name = "test::transient_position";
+    using Delta = list_delta<list<i64>>;
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Growing> out) {
+        switch (step.value()) {
+        case 0:
+            hglrt::publish(out, list<i64>{1});
+            break;
+        case 1:
+            hglrt::publish(out, Delta{.updated = {{0, 2}, {1, 3}}});
+            hglrt::invalidate_part(out, {1});
+            break;
+        case 2:
+            hglrt::publish(out, Delta{.updated = {{1, 4}}});
+            hglrt::publish(out, Delta{.removed = {1}});
+            break;
+        case 3:
+            hglrt::publish(out, Delta{.updated = {{1, 5}}});
+            break;
+        default:
+            hglrt::publish(out, Delta{.updated = {{1, 6}}});
+            hglrt::publish(out, Delta{.removed = {1}});
+        }
+    }
+};
+
+std::vector<std::optional<list_delta<list<i64>>>> transient_seen;
+
+struct TransientSeen {
+    static constexpr auto name = "test::transient_seen";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>>,
+                     hgraph::In<"values", Growing, hgraph::InputActivity::Passive> values) {
+        transient_seen.push_back(hglrt::fn_modified(values) ? std::optional{hglrt::fn_delta_value(values)}
+                                                            : std::nullopt);
+    }
+};
+
+TEST_CASE("a scalar position that held nothing before the cycle loses nothing (TIME-7, TYPE-16e.1)") {
+    using Delta = TransientPosition::Delta;
+    transient_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto steps = replayed(wiring, Dense<i64>{0, 1, 2, 3, 4});
+        hgraph::wire<TransientSeen>(wiring, steps, hgraph::wire<TransientPosition>(wiring, steps));
+    });
+    CHECK(transient_seen == std::vector<std::optional<Delta>>{
+                                Delta{.updated = {{0, 1}}, .size_modified = 1},
+                                Delta{.updated = {{0, 2}}, .size_modified = 2},
+                                // Nothing changed: no tick.
+                                std::nullopt,
+                                Delta{.updated = {{1, 5}}},
+                                Delta{.removed = {1}},
+                            });
 }
 
 using SingleRow = hgraph::TSL<Growing, 1>;
@@ -1115,16 +1173,33 @@ struct GapEmptyRow {
     }
 };
 
-template <std::size_t Index>
-struct SaveEmptyRow {
-    static constexpr auto name = Index == 0 ? "test::save_empty_row_0" : "test::save_empty_row_1";
+/// A reference to the position `Index` of a list of `C`, which stays on that child.
+template <class C, std::size_t Index>
+struct SaveRow {
+    static constexpr auto name = Index == 0 ? "test::save_row_0" : "test::save_row_1";
 
     static void eval(hgraph::In<"once", hgraph::TS<i64>>,
-                     hgraph::In<"rows", EmptyRows, hgraph::InputActivity::Passive> rows,
-                     hgraph::Out<hgraph::REF<EmptyRow>> out_) {
+                     hgraph::In<"rows", hgraph::TSL<C>, hgraph::InputActivity::Passive> rows,
+                     hgraph::Out<hgraph::REF<C>> out_) {
         out_.set(rows.base().indexed_child_at(Index).reference());
     }
 };
+
+/// `SaveRow` of the position `Index` of `rows`, saved in the first cycle.
+template <std::size_t Index, class C>
+hgraph::Port<C> saved_row(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<C>>& rows) {
+    return hgraph::wire<SaveRow<C, Index>>(wiring, replayed(wiring, Dense<i64>{1}), rows).template as<C>();
+}
+
+/// Wires the readers `Saved0` and `Saved1` to saved references to the first two
+/// positions of `rows`.
+template <class Saved0, class Saved1, class C>
+void watch_saved_rows(hgraph::Wiring& wiring, const hgraph::Port<hgraph::TSL<C>>& rows) {
+    const auto saved0 = saved_row<0>(wiring, rows);
+    const auto saved1 = saved_row<1>(wiring, rows);
+    hgraph::wire<Saved0>(wiring, saved0);
+    hgraph::wire<Saved1>(wiring, saved1);
+}
 
 struct WatchEmptyRowsDelta {
     static constexpr auto name = "test::watch_empty_rows_delta";
@@ -1171,8 +1246,7 @@ struct WatchInnerEmptyRow {
 void drop_empty_rows_in_another_executor() {
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 2}));
-        const auto saved =
-            hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
+        const auto saved = saved_row<0>(wiring, rows);
         hgraph::wire<WatchInnerEmptyRow>(wiring, saved);
     });
 }
@@ -1223,8 +1297,7 @@ TEST_CASE("capture clears a failed writer's empty tail before a later evaluation
     hgraph::Wiring wiring;
     const auto captured = hglrt::capture<CapturedEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1, 2}));
     const auto rows = hglrt::captured_value(captured);
-    const auto saved =
-        hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
+    const auto saved = saved_row<0>(wiring, rows);
     hgraph::wire<WatchEmptyRow0Saved>(wiring, saved);
     hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
     InterruptExit interrupt;
@@ -1291,14 +1364,9 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     inner_row_seen.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto rows = hgraph::wire<RestoreEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1}));
-        const auto saved0 =
-            hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
-        const auto saved1 =
-            hgraph::wire<SaveEmptyRow<1>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
         hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
         hgraph::wire<WatchEmptyRow0Direct>(wiring, hglrt::element_port(rows, 0));
-        hgraph::wire<WatchEmptyRow0Saved>(wiring, saved0);
-        hgraph::wire<WatchEmptyRow1Saved>(wiring, saved1);
+        watch_saved_rows<WatchEmptyRow0Saved, WatchEmptyRow1Saved>(wiring, rows);
     });
     REQUIRE(empty_rows_deltas.size() == 2);
     // Step 1: only position 1 and the size changed; no false updated[0].
@@ -1316,13 +1384,8 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     empty_row1_saved.clear();
     (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
         const auto rows = hgraph::wire<GapEmptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1}));
-        const auto saved0 =
-            hgraph::wire<SaveEmptyRow<0>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
-        const auto saved1 =
-            hgraph::wire<SaveEmptyRow<1>>(wiring, replayed(wiring, Dense<i64>{1}), rows).as<EmptyRow>();
         hgraph::wire<WatchEmptyRowsDelta>(wiring, rows);
-        hgraph::wire<WatchEmptyRow0Saved>(wiring, saved0);
-        hgraph::wire<WatchEmptyRow1Saved>(wiring, saved1);
+        watch_saved_rows<WatchEmptyRow0Saved, WatchEmptyRow1Saved>(wiring, rows);
     });
     REQUIRE(empty_rows_deltas.size() == 2);
     CHECK(empty_rows_deltas[1].second == EmptyRowsDelta{.removed = {0}});
@@ -1346,6 +1409,134 @@ TEST_CASE("a restored empty child stays valid and quiet, while a gap clears it (
     CHECK(books_seen[1].second == BooksDelta{.removed = {1}, .size_modified = 1});
     CHECK(dropped_book_seen == std::vector<DroppedBookState>{{true, true}});
     CHECK(dropped_keys_seen == std::vector<bool>{true});
+}
+
+struct RestoreNonemptyRow {
+    static constexpr auto name = "test::restore_nonempty_row";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<GrowingRows> out) {
+        if (step.value() == 0) {
+            hglrt::publish(out, list<list<i64>>{{7}, {9}});
+            return;
+        }
+        hglrt::publish(out, list<list<i64>>{});
+        hglrt::publish(out, list<list<i64>>{{7}});
+        CHECK(hglrt::checked_whole(out) == list<list<i64>>{{7}});
+        CHECK(hglrt::fn_last_modified(out[0]) == start + 1us);
+    }
+};
+
+TEST_CASE("a regrown row given an equal scalar ticks once and loses nothing (TIME-7, END-5)") {
+    using Delta = hglrt::endpoint_read<GrowingRows>::delta_type;
+    auto& changes = ObserveChanges<GrowingRows>::changes;
+    changes.clear();
+    list_seen.clear();
+    (void)hglrt::testing::run([](hgraph::Wiring& wiring, datetime) {
+        const auto rows = hgraph::wire<RestoreNonemptyRow>(wiring, replayed(wiring, Dense<i64>{0, 1}));
+        hgraph::wire<ObserveChanges<GrowingRows>>(wiring, rows);
+        hgraph::wire<ReadingsSeen>(wiring, hglrt::element_port(rows, 0));
+    });
+    REQUIRE(changes.size() == 2);
+    // END-5: a write of a scalar ticks, also with an equal value. The row lost
+    // no value and kept its size, so its delta names that write alone.
+    const list_delta<list<i64>> repeated{.updated = {{0, 7}}};
+    CHECK(changes.back() == Delta{.updated = {{0, repeated}}, .removed = {1}, .size_modified = 1});
+    REQUIRE(list_seen.size() == 2);
+    CHECK(list_seen.front().at == start);
+    CHECK(list_seen.back() == ListSeen{start + 1us, true, true, repeated});
+}
+
+using Group = hgraph::TSS<i64>;
+std::vector<std::pair<datetime, bool>> group0_direct;
+std::vector<std::pair<datetime, bool>> group0_saved;
+std::vector<std::pair<datetime, bool>> group1_saved;
+
+/// `[{7}, {9}]`, then in one evaluation `[]` and a write that gives position 0
+/// `{7}` again: whole (step 1) or by a delta (step 2). Step 3 gives position 1
+/// alone, step 4 gives none, and step 5 assigns `out[0]`.
+struct RestoreGroup {
+    static constexpr auto name = "test::restore_group";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Groups> out) {
+        if (step.value() == 0) {
+            hglrt::publish(out, list<hglrt::set<i64>>{{7}, {9}});
+            return;
+        }
+        hglrt::publish(out, list<hglrt::set<i64>>{});
+        switch (step.value()) {
+        case 1: hglrt::publish(out, list<hglrt::set<i64>>{{7}}); break;
+        case 2: hglrt::publish(out, GroupsDelta{.updated = {{0, {.added = {7}}}}}); break;
+        case 3: hglrt::publish(out, GroupsDelta{.updated = {{1, {.added = {9}}}}}); return;
+        case 4: return;
+        default: hglrt::publish(hglrt::out_position(out, 0), hglrt::set<i64>{8}); return;
+        }
+        CHECK(hglrt::checked_whole(out) == list<hglrt::set<i64>>{{7}});
+        CHECK(hglrt::fn_last_modified(out[0]) == start);
+    }
+};
+
+template <auto* Seen>
+struct WatchGroup {
+    static constexpr auto name = Seen == &group0_direct  ? "test::watch_group_0_direct"
+                                 : Seen == &group0_saved ? "test::watch_group_0_saved"
+                                                         : "test::watch_group_1_saved";
+
+    static void eval(hgraph::In<"group", Group, hgraph::InputValidity::Unchecked> group,
+                     datetime now) {
+        Seen->emplace_back(now, group.valid());
+    }
+};
+
+/// Runs `RestoreGroup` with 0 and then `step`, and gives the changes of the list.
+const auto& restored_groups(i64 step) {
+    auto& changes = ObserveChanges<Groups>::changes;
+    changes.clear();
+    group0_direct.clear();
+    group0_saved.clear();
+    group1_saved.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto groups = hgraph::wire<RestoreGroup>(wiring, replayed(wiring, Dense<i64>{0, step}));
+        hgraph::wire<ObserveChanges<Groups>>(wiring, groups);
+        hgraph::wire<WatchGroup<&group0_direct>>(wiring, hglrt::element_port(groups, 0));
+        watch_saved_rows<WatchGroup<&group0_saved>, WatchGroup<&group1_saved>>(wiring, groups);
+    });
+    return changes;
+}
+
+using GroupWakes = std::vector<std::pair<datetime, bool>>;
+
+TEST_CASE("a set dropped and given back with the same members is quiet (TIME-7, END-5)") {
+    for (const i64 step : {i64{1}, i64{2}}) {
+        CAPTURE(step);
+        const auto& changes = restored_groups(step);
+        REQUIRE(changes.size() == 2);
+        CHECK(changes.back() == GroupsDelta{.removed = {1}, .size_modified = 1});
+        CHECK(group0_direct == GroupWakes{{start, true}});
+        CHECK(group0_saved == GroupWakes{{start, true}});
+        // The dropped one is cleared once the writer has ended (END-10).
+        CHECK(group1_saved == GroupWakes{{start, true}, {start + 1us, false}});
+    }
+}
+
+TEST_CASE("a dropped set left as a gap or not given again loses its members (TIME-7, TYPE-16, END-10)") {
+    const auto& gap = restored_groups(3);
+    REQUIRE(gap.size() == 2);
+    CHECK(gap.back() == GroupsDelta{.removed = {0}});
+    CHECK(group0_saved == GroupWakes{{start, true}, {start + 1us, false}});
+    CHECK(group1_saved == GroupWakes{{start, true}});
+
+    const auto& dropped = restored_groups(4);
+    REQUIRE(dropped.size() == 2);
+    CHECK(dropped.back() == GroupsDelta{.removed = {0, 1}, .size_modified = 0});
+    CHECK(group0_saved == GroupWakes{{start, true}, {start + 1us, false}});
+    CHECK(group1_saved == GroupWakes{{start, true}, {start + 1us, false}});
+
+    // An assignment to the position has nothing of the old members either.
+    const auto& assigned = restored_groups(5);
+    REQUIRE(assigned.size() == 2);
+    CHECK(assigned.back() == GroupsDelta{.updated = {{0, {.added = {8}, .removed = {7}}}},
+                                         .removed = {1},
+                                         .size_modified = 1});
 }
 
 } // namespace

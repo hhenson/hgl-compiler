@@ -52,13 +52,14 @@ impl Writer<'_> {
                 let Some(Repr::Checked(held)) = self.repr(&value.ty) else {
                     return self.missing(value.at, format!("a value of the type `{}`", value.ty));
                 };
+                let ty = held.text();
                 let (tag, expected) = if *success {
-                    ("Ok", Repr::Scalar(held))
+                    ("Ok", *held)
                 } else {
                     ("Err", Repr::Error)
                 };
                 let payload = self.fitted(payload, Some(&expected), depth);
-                format!("{OUTCOME}::<{held}>::{tag}({payload})")
+                format!("{OUTCOME}::<{ty}>::{tag}({payload})")
             }
             ResultOp::Error {
                 message,
@@ -84,6 +85,22 @@ impl Writer<'_> {
             }
             ResultOp::Part(part, of) => {
                 format!("({}).{}()", self.value(of, depth), part_method(*part))
+            }
+            // TST-16. A recording of scalars. What another holds of a publication is no
+            // change as value code has it.
+            ResultOp::Recorded(local) => {
+                let held = match self.repr(&value.ty) {
+                    Some(Repr::Elements(tuple)) => match *tuple {
+                        Repr::Parts(parts) => parts.into_iter().nth(1),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if !matches!(held, Some(Repr::Scalar(_))) {
+                    let what = format!("a trace given to a function as a `{}`", value.ty);
+                    return self.missing(value.at, what);
+                }
+                format!("{}.publications()", self.locals[*local])
             }
             // END-3, END-9, ERR-14. Only the plain form propagates a
             // missing change. A result place keeps it for the caller.

@@ -181,7 +181,7 @@ impl Functions {
                         instance: None,
                     },
                     at: unit.declarations[index].at,
-                    locals: locals(&body),
+                    locals: locals(program, &body),
                     parameters: 0,
                     result: Some(ty.clone()),
                     checks: Vec::new(),
@@ -256,34 +256,25 @@ impl Function {
         let mut checks = Vec::new();
         let mut checked = Vec::new();
         if let Some(lines) = expectations.filter(|lines| !lines.lines.is_empty()) {
-            // EXPR-3. The conditions' own bindings follow the copy rule, as
-            // the statements of a body do.
-            let body = lines.as_body();
-            let copies = Copies::of(lower.program, &body);
-            let plans = crate::optimise::Optimisations::of(&body);
-            let guard = Lower {
-                optimisations: Some(&plans),
-                body: &body,
-                copies: &copies,
-                ..*lower
-            };
-            // FN-20: guards share the parameters but have their own locals.
-            list_uses(&guard, &mut list_calls, &mut site);
-            for line in &lines.lines {
-                line.condition.walk(&mut |part| propagates.observe(part));
-                checks.push(Check {
-                    at: line.at,
-                    written: line.written.clone(),
-                    code: line.code.clone(),
-                    holds: guard.values().value(&line.condition),
-                });
-            }
-            checked = locals(&body);
+            within_checks(lower, lines, |guard| {
+                // FN-20: guards share the parameters but have their own locals.
+                list_uses(guard, &mut list_calls, &mut site);
+                for line in &lines.lines {
+                    line.condition.walk(&mut |part| propagates.observe(part));
+                    checks.push(Check {
+                        at: line.at,
+                        written: line.written.clone(),
+                        code: line.code.clone(),
+                        holds: guard.values().value(&line.condition),
+                    });
+                }
+                checked = locals(guard.program, guard.body);
+            });
         }
         Self {
             of,
             at,
-            locals: locals(lower.body),
+            locals: locals(lower.program, lower.body),
             parameters: lower.signature.parameters.len(),
             result: lower.signature.result.clone(),
             checks,
@@ -294,6 +285,28 @@ impl Function {
             body: lower.block(&lower.body.statements),
         }
     }
+}
+
+/// FN-20. Gives `look` the context in which the conditions of `lines` are lowered: value
+/// code, where each parameter is an ordinary value, in a node too. They have locals of
+/// their own, and their bindings follow the copy rule as those of a body do (EXPR-3).
+pub(crate) fn within_checks<T>(
+    lower: &Lower,
+    lines: &Expectations,
+    look: impl FnOnce(&Lower) -> T,
+) -> T {
+    let body = lines.as_body();
+    let copies = Copies::of(lower.program, &body);
+    let plans = crate::optimise::Optimisations::of(&body);
+    look(&Lower {
+        optimisations: Some(&plans),
+        body: &body,
+        copies: &copies,
+        returns: Returns::Gives,
+        selected_empty: false,
+        reads: &[],
+        ..*lower
+    })
 }
 
 /// FN-12, CTRL-12, EXPR-7, EXPR-17: every read must be a supported source,
@@ -520,17 +533,16 @@ fn reject_captures(callee: &Callee, roots: &[Option<usize>], calls: &mut [Option
 /// The locals of `body`. One that holds a caller's endpoint, which a
 /// function written in place captured, is asked about and read as a held
 /// child is (FN-14, ERR-14).
-pub(crate) fn locals(body: &Body) -> Vec<Local> {
+pub(crate) fn locals(program: &Program, body: &Body) -> Vec<Local> {
     body.locals
         .iter()
-        .map(|local| Local {
-            name: local.name.clone(),
-            ty: local.ty.clone(),
-            role: if matches!(local.ty, Type::Endpoint(_)) {
+        .map(|local| {
+            let role = if matches!(local.ty, Type::Endpoint(_)) {
                 Role::Held
             } else {
                 Role::Plain
-            },
+            };
+            Local::of(program, local, role)
         })
         .collect()
 }

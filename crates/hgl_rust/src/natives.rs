@@ -106,6 +106,10 @@ const WRITTEN: &[&[Native]] = &[
 #[cfg(test)]
 type Deferred = (&'static str, &'static str);
 
+/// The signature of a declaration that is written outside the table, and where.
+#[cfg(test)]
+type Elsewhere = (&'static str, &'static str);
+
 /// What the text of a node names of the engine without a path.
 pub(crate) const ENGINE: [&str; 8] = [
     "Cx", "Fault", "In", "NodeDesc", "Out", "Piece", "Place", "stored",
@@ -380,6 +384,13 @@ pub(crate) fn is_membership(id: OperationId) -> bool {
     }
 }
 
+/// IDX-4. Whether `id` is core's read of a dictionary that gives a `result`: `get`, or the
+/// private function that core calls for it. `nodes::keyed` writes it.
+pub(crate) fn is_dictionary_get(id: OperationId) -> bool {
+    let row = id.get();
+    matches!(row.name, "get" | "_dict_get") && row.parameters == ["dict<K, T>", "K"]
+}
+
 /// A core native that changes the collection in its first argument, a `var` place
 /// (FN-15). `nodes::changes` writes each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -406,7 +417,7 @@ pub(crate) fn mutation(id: OperationId) -> Option<Mutation> {
     })
 }
 
-/// SET-1. Whether `id` gives the keys of a dictionary in value code.
+/// SET-1. Whether `id` gives the keys of a dictionary, in value code or of a connection.
 pub(crate) fn is_keys(id: OperationId) -> bool {
     let row = id.get();
     matches!(row.name, "keys" | "_dict_keys") && row.parameters == ["dict<K, V>"]

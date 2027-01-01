@@ -1000,6 +1000,67 @@ test entries {
     assert!(checked.findings.is_empty(), "{}", checked.report);
 }
 
+/// FN-8b, EXPR-2 (#5320): an operator takes an argument given by name as the
+/// callback's parameter of that name, in whatever order the call writes them.
+#[test]
+fn an_operator_matches_a_callbacks_arguments_by_name() {
+    let declarations = r#"const fn sub(a: f64, b: i64) -> f64 => a
+operator dependent<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64
+impl const fn dependent<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps for f}) -> f64 => f(...xs)
+operator shared<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64
+impl const fn shared<...Ps>(f: const fn(...{Ps}) -> f64, xs: ...{Ps}) -> f64 => f(...xs)
+"#;
+    for operator in ["dependent", "shared"] {
+        for (arguments, admitted) in [
+            ("a: 1.5, b: 2", true),
+            ("b: 2, a: 1.5", true),
+            ("b: 1.5, a: 2", false),
+            ("c: 1.5, b: 2", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}const fn called() -> f64 => {operator}(sub, {arguments})"
+            ));
+            let found = checked.findings.len();
+            assert_eq!(
+                found == 0,
+                admitted,
+                "{operator}({arguments}): {}",
+                checked.report
+            );
+        }
+    }
+}
+
+/// FN-8b, GEN-17, EXPR-5 (#5320): a callback with a known input `a` and a tail
+/// of a stated type. `1` is an `f64` only at `a`, and the tail takes an `i64`,
+/// in whatever order the call writes them.
+#[test]
+fn a_forwarded_tail_keeps_its_type_before_a_named_input() {
+    let signature = "sample<...Ps>(f: const fn(...{Ps}) -> bool, xs: ...{Ps}) -> bool";
+    for declarations in [
+        format!("const fn {signature} => true"),
+        format!("operator {signature}\nimpl const fn {signature} => true"),
+    ] {
+        for (arguments, admitted) in [
+            ("a: 1, tail: 2", true),
+            ("tail: 2, a: 1", true),
+            ("a: 1, tail: \"x\"", false),
+            ("tail: \"x\", a: 1", false),
+        ] {
+            let checked = module(&format!(
+                "{declarations}
+export const fn probe<...Us>(g: const fn(a: f64, ...{{Us}}) -> bool) -> bool requires tuple<...Us> == tuple<i64> => sample(g, {arguments})"
+            ));
+            assert_eq!(
+                checked.findings.is_empty(),
+                admitted,
+                "{declarations}\n{arguments}: {}",
+                checked.report
+            );
+        }
+    }
+}
+
 /// FN-17b, FN-17e, ERR-9 (#3106): report the matched entry's own fault once.
 #[test]
 fn a_dependent_pack_reports_an_anonymous_entry_at_its_matched_parameter() {
@@ -1072,4 +1133,52 @@ const fn relay<...Us>(args: ...{Us}) -> i64 => apply(1, leaf, ...args)
 const fn use_leaf() -> i64 => relay(x: 1)
 "#,
     )]);
+}
+
+/// FN-17e (#5297): a function parameter is given on through a pack declared
+/// for a function, to a parameter that takes a function.
+#[test]
+fn a_dependent_pack_gives_on_a_function_parameter() {
+    let declared = r#"const fn both(f: const fn(i64) -> i64, g: const fn(i64) -> i64, x: i64) -> i64 => f(x) * 100 + g(x)
+const fn apply(f: const fn(i64) -> i64, value: i64) -> i64 => f(value)
+const fn target<...Fields>(x: i64, fields: ...{Fields}) -> i64 => x
+const fn add_two(x: i64) -> i64 => x + 2
+const fn picked<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+const fn outer<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => picked(g, ...args)
+operator pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R
+impl const fn pass<R, ...Ps, ...As>(g: const fn(...{Ps}) -> R, args: ...{As for g}) -> R => g(...args)
+"#;
+    let accepted = module(&format!(
+        "{declared}{}",
+        r#"const fn first(f: const fn(i64) -> i64) -> i64 => picked(both, f, add_two, 1)
+const fn second(n: i64, f: const fn(i64) -> i64) -> i64 => picked(both, add_two, (f), n)
+const fn named(f: const fn(i64) -> i64) -> i64 => outer(both, x: 1, g: f, f: add_two)
+const fn passed(f: const fn(i64) -> i64) -> i64 => pass(both, f, f, 1)
+fn applied(member: i64, f: fn(i64) -> i64) -> i64 => f(member)
+fn mapped(member: list<i64, 2>, f: fn(i64) -> i64) -> list<i64, 2> => map(applied, member, f)
+fn use_mapped(member: list<i64, 2>) -> list<i64, 2> => mapped(member, fn(x) => x + 1)
+test entries {
+    assert first(add_two) == 303
+    assert second(1, fn(x) => x + 1) == 302
+    assert named(add_two) == 303
+    assert passed(add_two) == 303
+}"#
+    ));
+    assert!(accepted.findings.is_empty(), "{}", accepted.report);
+    let mut diagnostics = hgl_diagnostics::Diagnostics::new();
+    common::monomorphise_with_diagnostics(&accepted.program, &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+    for wrapper in ["picked", "pass"] {
+        for (parameter, entries, code) in [
+            ("i64", "apply, f, f", "type/function.value"),
+            ("i64", "target, 2, extra: f", "type/function.value"),
+            ("f64", "apply, f, 2", "type/type.mismatch"),
+        ] {
+            let checked = module(&format!(
+                "{declared}const fn called(f: const fn({parameter}) -> {parameter}) -> i64 => {wrapper}({entries})"
+            ));
+            let found: Vec<_> = checked.findings.iter().map(|f| f.code.as_str()).collect();
+            assert_eq!(found, [code], "{wrapper}({entries}): {}", checked.report);
+        }
+    }
 }

@@ -159,7 +159,7 @@ impl Program {
     /// ERR-10: true where the function or test around `at` acknowledges the
     /// warning `code` with `@suppress_warning("code")`.
     pub fn acknowledges_warning_at(&self, at: Location, code: &str) -> bool {
-        let holds = |span: Span| span.start <= at.span.start && at.span.end <= span.end;
+        let holds = |span| holds(span, at.span);
         self.modules.iter().any(|module| {
             let in_file = |file: usize| module.files[file].file == at.file;
             let functions = module
@@ -177,6 +177,20 @@ impl Program {
                 .any(|owner| suppresses_warning(self.body_tree.owner(owner), code))
         })
     }
+
+    /// [`Program::acknowledges_warning_at`] for a place in the body of `owner`,
+    /// which is known: only the owners around it are asked.
+    pub fn acknowledges_warning_in(&self, owner: OwnerId, at: Span, code: &str) -> bool {
+        let store = &self.body_tree;
+        std::iter::successors(Some(owner), |&owner| store.owner(owner).key.parent)
+            .map(|owner| store.owner(owner))
+            .any(|body| holds(body.span(), at) && suppresses_warning(body, code))
+    }
+}
+
+/// Whether `inner` is within `span`.
+fn holds(span: Span, inner: Span) -> bool {
+    span.start <= inner.start && inner.end <= span.end
 }
 
 /// Whether an owner acknowledges a warning by its code (ERR-10): one of
@@ -210,7 +224,7 @@ pub fn warning_strings(body: &OwnerBody) -> impl Iterator<Item = (&TokenSite, St
 /// binding and its errors, unless another reading typed it.
 pub fn function_binding(ty: &Type) -> Option<bool> {
     match ty {
-        Type::Unknown => None,
+        Type::Unknown | Type::Hole => None,
         Type::Function(_) => Some(true),
         _ => Some(false),
     }

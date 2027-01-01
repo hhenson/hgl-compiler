@@ -9,18 +9,19 @@
 //! followed by a node of its own ([`EntryLeaf`]), whose readers wake for it alone. The
 //! parts of what a branch gives do so too ([`PartLeaf`]).
 
+use std::any::Any;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
 use super::{Edge, NodeId, Wire, Wired, Wiring};
 use crate::activity::Activity;
+use crate::beyond::{self, Endpoint, EntryPart};
 use crate::composite::{EntryParts, InPlace, Placed};
-use crate::memory::{In, LayoutId, NEVER, Out, Stamped, Stored};
+use crate::memory::{In, LayoutId, Link, NEVER, Out, Stamped, Stored};
 use crate::piece::{Cx, Fault, NodeDesc, Piece, Place};
 use crate::stored::registered;
 use crate::table::EntryId;
 use crate::table::endpoint::{Dict, Key};
-use crate::types::Value;
 
 /// The connections of one output's leaves, in order. It is `pub` only because
 /// [`Placed`] names it.
@@ -91,7 +92,7 @@ impl Wiring {
     }
 
     /// Adds the node that follows the leaf `nth` of an entry, a `T`.
-    pub(crate) fn entry_leaf<K: Key, P: EntryParts, T: Stored + Default + Value>(
+    pub(crate) fn entry_leaf<K: Key, P: EntryParts, T: Stored + Default + Clone>(
         &mut self,
         on: (Wire<Dict<K, InPlace<P>>>, Wire<K>),
         nth: u32,
@@ -102,6 +103,7 @@ impl Wiring {
     /// TIME-3. The branch host records changed leaf offsets on later walks but
     /// leaves `cx.parts` unset, so `notify` wakes every leaf's reader list.
     /// `PartLeaf` filters those wakes before they reach this leaf's consumers.
+    /// The host of a `capture` sets it, so only the leaves that changed are woken.
     pub(crate) fn follow_part<T: Stored + Default + Clone>(&mut self, part: Wire<T>) -> Wire<T> {
         let leaf = self.node::<PartLeaf<T>>((), (part,));
         // TIME-2. It is no step of the program: its readers are one above the node that
@@ -148,7 +150,7 @@ registered! {
     [K: Key, P: EntryParts, T: Stored] EntryLeaf<K, P, T> { Self { had, seen, of } }
 }
 
-impl<K: Key, P: EntryParts, T: Stored + Default + Value> Piece for EntryLeaf<K, P, T> {
+impl<K: Key, P: EntryParts, T: Stored + Default + Clone> Piece for EntryLeaf<K, P, T> {
     const DESC: &'static NodeDesc = &NodeDesc {
         name: "entry part",
         at: Place {
@@ -201,6 +203,18 @@ impl<K: Key, P: EntryParts, T: Stored + Default + Value> Piece for EntryLeaf<K, 
         }
         Ok(())
     }
+
+    fn beyond(
+        &self,
+        nth: &Nth,
+        (dict, _): &(Link<Dict<K, InPlace<P>>>, Link<K>),
+        into: &mut dyn Any,
+    ) {
+        if let Some(entry) = self.had {
+            let (dict, nth) = (*dict, nth.0);
+            beyond::tell::<T>(Some(Box::new(EntryPart { dict, entry, nth })), into);
+        }
+    }
 }
 
 /// One part of an output whose parts change apart. The engine asks before the body
@@ -251,5 +265,9 @@ impl<T: Stored + Default + Clone> Piece for PartLeaf<T> {
 
     fn activity(&mut self) -> Option<&mut Activity> {
         Some(&mut self.activity)
+    }
+
+    fn beyond(&self, (): &(), (part,): &(Link<T>,), into: &mut dyn Any) {
+        beyond::tell(part.again(), into);
     }
 }

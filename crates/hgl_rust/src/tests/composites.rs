@@ -5,13 +5,44 @@
 use hgl_analyser::{Scalar, Type};
 
 use crate::composites::{Shape, member, together};
-use crate::tests::{lowered, module};
+use crate::tests::traces::in_order;
+use crate::tests::{lowered, module, written};
 
 /// Each of `parts` is in `text`.
 fn holds(text: &str, parts: &[&str]) {
     for part in parts {
         assert!(text.contains(part), "{part}\n{text}");
     }
+}
+
+/// TIME-1. A node checks the whole dictionary before counting or looking up
+/// a key. A loop reads the entries themselves.
+#[test]
+fn a_dictionary_read_checks_each_composite_entry() {
+    let source = include_str!(
+        "../../../hgl_cli/tests/hgraph/fixtures/validity/demo.dictionary_whole_reads.hgl"
+    );
+    let (output, said) = written(&[("demo.dictionary_whole_reads.hgl", source)]);
+    assert!(said.is_empty(), "{said:?}");
+    let module = output
+        .files
+        .iter()
+        .find(|file| file.text.contains("fn contains_a("))
+        .unwrap();
+    assert_eq!(
+        module.text.matches("(d.whole_value()).ok_or_else(").count(),
+        3
+    );
+    holds(
+        &module.text,
+        &[
+            "i64::try_from((d.whole_value()).ok_or_else(",
+            "let temp3 = (d.whole_value()).ok_or_else(",
+            "temp3.has(&temp4)",
+            "?.valid_keys().collect::<",
+            "((d.wholes()).ok_or_else(",
+        ],
+    );
 }
 
 /// TYPE-5: the parts have one form in a value, in an output and as connections.
@@ -174,6 +205,231 @@ test t { eval value([Order(qty: 2.0, price: 3.0)]) }
     );
 }
 
+/// TYPE-9, TYPE-10: an `atomic` has the engine's form where there is one, and else that of
+/// value code. A part of either is read of the one value.
+#[test]
+fn an_atomic_struct_can_hold_lists() {
+    let (text, said) = module(
+        "module m
+struct Level { price: i64 }
+struct Book { levels: list<Level, 2> }
+struct Sizes { levels: list<i64> }
+struct Node { next: Node? }
+fn price(book: atomic<Book>) -> i64 { when { return book.levels[1].price } }
+fn size(sizes: atomic<Sizes>) -> i64 { when { return sizes.levels[1] } }
+fn whole(sizes: atomic<Sizes>) -> atomic<Sizes> { when { return sizes } }
+fn first(book: atomic<Book>) -> i64 => book.levels[0].price
+fn endless(node: atomic<Node>) -> i64 { when { return 1 } }
+test t { assert eval whole([Sizes(levels: [7, 8])]) == [Sizes(levels: [7, 8])] }
+",
+    );
+    assert_eq!(
+        said,
+        [
+            "5: the field `next: Node?` of the struct `Node`",
+            "10: the type `atomic<Node>` of the input `node`",
+        ]
+    );
+    let row = "::hgl_engine::composite::Both<::hgl_engine::composite::Row<\
+               ::hgl_engine::composite::Both<i64, ()>, 2>, ()>";
+    let vec = "::hgl_engine::composite::Both<::std::vec::Vec<i64>, ()>";
+    holds(
+        &text,
+        &[
+            &format!("book: Wire<{row}>"),
+            &format!("sizes: Wire<{vec}>"),
+            "let temp5: usize = (::hgl_engine::composite::place_of(temp3.first.0.len(), 1_i64))",
+            "temp3.first.0[temp5].first.clone()",
+            "Some(whole) => out.write(whole.first.clone()),",
+            "Some(whole) => out.write(::hgl_engine::composite::InPlace::of(whole.0[0].clone())),",
+            &format!("wiring.replay::<{vec}>(vec![(0, "),
+            &format!("::hgl_engine::composite::AtomicRecord<{vec}, Entry"),
+            "::hgl_engine::composite::AtomicRecord::new(",
+        ],
+    );
+}
+
+/// TYPE-9, TYPE-10, EXPR-7: a graph reads a list out of an `atomic` that value code's form
+/// holds, a fixed one in the form of its own connection, and a literal index of one that
+/// grows is looked up at each publication. A set and a dictionary have a trace and a record.
+#[test]
+fn a_graph_reads_the_lists_of_an_atomic_struct() {
+    let (text, said) = module(
+        "module m
+struct Mixed {
+    fixed: list<i64, 2>
+    growing: list<i64>
+    tags: set<str>
+    sizes: dict<str, i64>
+}
+fn first(m: atomic<Mixed>) -> i64 => m.fixed[0]
+fn last(m: atomic<Mixed>) -> i64 => m.growing[-1]
+fn same(m: atomic<Mixed>) -> atomic<Mixed> => m
+test t { assert eval same([Mixed(fixed: [1, 2], growing: [], tags: {\"a\",}, sizes: {\"b\": 3})]) == [Mixed(fixed: [1, 2], growing: [], tags: {\"a\",}, sizes: {\"b\": 3})] }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "out.write(::hgl_engine::composite::engine::<::hgl_engine::composite::Row<i64, 2>, \
+             ::std::vec::Vec<i64>>(whole.first.clone()))",
+            "::hgl_engine::composite::place_of(whole.len(), -1)",
+            "\"value.index_out_of_range\"",
+            "::hgl_engine::collections::set(::std::vec![",
+            "::hgl_engine::collections::dict(::std::vec![(",
+            "Kind::Set",
+            "Kind::Dict",
+        ],
+    );
+}
+
+/// EXPR-7, TYPE-9: an element of an `atomic` list has the type that the list names, so one
+/// with parts is a connection for each of them, in either form of the whole.
+#[test]
+fn an_element_of_an_atomic_list_has_its_own_parts() {
+    let (text, said) = module(
+        "module m
+struct Level { price: i64 }
+struct Grid { cells: list<list<i64, 2>, 2> }
+fn first(xs: atomic<list<Level>>) -> Level => xs[0]
+fn price(xs: atomic<list<Level, 2>>) -> i64 => xs[1].price
+fn cell(grid: atomic<Grid>) -> i64 => grid.cells[1][0]
+fn pair(xs: atomic<list<list<i64, 2>>>) -> list<i64, 2> => xs[0]
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "type Out = ::hgl_engine::composite::InPlace<\
+             ::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<i64>, ()>>;",
+            "let parts = wiring.parts(part); ::hgl_engine::StructWire::new(",
+            "[(\"price\", parts.first.into()), ])",
+            "out.write(::hgl_engine::composite::InPlace::of(whole.0[1].clone()))",
+            "let parts = wiring.parts(part); parts }",
+            "::hgl_engine::composite::InPlace::of(::hgl_engine::composite::engine::<\
+             ::hgl_engine::composite::Row<i64, 2>, ::std::vec::Vec<i64>>({ let nth = ",
+        ],
+    );
+}
+
+/// TIME-7, EXPR-2: the indices on the way to a nullable part of an output and its parent
+/// each have a name of their own, however long the way is.
+#[test]
+fn a_long_way_to_a_nullable_part_keeps_its_indices() {
+    let ty = (0..40).fold("i64?".to_owned(), |ty, _| format!("list<{ty}, 1>"));
+    let way = "[0]".repeat(40);
+    let (text, said) = module(&format!(
+        "module m
+fn deep(x: i64) -> {ty} {{
+    inject out
+    when {{
+        out{way} = x
+        if valid(out{way}) {{ out{way} = out{way} }}
+    }}
+}}
+"
+    ));
+    assert_eq!(said, [""; 0]);
+    assert!(text.contains("let temp100 = "), "{text}");
+    assert!(text.contains("temp100[temp44])"), "{text}");
+    assert!(!text.contains("temp100[temp100]"), "{text}");
+}
+
+/// EXPR-2, TYPE-16g: the change of a nullable field that is a null only once it is evaluated
+/// is not written, and the key of an entry is evaluated once for a nullable part of it.
+#[test]
+fn a_nullable_field_evaluates_what_it_is_given_once() {
+    let (text, said) = module(
+        "module m
+struct Noted {
+    bid: i64
+    note: str?
+}
+fn named(book: dict<i64, Noted>, key: i64) -> str? {
+    when {
+        var at = key
+        return book[{
+            at += 1
+            at
+        }].note
+    }
+}
+fn quiet(x: i64) -> Noted { when { return delta<Noted>(bid: x, note: null) } }
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let (_, read) = text.split_once("let temp100 = book.parts(").unwrap();
+    let (key, read) = read
+        .split_once("::optional(&temp100, temp100.rest.first)")
+        .unwrap();
+    assert!(
+        !key.contains("temp100.") && !read.contains("book.parts("),
+        "{text}"
+    );
+    assert_eq!(text.matches("book.parts(").count(), 1, "{text}");
+    let (_, said) = module(
+        "module m
+struct Noted {
+    bid: i64
+    note: str?
+}
+fn counted(x: i64) -> Noted {
+    state seen: i64 = 0
+    when {
+        return delta<Noted>(bid: x, note: {
+            seen += 1
+            null
+        })
+    }
+}
+",
+    );
+    assert_eq!(said, ["9: this change of a nullable field"]);
+}
+
+/// TIME-1, TIME-9, TYPE-10: the read of a nullable part asks its parent, and value code is
+/// given a whole with its lists as any list.
+#[test]
+fn a_node_reads_a_struct_with_lists_in_the_form_of_value_code() {
+    let (text, said) = module(
+        "module m
+struct Book {
+    note: str?
+    levels: list<i64, 2>
+}
+const fn total(book: Book) -> i64 => book.levels[0] + book.levels[1]
+fn note(book: Book) -> str? { when all_valid(book) { return book.note } }
+fn sum(book: Book) -> i64 {
+    when all_valid(book) {
+        var held = book
+        return total(held)
+    }
+}
+fn kept(x: i64) -> Book {
+    when {
+        let made = Book(note: null, levels: [x, x])
+        return made
+    }
+}
+fn lifted(book: Book) -> i64 => total(book)
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "{ let temp100 = book; ::hgl_engine::composite::optional(&temp100, temp100.first) }",
+            "let mut held: ::hgl_engine::composite::Both<::std::option::Option<\
+             ::hgl_engine::types::Str>, ::hgl_engine::composite::Both<::std::vec::Vec<i64>, \
+             ()>> = ::hgl_engine::composite::ordinary::<",
+            "::given(::hgl_engine::composite::engine::<",
+            ".map(::hgl_engine::composite::ordinary::<",
+        ],
+    );
+}
+
 /// FN-3, TYPE-5, TYPE-10. Forwarding a composite borrows its wires, while
 /// a graph giving the composite back returns an owned value.
 #[test]
@@ -273,7 +529,7 @@ fn passed(q: Quote) -> Quote { when all_valid(q) { return q } }
 fn mixed(p: tuple<Quote, i64>) -> i64 { when all_valid(p) { return p[1] } }
 ",
     );
-    assert_eq!(said, ["14: the type `tuple<Quote, i64>` of the input `p`",]);
+    assert_eq!(said, [""; 0]);
     holds(
         &text,
         &[
@@ -393,4 +649,215 @@ test empty_child_case { assert eval book([delta<Book>(depth: 2)]) == [delta<Book
         &["fn null_field_case(", "Moved::Kept", "Moved::Given(2)"],
     );
     assert!(!text.contains("fn empty_child_case("));
+}
+
+/// TST-5, TYPE-16i: only the leaf that a trace takes away is replayed by what becomes of it.
+/// A loss inside a part is not compared, as the cell does not say what else that part holds.
+#[test]
+fn a_trace_takes_a_part_away() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+struct Book { main: Quote }
+fn same(q: Quote) -> Quote => q
+fn book(b: Book) -> Book => b
+test parts {
+    assert eval same([Quote(bid: 1, ask: 2), delta<Quote>(removed: {\"ask\",})])
+        == [Quote(bid: 1, ask: 2), delta<Quote>(removed: {\"ask\",})]
+}
+test inside { eval book([delta<Book>(removed: {\"main\",})]) }
+test compared { assert eval book([]) == [delta<Book>(main: delta<Quote>(removed: {\"ask\",}))] }
+",
+    );
+    assert_eq!(
+        said,
+        ["14: a loss inside a part that has parts itself in a trace expectation"]
+    );
+    holds(
+        &text,
+        &[
+            "wiring.replay::<i64>(vec![(0, 1)])",
+            "wiring.replay_moves::<i64>(vec![(0, ::hgl_engine::composite::Moved::Given(2)), \
+             (1, ::hgl_engine::composite::Moved::Lost)])",
+            "PartsRecord::delta(::hgl_engine::composite::Both { first: \
+             ::hgl_engine::composite::Moved::Kept, rest: ::hgl_engine::composite::Both { first: \
+             ::hgl_engine::composite::Moved::Lost, rest: () } })",
+            "wiring.replay_moves::<i64>(vec![(0, ::hgl_engine::composite::Moved::Lost)])",
+        ],
+    );
+}
+
+/// END-3, ERR-14, ERR-15, TYPE-16g: what an input published is read where it published
+/// something. A place that takes a `T?` or a `result` is told where it did not.
+#[test]
+fn a_node_reads_what_an_input_published() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn scalar(x: i64) -> i64 { when { return delta_value(x) } }
+fn noted(x: i64?) -> i64? { when { return delta_value(x).value } }
+fn quoted(q: Quote) -> Quote { when { return delta_value(q) } }
+fn lost(xs: list<i64, 2>) -> bool {
+    when modified(xs) { return delta_value(xs).removed == {1,} }
+}
+fn maybe(x: i64, t: i64) -> i64 {
+    when modified(t) && valid(x) {
+        let got: i64? = delta_value(x)
+        if got == null { return 0 }
+        return got
+    }
+}
+fn checked(x: i64, t: i64) -> bool {
+    when modified(t) && valid(x) {
+        let got: result<i64, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+fn heard(t: i64, x: i64?) -> bool {
+    when modified(t) && valid(x) {
+        let got: result<delta<i64?>, error> = delta_value(x)
+        return is_ok(got)
+    }
+}
+fn kept(q: Quote, t: i64) -> bool {
+    when modified(t) && valid(q) {
+        let got: result<delta<Quote>, error> = delta_value(q)
+        return is_ok(got)
+    }
+}
+fn passed(r: result<i64, error>) -> result<i64, error> { when { return delta_value(r) } }
+fn raised(e: error) -> error { when { return delta_value(e) } }
+fn opened(r: result<i64, error>) -> i64? {
+    when modified(r) {
+        let v: i64? = delta_value(r)
+        return v
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    let quote = "::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<i64>, \
+                 ::hgl_engine::composite::Both<::hgl_engine::composite::Leaf<i64>, ()>>";
+    holds(
+        &text,
+        &[
+            "(if x.modified() { Some((x.value().copied()).ok_or_else(",
+            "else { None })).ok_or_else(|| ::hgl_engine::Fault::new(\"value.unset_read\", ",
+            &format!("(::hgl_engine::composite::delta::<{quote}>(&q)).ok_or_else("),
+            "::hgl_engine::composite::lost::<",
+            "let got: ::std::option::Option<i64> = (if x.modified() {",
+            "::hgl_engine::Outcome::from(((if x.modified() {",
+            "let got: ::hgl_engine::Outcome<::std::option::Option<i64>> = ",
+            &format!(
+                "let got: ::hgl_engine::Outcome<<{quote} as ::hgl_engine::composite::EntryParts>\
+                 ::Change> = ::hgl_engine::Outcome::from("
+            ),
+            "(if r.modified() { Some((r.value().cloned()).ok_or_else(",
+            "(if e.modified() { Some((e.value().cloned()).ok_or_else(",
+            // ERR-15. The result that was published is taken apart, a failure as null.
+            "let v: ::std::option::Option<i64> = (((if r.modified() {",
+            ").or_null()",
+        ],
+    );
+}
+
+/// TYPE-16d, TYPE-16f, EXPR-2: the values of a change are evaluated in the order written, and
+/// then its positions are looked up. Null in a field that `removed` names is no update.
+#[test]
+fn a_node_writes_a_change_with_computed_positions() {
+    let (text, said) = module(
+        "module m
+struct Quote {
+    bid: i64
+    ask: i64
+}
+fn placed(slot: i64, x: i64) -> list<i64, 2> {
+    when { return delta<list<i64, 2>>(removed: {slot,}, updated: {slot + 1: x}) }
+}
+fn cut(name: str, x: i64?) -> Quote {
+    when { return delta<Quote>(removed: {name,}, bid: x) }
+}
+fn voided(slot: i64) -> list<i64?, 2> {
+    when { return delta<list<i64?, 2>>(updated: {slot: delta<i64?>()}) }
+}
+fn held(x: i64) -> tuple<i64, i64> {
+    when {
+        let change = delta<tuple<i64, i64>>(updated: (x, null), removed: {1,})
+        return change
+    }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    in_order(
+        &text,
+        &[
+            "let temp3: ::hgl_engine::collections::Members<i64> = ",
+            "let temp6: i64 = ",
+            "let mut temp2 = <",
+            "temp2.0[(::hgl_engine::composite::slot(2, temp6)).ok_or_else(",
+            "for temp6 in temp3.iter() { let temp6: usize = (::hgl_engine::composite::slot(2, *temp6))",
+            "::take_part(&mut temp2, temp6); } temp2 }",
+            "([\"bid\", \"ask\"].iter().position(|temp5| *temp5 == &**temp6)).ok_or_else(",
+            "\"value.no_field\"",
+            "<::std::option::Option<i64> as ::std::default::Default>::default()",
+            "let change: <",
+        ],
+    );
+}
+
+/// TYPE-16f, END-3: a change that is not written where it stands does not fail there, so a
+/// computed position is refused in it, and so in a change that lies in another one.
+#[test]
+fn every_other_form_of_a_delta_is_named() {
+    let (_, mut said) = module(
+        "module m
+struct Inner { a: i64 }
+struct Outer {
+    inner: Inner
+    b: i64
+}
+fn kept(slot: i64) -> list<i64, 2> {
+    when {
+        let change = delta<list<i64, 2>>(removed: {slot,})
+        return change
+    }
+}
+fn deep(o: Outer) -> i64 {
+    when {
+        let change = delta_value(o)
+        return 1
+    }
+}
+struct Quote { bid: i64 }
+const fn left(name: str) -> set<str> =>
+    delta<dict<str, Quote>>(updated: {\"a\": delta<Quote>(removed: {name,})}, removed: {\"b\",}).removed
+fn inside(name: str) -> Outer {
+    when { return delta<Outer>(inner: delta<Inner>(removed: {name,}), b: 1) }
+}
+struct Priced {
+    id: i64
+    prices: rolling_window<f64, 3>
+}
+fn again(p: Priced) -> Priced { when { return delta_value(p) } }
+",
+    );
+    // A value function and a node are not written in the order of the text.
+    said.sort();
+    assert_eq!(
+        said,
+        [
+            "15: the local type `delta<Outer>`",
+            "21: a computed position in a change that is not written at once",
+            "23: a computed position in a change that is not written at once",
+            "29: the `delta_value` of an input of the type `Priced`",
+            "9: a computed position in a change that is not written at once",
+        ]
+    );
 }

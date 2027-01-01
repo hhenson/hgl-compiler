@@ -22,6 +22,8 @@ Processor milliseconds for one analysis, optimisation level 1, on a busy server 
 - Two more cases restore a whole file (TST-18). They stay full analyses.
 - **The whole command**, measured by the operator with a release build of 30 December (comment 236949): 6,757 processor seconds, about 9 a case, 915 s on 8 threads, 1.3 GB. Its stack samples show the tie search and the instance walk too.
 
+**Since #5260** a rejection case leaves unread the surviving bodies that its item neither reaches nor changes ([Runner](../architecture/runner.md)). It needs no base and no replay, so steps 2 and 3 are left to what every case still reads: core, signatures and candidates. The figures above and below are from before it.
+
 ## The rule
 
 A **base** is what typing made of each module in an earlier analysis: typed bodies, constants, defaults, headers, and what typing recorded in the tables of `Program`. It is frozen where typing leaves the module, before the later passes change it. An analysis takes module N from the base, whole, if all of these hold. A module that fails 1, or imports a changed one, is typed as today and the others may still be taken. A changed core, or a failure of 3 or 4, means a full check of the whole program: no tracked lookups.

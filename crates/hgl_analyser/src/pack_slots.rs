@@ -5,7 +5,7 @@
 //! slots and entries, and lowering and a target read the slots.
 
 use crate::hir::{
-    Argument, Body, Callee, ExprKind, LocalId, NodeMut, PackInput, PackKey, Stmt,
+    Argument, Body, Callee, ExprKind, Held, LocalId, NodeMut, PackInput, PackKey, Stmt,
     walk_statement_nodes_mut,
 };
 use crate::values::CallPackInputs;
@@ -57,14 +57,33 @@ pub struct Captures {
 
 impl Captures {
     /// Read a call's packed arguments. A trace supplies the type it replays.
+    /// Each entry has the generic arguments that the request for the call's
+    /// instance has, an open default completed among them (GEN-2d).
     pub fn of(
         program: &Program,
         callee: &Callee,
         signature: &Signature,
         arguments: &[Argument],
     ) -> Self {
+        // Resolving a default can evaluate it: only a pack needs one here.
+        if arguments.iter().all(|argument| argument.pack.is_none()) {
+            return Self::default();
+        }
+        let generics = crate::monomorphise::instance_generics(program, callee);
+        Self::with_generics(program, callee, &generics, signature, arguments)
+    }
+
+    /// [`Captures::of`], where the caller has resolved the generic arguments
+    /// of the instance already: `generics`.
+    pub(crate) fn with_generics(
+        program: &Program,
+        callee: &Callee,
+        generics: &[crate::Argument],
+        signature: &Signature,
+        arguments: &[Argument],
+    ) -> Self {
         Self {
-            entries: program.call_pack_inputs(callee, signature, arguments),
+            entries: program.call_pack_inputs(callee, generics, signature, arguments),
         }
     }
 
@@ -122,6 +141,15 @@ impl Captures {
         }
         let original = std::mem::take(&mut body.locals);
         let mut remapped = vec![0; original.len()];
+        let packs_at: Vec<_> = (original.iter().take(packed.len()))
+            .map(|local| local.at)
+            .collect();
+        let held: Vec<_> = original
+            .iter()
+            .enumerate()
+            .filter(|(_, local)| matches!(local.holds, Some(Held::Entry(_))))
+            .map(|(index, local)| (index, local.clone()))
+            .collect();
         let mut inputs = vec![Vec::new(); packed.len()];
         let mut slots = Vec::new();
         let parameters = std::mem::take(&mut signature.parameters);
@@ -189,13 +217,22 @@ impl Captures {
         }
 
         let mut unsupported = None;
-        let change = |local: &mut LocalId| *local = remapped[*local];
         // Each runtime slot and its input local were added together.
         let entry = |pack, key: &PackKey| {
             slots
                 .iter()
                 .position(|slot| slot.parameter == pack && slot.pack.as_ref() == Some(key))
         };
+        // ERR-14: a use of a `let` that holds an entry is one of its input.
+        for (index, local) in held {
+            if let Some(Held::Entry(held)) = &local.holds
+                && let Some(pack) = packs_at.iter().position(|at| *at == held.pack)
+                && let Some(slot) = held.key.as_ref().and_then(|key| entry(pack, key))
+            {
+                remapped[index] = slot;
+            }
+        }
+        let change = |local: &mut LocalId| *local = remapped[*local];
         walk_statement_nodes_mut(&mut body.statements, &mut |node| match node {
             NodeMut::Statement(statement) => match statement {
                 Stmt::Declare { local, .. }

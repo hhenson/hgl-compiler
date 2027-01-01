@@ -18,14 +18,14 @@ pub use call::{
     Argument, Call, Calls, DefaultRead, Endpoint, Expanding, Hold, Instance, Lent, Open, Pass,
     Pending, Scoped, Source, Stop, Target, entries_list,
 };
-pub use collection::{Changes, Collection};
+pub use collection::{Changes, Collection, Move};
 pub use element::{Element, ElementHold};
 pub use format::{
     Format, FormatArgument, FormatConversion, FormatError, FormatFailure, FormatInput,
     FormatOption, FormatPart,
 };
-pub(crate) use function::locals;
 pub use function::{Check, Function, FunctionId, Functions, ListCall, Raises};
+pub(crate) use function::{locals, within_checks};
 pub use part::{Compare, Make, Member, Part, Step};
 pub use value::{
     Constant, Flow, Propagation, ResultOp, Selection, Taken, Tested, Value, ValueKind, Values,

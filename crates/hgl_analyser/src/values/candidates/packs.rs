@@ -19,6 +19,36 @@ pub(super) fn forwarded<'a>(
     })
 }
 
+/// FN-8b, EXPR-2: gives each of the arguments `given` that a pack takes the
+/// entry of `packs` that is its own. `bound` counts them as they are
+/// written, and a callback that names the pack orders it as the callback's
+/// parameters are. An argument given by its name is found by that name.
+pub(super) fn keyed_places(
+    signature: &Signature,
+    packs: &[hir::TypePackArgument],
+    given: &[Given],
+    bound: &[Place],
+) -> Vec<Place> {
+    let mut places = bound.to_vec();
+    for (slot, parameter) in signature.parameters.iter().enumerate() {
+        let Some(pack) = type_pack(parameter, &signature.generics)
+            .and_then(|generic| packs.iter().find(|pack| pack.parameter == generic))
+        else {
+            continue;
+        };
+        let taken: Vec<usize> = (bound.iter().enumerate())
+            .filter(|(_, place)| matches!(place, Place::Pack(index, _) if *index == slot))
+            .map(|(argument, _)| argument)
+            .collect();
+        let names = taken.iter().map(|&argument| given[argument].key.name());
+        let entries = super::super::shared_packs::entries_by_name(&pack.keys, names);
+        for (argument, entry) in taken.into_iter().zip(entries) {
+            places[argument] = Place::Pack(slot, entry);
+        }
+    }
+    places
+}
+
 /// A candidate with what a call gives it, where, and the result it asks for.
 pub(super) type CandidateCall<'c> = (
     &'c Declaration,

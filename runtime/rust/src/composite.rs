@@ -31,7 +31,13 @@ use crate::views::{In, Out, Stamp, Time, Write};
 use crate::wiring::{Edges, PartWires, Sources, Wire};
 
 mod entries;
+mod forms;
+mod rolled;
+mod told;
 pub use entries::{Described, Edits, EntryParts, Kind, Moved, Names, Taken, lost};
+pub use forms::{Form, engine, ordinary};
+pub use rolled::Rolled;
+pub use told::{AtomicRecord, Told};
 
 /// FN-3, RUN-4. Give a graph temporary heap storage. Build the wires in
 /// this separate frame so an unoptimised caller does not reserve space
@@ -171,14 +177,28 @@ impl<P: Placed> Default for InPlace<P> {
 }
 
 /// Publications and losses still standing in this evaluation, one bit per
-/// leaf up to the generated type limit. Never stored in the frame.
+/// leaf. Never stored in the frame.
 #[derive(Default)]
-pub(crate) struct Touched([u64; 16]);
+pub(crate) struct Touched {
+    /// Those of the leaves up to the generated type limit, with no allocation.
+    first: [u64; 16],
+    /// Those after them, as far as one was touched: a shape wired by hand can be longer.
+    more: Vec<u64>,
+}
 
 impl Touched {
-    fn set(&mut self, index: usize, changed: bool) {
+    pub(crate) fn set(&mut self, index: usize, changed: bool) {
         let bit = 1 << (index % 64);
-        let word = &mut self.0[index / 64];
+        let at = index / 64;
+        let word = if at < self.first.len() {
+            &mut self.first[at]
+        } else {
+            let at = at - self.first.len();
+            if self.more.len() <= at {
+                self.more.resize(at + 1, 0);
+            }
+            &mut self.more[at]
+        };
         if changed {
             *word |= bit;
         } else {
@@ -187,7 +207,17 @@ impl Touched {
     }
 
     pub(crate) fn has(&self, index: usize) -> bool {
-        self.0[index / 64] & (1 << (index % 64)) != 0
+        let at = index / 64;
+        let word = match at.checked_sub(self.first.len()) {
+            None => self.first[at],
+            Some(at) => self.more.get(at).copied().unwrap_or(0),
+        };
+        word & (1 << (index % 64)) != 0
+    }
+
+    /// Whether it has any leaf.
+    fn any(&self) -> bool {
+        self.first.iter().chain(&self.more).any(|word| *word != 0)
     }
 }
 
@@ -218,9 +248,13 @@ impl<'c, P: EntryParts> Out<'c, InPlace<P>> {
 
     /// TIME-7, END-4. Applies what a composite given on did, in one evaluation: the whole
     /// ticks where a part is published or lost, and has a value while one of them has.
-    pub(crate) fn change_parts(&mut self, change: P::Change) {
+    /// It tells `cx` which parts those are (TIME-3). An evaluation calls it once.
+    pub(crate) fn change_parts(&mut self, change: P::Change, cx: &mut crate::Cx<'_>) {
         let now = self.now();
-        let mut edits = Edits::default();
+        let mut edits = Edits {
+            fixed: Some((None, cx.parts.insert(Touched::default()))),
+            ..Edits::default()
+        };
         if !self.editing_parts().change(change, now, &mut edits) {
             return;
         }
@@ -253,7 +287,7 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
     /// TIME-7, END-4. Computed indices can resolve to the same place.
     /// Reject the entire write before it restores any invalidated leaf.
     pub fn publish(&mut self, change: P::Change, at: crate::Place) -> Result<(), crate::Fault> {
-        if self.cleared.0.iter().any(|word| *word != 0) {
+        if self.cleared.any() {
             let mut denied = false;
             P::visit(&change, 0, &mut |index, given| {
                 denied |= given && self.cleared.has(index);
@@ -266,18 +300,29 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
         Ok(())
     }
 
+    /// END-9. Takes what is too old out of the windows among the parts, before the body
+    /// reads or writes them. The whole ticks where a value left one.
+    pub fn expire(&mut self) {
+        self.apply(P::Change::default());
+    }
+
+    /// END-9. Asks for a wake when the next value leaves a window among the parts.
+    pub fn exits(&self, wakes: &mut crate::Wakes) {
+        wakes.exit_at(self.output.stored().0.next_exit());
+    }
+
     /// END-4, END-5. Losing a part publishes a change while any part
     /// remains. Losing the last one invalidates the whole.
     fn apply(&mut self, change: P::Change) {
         let now = self.output.now();
         let mut edits = Edits {
-            fixed: Some((&mut self.before, self.touched)),
+            fixed: Some((Some(&mut self.before), self.touched)),
             ..Edits::default()
         };
         self.output.editing_parts().change(change, now, &mut edits);
         if !edits.valid {
             self.output.lose_value();
-        } else if self.touched.0.iter().any(|word| *word != 0) {
+        } else if self.touched.any() {
             self.output.publish();
         } else {
             self.output.take_back();
@@ -289,8 +334,8 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
 /// its parts and seen as their views. There is no value of this type.
 pub struct Group<P>(PhantomData<fn(P) -> P>);
 
-/// What the parts of a composite are to the engine: a [`Leaf`], a [`Both`], a
-/// [`Row`], or `()`.
+/// What the parts of a composite are to the engine: a [`Leaf`], a [`Rolled`] window, a
+/// [`Both`], a [`Row`], or `()`.
 pub trait Placed: Stored + Sized {
     /// How many leaves it has.
     const LEAVES: u32;
@@ -585,11 +630,28 @@ pub trait Seen: Copy {
     /// A publication or loss at any depth, including the last loss of
     /// an inner composite whose parent still has a value.
     fn changed(&self) -> bool;
-    /// Whether each part has a value by its own `valid`, one level deep.
+    /// Whether each part has a value by its own `valid`, one level deep. An optional
+    /// one is not asked.
     fn all_valid(&self) -> bool;
+    /// TIME-9. Whether `all_valid` of the parent holds as far as this part goes.
+    #[doc(hidden)]
+    fn admitted(&self) -> bool {
+        self.valid()
+    }
+    /// TIME-1. Whether it can be read whole: it is valid, and so is each part at any
+    /// depth but an optional one.
+    #[doc(hidden)]
+    fn complete(&self) -> bool {
+        self.admitted()
+    }
+    /// The same of the parts after another one, which need not be valid themselves.
+    #[doc(hidden)]
+    fn rest_complete(&self) -> bool {
+        self.complete()
+    }
 }
 
-impl<T> Seen for In<'_, T> {
+impl<T: Stored> Seen for In<'_, T> {
     fn valid(&self) -> bool {
         In::valid(*self)
     }
@@ -602,8 +664,17 @@ impl<T> Seen for In<'_, T> {
         In::modified(*self) || In::lost(*self)
     }
 
+    // END-9. That of a window asks for its minimum, and its parent's only for a value.
     fn all_valid(&self) -> bool {
-        In::valid(*self)
+        In::value(*self).is_some_and(T::readable)
+    }
+
+    fn admitted(&self) -> bool {
+        T::OPTIONAL || In::valid(*self)
+    }
+
+    fn complete(&self) -> bool {
+        In::value(*self).map_or(T::OPTIONAL, T::readable)
     }
 }
 
@@ -620,6 +691,10 @@ impl Seen for () {
     fn all_valid(&self) -> bool {
         true
     }
+
+    fn complete(&self) -> bool {
+        true
+    }
 }
 
 impl<A: Seen, B: Seen> Seen for Both<A, B> {
@@ -632,7 +707,15 @@ impl<A: Seen, B: Seen> Seen for Both<A, B> {
     }
 
     fn all_valid(&self) -> bool {
-        self.first.valid() && self.rest.all_valid()
+        self.first.admitted() && self.rest.all_valid()
+    }
+
+    fn complete(&self) -> bool {
+        self.rest_complete() && self.valid()
+    }
+
+    fn rest_complete(&self) -> bool {
+        self.first.complete() && self.rest.rest_complete()
     }
 }
 
@@ -646,7 +729,11 @@ impl<A: Seen, const N: usize> Seen for [A; N] {
     }
 
     fn all_valid(&self) -> bool {
-        self.iter().all(A::valid)
+        self.iter().all(A::admitted)
+    }
+
+    fn complete(&self) -> bool {
+        self.iter().all(A::complete) && self.valid()
     }
 }
 
@@ -660,9 +747,20 @@ pub fn modified(input: &impl Seen) -> bool {
     input.modified()
 }
 
-/// `all_valid(input)` (TIME-9).
+/// `all_valid(input)` (TIME-9). That of one that is not valid is false, also where each
+/// of its parts is optional.
 pub fn all_valid(input: &impl Seen) -> bool {
-    input.all_valid()
+    input.all_valid() && input.valid()
+}
+
+/// TIME-1, TIME-9. The read of `part`, a nullable part of `parent`. One that is not valid
+/// is null where `all_valid` of the parent admits it, and `None` where nothing does.
+pub fn optional<T: Stored + Clone>(
+    parent: &impl Seen,
+    part: In<'_, Option<T>>,
+) -> Option<Option<T>> {
+    let held = part.value().cloned();
+    held.or_else(|| all_valid(parent).then_some(None))
 }
 
 /// EXPR-7. The element at `index`, from the end where that is below zero, or
@@ -692,6 +790,18 @@ pub fn place_of(length: usize, index: i64) -> Option<usize> {
         index
     };
     usize::try_from(at).ok().filter(|at| *at < length)
+}
+
+/// TYPE-16f. The place of `position` in the change of a tuple or a list of this length, or
+/// `None` where it has none there. It counts from the start alone.
+pub fn slot(length: usize, position: i64) -> Option<usize> {
+    usize::try_from(position).ok().filter(|at| *at < length)
+}
+
+/// END-3. What an input of these parts published in this cycle, or `None` where it
+/// published nothing: no part changed, or none has a value any more.
+pub fn delta<P: EntryParts>(input: &P::Views<'_>) -> Option<P::Change> {
+    modified(input).then(|| P::moved(input))
 }
 
 registered! {
@@ -739,7 +849,11 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
     /// Record the leaf stamps while the cycle's views are available (TST-16).
     fn observed(parts: &P::Views<'_>) -> Self {
         let held = P::read(parts);
-        let valid = if held.is_none() {
+        let change = P::moved(parts);
+        // TYPE-16i. An optional part can lose its value while the whole keeps one.
+        let mut partial = held.is_none();
+        P::visit(&change, 0, &mut |_, given| partial |= !given);
+        let valid = if partial {
             let mut bits = Vec::with_capacity(P::LEAVES as usize);
             P::validity(parts, &mut bits);
             bits
@@ -747,7 +861,7 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
             Vec::new()
         };
         Self {
-            change: Some(P::moved(parts)),
+            change: Some(change),
             held,
             valid,
             names: PhantomData,
@@ -781,7 +895,7 @@ impl<P: EntryParts, D: Described> PartsRecord<P, D> {
 
     /// The trace text, omitting a whole that cannot be read (TIME-1).
     pub fn to_text(&self) -> String {
-        let held = self.held.as_ref().map(|value| P::text(value, D::NAMES));
+        let held = self.held.as_ref().map(|value| value.told(D::NAMES));
         let Some(change) = &self.change else {
             return held.unwrap_or_default();
         };

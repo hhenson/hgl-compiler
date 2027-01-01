@@ -92,9 +92,7 @@ pub(crate) trait Divided: Send + Sync {
     }
 }
 
-/// The most dictionaries that a host splits, the one of explicit keys among them. The
-/// bits of [`Up::valid`] and of a host's `Member` have room for these.
-pub(crate) const MOST_SPLITS: usize = 4;
+pub(crate) use crate::roles::MOST_SPLITS;
 
 /// Those of one host. It is `None` where one was an entry itself and has left,
 /// and past their count.
@@ -104,8 +102,8 @@ pub(crate) type Splits<'c> = [Option<&'c dyn Divided>; MOST_SPLITS];
 /// `K`. It is one pointer, so that a turn copies nothing.
 pub(crate) trait Split<K>: Divided {
     fn keys(&self) -> &dyn Slots<K>;
-    /// Whether it ever had a value or a key.
-    fn begun(&self) -> bool;
+    /// Whether the dictionary now holds a value or a key.
+    fn has_value_or_keys(&self) -> bool;
 }
 
 impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
@@ -113,8 +111,10 @@ impl<K: Key, V: Stored> Split<K> for Stamped<Dict<K, V>> {
         self.inside().slots()
     }
 
-    fn begun(&self) -> bool {
-        self.stamp() != NEVER || self.inside().keys_at() != NEVER
+    fn has_value_or_keys(&self) -> bool {
+        // CTRL-2, END-4. A loss before entry stays out of sight on every gather.
+        // MAP-10. A key can be held even when the dictionary is invalid.
+        self.stamp() > NEVER || self.inside().has_keys()
     }
 }
 

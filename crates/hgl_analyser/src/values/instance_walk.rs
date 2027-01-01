@@ -25,17 +25,18 @@ use super::candidates::AtInstance;
 use super::dependent_packs::PackTypes;
 use super::fit::placed;
 use super::law_calls::{LexicalLaws, callback_law, function_laws};
+use super::part_equalities::compared_by_parts;
 use super::requirements::branch_types::{self, InstanceBranches};
 use super::requirements::instances::{
     ConstArguments, Given, InstanceCallRejections, InstanceChain, InstanceRoot, Made, MakingPath,
-    PACK_GROWTH, PackShape, Parent, answered_in, applied_in, argument_fails, body_already_reported,
-    computed, contains_location, emit_instance_report, given_in, has_generic_value_label,
-    instance_key, made_arguments, made_at, made_by, made_inputs, packs_pass_on, passes_on,
-    past_pack_growth_limit, past_the_limit, place_packs, project_members, rejected_instance,
-    report_instance_result_uses, spread_call, substitution_exceeded,
+    PACK_GROWTH, PackShape, Parent, answered_in, applied_in, applies_arguments, argument_fails,
+    body_already_reported, computed, contains_location, emit_instance_report, given_in,
+    has_generic_value_label, instance_key, made_arguments, made_inputs, make_call, packs_pass_on,
+    passes_on, past_pack_growth_limit, past_the_limit, place_packs, project_members,
+    rejected_instance, report_instance_result_uses, spread_call, substitution_exceeded,
 };
 use super::requirements::{
-    LawAnswer, all_known, default_passes_arguments, fields, line_reports, required,
+    LawAnswer, all_known, default_passes_arguments, fields, line_reports, rejected_call, required,
     resolved_default_argument,
 };
 use super::{PartEqualities, Typer, lifting};
@@ -47,7 +48,8 @@ use crate::codes;
 use crate::declared::substitute_within;
 use crate::hir::{self, Callee, Expr, ExprKind};
 use crate::instance_set::{
-    InstanceKey, bounded_instance_key, called_or_referenced, walk_nested_calls,
+    InstanceKey, bounded_instance_key, called_or_referenced, visit_anonymous_bodies,
+    walk_nested_calls,
 };
 use crate::program::{DeclarationKind, LocalKind, Phase, Program};
 use crate::types::{
@@ -1666,7 +1668,8 @@ impl InstanceWalk<'_> {
         let instance = declared.iter().copied().zip(made.generics.iter().cloned());
         let env = values::Env::new(program, unit, item, &signature, found)
             .with_test_candidates(made.test_candidates)
-            .with_arguments(instance.collect());
+            .with_arguments(instance.collect())
+            .with_type_packs(enclosing_packs);
         let mut typer = Typer::from_env(env, found.selecting, reports.diagnostics);
         let body_locals = unit
             .bodies
@@ -2138,6 +2141,73 @@ fn judging_structs(
             return judging;
         }
         judging.extend(more);
+    }
+}
+
+/// The calls of generic declarations `expression` makes, at any depth.
+pub(super) fn made_by(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
+    expression.walk(&mut |expression| {
+        visit_anonymous_bodies(expression, &mut |part| made_at(program, part, made));
+    });
+}
+
+/// The instance a call, function reference, or struct construction makes.
+fn made_at(program: &Program, expression: &Expr, made: &mut Vec<Made>) {
+    for (at, callee, constants) in program.all_made_const_inputs(expression) {
+        // EXPR-5, CTRL-12: two readings of one site can supply
+        // different argument types. Ask before grouping by instance.
+        make_call(
+            callee,
+            at,
+            constants,
+            rejected_call(program, expression),
+            made,
+        );
+    }
+    // OPS-2, GEN-7: core's structural `==` calls the equality a program
+    // declares for a part's type. A part that names a generic parameter is
+    // compared by the instance, which reads the comparison again.
+    if let Some((compared, scope)) = compared_by_parts(program, expression)
+        && !crate::type_facts::mentions_any(&compared)
+    {
+        for call in program.part_calls(&compared, scope, expression.at) {
+            made_at(program, &call, made);
+        }
+    }
+    match &expression.kind {
+        ExprKind::Construct {
+            module,
+            declaration,
+            defaulted,
+            infer_types,
+            ..
+        } if let Type::Named {
+            arguments, widths, ..
+        } = &expression.ty
+            && applies_arguments(program, (*module, *declaration), arguments) =>
+        {
+            made.push(Made {
+                rejected: false,
+                callee: (*module, *declaration),
+                generics: arguments.clone(),
+                type_packs: crate::key_types::construction_packs(
+                    program,
+                    (*module, *declaration),
+                    arguments,
+                    widths.as_deref(),
+                    *infer_types,
+                ),
+                defaulted: defaulted.clone(),
+                constants: ConstArguments::default(),
+                answers: Vec::new(),
+                laws: Vec::new(),
+                test_candidates: None,
+                required: None,
+                at: expression.at,
+                via: None,
+            });
+        }
+        _ => {}
     }
 }
 

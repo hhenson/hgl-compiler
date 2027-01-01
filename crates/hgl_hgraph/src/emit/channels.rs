@@ -10,7 +10,7 @@
 //! | `bind{max_pending: 5} wire{host: "a"}` (SVC-20) | before the run, its options; in its entry: `const auto channel_00_ = ::hglrt::channels::serve<::hgl_native::...::wire_hgl, R, S>(wiring_, adaptors_, "m::lines", {option_01_}, {.names = ..., .max_pending = option_00_});` |
 //! | `lines(x)` in an adaptor's body (SVC-14) | `::hglrt::channels::Call<::hglrt::channels::Form::plain, R, S, true, false>{}(wiring_, x, lines_called, lines_wake)` |
 //! | `burst{max_burst: 5}(lines(x))` (SVC-16) | the same with `Form::burst`, and at the start of the body `::hglrt::channels::receives(lines_called, ::hglrt::channels::Form::burst, 5);` |
-//! | `if open { lines(x) }` (SVC-40) | `::hglrt::channels::Beside<R, S>{}(wiring_, x, lines_called)` before the `if`, whose child has a call that sends nothing |
+//! | `if open { lines(x) }` (SVC-40) | the same call in the child, which takes `x` from around it: what it sends, the child sends |
 //! | `if each { lines(x) } else { conflate(lines(x)) }`, `each` an ordinary value (SVC-13 item 2, CTRL-15) | at the start of the body `const ::hglrt::channels::CallSites sites_00_{{lines_called, ::hglrt::channels::Form::plain}, {lines_called_2, ::hglrt::channels::Form::conflate}};` and `const auto lines_status_3 = sites_00_.member(wiring_, {lines_status, lines_status_2});`, and the second call is `Call<...>{1}` |
 //! | `lines.status`, `lines.error` (SVC-17, SVC-33) | connections the adaptor's graph is given, `channel_00_.status` and `channel_00_.error` |
 //!
@@ -44,7 +44,7 @@ use super::graphs::WIRING;
 use super::names;
 use super::provider::declared_type;
 use super::reasons;
-use super::services::RunServices;
+use super::services::{HeldOptions, RunServices};
 use super::statements::Scope;
 use super::types::{enum_member, enum_name};
 
@@ -91,9 +91,6 @@ impl Emitter<'_> {
             ChannelSite::Single => String::new(),
             ChannelSite::Alternative(position) => position.to_string(),
         };
-        if wiring.beside {
-            return Some(format!("{LIBRARY}::Beside<{types}>{{{site}}}"));
-        }
         let form = form(call.received);
         Some(format!(
             "{LIBRARY}::Call<{form}, {types}, {}, {}>{{{site}}}",
@@ -205,12 +202,16 @@ impl Emitter<'_> {
 
     /// Has `run` open the instance of the channel that `bind`, of a native
     /// adaptor, serves in the graph `graph` of `plan` (SVC-30), and gives
-    /// the name of what the graph that calls it is given.
+    /// the name of what the graph that calls it is given. `bounds` is
+    /// what [`Emitter::native_bounds`] gave for the binding, and `held` has
+    /// the options it evaluated for an earlier graph.
     pub(super) fn serve_native(
         &mut self,
         plan: &ServicePlan,
         graph: usize,
         (bind, written_in): (&Bind, &Body),
+        bounds: &str,
+        held: &mut HeldOptions,
         run: &mut RunServices,
     ) -> Option<String> {
         let program = self.program;
@@ -235,24 +236,7 @@ impl Emitter<'_> {
             run.options
                 .insert(usize::from(run.pools), (bind.at, declared));
         }
-        // SVC-20, SVC-44: the bounds, and then the adaptor's own options.
-        let mut bounds = vec![
-            ("max_pending", &bind.max_pending),
-            ("max_status_pending", &bind.max_status_pending),
-        ];
-        bounds.sort_by_key(|(_, value)| value.as_ref().map(|value| value.at.span.start));
-        let mut settings = BTreeMap::new();
-        let mut scope = Scope::cold(program, written_in);
-        for (name, value) in bounds {
-            let Some(value) = value else { continue };
-            let written = self.expression(&mut scope, value);
-            let held = names::temporary("option", self.temporary());
-            let mut lines = std::mem::take(&mut scope.before);
-            lines.push(format!("const ::hgraph::Int {held} = {written};"));
-            run.options.push((bind.at, lines.join("\n")));
-            settings.insert(name, format!(", .{name} = {held}"));
-        }
-        let options = self.bind_options(bind, None, written_in, run)?;
+        let options = self.bind_options(bind, None, written_in, held, run)?;
 
         let served = composed.serves.first()?;
         let instance = &services.instances()[served.instance];
@@ -299,9 +283,38 @@ impl Emitter<'_> {
             names::string(adaptor),
             names::string(&channel),
             path,
-            settings.into_values().collect::<String>(),
+            bounds,
         ));
         Some(opened)
+    }
+
+    /// Holds the bounds that `bind`, of a native adaptor, writes for its
+    /// queues in the options of `run` (SVC-20, SVC-44), each declared with
+    /// `constant`. Gives what sets them, `, .max_pending = ...`.
+    pub(super) fn native_bounds(
+        &mut self,
+        bind: &Bind,
+        written_in: &Body,
+        constant: &str,
+        run: &mut RunServices,
+    ) -> String {
+        let mut bounds = vec![
+            ("max_pending", &bind.max_pending),
+            ("max_status_pending", &bind.max_status_pending),
+        ];
+        bounds.sort_by_key(|(_, value)| value.as_ref().map(|value| value.at.span.start));
+        let mut settings = BTreeMap::new();
+        let mut scope = Scope::cold(self.program, written_in);
+        for (name, value) in bounds {
+            let Some(value) = value else { continue };
+            let written = self.expression(&mut scope, value);
+            let option = names::temporary("option", self.temporary());
+            let mut lines = std::mem::take(&mut scope.before);
+            lines.push(format!("{constant} ::hgraph::Int {option} = {written};"));
+            run.options.push((bind.at, lines.join("\n")));
+            settings.insert(name, format!(", .{name} = {option}"));
+        }
+        settings.into_values().collect()
     }
 
     /// What the graph `graph` of `plan` is given of each channel that its

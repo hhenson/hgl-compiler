@@ -7,6 +7,7 @@ use std::path::Path;
 use std::process::Output;
 
 use super::common::workspace;
+use super::formatting::printed_cases;
 use super::{argument, hgl_in, scratch, sdk_named, text, write};
 
 fn record_on_sdk(source: &str, record: &Path) -> Output {
@@ -42,6 +43,7 @@ fn two_records_of_a_program_are_the_same_on_the_sdk() {
         include_str!("../fixtures/demo.recorded.hgl"),
     );
     let plain = hgl_in(&["test", &file, "--target", "hgraph"], &[], &[]);
+    assert_eq!(plain.status.code(), Some(0), "{}", text(&plain.stdout));
     for name in ["first.txt", "second.txt"] {
         let record = root.join(name);
         let output = record_on_sdk(&file, &record);
@@ -97,6 +99,7 @@ fn hgraphs_record_of_the_baseline_programs_is_the_kept_one_on_the_sdk() {
 #[test]
 fn the_record_option_is_hidden_and_needs_a_target() {
     let help = hgl_in(&["test", "--help"], &[], &[]);
+    assert_eq!(help.status.code(), Some(0), "{}", text(&help.stderr));
     assert!(!text(&help.stdout).contains("--record"));
     assert!(text(&help.stdout).contains("--results-json <FILE>"));
     let root = scratch("records_no_target");
@@ -137,6 +140,7 @@ fn a_test_not_run_is_recorded_as_not_run() {
         "target hgraph\ntest demo.a::t\nnot run\n"
     );
     let output = run(&argument(&root.join("absent").join("record.txt")));
+    assert_eq!(output.status.code(), Some(2), "{}", text(&output.stderr));
     assert_eq!(text(&output.stdout), "");
     assert!(text(&output.stderr).contains("cannot be written"));
 }
@@ -267,7 +271,18 @@ fn split_departure_on_the_application_host() {
 /// the SDK. It exits with `status`, and its record is `NAME.txt`. Gives what it said.
 fn golden_on_the_sdk(name: &str, more: &str, status: i32) -> String {
     let root = workspace().join("crates/hgl_rust_driver/tests/goldens");
-    let source = fs::read_to_string(root.join(format!("{name}.hgl"))).unwrap();
+    let [source, record] = ["hgl", "txt"].map(|kind| root.join(format!("{name}.{kind}")));
+    same_record_on_the_sdk(name, (&source, &record), more, status)
+}
+
+/// The same for the program in the file `source` and the record in `expected`.
+fn same_record_on_the_sdk(
+    name: &str,
+    (source, expected): (&Path, &Path),
+    more: &str,
+    status: i32,
+) -> String {
+    let source = fs::read_to_string(source).unwrap();
     let directory = scratch(&format!("records_{name}"));
     let file = write(
         &directory,
@@ -280,7 +295,7 @@ fn golden_on_the_sdk(name: &str, more: &str, status: i32) -> String {
     assert_eq!(output.status.code(), Some(status), "{said}");
     assert_eq!(
         fs::read_to_string(record).unwrap(),
-        fs::read_to_string(root.join(format!("{name}.txt"))).unwrap()
+        fs::read_to_string(expected).unwrap()
     );
     said
 }
@@ -420,6 +435,21 @@ fn capabilities_on_the_sdk() {
     }
 }
 
+/// TIME-5, TIME-7, FN-3, FN-20, ERR-17.3. Same record as the generated Rust runner's
+/// `hooks_have_one_record_on_both_targets`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn hooks_on_the_sdk() {
+    if sdk_named() {
+        let uncaught = "\ntest uncaught { eval bounded_by(x: [7], limit: [5], n: 1) }\n";
+        let crates = workspace().join("crates");
+        let source = crates.join("hgl_cli/tests/hgraph/fixtures/values/demo.hooks.hgl");
+        let record = crates.join("hgl_rust_driver/tests/goldens/hooks/hooks.txt");
+        let said = same_record_on_the_sdk("hooks", (&source, &record), uncaught, 1);
+        assert!(said.contains("hooks.hgl:73"), "{said}");
+    }
+}
+
 /// CTRL-4, CTRL-13, TIME-6, TYPE-7, TYPE-14. Same record as the generated Rust runner's
 /// `results_have_one_record_on_both_targets`.
 #[test]
@@ -468,7 +498,9 @@ fn map_lists_on_the_sdk() {
 #[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
 fn captures_on_the_sdk() {
     if sdk_named() {
-        golden_on_the_sdk("captures", "", 0);
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/captures");
+        let [source, record] = ["captures.hgl", "captures.txt"].map(|name| root.join(name));
+        same_record_on_the_sdk("captures", (&source, &record), "", 0);
     }
 }
 
@@ -479,7 +511,25 @@ fn captures_on_the_sdk() {
 fn sources_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("sources", "", 0);
+        source_log_on_the_sdk();
     }
+}
+
+/// CAP-2, TIME-5. The messages of the generated Rust runner's
+/// `a_source_logs_from_each_hook`, in their order.
+fn source_log_on_the_sdk() {
+    let golden = workspace().join("crates/hgl_rust_driver/tests/goldens/source_log.hgl");
+    let source = fs::read_to_string(golden).unwrap();
+    let run = printed_cases("records_source_log", "demo.source_log", &source, 1);
+    // hgraph's log is on the standard output of a test program. Each line begins with a time.
+    let said = run("told");
+    let noted: Vec<_> = said
+        .lines()
+        .filter_map(|line| line.split_once("noted: "))
+        .map(|(_, message)| message.trim_end())
+        .collect();
+    let expected = ["starts", "before the value", "after the value", "stops"];
+    assert_eq!(noted, expected, "{said}");
 }
 
 /// ERR-17, SOURCE-2, SOURCE-3. The same lines and record as the generated Rust runner's
@@ -527,6 +577,18 @@ fn collection_changes_on_the_sdk() {
     }
 }
 
+/// END-3, ERR-14, TYPE-16, TST-5. Same record as the generated Rust runner's
+/// `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn composite_deltas_on_the_sdk() {
+    if sdk_named() {
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/deltas");
+        let [source, record] = ["deltas.hgl", "deltas.txt"].map(|name| root.join(name));
+        same_record_on_the_sdk("deltas", (&source, &record), "", 0);
+    }
+}
+
 /// FN-15, LIST-1, COLL-4, TYPE-16c. Same record as the generated Rust runner's
 /// `record_fixtures_match_hgraph`.
 #[test]
@@ -534,6 +596,18 @@ fn collection_changes_on_the_sdk() {
 fn places_and_changes_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("places", "", 0);
+    }
+}
+
+/// TST-5, TST-7, TST-16, EXPR-2, RUN-4. Same record as the generated Rust runner's
+/// `recordings_match_the_sdk`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn recordings_on_the_sdk() {
+    if sdk_named() {
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/recordings");
+        let [source, record] = ["recordings.hgl", "hgraph.txt"].map(|file| root.join(file));
+        same_record_on_the_sdk("recordings", (&source, &record), "", 0);
     }
 }
 
@@ -554,5 +628,17 @@ fn ordinary_values_on_the_sdk() {
 fn entry_parts_on_the_sdk() {
     if sdk_named() {
         golden_on_the_sdk("entries", "", 0);
+    }
+}
+
+/// TST-4, TYPE-2, LEX-11, LEX-12. Same record as the generated Rust runner's
+/// `record_fixtures_match_hgraph`.
+#[test]
+#[ignore = "needs hgraph's C++ SDK, named by HGL_HGRAPH_SDK"]
+fn temporal_records_on_the_sdk() {
+    if sdk_named() {
+        let root = workspace().join("crates/hgl_rust_driver/tests/goldens/temporal_records");
+        let [source, record] = ["temporal_records.hgl", "hgraph.txt"].map(|file| root.join(file));
+        same_record_on_the_sdk("temporal_records", (&source, &record), "", 0);
     }
 }

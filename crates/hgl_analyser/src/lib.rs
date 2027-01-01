@@ -136,6 +136,8 @@ mod phases;
 mod pipeline;
 mod pools;
 mod read;
+mod rejection_cases;
+mod return_labels;
 mod service_instances;
 mod services;
 mod signatures;
@@ -150,8 +152,8 @@ mod type_values;
 pub use type_values::TypeStorageLimit;
 mod typed_dump;
 pub use pipeline::{
-    RejectionChecks, analyse, analyse_errors, analyse_every_call, analyse_for_rejections,
-    analyse_open_calls, analyse_production, analyse_with_selections,
+    RejectionChecks, analyse, analyse_every_call, analyse_for_rejections, analyse_open_calls,
+    analyse_production, analyse_with_selections,
 };
 /// Test instrumentation: the typed program as text for `diff -u` (#1437).
 pub use typed_dump::{dump_owner, dump_payload, dump_typed_bodies};

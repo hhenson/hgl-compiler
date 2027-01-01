@@ -148,7 +148,11 @@ and gives one whole, a graph reads the parts of that, and an `atomic` struct is 
 `Part`, `Step` and `Make` beside the typed leaves, and the plan of a hook's `var`, loop
 and expression statement beside its typed statement (#5247). A node now writes and invalidates one part, reads back its
 result and passes on an input.
-Each part has its own readers (#4547). Left are general composite deltas, field defaults, write facts,
+Each part has its own readers (#4547). A struct can be generic, and a part an enum, a nullable, a struct in a
+tuple or a list, or a list in a struct. An `atomic` of any struct with an ordinary form is one value (#5302).
+A window of scalars is a part too, and an entry of a dictionary (#5316).
+Refused are a struct with a list that grows, a set or a dictionary as a part of a connection, a nullable
+struct as one, and one that holds itself (TYPE-6). Left are general composite deltas, field defaults, write facts,
 the valid-child count, delayed stamps above 8 and sparse edits from 16 children.
 
 Generated code uses the table of 3b for sets and dictionaries of scalars (#4599): a node reads and writes
@@ -172,8 +176,8 @@ function that is lent one, in a branch and in a member of a `map`, and they swit
 woke a node and what it uses (`hgl_lower::capabilities`), and the marks `DROPS`, `CLOCKED` and `SWITCHED` come from
 that. A graph puts values in the store and reads it as it is built. A bound of an `eval` is any ordinary value, and an
 integration test has its `run_config` and makes a `run` in real time. Reported with their place: a capability under another name, a store
-key that a setting gives, `buffer_pool`, a `let` of a trace, a switched `ref` input, a capability
-of a source, and `scheduled()` in the first value of a cell.
+key that a setting gives, `buffer_pool`, a switched `ref` input,
+and `scheduled()` in the first value of a cell.
 
 Of V2 and V3a, generated code has `format`, `debug_print` and `write` in value functions and nodes, over scalars,
 dates, times, durations, enums, and lists, sets, dictionaries and tuples of these (#5201). `format` also takes a
@@ -182,7 +186,8 @@ struct, by its own `convert`. In a graph both take scalars, with `require_valid`
 list, and `format` also a struct and a dictionary of structs. A `convert` that can fail gives its error where the
 result is read. Reported with their place: `debug_print` of a type with its own `convert`, as core's crate cannot
 call the program's; in a graph, a call with a `trigger` or with no connection, and a dictionary whose entries are or
-hold a fixed list; the text of an `error`, a result, a `Type` or a tenor; and every zone.
+hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection, as value code alone writes
+its text; and every zone.
 
 Of 2b's cells, generated code has a `state` and a `cache` of every ordinary value that a local can have (#4627,
 #5200). Left is one that holds a change.
@@ -226,10 +231,10 @@ of 2b writes the value functions `step` and `mixed` and the piece that lifts
 locations inside handlers.
 
 Of 3d, generated code has sources (#5194): lowering cuts a body into stages and the Rust writer makes a
-state machine of them, with `state`, `cache`, `start`, `stop`, loops, scalar settings and each type of
+state machine of them, with `state`, `cache`, `start`, `stop`, `clock`, `logger` and the store (#5223), loops, scalar settings and each type of
 result that a node gives but one: a window of a duration over lists, sets or dictionaries. The scalar
-example runs whole from it. Reported with their place: that window, a capability, an `expect` line, a
-setting that is no scalar, and a result that is a list that grows. Of 3e,
+example runs whole from it. Reported with their place: that window,
+a setting that is no scalar, and a result that is a list that grows. Of 3e,
 core's `replay` waits for a list as an argument in a graph. `record` waits for a list in a `state`, `clock`
 and `global_state` in a node, `stop` in a node, and `delta_value` as a result.
 

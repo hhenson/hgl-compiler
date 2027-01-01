@@ -20,8 +20,9 @@ hgraph: partial
 - The host stops the failed part before its next sibling runs (TIME-2).
   Later input ticks can wake the initial host. It skips the stopped part
   even when only `.value` is read (`capture_tests.cpp`, #5083).
-  A selector in the enclosing graph starts a fresh part as conditions 3 and
-  4 say. Two distinct live switch branches share one compiled graph so
+  A second host, of the rank of the first (TIME-2, #5347), starts a fresh part as
+  conditions 3 and 4 say. Its two distinct live switch branches share one compiled
+  graph so
   consecutive input ticks can each start a fresh part. For condition 3, an
   ordinary argument counts by its value ticks, not by a move of the
   designation beside it (#2111)
@@ -38,7 +39,9 @@ hgraph: partial
 - On restart, the captured part samples its ordinary input bindings with
   a whole delta and the restart time (CTRL-2, with the window exception).
   An inner capture starting in the same cycle also samples inputs from outside
-  the part, including in a branch selected during that cycle (ERR-8.6).
+  the part, including in a branch selected during that cycle (ERR-8.6). Such a
+  branch also samples what the part makes outside it, so a window that the
+  part makes has no arrival there (CTRL-2, TYPE-11, #4168).
   A first attempt samples the same way where its branch is selected while an
   input holds a value, with its inner captures (#3962) and the `.value` of a
   call that gives such an argument straight back. Tested by the capture
@@ -47,6 +50,8 @@ hgraph: partial
   part restores the reference and follows clears. A new request client samples
   a held argument when it joins. The raising node's wiring slot identifies
   errors across attempts. Nested graphs keep their own identities.
+- The first arrival at a window of a new part takes the place of the window held, also in the cycle
+  in which a value of that one leaves by age (END-9, #5262). Test: `demo.window_refills`.
 - `capture(map, f, xs)`: a fresh result replaces retained window history, keys and fields.
   Key-set notifications follow membership even before a first value (SET-1).
   A silent successor leaves those keys in place until it has a value.
@@ -81,4 +86,12 @@ hgl-rust: partial
   #4736). Test: `generated::captures`. Window expiry, reference and nested
   collection results and service inputs remain open.
 - Generated code has `restart` and fresh parts with any result listed under ERR-7. A part
-  of a struct is held and published alone (`generated::captures`, #5191).
+  of a struct is held and published alone (`generated::captures`, #5191). Its readers and
+  those of the error are woken apart, also where nothing reads one of them (`graph::capture`, #5273).
+- ERR-8.5: `.value` goes on with an outside endpoint: an argument that the part returns, or
+  the entry that `d[key]` selected, also through a branch, an inner capture or one part of a
+  composite, wherever in the part it was selected (#5488). It hears of its ticks and losses,
+  in the failing cycle too, until a new part has a value. A later entry of the key is another
+  one (END-10). Tests: `graph::capture`, `graph::rewalk`, `generated::captures`.
+- Left: an outside endpoint behind a member of a `map`, a mesh ask, or an entry of a
+  dictionary that a branch or an inner capture gives keeps its value and is not followed (#5501).

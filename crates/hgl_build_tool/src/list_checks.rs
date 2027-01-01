@@ -68,6 +68,14 @@ const STATIC: &[Check] = &[
         tests: &["shared_value_pairs"],
     },
     Check {
+        krate: "hgl_io",
+        program: Program::Lib,
+        tests: &[
+            "the_kernel_boundary_is_at_most_650_lines",
+            "unsafe_stays_in_kernel",
+        ],
+    },
+    Check {
         krate: "hgl_net",
         program: Program::Test("layers"),
         tests: &[
@@ -178,6 +186,11 @@ const STATIC: &[Check] = &[
     },
     Check {
         krate: "hgl_cli",
+        program: Program::Test("format"),
+        tests: &["the_examples_have_the_layout"],
+    },
+    Check {
+        krate: "hgl_cli",
         program: Program::Test("hgraph"),
         tests: &["documents::every_checked_document_has_an_ignored_test"],
     },
@@ -205,6 +218,11 @@ const STATIC: &[Check] = &[
         krate: "hgl_format",
         program: Program::Test("dependencies"),
         tests: &["the_formatter_uses_only_the_crates_below_it"],
+    },
+    Check {
+        krate: "hgl_format",
+        program: Program::Test("corpus"),
+        tests: &["std_keeps_its_program_at_each_width"],
     },
     Check {
         krate: "hgl_hgraph",
@@ -503,6 +521,7 @@ fn run_cargo(mut command: Command, checks: &[Check], options: &[OsString]) -> Re
 fn crate_dir(root: &Path, krate: &str) -> PathBuf {
     match krate {
         "hgl_engine" => root.join("runtime/rust"),
+        "hgl_io" => root.join("runtime/rust/io"),
         "hgl_net" => root.join("runtime/rust/net"),
         _ => root.join("crates").join(krate),
     }
@@ -808,4 +827,33 @@ fn runtime_builds_and_tests_follow_the_same_inputs() {
             );
         }
     }
+
+    // #5317, #5426: on each host a pull request builds and runs the C++ test files that it changes.
+    for (host, prefix) in [("linux", ""), ("macos", "macos-")] {
+        for (plan, suffix) in [(&build, ""), (&tests, "-test")] {
+            let name = format!("{prefix}runtime-changed{suffix}");
+            let mut steps = plan["step"].as_array().unwrap().iter();
+            let step = steps.find(|s| s["name"].as_str() == Some(&name));
+            let step = step.unwrap_or_else(|| panic!("the step {name}"));
+            for (key, wanted) in [
+                ("platforms", &[host][..]),
+                ("on", &["pull-request"]),
+                (
+                    "paths",
+                    &[
+                        "runtime/hgraph/tests/*_tests.cpp",
+                        "scripts/pack/build-changed-runtime",
+                        "scripts/pack/changed-runtime-tests",
+                    ],
+                ),
+            ] {
+                let found = step[key].as_array().unwrap().iter();
+                let found: Vec<_> = found.filter_map(toml::Value::as_str).collect();
+                assert_eq!(found, wanted, "{name}: {key}");
+            }
+        }
+    }
+    // A landing group runs none of them, and is known as in the other pull-request steps.
+    let script = include_str!("../../../scripts/pack/build-changed-runtime");
+    assert!(script.contains(&format!("if {}; then", crate::pr_steps::GROUP)));
 }

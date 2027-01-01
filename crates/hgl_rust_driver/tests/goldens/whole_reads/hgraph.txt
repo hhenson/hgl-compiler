@@ -1,0 +1,22 @@
+target hgraph
+test demo.dictionary_whole_reads::incomplete_entry
+eval 22
+broke value.unset_read
+eval 25
+broke value.unset_read
+eval 28
+broke value.unset_read
+eval 31
+broke value.unset_read
+passed
+test demo.dictionary_whole_reads::complete_entries
+eval 37
+cell 0 1
+ended
+eval 38
+cell 0 true
+ended
+eval 39
+cell 0 delta<set<str>>(added: {"a",}), holding {"a",}
+ended
+passed

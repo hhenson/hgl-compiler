@@ -66,6 +66,19 @@ const OTHER_LAYOUT: &str = "an offset of one layout was used on a frame of anoth
 ///
 /// The bounds exclude short-lived borrows and allow reads on other threads.
 pub unsafe trait Stored: 'static + Send + Sync {
+    /// TIME-9. Whether a part of this type is an optional child: one of a nullable type,
+    /// which `all_valid` of its parent does not ask, and which a read of the whole has as
+    /// null where it is not valid (TIME-1). Its `Default` is that null.
+    #[doc(hidden)]
+    const OPTIONAL: bool = false;
+
+    /// TIME-1, END-9. Whether a value that is there can be read whole. A window cannot
+    /// before its minimum.
+    #[doc(hidden)]
+    fn readable(&self) -> bool {
+        true
+    }
+
     /// TIME-7, TIME-9. Carry child history into a whole write and report validity.
     #[doc(hidden)]
     fn prepare_write(&mut self, _previous: Option<&Self>, _now: Time, _write: Write) -> bool
@@ -209,6 +222,11 @@ impl Layout {
             at,
             of: PhantomData,
         }
+    }
+
+    /// The number of the value that lies at `at`, or around it.
+    pub(crate) fn number(&self, at: u32) -> usize {
+        self.places.partition_point(|place| *place <= at) - 1
     }
 
     /// The values that need a `drop`, by their numbers in the order of the
