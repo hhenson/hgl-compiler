@@ -62,6 +62,10 @@ static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^test result: (?:ok|FAILED)\. ([0-9]+) passed; ([0-9]+) failed;").unwrap()
 });
 
+/// The line with which a harness begins.
+static BANNER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^running ([0-9]+) tests?$").unwrap());
+
 /// What libtest writes to standard error, with no end of line, before all else.
 const DEPRECATED: &[u8] = b"warning: `--logfile` is deprecated";
 
@@ -71,7 +75,7 @@ pub(super) struct Results {
     /// Keeps the pipe open while the program runs, also where the program never
     /// opens it, and ends the reading.
     open: File,
-    reader: JoinHandle<io::Result<Vec<Timed>>>,
+    reader: JoinHandle<io::Result<Written>>,
 }
 
 impl Results {
@@ -133,7 +137,7 @@ impl Results {
     /// What the program wrote. It has ended, so all of it is in the pipe before
     /// the line that ends the reading. The end of the pipe itself can be late: a
     /// process that the program left behind can still have it open.
-    fn end(mut self) -> io::Result<Vec<Timed>> {
+    fn end(mut self) -> io::Result<Written> {
         let end = Self::last_line(&self.directory)?;
         self.open
             .write_all(&[b"\n".as_slice(), &end, b"\n"].concat())?;
@@ -176,6 +180,16 @@ struct Tests {
     timed: Vec<Timed>,
 }
 
+/// What libtest wrote to its file.
+#[derive(Default)]
+struct Written {
+    /// What can be a test that ran, in the order in which they ended.
+    tests: Vec<Timed>,
+    /// How many lines begin as the entry of a test that passed, that failed and
+    /// that was ignored. A line of a failure message can look the same.
+    counts: [usize; 3],
+}
+
 /// A test that ran, from libtest's file.
 #[derive(Clone, Debug, PartialEq)]
 struct Timed {
@@ -195,10 +209,10 @@ impl Times {
         mut log: File,
         results: Option<Results>,
     ) -> File {
-        let entries = results.map(Results::end).transpose();
+        let written = results.map(Results::end).transpose();
         // libtest's own codes, for no failed test and for some.
         let exited = matches!(code, Some(0 | 101));
-        let found = entries.and_then(|entries| read(&mut log, entries, exited, tempfile::tempfile));
+        let found = written.and_then(|written| read(&mut log, written, exited, tempfile::tempfile));
         let tests = match found {
             Ok((plain, tests)) => {
                 log = plain.unwrap_or(log);
@@ -283,22 +297,22 @@ impl Times {
 }
 
 /// The tests of a program, and its transcript without their times in the file
-/// that `create` gives. A program without `entries` of libtest's file has no
+/// that `create` gives. A program of which libtest has `written` nothing has no
 /// times in its transcript, and its own summary counts its tests.
 fn read(
     log: &mut File,
-    entries: Option<Vec<Timed>>,
+    written: Option<Written>,
     exited: bool,
     create: impl FnOnce() -> io::Result<File>,
 ) -> io::Result<(Option<File>, Tests)> {
     log.rewind()?;
     let mut log = BufReader::new(log);
-    let Some(entries) = entries else {
+    let Some(written) = written else {
         let ran = total(log)?;
         let timed = Vec::new();
         return Ok((None, Tests { ran, timed }));
     };
-    let Found { cuts, timed } = find(&mut log, &entries, exited)?;
+    let Found { cuts, timed } = find(&mut log, &written, exited)?;
     log.rewind()?;
     let mut plain = BufWriter::new(create()?);
     copy_without(&mut log, &cuts, &mut plain)?;
@@ -311,29 +325,42 @@ fn read(
 fn total(log: impl BufRead) -> io::Result<Option<usize>> {
     let mut total = None;
     for line in log.split(b'\n') {
-        if let Some(found) = SUMMARY.captures(&String::from_utf8_lossy(&line?)) {
-            let count = |group: usize| found[group].parse::<usize>().ok();
-            total = count(1)
-                .zip(count(2))
-                .map(|(passed, failed)| passed + failed);
+        if let Some([passed, failed]) = summary(&line?) {
+            total = Some(passed + failed);
         }
     }
     Ok(total)
 }
 
-/// What can be a test in libtest's file, in the order in which they ended. An
-/// ignored one has no time.
-fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Vec<Timed>> {
-    let mut entries = Vec::new();
+/// How many tests passed and failed, where the line is a harness's summary.
+fn summary(line: &[u8]) -> Option<[usize; 2]> {
+    let line = String::from_utf8_lossy(line);
+    let found = SUMMARY.captures(&line)?;
+    Some([found[1].parse().ok()?, found[2].parse().ok()?])
+}
+
+/// How many tests a harness runs, where the line is its first.
+fn banner(line: &[u8]) -> Option<usize> {
+    let line = str::from_utf8(line).ok()?;
+    BANNER.captures(line)?[1].parse().ok()
+}
+
+/// Read libtest's file. An ignored test has no time.
+fn entries(lines: impl Iterator<Item = io::Result<Vec<u8>>>) -> io::Result<Written> {
+    let mut written = Written::default();
     for line in lines {
-        if let Some(entry) = ENTRY.captures(&String::from_utf8_lossy(&line?)) {
-            entries.push(Timed {
+        let line = line?;
+        for (count, begin) in written.counts.iter_mut().zip(["ok ", "failed", "ignored"]) {
+            *count += usize::from(line.starts_with(begin.as_bytes()));
+        }
+        if let Some(entry) = ENTRY.captures(&String::from_utf8_lossy(&line)) {
+            written.tests.push(Timed {
                 name: entry[1].to_owned(),
                 time: entry[2].to_owned(),
             });
         }
     }
-    Ok(entries)
+    Ok(written)
 }
 
 /// What a transcript has of the tests in libtest's file.
@@ -355,8 +382,10 @@ struct Places<'a> {
     outputs: Vec<u64>,
     /// Of the name of a test that a cut program did not end.
     unfinished: Option<u64>,
-    /// Whether its last line with text is that with which a harness ends.
-    summed: bool,
+    /// How many tests the first harness in it runs: the program's own.
+    running: Option<usize>,
+    /// The counts of its last line with text, where that is a harness's summary.
+    summary: Option<[usize; 2]>,
     /// Whether it begins with [`DEPRECATED`].
     warned: bool,
 }
@@ -369,7 +398,8 @@ impl<'a> Places<'a> {
             times: keys(|test| &test.time).collect(),
             outputs: Vec::new(),
             unfinished: None,
-            summed: false,
+            running: None,
+            summary: None,
             warned: false,
         };
         let mut own = OwnTests::default();
@@ -387,8 +417,9 @@ impl<'a> Places<'a> {
             }
             after_empty = text.is_empty();
             if !text.is_empty() {
-                places.summed = text.starts_with(b"test result: ");
+                places.summary = summary(text);
             }
+            places.running = places.running.or_else(|| banner(text));
             for name in NAME.captures_iter(text) {
                 let at = begin + name.get(0).unwrap().start() as u64;
                 if let Some(names) = known(&mut places.names, &name[1]) {
@@ -413,6 +444,13 @@ impl<'a> Places<'a> {
             if ended { own.after } else { Some(at) }
         });
         Ok(places)
+    }
+
+    /// Whether the program ran all its tests to the end. A harness in a cut test
+    /// can print the last summary, also with the counts of the tests that ended
+    /// before. But then libtest's file has fewer tests than the program runs.
+    fn whole(&self, [passed, failed, ignored]: [usize; 3]) -> bool {
+        self.summary == Some([passed, failed]) && self.running == Some(passed + failed + ignored)
     }
 
     /// Where the output of tests at the end of the transcript begins, if it has
@@ -516,18 +554,20 @@ fn last_before(places: &[u64], end: u64) -> Option<u64> {
     places[..at].last().copied()
 }
 
-/// Look in a transcript for the results of `entries`, which are in its order.
+/// Look in a transcript for the results of the tests in libtest's file, which
+/// are in its order.
 ///
 /// libtest prints nothing between a result and the next test's name. A harness
 /// inside a test prints before the result of that test, and its lines can look
 /// the same. So go from the last test to the first: the result of each is the
 /// last line with its time before the name of the one after it. A test that the
 /// program did not end is after all of them, and has no entry. There is none
-/// where the program `exited` as libtest does and its summary is the last line:
-/// a test can also end the program, and a harness in a cut test has a summary.
-fn find(log: impl BufRead, entries: &[Timed], exited: bool) -> io::Result<Found> {
+/// where the program `exited` as libtest does and is [`Places::whole`].
+fn find(log: impl BufRead, written: &Written, exited: bool) -> io::Result<Found> {
+    let entries = &written.tests;
     let places = Places::of(log, entries)?;
-    let unfinished = places.unfinished.filter(|_| !(exited && places.summed));
+    let whole = exited && places.whole(written.counts);
+    let unfinished = places.unfinished.filter(|_| !whole);
     let ends = [places.output(entries), unfinished];
     let mut end = ends.into_iter().flatten().min().unwrap_or(u64::MAX);
     let mut cuts = Vec::new();
@@ -575,8 +615,8 @@ mod tests {
     }
 
     fn printed_after(exited: bool, log: &[u8], results: &str) -> (Vec<u8>, Vec<Timed>) {
-        let entries = entries(BufRead::split(results.as_bytes(), b'\n')).unwrap();
-        let found = find(log, &entries, exited).unwrap();
+        let written = entries(BufRead::split(results.as_bytes(), b'\n')).unwrap();
+        let found = find(log, &written, exited).unwrap();
         let mut plain = Vec::new();
         copy_without(&mut &*log, &found.cuts, &mut plain).unwrap();
         (plain, found.timed)
@@ -753,7 +793,8 @@ ok same <6.000s>
     }
 
     /// A cut program has no entry for its last test. A harness inside that test
-    /// can have a result with the time of the test before.
+    /// can have a result with the time of the test before. The test can also end
+    /// the program with libtest's code, behind that harness's summary.
     #[test]
     fn a_cut_test_gives_no_result_to_the_one_before() {
         let inner = "test inner ... ok <0.001s>\n";
@@ -776,9 +817,12 @@ ok same <6.000s>
                 let log = |time: &str| {
                     format!("running 3 tests\ntest a ... {before}ok{time}\ntest b ... {last}")
                 };
-                let (plain, tests) = printed(log(" <0.001s>").as_bytes(), "ok a <0.001s>\n");
-                assert_eq!(tests, named(&[("a", "0.001")]));
-                assert_eq!(str::from_utf8(&plain).unwrap(), log(""));
+                for exited in [false, true] {
+                    let timed = log(" <0.001s>");
+                    let (plain, tests) = printed_after(exited, timed.as_bytes(), "ok a <0.001s>\n");
+                    assert_eq!(tests, named(&[("a", "0.001")]));
+                    assert_eq!(str::from_utf8(&plain).unwrap(), log(""));
+                }
             }
         }
     }
@@ -788,17 +832,22 @@ ok same <6.000s>
     /// program with libtest's code leaves no summary.
     #[test]
     fn a_whole_program_has_no_cut_test() {
-        let begin = "running 1 test\ntest a ... running 2 tests\ntest inner ... ok";
+        let first = |time: &str| format!("running 3 tests\ntest x ... FAILED{time}\n");
+        let begin = "test y ... ignored\ntest a ... running 2 tests\ntest inner ... ok";
         let middle = "\ntest other ... ok";
         let time = " <0.001s>";
-        let summary = "\n\ntest result: ok. 1 passed; 0 failed; finished in 0.00s\n\n";
+        let summary =
+            "\n\ntest result: FAILED. 1 passed; 1 failed; 1 ignored; finished in 0.00s\n\n";
+        let results = "failed x <0.002s>\nignored y\nok a <0.001s>\n";
         for (end, expected) in [
             (summary, format!("{begin}{time}{middle}{summary}")),
             ("\n", format!("{begin}{middle}{time}\n")),
         ] {
-            let log = format!("{begin}{time}{middle}{time}{end}");
-            let (plain, tests) = printed_after(true, log.as_bytes(), "ok a <0.001s>\n");
-            assert_eq!(tests, named(&[("a", "0.001")]));
+            let first_timed = first(" <0.002s>");
+            let log = format!("{first_timed}{begin}{time}{middle}{time}{end}");
+            let (plain, tests) = printed_after(true, log.as_bytes(), results);
+            assert_eq!(tests, named(&[("x", "0.002"), ("a", "0.001")]));
+            let expected = first("") + &expected;
             assert_eq!(str::from_utf8(&plain).unwrap(), expected);
         }
     }
@@ -877,11 +926,11 @@ test next ... ok <3.000s>
         for _ in 0..20_000 {
             file.write_all(b"ok a::b <1.250s>\n").unwrap();
         }
-        let entries = results.end().unwrap();
+        let entries = results.end().unwrap().tests;
         drop(file);
         assert_eq!(entries.len(), 20_000);
         assert_eq!(entries[..1], named(&[("a::b", "1.250")]));
-        assert!(new().end().unwrap().is_empty());
+        assert!(new().end().unwrap().tests.is_empty());
     }
 
     /// The path of a temporary directory can have any byte but a zero.
@@ -891,7 +940,7 @@ test next ... ok <3.000s>
         let results = Results::within(tempfile::tempdir_in(&parent).unwrap()).unwrap();
         let [.., path] = results.options();
         std::fs::write(path, "ok a <1.250s>\n").unwrap();
-        assert_eq!(results.end().unwrap(), named(&[("a", "1.250")]));
+        assert_eq!(results.end().unwrap().tests, named(&[("a", "1.250")]));
     }
 
     /// Documentation tests have no file of results.
@@ -922,9 +971,9 @@ test result: FAILED. 7 passed; 2 failed; 1 ignored; 0 measured
         log.write_all(text).unwrap();
         let source = tempfile::NamedTempFile::new().unwrap();
         let none = || Err(io::Error::other("no space"));
-        assert!(read(&mut log, Some(Vec::new()), true, none).is_err());
+        assert!(read(&mut log, Some(Written::default()), true, none).is_err());
         let read_only = || File::open(source.path());
-        assert!(read(&mut log, Some(Vec::new()), true, read_only).is_err());
+        assert!(read(&mut log, Some(Written::default()), true, read_only).is_err());
         log.rewind().unwrap();
         let mut kept = Vec::new();
         log.read_to_end(&mut kept).unwrap();
