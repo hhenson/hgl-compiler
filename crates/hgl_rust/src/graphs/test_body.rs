@@ -840,7 +840,8 @@ impl Writer<'_> {
                 self.decline(replayed.at, "a trace that is not written out");
                 return String::new();
             };
-            let cells = self.each_cell(cells, start, Some, |_, _, _| SIGNAL.to_owned());
+            let tick = |_: &mut Self, _: &Expr, _: bool| SIGNAL.to_owned();
+            let cells = self.each_cell((cells, None), start, Some, tick, |_, _| None);
             let cells = cells.iter().map(|(time, tick)| format!("({time}, {tick})"));
             let cells = cells.collect::<Vec<_>>().join(", ");
             return format!("wiring.replay::<{SIGNAL}>(vec![{cells}])");

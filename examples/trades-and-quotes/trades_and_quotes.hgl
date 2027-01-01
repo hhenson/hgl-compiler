@@ -72,6 +72,24 @@ test a_symbol_arrives_before_its_price {
     assert eval early_symbol(quote: [named, priced]) == ["GBP", _]
 }
 
+/** The later of two quotes, each of any kind. */
+fn later_quote(held: MarketQuote?, next: MarketQuote?) -> MarketQuote? => next
+
+/** The symbol of the last quote in a row of two kinds. */
+fn last_symbol(named: SymbolQuote, priced: PricedQuote) -> str {
+    let quotes: list<MarketQuote?> = [named as MarketQuote, priced as MarketQuote]
+    let nothing: MarketQuote? = null
+    let last = reduce<MarketQuote?, MarketQuote?, list<MarketQuote?>>(later_quote, quotes, nothing)
+    return quoted_symbol(last)
+}
+
+# RED-5, TIME-9a: the fold passes over a quote until its symbol arrives.
+test the_last_quote_gives_the_symbol {
+    let named = SymbolQuote(symbol: "GBP")
+    let priced = delta<PricedQuote>(symbol: "EUR")
+    assert eval last_symbol(named: [named, _], priced: [_, priced]) == ["GBP", "EUR"]
+}
+
 /** The two prices of one venue. */
 struct VenueQuote {
     bid: f64
