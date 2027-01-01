@@ -413,6 +413,50 @@ excuse a difference between two runs of the same test. The entry fails the
 comparison if it excuses no difference and either record has a test of the
 same module.
 
+### The judge
+
+`hgl_build_tool judge --target NAME [--folder F] [--write-expected]` holds one
+target to records that belong to no target. Run it at the workspace's root, or
+give that with `--root`. `--hgl` names the compiler, by default the `hgl` on
+the `PATH`. `conformance/pack.toml` says what it runs. No pack is checked in
+yet. Its paths start at the workspace's root:
+
+```toml
+[[folder]]
+name = "baseline"
+root = "runtime/rust/tests/baseline"
+expected = "conformance/expected/baseline.txt"
+
+[pending]
+hgl-rust = "conformance/pending/hgl-rust.toml"
+```
+
+- **An expected record** has the form above, with `expected` as its first line.
+  Every case in it ends with `passed`. `--write-expected` writes the records of
+  the selected folders from a run, and only if every case of them passed. Take a
+  record once from hgraph. After that, change it only in a change that cites
+  the rule.
+- **A pending list** has the form `"REASON" = ["module::case"]`, without tables.
+  The reason is the form that the target reports as unsupported. Each target
+  of the pack has a list, which may be empty. A listed case needs an expected
+  record.
+
+Each folder is one `hgl test`. The judge reads its results and its record, and
+ignores which target the record names. Each of these is a fault:
+
+| Fault | Meaning |
+| --- | --- |
+| Failed | The case failed, listed or not |
+| Differs | It passed, and its record is not the expected one. The first difference is shown |
+| Pending, and passes | Take it off the list |
+| Not listed | It did not run, and the list does not give that reason for it |
+| Missing | It has an expected record, and the run has no result or record of it |
+| No expected record | It passed, and the pack has no record of it |
+
+A case of the sources that the run does not report is a fault too, as is an
+exit status that does not fit the results. Status 0 means no fault, 1 a fault,
+and 2 input that cannot be read, such as a pack without a list for the target.
+
 ### The baseline programs
 
 The engine's baseline programs use hand-wired graphs and compare their records

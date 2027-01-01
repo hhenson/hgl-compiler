@@ -17,7 +17,7 @@ use crate::core_target::CoreTarget;
 
 /// A file that cannot be read, or is not what it should be: exit status 2.
 #[derive(Debug)]
-pub(crate) struct Unreadable(String);
+pub(crate) struct Unreadable(pub(crate) String);
 
 impl fmt::Display for Unreadable {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -29,20 +29,20 @@ impl std::error::Error for Unreadable {}
 
 /// One line of a test in a record, with the line of the source it is of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Step<'a> {
+pub(crate) struct Step<'a> {
     /// The line of the statement of its run, or of the one that failed.
     line: usize,
     /// A `cell`'s microseconds from the start of its run.
     time: Option<i64>,
     /// The line as it is written.
-    text: &'a str,
+    pub(crate) text: &'a str,
 }
 
 /// What a record says of one test.
 #[derive(Debug, Default)]
-struct Test<'a> {
+pub(crate) struct Test<'a> {
     /// Its runs' lines, then its outcome.
-    steps: Vec<Step<'a>>,
+    pub(crate) steps: Vec<Step<'a>>,
     /// False where the target did not run it.
     ran: bool,
 }
@@ -54,14 +54,22 @@ struct Record<'a> {
     tests: BTreeMap<&'a str, Test<'a>>,
 }
 
-/// Reads the text of a record, whose every line must be one the form has: a
-/// file cut short, or one a command left empty, is none.
+/// Reads the text of a record, which starts with the target that wrote it.
 fn parse(text: &str) -> std::result::Result<Record<'_>, String> {
-    let mut lines = text.lines().enumerate();
-    let target = lines
+    let target = text
+        .lines()
         .next()
-        .and_then(|(_, first)| CoreTarget::of(first.strip_prefix("target ")?))
+        .and_then(|first| CoreTarget::of(first.strip_prefix("target ")?))
         .ok_or("its first line names no target")?;
+    let tests = tests(text)?;
+    Ok(Record { target, tests })
+}
+
+/// Reads the tests of a record, below its first line, which the caller reads.
+/// Every line must be one the form has: a file cut short, or one a command
+/// left empty, is no record.
+pub(crate) fn tests(text: &str) -> std::result::Result<BTreeMap<&str, Test<'_>>, String> {
+    let lines = text.lines().enumerate().skip(1);
     let mut tests = BTreeMap::new();
     // The test whose outcome is still to come.
     let mut open: Option<(&str, Test<'_>)> = None;
@@ -116,7 +124,7 @@ fn parse(text: &str) -> std::result::Result<Record<'_>, String> {
     match open {
         Some((name, _)) => Err(format!("it ends within the test {name}")),
         None if tests.is_empty() => Err("it contains no tests".into()),
-        None => Ok(Record { target, tests }),
+        None => Ok(tests),
     }
 }
 
@@ -201,17 +209,26 @@ impl Comparison {
     }
 }
 
-/// The first difference of a test that ran on both sides: the source line and
-/// the time, where a cell is part of it, and both texts.
-fn first_difference(left: &Test<'_>, right: &Test<'_>) -> Option<String> {
+/// Where two records of a test part: the source line, and the step of each.
+pub(crate) fn parting<'a>(
+    left: &Test<'a>,
+    right: &Test<'a>,
+) -> Option<(usize, Step<'a>, Step<'a>)> {
     // Each ends with its outcome, which nothing follows: where one is the
     // start of the other, the two differ at that outcome.
-    let (left, right) = left
+    let (&left, &right) = left
         .steps
         .iter()
         .zip(&right.steps)
         .find(|(left, right)| left != right)?;
     let line = if left.line == 0 { right } else { left }.line;
+    Some((line, left, right))
+}
+
+/// The first difference of a test that ran on both sides: the source line and
+/// the time, where a cell is part of it, and both texts.
+fn first_difference(left: &Test<'_>, right: &Test<'_>) -> Option<String> {
+    let (line, left, right) = parting(left, right)?;
     let time = match (left.time, right.time) {
         (Some(left), Some(right)) => Some(left.min(right)),
         (one, other) => one.or(other),

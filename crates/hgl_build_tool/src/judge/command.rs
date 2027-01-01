@@ -1,0 +1,150 @@
+//! `hgl_build_tool judge`: runs `hgl test` on each folder of the pack, and
+//! gives what it wrote to the judge.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use clap::Args;
+
+use super::{Folder, Layout, Pack, Ran, expected_of, judge};
+use crate::Result;
+use crate::core_gate::{exit_code, inventory_problems};
+use crate::records::Unreadable;
+
+/// The pack's own file, from the workspace's root.
+const PACK: &str = "conformance/pack.toml";
+
+/// Arguments of `hgl_build_tool judge`.
+#[derive(Args)]
+pub(crate) struct Options {
+    /// The target to judge, as `hgl test --target` takes it.
+    #[arg(long)]
+    target: String,
+    /// Only this folder of the pack.
+    #[arg(long)]
+    folder: Option<String>,
+    /// Write the expected records from this run, in which every case must
+    /// pass, and judge nothing.
+    #[arg(long)]
+    write_expected: bool,
+    #[arg(long, default_value = "hgl")]
+    hgl: PathBuf,
+    /// The workspace's root, where the pack's paths start.
+    #[arg(long, default_value = ".")]
+    root: PathBuf,
+}
+
+impl Options {
+    /// Runs the selected folders and prints what the judge found. Gives
+    /// whether there is no fault.
+    pub(crate) fn check(&self) -> Result<bool> {
+        let read = |path: &Path| {
+            let path = self.root.join(path);
+            fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))
+        };
+        let layout = Layout::read(&read(Path::new(PACK)).map_err(Unreadable)?)
+            .map_err(|error| Unreadable(format!("{PACK}: {error}")))?;
+        let folders = layout
+            .selected(self.folder.as_deref())
+            .map_err(Unreadable)?;
+        if self.write_expected {
+            return self.write(&folders);
+        }
+        // Read before anything runs: a wrong list is known at once.
+        let pack = Pack::read(&layout, read).map_err(Unreadable)?;
+        if !pack.pending.contains_key(&self.target) {
+            return Err(Unreadable(format!(
+                "{PACK}: it has no pending list for {}",
+                self.target
+            ))
+            .into());
+        }
+        let mut clean = true;
+        for folder in folders {
+            let (ran, problems) = self.run(folder)?;
+            let verdict = judge(&pack, &self.target, &ran)
+                .map_err(|error| Unreadable(format!("{}: {error}", folder.name)))?;
+            for problem in &problems {
+                println!("{problem}");
+            }
+            for fault in &verdict.faults {
+                println!("{fault}");
+            }
+            let faults = problems.len() + verdict.faults.len();
+            println!(
+                "{}: {} passed, {} pending, {faults} faults",
+                folder.name, verdict.passed, verdict.pending
+            );
+            clean &= faults == 0;
+        }
+        Ok(clean)
+    }
+
+    /// Writes the expected records, and none unless every folder gives one.
+    fn write(&self, folders: &[&Folder]) -> Result<bool> {
+        let mut made = Vec::new();
+        let mut clean = true;
+        for folder in folders {
+            let (ran, mut problems) = self.run(folder)?;
+            match expected_of(&ran) {
+                Ok(text) => made.push((self.root.join(&folder.expected), text)),
+                Err(problem) => problems.push(problem),
+            }
+            for problem in &problems {
+                println!("{}: {problem}", folder.name);
+            }
+            clean &= problems.is_empty();
+        }
+        if clean {
+            for (path, text) in made {
+                if let Some(parent) = path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(&path, text)?;
+                println!("wrote {}", path.display());
+            }
+        }
+        Ok(clean)
+    }
+
+    /// Runs one folder. Gives what the run wrote, and where that does not
+    /// account for each case of the sources or for the exit status.
+    fn run(&self, folder: &Folder) -> Result<(Ran, Vec<String>)> {
+        let directory = self.root.join(&folder.root);
+        let scratch = tempfile::tempdir()?;
+        let json = scratch.path().join("results.json");
+        let record = scratch.path().join("record.txt");
+        println!("Running {}", folder.name);
+        io::stdout().flush()?;
+        let status = Command::new(&self.hgl)
+            .arg("test")
+            .arg(&directory)
+            .args(["--target", &self.target])
+            .arg("--results-json")
+            .arg(&json)
+            .arg("--record")
+            .arg(&record)
+            .status()
+            .map_err(|error| format!("could not start {}: {error}", self.hgl.display()))?;
+        let unread = |what: &str, error: String| {
+            Unreadable(format!("{}: no {what} ({status}): {error}", folder.name))
+        };
+        let results = fs::read(&json).map_err(|error| unread("results", error.to_string()))?;
+        let ran = Ran {
+            folder: folder.name.clone(),
+            results: serde_json::from_slice(&results)
+                .map_err(|error| unread("results", error.to_string()))?,
+            record: fs::read_to_string(&record)
+                .map_err(|error| unread("record", error.to_string()))?,
+        };
+        // TST-14: a case that the run does not report is no pass.
+        let mut problems = inventory_problems(&directory, &ran.results)?;
+        let code = exit_code(&ran.results);
+        if status.code() != Some(code) {
+            problems.push(format!("`hgl test` ended with {status}, expected {code}"));
+        }
+        Ok((ran, problems))
+    }
+}

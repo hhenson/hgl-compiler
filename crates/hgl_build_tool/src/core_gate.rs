@@ -131,6 +131,18 @@ pub(crate) fn inventory_problems(directory: &Path, cases: &[CaseResult]) -> Resu
     Ok(problems)
 }
 
+/// The exit status of an `hgl test` that reports `cases` (TST-15).
+pub(crate) fn exit_code(cases: &[CaseResult]) -> i32 {
+    let has = |status| cases.iter().any(|case| case.outcome == status);
+    if has(Status::Failed) {
+        1
+    } else if has(Status::NotRun) {
+        2
+    } else {
+        0
+    }
+}
+
 /// TST-14, TST-15: compare the selected source positions with the results,
 /// including passed cases. Only the reviewed failure for each name is allowed.
 fn verify(
@@ -205,14 +217,7 @@ fn verify(
             .keys()
             .map(|name| format!("listed case passed or is missing: {name}")),
     );
-    let has = |status| cases.iter().any(|case| case.outcome == status);
-    let code = if has(Status::Failed) {
-        1
-    } else if has(Status::NotRun) {
-        2
-    } else {
-        0
-    };
+    let code = exit_code(cases);
     if status != Some(code) {
         problems.push(format!(
             "unexpected runner exit status {status:?}, expected {code}"
