@@ -31,7 +31,7 @@ mod order;
 mod sdk_fixtures;
 mod selection;
 mod times;
-use times::{Results, Times};
+use times::{Results, Times, Used};
 
 /// A command to run from an unpacked test archive.
 #[derive(Subcommand)]
@@ -430,7 +430,13 @@ fn test(
     });
     // Also for a program that a stop ended: its time is then of most interest.
     if let Some(cpu) = cpu {
-        ended.log = times.add(program, threads, cpu, started.elapsed(), ended.log, results);
+        let wall = started.elapsed();
+        let used = Used { threads, cpu, wall };
+        let code = match &ended.state {
+            Ok(Ok(Some(status))) => status.code(),
+            _ => None,
+        };
+        ended.log = times.add(program, used, code, ended.log, results);
     }
     // Take the lock only once the child has ended.
     ended
