@@ -921,7 +921,7 @@ impl crate::Program {
             .collect();
         // MAP-2, MAP-7, FN-1: an ordinary argument given to a fixed map's
         // const callback parameter must remain ordinary in each composed call.
-        let ordinary = super::position_selection::fixed_map_bindings(self, callee, arguments)
+        let ordinary = super::callback_bindings::fixed_map_bindings(self, callee, arguments)
             .into_iter()
             .flat_map(|(_, bindings)| bindings)
             .filter(|binding| binding.is_constant())

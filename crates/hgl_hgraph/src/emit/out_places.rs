@@ -10,6 +10,7 @@
 //! | A position of a list, `out[i]` | `::hglrt::out_position(view, i)`: counted from the end when negative, and one past the end of a list that grows extends it, as a delta that sets it does (TYPE-16) |
 //! | An entry of a dictionary, `out[key]` | `::hglrt::out_entry(view, key)`, added where the dictionary has not the key |
 //! | The value, a whole one or a delta (TIME-7) | the publication the part's own form writes (`forms`) |
+//! | A null for a field that may be left out (TYPE-14) | `::hglrt::withdraw_part`, from `out` or from the entry that holds the field, where the field has a value: no list is extended and no entry added for it |
 //! | An input passed on (TIME-7) | the same inside `::hglrt::passed_on` (`passed`), which runs it where the input has a delta |
 //!
 //! In a node that can also invalidate `out` or a part of it, the write fails
@@ -21,7 +22,7 @@
 
 use hgl_analyser::ConstInputs;
 use hgl_analyser::hir::{Expr, ExprKind, Hook, Value};
-use hgl_analyser::{ConstantValue, NamedKind, Type};
+use hgl_analyser::{ConstantValue, NamedKind, Type, omission_removed};
 use hgl_diagnostics::Location;
 use hgl_lower::types::fixed_list_size;
 
@@ -30,7 +31,7 @@ use super::endpoints::declared_child;
 use super::names;
 use super::nodes::{Kind, Role};
 use super::statements::Scope;
-use super::structs::child_type;
+use super::structs::{child_type, may_be_left_out, withdrawn};
 use super::values::INDENT;
 use crate::runtime;
 
@@ -47,6 +48,13 @@ struct Part {
     /// The view of each nullable with children on the way to it, the outermost
     /// first: its null goes once the write gives V a value (TIME-9).
     nullables: Vec<String>,
+    /// How the library reaches the part to take its value (`withdraw_part`): the
+    /// view of `out`, or of the innermost dictionary entry on the path, and the
+    /// field or the position, as C++ gives it, at each step from there.
+    from: (String, Vec<String>),
+    /// The non-mutating C++ view of the part: it adds no entry and extends no
+    /// list, and is not valid where either is missing.
+    seen: String,
 }
 
 /// One step of a path in `out`.
@@ -172,11 +180,13 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
             view: view.clone(),
             reach: Reach {
                 path: Vec::new(),
-                probe: view,
+                probe: view.clone(),
                 grows: false,
                 entry: false,
             },
             nullables: Vec::new(),
+            from: (view.clone(), Vec::new()),
+            seen: view,
         });
     }
     let lib = runtime::NAMESPACE;
@@ -191,12 +201,16 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                 view,
                 reach,
                 mut nullables,
+                from,
+                seen,
             } = part(emitter, scope, base)?;
             nullables.push(view.clone());
             Some(Part {
                 view: format!("::{lib}::held_view({view})"),
                 reach: reach.held(lib),
                 nullables,
+                from,
+                seen: format!("::{lib}::held_view({seen})"),
             })
         }
         ExprKind::Field { base, member } => {
@@ -211,13 +225,18 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                 view,
                 reach,
                 nullables,
+                mut from,
+                seen,
             } = part(emitter, scope, base)?;
             let view = format!("::{lib}::child<{member}>({view})");
             let reach = reach.child(*member, lib);
+            from.1.push(member.to_string());
             Some(Part {
                 view,
                 reach,
                 nullables,
+                from,
+                seen: format!("::{lib}::child<{member}>({seen})"),
             })
         }
         ExprKind::Index { base, index } => {
@@ -226,6 +245,8 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                 view,
                 reach,
                 nullables,
+                mut from,
+                seen,
             } = part(emitter, scope, base)?;
             match parent {
                 Type::Tuple(_) => {
@@ -234,10 +255,13 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                     };
                     let view = format!("::{lib}::child<{position}>({view})");
                     let reach = reach.child(usize::try_from(position).ok()?, lib);
+                    from.1.push(position.to_string());
                     Some(Part {
                         view,
                         reach,
                         nullables,
+                        from,
+                        seen: format!("::{lib}::child<{position}>({seen})"),
                     })
                 }
                 Type::List { size, .. } => {
@@ -247,20 +271,27 @@ fn part(emitter: &mut Emitter, scope: &mut Scope, place: &Expr) -> Option<Part> 
                     let index = held(emitter, scope, "index", index);
                     let view = format!("::{lib}::out_position({view}, {index}, {at})");
                     let reach = reach.list(step, size.is_none(), &index, &at, lib);
+                    let seen = format!("::{lib}::child({seen}, {index}, {at})");
+                    from.1.push(index);
                     Some(Part {
                         view,
                         reach,
                         nullables,
+                        from,
+                        seen,
                     })
                 }
                 Type::Dict { .. } => {
                     let key = held(emitter, scope, "key", index);
                     let reach = reach.entry();
                     let view = format!("::{lib}::out_entry({view}, {key})");
+                    let from = (view.clone(), Vec::new());
                     Some(Part {
                         view,
                         reach,
                         nullables,
+                        from,
+                        seen: format!("::{lib}::keyed_child({seen}, {key})"),
                     })
                 }
                 _ => None,
@@ -303,6 +334,8 @@ pub(super) fn assignment(
         view,
         reach,
         nullables,
+        from: (root, steps),
+        seen,
     }) = part(emitter, scope, place)
     else {
         return false;
@@ -312,6 +345,7 @@ pub(super) fn assignment(
     if passed.is_none() && super::windows::refuses_whole(emitter, value) {
         return true;
     }
+    let ty = omission_removed(emitter.program, &ty).clone();
     // EXPR-3: the value is evaluated before the place is written, so before
     // the place adds an entry or a position.
     let written = match &passed {
@@ -319,16 +353,28 @@ pub(super) fn assignment(
         None => emitter.expression(scope, value),
     };
     let outer = INDENT.repeat(depth);
-    let given = names::temporary("given", emitter.temporary());
+    let mut given = names::temporary("given", emitter.temporary());
     // TIME-7: an input passed on that received nothing writes nothing, so all
     // that follows stands inside.
-    let depth = if let Some(passed) = &passed {
+    let mut depth = if let Some(passed) = &passed {
         text.push_str(&format!("{outer}{}\n", passed.opened(&given)));
         depth + 1
     } else {
         text.push_str(&format!("{outer}const auto& {given} = {written};\n"));
         depth
     };
+    // TYPE-14: a null leaves such a field out. What follows writes what the value
+    // holds, and does not run for a null: it adds no position.
+    let withdraws = passed.is_none() && may_be_left_out(emitter, scope, place);
+    if withdraws {
+        let held = names::temporary("held", emitter.temporary());
+        text.push_str(&format!(
+            "{outer}::{}::give_or_withdraw({given}, [&](const auto& {held}) {{\n",
+            runtime::NAMESPACE
+        ));
+        given = held;
+        depth += 1;
+    }
     let target = names::temporary("place", emitter.temporary());
     let indent = INDENT.repeat(depth);
     // Empty where the node invalidates nothing, or writes nothing else.
@@ -364,6 +410,15 @@ pub(super) fn assignment(
     for nullable in nullables.iter().rev() {
         let lib = runtime::NAMESPACE;
         text.push_str(&format!("{indent}::{lib}::settle_null({nullable});\n"));
+    }
+    if withdraws {
+        let withdrawn = withdrawn(emitter, &root, &steps, at);
+        // A part with no value has none to lose: nothing is added on the way to it,
+        // and the evaluation has no write (END-4).
+        text.push_str(&format!(
+            "{outer}}}, [&] {{ if (::{}::fn_valid({seen})) {{ {withdrawn} }} }});\n",
+            runtime::NAMESPACE
+        ));
     }
     if passed.is_some() {
         text.push_str(&format!("{outer}}});\n"));

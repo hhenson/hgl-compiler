@@ -164,6 +164,7 @@ results_writers = 1
 "values/list_extent" = 7
 # 8 Typing: type relations
 "values/fit" = 8
+"values/callback_bindings" = 8
 "values/held" = 8
 "values/held_entries" = 8
 "values/forms" = 8
