@@ -45,6 +45,9 @@ mod natives;
 mod nodes;
 mod program;
 mod reasons;
+// The engine's own file: its limits are written there alone.
+#[path = "../../../runtime/rust/src/roles.rs"]
+mod roles;
 pub mod runtime;
 #[cfg(test)]
 mod tests;
