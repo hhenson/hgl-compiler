@@ -56,6 +56,9 @@ impl<T: Default> Table<T> {
 
 type Undo = Box<dyn FnOnce(&Program) + Send>;
 
+/// Which table of a program with a record for each key.
+type Keyed<K, V> = fn(&Program) -> &Table<HashMap<K, V>>;
+
 /// How to undo what the open readings wrote, newest last.
 #[derive(Default)]
 pub(crate) struct Journal {
@@ -212,7 +215,7 @@ impl Program {
     }
 
     /// Notes what `key` has in a table, before that is written.
-    pub(crate) fn note_entry<K, V>(&self, table: fn(&Program) -> &Table<HashMap<K, V>>, key: &K)
+    pub(crate) fn note_entry<K, V>(&self, table: Keyed<K, V>, key: &K)
     where
         K: Clone + Eq + Hash + Send + 'static,
         V: Clone + Send + 'static,
@@ -230,11 +233,8 @@ impl Program {
     }
 
     /// Notes how many records `key` has in a table, before one is added.
-    pub(crate) fn note_length<K, V>(
-        &self,
-        table: fn(&Program) -> &Table<HashMap<K, Vec<V>>>,
-        key: K,
-    ) where
+    pub(crate) fn note_length<K, V>(&self, table: Keyed<K, Vec<V>>, key: K)
+    where
         K: Copy + Eq + Hash + Send + 'static,
         V: 'static,
     {
