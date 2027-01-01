@@ -65,7 +65,7 @@ impl Writer<'_> {
         given.sort_by_key(|(position, ..)| *position);
         let mut before = String::new();
         for (_, name, binding) in given {
-            let from = self.given(binding);
+            let from = self.supplied(binding);
             let from = match &binding.ty {
                 Type::Nullable(_) => format!("wiring.present({from})"),
                 _ => from,
@@ -220,7 +220,7 @@ impl Writer<'_> {
     }
 
     /// What the graph around gives for `binding`.
-    fn given(&mut self, binding: &Binding) -> String {
+    fn supplied(&mut self, binding: &Binding) -> String {
         match &binding.from {
             Ok(from) => self.operand(from, binding.at),
             Err(unwritten) => {
@@ -234,7 +234,7 @@ impl Writer<'_> {
     fn captured(&mut self, captures: &[Binding], before: &mut String, depth: usize) -> Vec<String> {
         let mut names = Vec::with_capacity(captures.len());
         for binding in captures {
-            let (name, from) = (self.input_name(), self.given(binding));
+            let (name, from) = (self.input_name(), self.supplied(binding));
             let _ = writeln!(before, "{}let {name} = {from};", indent(depth));
             names.push(name);
         }
