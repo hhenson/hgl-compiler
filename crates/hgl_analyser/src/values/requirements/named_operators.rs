@@ -1003,8 +1003,9 @@ pub(in crate::values) fn read_requirement(
             return None;
         }
         let mut ty = written(&part)?;
-        // GEN-10e, GEN-16b, TYPE-12. A direct field operand in a value
-        // comparison contributes the payload of an atomic field.
+        // GEN-10e, GEN-16b, TYPE-12 (#5146). Resolve a field's atomic
+        // payload only for a value lookup. The same temporal flag limits
+        // requirement_candidates to impl const fn in that lookup.
         if !temporal
             && part.named_type()
             && let Some(Binding::Local { at, .. }) = program.binding_of(part.owner, part.used)

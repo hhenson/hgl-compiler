@@ -466,6 +466,25 @@ fn a_graphs_requirement_takes_a_temporal_candidate() {
     );
 }
 
+/// GEN-16b, GEN-10e, TYPE-12 (#5146). A value requirement on an
+/// atomic field can use the list payload only with a const candidate.
+#[test]
+fn an_atomic_field_requires_a_value_candidate_for_its_payload() {
+    for (kind, admitted) in [("const fn", true), ("fn", false)] {
+        let checked = module(&format!(
+            "struct Row {{ items: atomic<list<i64>> }}
+operator matches_items<T>(lhs: T, rhs: T) -> bool
+impl {kind} matches_items(lhs: list<i64>, rhs: list<i64>) -> bool => true
+operator matches_row<S>(lhs: S, rhs: S) -> bool
+impl const fn matches_row<S>(lhs: S, rhs: S) -> bool
+    requires each T in field_types(S) {{ matches_items(T, T) -> bool }} => true
+const fn check_row(row: Row) -> bool => matches_row(row, row)
+"
+        ));
+        checked.assert_operator_admission(admitted);
+    }
+}
+
 /// GEN-16b, condition 5: an anonymous value function of a graph takes a value
 /// candidate, whichever kind answers the graph's requirement. An `i64` has
 /// both, an `f64` a temporal one alone.
