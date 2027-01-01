@@ -11,6 +11,7 @@ use crate::memory::{Records, Stored};
 use crate::piece::{Fault, NodeDesc};
 use crate::types::{Member, Str};
 use hgl_value_rules::compare::CmpResult;
+use hgl_value_rules::once::{Tail, around};
 
 /// Each branch or member collects just the hosts placed in its plan
 /// (FN-3). Only the finished list of typed places goes into the plan.
@@ -73,6 +74,8 @@ pub struct Cases<'a, K, W> {
     /// The first failure in what follows the selection, and how many more
     /// selections around it that follows ([`Wiring::continues`]).
     late: Option<(Fault, u32)>,
+    /// CTRL-5, FN-3. What follows the selection, of which a branch can wire a copy.
+    tail: Tail,
     result: std::marker::PhantomData<W>,
 }
 
@@ -101,7 +104,12 @@ impl<K: Eq, W: BranchWires> Cases<'_, K, W> {
         // Stop only where it reaches another copy of the failed work.
         let pending = self.late.as_ref().map_or(u32::MAX, |(_, around)| *around);
         child.skip_from = pending.min(self.around.skip_from).saturating_add(1);
+        child.tails.clone_from(&self.around.tails);
+        child.tails.push(self.tail.clone());
+        let copies = around();
         let result = wire(&mut child);
+        // A copy of what follows the selection ends with its branch.
+        drop(copies);
         self.around.finish_child(&mut child);
         // CTRL-5. The work of a later branch comes before what follows.
         if let Some(fault) = &child.fault
@@ -130,7 +138,15 @@ impl Wiring {
     /// branch should return immediately.
     pub fn continues(&mut self, selections: u32) -> bool {
         self.follows = self.follows.max(selections);
-        self.follows < self.skip_from
+        let goes_on = self.follows < self.skip_from;
+        // FN-3. Of the calls that show, such as `write`, a later copy makes none again.
+        if goes_on
+            && let Some(place) = self.tails.len().checked_sub(selections as usize)
+            && let Some(tail) = self.tails.get(place)
+        {
+            tail.begin();
+        }
+        goes_on
     }
 
     /// A temporal switch with fixed cases (CTRL-2, CTRL-6, CTRL-15).
@@ -195,6 +211,7 @@ impl Wiring {
             uses: Uses::default(),
             taken: Vec::new(),
             late: None,
+            tail: Tail::new(),
             result: std::marker::PhantomData,
         };
         wire(&mut cases);

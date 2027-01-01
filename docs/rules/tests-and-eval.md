@@ -91,7 +91,7 @@ runner: planned
 hgl-rust: partial
 
 - Compares an eval with a literal trace by exact time, presence and data for numbers, Booleans, text, `CmpResult` members and unzoned temporal scalars, reporting the first difference. A set or a dictionary of scalars is compared too, without an order (#4599), and a dictionary of structs, tuples or fixed lists by the parts of its entries (#4608). See TST-5 for nullable and composite results.
-- Compares two recordings of scalars, enums, nullables of them or windows of any of these (TST-16) by their instants, each an `eval` or a `let` of one. Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
+- Compares two recordings of scalars, enums, nullables of them or windows of any of these but `CmpResult` (TYPE-11, TST-16) by their instants, each an `eval` or a `let` of one. Cells to the left of a run are worked out before it and those to its right after it (EXPR-2).
 - A failed comparison and a record write a `date`, a `time` and a `datetime` as its literal at any depth (LEX-11, LEX-12), and a set and a dictionary in the order of that text. Tested in `temporal_records.hgl`.
 - A failed comparison names the updated and the removed positions of a list's delta in the order of their numbers, in the record and in the trace written out. Tests: `listed::tests::a_written_change_names_its_positions_in_order`, `listed::tests::a_shrink_names_the_tail_that_it_drops`.
 - Left: tolerances, and two recordings of any other type.
@@ -373,7 +373,7 @@ hgl-rust: partial
 
 - Records a nullable scalar publication even when null. Records a fixed composite’s changes together, with the held value when all leaves are valid (#4692).
 - A count or duration window replays and records arrivals that are scalars (#4524), members of an
-  enum, or the nullable of one, a null among them (#5316). A departure alone gives no trace cell.
+  enum but `CmpResult` (TYPE-11), or the nullable of one, a null among them (#5316). A departure alone gives no trace cell.
   Left: arrivals that are collections or composites, and a trace of what holds a window.
 - A recording that a `let` keeps is compared with cells or another recording, replayed in
   another `eval` at its instants, also as a nullable (TYPE-14), or given to a `const fn`.

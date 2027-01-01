@@ -185,8 +185,8 @@ struct, by its own `convert`. In a graph both take scalars, with `require_valid`
 `not_valid` and `ticked`. There both take an enum, a set, a dictionary of scalars or of tuples, a tuple and a fixed
 list, and `format` also a struct and a dictionary of structs. A `convert` that can fail gives its error where the
 result is read. Reported with their place: `debug_print` of a type with its own `convert`, as core's crate cannot
-call the program's; in a graph, a call with a `trigger` or with no connection, and a dictionary whose entries are or
-hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection or as a setting
+call the program's; in a graph, a call with a `trigger`, a `format` with no connection, and a dictionary whose
+entries are or hold a fixed list; the text of an `error`, a result or a `Type`; a tenor on a connection or as a setting
 of a lifted call, as value code alone writes its text; and every zone.
 
 Of 2b's cells, generated code has a `state` and a `cache` of every ordinary value that a local can have (#4627,

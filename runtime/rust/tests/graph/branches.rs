@@ -569,6 +569,34 @@ fn what_follows_a_selection_fails_last() {
     }
 }
 
+/// CTRL-5, FN-3, FN-9. Each branch that goes on has a copy of what follows the selection,
+/// whose calls of the store are made once. A selection in it has copies of its own.
+#[test]
+fn what_follows_a_selection_acts_once() {
+    fn count(w: &Wiring) -> i64 {
+        let store = w.global_state();
+        let seen = store.get::<i64>("seen", IF.at).unwrap();
+        store.put("seen", seen + 1, IF.at).unwrap();
+        seen
+    }
+    let mut w = Wiring::new();
+    w.global_state().put("seen", 0_i64, IF.at).unwrap();
+    let side = w.replay(vec![(0, true)]);
+    let inner = |w: &mut Wiring| {
+        assert!(w.continues(1));
+        assert_eq!(count(w), 1);
+        w.replay::<i64>(vec![])
+    };
+    let outer = |w: &mut Wiring| {
+        let side = w.outer(side);
+        assert!(w.continues(1));
+        assert_eq!(count(w), 0);
+        w.if_else(IF, side, inner, inner)
+    };
+    w.if_else(IF, side, outer, outer);
+    assert_eq!(count(&w), 2);
+}
+
 /// CTRL-2, CTRL-13. The inner if loses its held true at 2us. At 3us
 /// the counter starts fresh with the held input. The hgraph SDK gate
 /// checks the same sequence separately (#3524).
