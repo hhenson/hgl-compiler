@@ -99,8 +99,8 @@ hgraph: partial
   direct write clears what hgraph kept of the old one, at every depth, before the
   delta applies.
 - A list position dropped and given again in one evaluation starts anew in the
-  same way (TYPE-16). An empty child given back by a whole write or delta
-  stays valid and quiet. A final drop or a position left as a gap loses that
+  same way (TYPE-16). An empty child, or a set with the members it had, given
+  back by a whole write or delta stays valid and quiet. A final drop or a position left as a gap loses that
   value (END-5, #3196).
   The writer sees an explicitly removed empty row as absent immediately
   in validity checks and whole reads. Restoring it in the same evaluation

@@ -1441,4 +1441,113 @@ TEST_CASE("a regrown row given an equal scalar ticks once and loses nothing (TIM
     CHECK(list_seen.back() == ListSeen{start + 1us, true, true, repeated});
 }
 
+using Group = hgraph::TSS<i64>;
+std::vector<std::pair<datetime, bool>> group0_direct;
+std::vector<std::pair<datetime, bool>> group0_saved;
+std::vector<std::pair<datetime, bool>> group1_saved;
+
+/// `[{7}, {9}]`, then in one evaluation `[]` and a write that gives position 0
+/// `{7}` again: whole (step 1) or by a delta (step 2). Step 3 gives position 1
+/// alone, step 4 gives none, and step 5 assigns `out[0]`.
+struct RestoreGroup {
+    static constexpr auto name = "test::restore_group";
+
+    static void eval(hgraph::In<"step", hgraph::TS<i64>> step, hgraph::Out<Groups> out) {
+        if (step.value() == 0) {
+            hglrt::publish(out, list<hglrt::set<i64>>{{7}, {9}});
+            return;
+        }
+        hglrt::publish(out, list<hglrt::set<i64>>{});
+        switch (step.value()) {
+        case 1: hglrt::publish(out, list<hglrt::set<i64>>{{7}}); break;
+        case 2: hglrt::publish(out, GroupsDelta{.updated = {{0, {.added = {7}}}}}); break;
+        case 3: hglrt::publish(out, GroupsDelta{.updated = {{1, {.added = {9}}}}}); return;
+        case 4: return;
+        default: hglrt::publish(hglrt::out_position(out, 0), hglrt::set<i64>{8}); return;
+        }
+        CHECK(hglrt::checked_whole(out) == list<hglrt::set<i64>>{{7}});
+        CHECK(hglrt::fn_last_modified(out[0]) == start);
+    }
+};
+
+template <std::size_t Index>
+struct SaveGroup {
+    static constexpr auto name = Index == 0 ? "test::save_group_0" : "test::save_group_1";
+
+    static void eval(hgraph::In<"once", hgraph::TS<i64>>,
+                     hgraph::In<"groups", Groups, hgraph::InputActivity::Passive> groups,
+                     hgraph::Out<hgraph::REF<Group>> out_) {
+        out_.set(groups.base().indexed_child_at(Index).reference());
+    }
+};
+
+template <auto* Seen>
+struct WatchGroup {
+    static constexpr auto name = Seen == &group0_direct  ? "test::watch_group_0_direct"
+                                 : Seen == &group0_saved ? "test::watch_group_0_saved"
+                                                         : "test::watch_group_1_saved";
+
+    static void eval(hgraph::In<"group", Group, hgraph::InputValidity::Unchecked> group,
+                     datetime now) {
+        Seen->emplace_back(now, group.valid());
+    }
+};
+
+/// Runs `RestoreGroup` with 0 and then `step`, and gives the changes of the list.
+const auto& restored_groups(i64 step) {
+    auto& changes = ObserveChanges<Groups>::changes;
+    changes.clear();
+    group0_direct.clear();
+    group0_saved.clear();
+    group1_saved.clear();
+    (void)hglrt::testing::run([&](hgraph::Wiring& wiring, datetime) {
+        const auto groups = hgraph::wire<RestoreGroup>(wiring, replayed(wiring, Dense<i64>{0, step}));
+        const auto saved0 =
+            hgraph::wire<SaveGroup<0>>(wiring, replayed(wiring, Dense<i64>{1}), groups).as<Group>();
+        const auto saved1 =
+            hgraph::wire<SaveGroup<1>>(wiring, replayed(wiring, Dense<i64>{1}), groups).as<Group>();
+        hgraph::wire<ObserveChanges<Groups>>(wiring, groups);
+        hgraph::wire<WatchGroup<&group0_direct>>(wiring, hglrt::element_port(groups, 0));
+        hgraph::wire<WatchGroup<&group0_saved>>(wiring, saved0);
+        hgraph::wire<WatchGroup<&group1_saved>>(wiring, saved1);
+    });
+    return changes;
+}
+
+using GroupWakes = std::vector<std::pair<datetime, bool>>;
+
+TEST_CASE("a set dropped and given back with the same members is quiet (TIME-7, END-5)") {
+    for (const i64 step : {i64{1}, i64{2}}) {
+        CAPTURE(step);
+        const auto& changes = restored_groups(step);
+        REQUIRE(changes.size() == 2);
+        CHECK(changes.back() == GroupsDelta{.removed = {1}, .size_modified = 1});
+        CHECK(group0_direct == GroupWakes{{start, true}});
+        CHECK(group0_saved == GroupWakes{{start, true}});
+        // The dropped one is cleared once the writer has ended (END-10).
+        CHECK(group1_saved == GroupWakes{{start, true}, {start + 1us, false}});
+    }
+}
+
+TEST_CASE("a dropped set left as a gap or not given again loses its members (TIME-7, TYPE-16, END-10)") {
+    const auto& gap = restored_groups(3);
+    REQUIRE(gap.size() == 2);
+    CHECK(gap.back() == GroupsDelta{.removed = {0}});
+    CHECK(group0_saved == GroupWakes{{start, true}, {start + 1us, false}});
+    CHECK(group1_saved == GroupWakes{{start, true}});
+
+    const auto& dropped = restored_groups(4);
+    REQUIRE(dropped.size() == 2);
+    CHECK(dropped.back() == GroupsDelta{.removed = {0, 1}, .size_modified = 0});
+    CHECK(group0_saved == GroupWakes{{start, true}, {start + 1us, false}});
+    CHECK(group1_saved == GroupWakes{{start, true}, {start + 1us, false}});
+
+    // An assignment to the position has nothing of the old members either.
+    const auto& assigned = restored_groups(5);
+    REQUIRE(assigned.size() == 2);
+    CHECK(assigned.back() == GroupsDelta{.updated = {{0, {.added = {8}, .removed = {7}}}},
+                                         .removed = {1},
+                                         .size_modified = 1});
+}
+
 } // namespace
