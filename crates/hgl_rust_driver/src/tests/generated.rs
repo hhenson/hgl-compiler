@@ -28,6 +28,7 @@ mod nodes;
 mod ordinary;
 mod reductions;
 mod shapes;
+mod signals;
 mod sinks;
 mod sources;
 mod windows;
