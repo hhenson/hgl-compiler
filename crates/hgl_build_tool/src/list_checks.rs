@@ -140,6 +140,7 @@ const STATIC: &[Check] = &[
             "list_checks::release_paths_select_the_release_note_check",
             "list_checks::runtime_builds_and_tests_follow_the_same_inputs",
             "list_checks::step_inputs::each_program_that_takes_in_a_runtime_file_is_listed",
+            "list_checks::step_inputs::the_changed_tests_start_for_each_program_they_read",
             "list_checks::step_inputs::the_document_steps_start_for_each_file_a_case_reads",
             "list_checks::step_inputs::the_filters_leave_out_what_the_steps_cannot_see",
             "list_checks::step_inputs::the_native_gates_only_exclude_standalone_rust_tests",
@@ -339,6 +340,7 @@ const STATIC: &[Check] = &[
         tests: &[
             "tests::the_manifests_name_every_package_and_its_place",
             "tests::packs::the_passing_cases_list_has_unique_names",
+            "tests::generated::inventory::the_listed_fixtures_are_those_there",
         ],
     },
     Check {

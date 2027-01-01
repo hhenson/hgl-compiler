@@ -113,6 +113,9 @@ fn readers(diff: &str) -> BTreeSet<String> {
         }
         programs.extend(list_checks::runtime_programs(name));
     }
+    // The tests that read a program in HGL while they run (#5637).
+    let tests = changed::inputs::readers(diff.as_bytes());
+    programs.extend(tests.map(|reader| reader.program.into()));
     programs
 }
 
@@ -734,6 +737,9 @@ mod tests {
         let cases = readers("runtime/hgraph/tests/text_cases.inc\0");
         assert!(cases.contains("hgl_value_rules-lib-hgl_value_rules"));
         assert!(cases.contains("hgl_rust-lib-hgl_rust"));
+        // #5637: so does a program in HGL that a Rust test reads.
+        let pricing = readers("examples/pricing/pricing.hgl\0");
+        assert!(pricing.contains("hgl_rust_driver-lib-hgl_rust_driver"));
 
         // A Rust file is also followed to the targets that have it as a module.
         let engine = source.join("runtime/rust");
