@@ -380,3 +380,81 @@ const fn same(a: bool, b: bool) -> bool => a == b
     assert!(said.is_empty(), "{said:?}");
     holds(&text, &["crate::compare_(", "CmpResult::number("]);
 }
+
+/// CTRL-5, CTRL-10: a block that stands as a statement is a Rust block. It assigns a
+/// variable outside it, hides a name only inside it, and leaves the function.
+#[test]
+fn a_block_of_a_value_function_is_written() {
+    let (text, said) = module(
+        "module m
+const fn nested(x: i64) -> i64 {
+    var n = x
+    {
+        n = 7
+        {
+            let x = 40
+            n = x
+            if n > 50 { return 9 }
+        }
+        n
+    }
+    return x
+}
+const fn leaves(x: i64) -> i64 {
+    { return x }
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    holds(
+        &text,
+        &[
+            "    {\n        n = 7_i64;\n        {\n            let x: i64 = 40_i64;\n            n = x;\n",
+            "return Ok(9_i64);",
+            "    {\n        return Ok(x);\n    }\n",
+        ],
+    );
+}
+
+/// CTRL-16, CTRL-17, GEN-17b: each pass of an unrolled loop, over the keys of a pack or
+/// the fields of a struct, is a block. The struct is evaluated once, and a loop over no
+/// key has no pass.
+#[test]
+fn an_unrolled_loop_of_a_value_function_is_written() {
+    let (text, said) = module(
+        "module m
+struct Point {
+    x: i64
+    y: i64
+}
+const fn point() -> Point => Point(x: 1, y: 2)
+const fn count<...Ts>(items: ...Ts) -> i64 {
+    var n = 0
+    for k in arg_keys(Ts) { n += 1 }
+    return n
+}
+const fn fields() -> i64 {
+    var n = 0
+    for name, v in point() {
+        if name == \"y\" { return n + v }
+        n += v
+    }
+    return n
+}
+test sizes {
+    assert count() == 0
+    assert count(1, true) == 2
+}
+",
+    );
+    assert_eq!(said, [""; 0]);
+    assert_eq!(text.matches("crate::point()?").count(), 1, "{text}");
+    // One block inside the function and the loop's for each key.
+    let mut passes: Vec<_> = text
+        .split("pub fn ")
+        .filter(|function| function.starts_with("count"))
+        .map(|function| function.matches("\n        {\n").count())
+        .collect();
+    passes.sort_unstable();
+    assert_eq!(passes, [0, 2], "{text}");
+}

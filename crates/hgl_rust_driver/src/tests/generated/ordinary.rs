@@ -185,3 +185,90 @@ test nested_sets {
     let made = record(directory.path(), &[("m.hgl", source)]);
     assert_eq!(made, "target hgl-rust\ntest m::nested_sets\npassed\n");
 }
+
+/// CTRL-5, CTRL-10, CTRL-16, CTRL-17, FN-7: blocks that stand as statements of a value
+/// function, and loops over a pack and over the fields of a struct.
+#[test]
+#[ignore = "needs Cargo, which builds the generated crates"]
+fn blocks_and_unrolled_loops_of_value_functions_run() {
+    let source = r#"module m
+struct Point {
+    x: i64
+    y: i64
+}
+struct Nothing {}
+const fn count<...Ts>(items: ...Ts) -> i64 {
+    var n = 0
+    for k in arg_keys(Ts) { n += 1 }
+    return n
+}
+const fn first_key<...Ts>(items: ...Ts) -> i64 {
+    for k in arg_keys(Ts) { return 5 }
+    return -1
+}
+const fn total(p: Point) -> i64 {
+    var n = 0
+    for name, v in p { n = n * 10 + v }
+    return n
+}
+const fn until_y(p: Point) -> i64 {
+    for name, v in p {
+        if name == "y" { return v }
+    }
+    return 0
+}
+const fn held(x: i64) -> i64 {
+    var p = Point(x: x, y: 2)
+    var n = 0
+    for name, v in p {
+        p = Point(x: 50, y: 60)
+        n += v
+    }
+    return n
+}
+const fn none(e: Nothing) -> i64 {
+    var n = 3
+    for name in e { n = 0 }
+    return n
+}
+const fn hidden(x: i64) -> i64 {
+    var n = x
+    {
+        n += 1
+        {
+            let x = 40
+            n += x
+        }
+    }
+    return n * 100 + x
+}
+const fn leaves(x: i64) -> i64 {
+    {
+        { if x > 0 { return 1 } }
+    }
+    { return 2 }
+}
+const fn built(x: str) -> str {
+    var text = x
+    { text += "b" }
+    return text
+}
+test blocks {
+    assert count() == 0
+    assert count(1, true, "a") == 3
+    assert first_key() == -1
+    assert first_key(true) == 5
+    assert total(Point(x: 1, y: 2)) == 12
+    assert until_y(Point(x: 1, y: 2)) == 2
+    assert held(1) == 3
+    assert none(Nothing()) == 3
+    assert hidden(1) == 4201
+    assert leaves(1) == 1
+    assert leaves(0) == 2
+    assert built("a") == "ab"
+}
+"#;
+    let directory = scratch();
+    let made = record(directory.path(), &[("m.hgl", source)]);
+    assert_eq!(made, "target hgl-rust\ntest m::blocks\npassed\n");
+}

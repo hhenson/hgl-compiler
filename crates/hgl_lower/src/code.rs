@@ -121,7 +121,9 @@ pub struct Statement {
     /// that stands as a statement, a loop or a `switch` (CTRL-5, CTRL-6, CTRL-12, EXPR-3,
     /// FN-7, FN-15, TIME-6), and a write or an `invalidate` of a collection or part of the
     /// result (TIME-7, END-11).
-    /// Of a value function or a test, an assignment to a part of a local (EXPR-3).
+    /// Of a value function or a test, an assignment to a part of a local (EXPR-3), and
+    /// of a value function also a block or another expression that stands as a
+    /// statement (CTRL-10), as each pass of an unrolled loop does (CTRL-16).
     /// `None` for one that is lowered, and for a form that has no such plan yet.
     pub plan: Option<Box<StatementKind>>,
 }
@@ -358,14 +360,17 @@ impl Reads for Lower<'_> {
             ExprKind::Eval { .. } => return None,
             _ if self.returns != Returns::Tests => return None,
             // CTRL-10. Its tail is a statement too, which can be a run.
-            ExprKind::Block { .. } => (self.values().discarded_block(expr), Effect::Void),
+            ExprKind::Block { .. } => (
+                self.values().discarded_block(expr, Flow::Statements),
+                Effect::Void,
+            ),
             _ => (self.values().value(expr), Effect::Drop),
         };
         Some(StatementKind::Do { value, effect })
     }
 
     fn effect_plan(&self, expr: &Expr) -> Option<StatementKind> {
-        self.hook_effect(expr)
+        self.expression_plan(expr)
     }
 
     fn input(&self, local: LocalId) -> bool {
@@ -489,7 +494,7 @@ impl Lower<'_> {
             let plan = matches!(kind, StatementKind::Typed(_))
                 .then(|| match self.returns {
                     Returns::Publishes => self.hook_action(statement, hoisted),
-                    Returns::Gives | Returns::Tests => self.part_action(statement),
+                    Returns::Gives | Returns::Tests => self.ordinary_action(statement),
                 })
                 .flatten();
             block.statements.push(Statement {
@@ -532,7 +537,8 @@ impl Values<'_> {
         })))
     }
     /// The plan of an expression statement that stays typed: an `invalidate`
-    /// (TIME-7, END-11), or what a hook runs for its effect (FN-7, CTRL-5).
+    /// (TIME-7, END-11), or what a hook or a value function runs for its effect
+    /// (FN-7, CTRL-5).
     fn effect_plan(&self, expr: &Expr) -> Option<StatementKind> {
         self.invalidation(expr)
             .or_else(|| self.reads.effect_plan(expr))

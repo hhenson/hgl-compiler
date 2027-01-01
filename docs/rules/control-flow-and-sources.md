@@ -410,6 +410,8 @@ hgl-rust: partial
   scoped locals and early returns. Null-only arms and blocks take the expected
   optional type, and a tail after an unconditional return is discarded.
   The generated node tests exercise both arms and early exits.
+- A block that stands as a statement of a value function is a Rust block. It can assign
+  an outer `var` and return from the function, and its names end with it (#5305).
 - Left: branches whose expressions or statements have unsupported forms.
 
 ## CTRL-11
@@ -726,6 +728,12 @@ hgraph: partial
 - C++ emits the selected branch of a resolved pack-key condition in a graph, node or value function.
 - C++ emits selected constant branches of each pass over an ordinary struct.
 - C++ emits the branch that a test of a type selects in a value function, a node or a graph (#2779).
+
+hgl-rust: partial
+
+- A loop over a pack or over the fields of a struct in a value function is a block for
+  each pass (#5305).
+- Left: passes whose expressions or statements have unsupported forms.
 
 ## CTRL-17
 

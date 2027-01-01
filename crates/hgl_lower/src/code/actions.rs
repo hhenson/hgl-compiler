@@ -1,6 +1,6 @@
 //! Statements of value functions, including concrete instances.
 
-use super::{Bind, Block, Lower, Reads, Statement, StatementKind as K, Value};
+use super::{Bind, Block, Flow, Lower, Reads, Returns, Statement, StatementKind as K, Value};
 use crate::endpoints::{Root, read_path};
 use hgl_analyser::hir::{Callee, Expr, ExprKind, LocalId, Stmt};
 use hgl_analyser::{LocalKind, Program};
@@ -143,13 +143,18 @@ impl Lower<'_> {
         action
     }
 
-    /// The plan of an expression that stands as a statement of a hook, the tail of
-    /// a block or a branch among them (FN-7, CTRL-5): it is evaluated, with its effects
-    /// and failures, and its value is dropped.
-    pub(super) fn hook_effect(&self, expr: &Expr) -> Option<K> {
-        if self.returns != super::Returns::Publishes {
-            return None;
-        }
+    /// The plan of an expression that stands as a statement of a hook or a value
+    /// function and stays typed, the tail of a block or a branch among them (FN-7,
+    /// CTRL-5): it is evaluated, with its effects and failures, and its value is
+    /// dropped. A test has none: what stays typed there is a run (TST-8).
+    pub(super) fn expression_plan(&self, expr: &Expr) -> Option<K> {
+        let flow = match self.returns {
+            Returns::Tests => return None,
+            Returns::Publishes => Flow::Statements,
+            // FN-7. A `return` in the block ends the function, so what follows a
+            // block that always returns is not reached, as in the typed form.
+            Returns::Gives => self.values().flow(expr, false),
+        };
         // As in `hook_action`, no call in it is the one the target itself lowers.
         let pending = self.calls.pending;
         let (selected, updating) = (pending.selected.take(), pending.updating.take());
@@ -159,7 +164,7 @@ impl Lower<'_> {
                 effect: Effect::of(self.program, callee),
             },
             ExprKind::Block { .. } => K::Do {
-                value: self.values().discarded_block(expr),
+                value: self.values().discarded_block(expr, flow),
                 effect: Effect::Void,
             },
             _ => K::Do {
@@ -170,6 +175,17 @@ impl Lower<'_> {
         pending.selected.set(selected);
         pending.updating.set(updating);
         Some(action)
+    }
+
+    /// The plan of a statement of a value function or a test that stays typed: an
+    /// assignment to a part of a local (EXPR-3, GEN-20a), and in a function a block or
+    /// another expression whose value is dropped (CTRL-10). Each pass of an unrolled
+    /// loop is such a block (CTRL-16). `None` for any other statement.
+    pub(super) fn ordinary_action(&self, statement: &Stmt) -> Option<K> {
+        match statement {
+            Stmt::Expr(value) => self.expression_plan(value),
+            _ => self.part_action(statement),
+        }
     }
 
     /// The plan of an assignment to a part of a local (EXPR-3, GEN-20a). `None`

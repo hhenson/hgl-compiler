@@ -392,6 +392,79 @@ fn noted(x: i64) -> i64 {
     calls(&choice.then.statements[0]);
 }
 
+/// CTRL-10, CTRL-16, FN-7: a block that stands as a statement of a value function, each
+/// pass of an unrolled loop among them, has a plan beside the typed form. So has the
+/// tail of one that is no call.
+#[test]
+fn a_block_of_a_value_function_has_a_plan() {
+    let program = program(&[(
+        "m.hgl",
+        "module m
+struct Point {
+    x: i64
+    y: i64
+}
+const fn plain(x: i64) -> i64 {
+    var n = x
+    {
+        n = n + 1
+        { n += 2 }
+        n
+    }
+    { return n }
+}
+const fn fields(p: Point) -> i64 {
+    var n = 0
+    for name, v in p { n += v }
+    return n
+}
+",
+    )]);
+    let lowered = crate::lower(&program, LIMITS, PASSES, &mut Diagnostics::new());
+    let module = program.module_index("m").unwrap();
+    let body = |name: &str| {
+        let id = (module, declaration(&program.modules[module], name));
+        &lowered.functions.get(id, None).unwrap().body
+    };
+    let [_, block, leaving] = body("plain").statements.as_slice() else {
+        panic!("three statements");
+    };
+    let [set, inner, tail] = planned_block(block).statements.as_slice() else {
+        panic!("{block:?}");
+    };
+    // What has a lowered form keeps it, and has no second one.
+    assert!(matches!(set.kind, StatementKind::Set { .. }) && set.plan.is_none());
+    let [added] = planned_block(inner).statements.as_slice() else {
+        panic!("{inner:?}");
+    };
+    assert!(!matches!(added.kind, StatementKind::Typed(_)) && added.plan.is_none());
+    stay_typed(&[tail]);
+    assert!(matches!(
+        tail.plan.as_deref(),
+        Some(StatementKind::Do {
+            effect: Effect::Drop,
+            ..
+        })
+    ));
+    // CTRL-5. What follows a block that always returns is not reached.
+    assert!(matches!(
+        planned_block(leaving).statements[0].kind,
+        StatementKind::Give(_)
+    ));
+    let leaves = |statement: &Statement| {
+        let statements = vec![statement.clone()];
+        Block { statements }.leaves()
+    };
+    assert!(leaves(leaving) && !leaves(block));
+
+    let [_, each, _] = body("fields").statements.as_slice() else {
+        panic!("three statements");
+    };
+    let passes = planned_block(each).statements.iter();
+    let passes = passes.filter(|pass| matches!(pass.kind, StatementKind::Typed(_)));
+    assert_eq!(passes.map(planned_block).count(), 2);
+}
+
 /// EXPR-3, CTRL-6, TIME-6: a `switch` of a hook, and an assignment to a part of a
 /// cell or a `var`, have a plan too. That of a part of `out` stays a publication.
 #[test]
