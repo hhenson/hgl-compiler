@@ -181,6 +181,13 @@ impl MakingPath {
         std::iter::successors(Some(self), |path| path.outer.as_deref()).map(|path| &path.call)
     }
 
+    /// GEN-7p: this path where its outermost call is made inside the instance
+    /// whose path is `outer`.
+    pub(in crate::values) fn inside(&self, outer: &Rc<Self>) -> Rc<Self> {
+        let calls: Vec<_> = self.calls().cloned().collect();
+        (calls.into_iter().rev()).fold(Rc::clone(outer), |outer, call| Self::new(call, Some(outer)))
+    }
+
     /// GEN-7p: copy the path for a new outside call, sharing already copied
     /// tails by their original node identity for this root.
     fn with_root(&self, at: Location, paths: &mut HashMap<*const Self, Rc<Self>>) -> Rc<Self> {
