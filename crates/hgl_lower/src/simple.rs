@@ -626,7 +626,7 @@ impl Operand {
             &crate::calls::DefaultValue::Declared(value),
             false,
         );
-        Some((crate::code::locals(&body), value))
+        Some((crate::code::locals(lowered.program, &body), value))
     }
 }
 

@@ -432,8 +432,7 @@ impl<'a> Writer<'a> {
         depth: usize,
     ) -> String {
         if let Source::Default(scope) = &argument.source {
-            let locals = scope.locals();
-            let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &locals);
+            let mut nested = Writer::ordinary(self.lowered, self.names, self.module, &scope.locals);
             nested.testing = self.testing;
             nested.gives_result = self.gives_result;
             // ERR-5. hgraph has no catch in the caller for such a failure, so the two
