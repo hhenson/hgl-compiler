@@ -376,8 +376,9 @@ const fn minor_units<T>(amount: T) -> i64
 ```
 
 The type's text writes the currency as a string literal, with the escapes
-that `{:?}` gives ([TYPE-18][types], [FMT-5][core-formatting]). A code padded
-with U+0000 is another currency, and its text shows why: `Amount<"GBP\u{0}">`.
+that `{:?}` gives ([TYPE-18][types], [FMT-5][core-formatting]). A feed's
+code padded with U+0000 is a different argument, so it gives a distinct `Amount`
+type, and the text shows the padding: `Amount<"GBP\u{0}">`.
 
 ```hgl
 # GEN-8c, GEN-13. A computed currency gives the same type as its literal.
