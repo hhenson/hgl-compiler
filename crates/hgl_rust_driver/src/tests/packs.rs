@@ -1,6 +1,7 @@
 //! Core's executable cases through the Rust driver. The builder runs this
 //! with the other tests that need Cargo, in hgl-rust-cargo.
 
+use hgl_diagnostics::Diagnostic;
 use hgl_driver::launch::select_tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -55,7 +56,11 @@ fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
     } else {
         run_cases(&chosen, Err("no runnable tests"), false)
     };
-    let files: BTreeSet<_> = sources.files().iter().map(|file| file.name()).collect();
+    let blocked: BTreeMap<_, _> = output
+        .tests
+        .iter()
+        .filter_map(|test| Some((test.identity(), test.blocked.as_ref()?)))
+        .collect();
     chosen
         .into_iter()
         .zip(outcomes)
@@ -66,30 +71,23 @@ fn run_pack(pack: &str, jobs: NonZeroUsize) -> Vec<(String, CaseOutcome)> {
                 details: detail, ..
             } = &mut outcome
             {
-                *detail = reason(without_location(detail, &files));
+                *detail = grouped_reason(detail, blocked.get(&case.identity).copied());
             }
             (case.identity.clone(), outcome)
         })
         .collect()
 }
 
-/// Strip a source location only when its complete path is in the pack's sources.
-fn without_location<'a>(message: &'a str, files: &BTreeSet<&str>) -> &'a str {
-    let located = message.strip_prefix("build: ").unwrap_or(message);
-    // Try the longest prefix first: a path can itself contain a location suffix.
-    for (end, _) in located.rmatch_indices(": ") {
-        let mut place = located[..end].rsplitn(3, ':');
-        let (Some(column), Some(line), Some(path)) = (place.next(), place.next(), place.next())
-        else {
-            continue;
-        };
-        let decimal =
-            |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-        if files.contains(path) && decimal(line) && decimal(column) {
-            return &located[end + ": ".len()..];
-        }
+/// Group the original diagnostic message or the runner's own reason.
+fn grouped_reason(detail: &str, diagnostic: Option<&Diagnostic>) -> String {
+    let Some(diagnostic) = diagnostic else {
+        return reason(detail);
+    };
+    let mut grouped = reason(&diagnostic.message);
+    for note in &diagnostic.notes {
+        write!(grouped, " ({})", reason(note)).unwrap();
     }
-    message
+    grouped
 }
 
 /// Group backtick-quoted names and types, keeping constructs named in refusals.
@@ -145,23 +143,38 @@ fn fixed_construct(before: &str, quoted: &str, after: &str) -> bool {
 }
 
 #[test]
-fn only_locations_in_the_pack_are_stripped() {
-    let files = BTreeSet::from(["a.hgl", "a.hgl:archive/b.hgl", "a.hgl:1:2: b.hgl"]);
-    for located in [
-        "a.hgl:1:2: unsupported",
-        "build: a.hgl:archive/b.hgl:3:4: unsupported",
-        "a.hgl:archive/b.hgl:3:4: unsupported",
-        "a.hgl:1:2: b.hgl:3:4: unsupported",
-        "build: a.hgl:1:2: b.hgl:3:4: unsupported",
-    ] {
-        assert_eq!(without_location(located, &files), "unsupported");
-    }
-    for unlocated in [
-        "build: a.hgl:line:2: unsupported",
-        "could not open a.hgl:1:2: unsupported",
-    ] {
-        assert_eq!(without_location(unlocated, &files), unlocated);
-    }
+fn refusal_buckets_use_the_original_diagnostic_message() {
+    use hgl_diagnostics::{Code, Location};
+    use hgl_source::Span;
+
+    let mut sources = SourceMap::new();
+    let short = sources.add("a.hgl", "module a\n").unwrap();
+    let long = sources.add("a.hgl:1:1: b.hgl", "module b\n").unwrap();
+    let diagnostic = |file, message| {
+        Diagnostic::error(
+            Category::Build,
+            Code::Local("test.unsupported"),
+            Location::new(file, Span::new(0, 1)),
+            message,
+        )
+        .with_note("tracked by an issue")
+    };
+    let short = diagnostic(short, "b.hgl:1:1: unsupported");
+    let long = diagnostic(long, "unsupported");
+    let formatted = CaseOutcome::blocked(&short, &sources);
+    assert_eq!(formatted, CaseOutcome::blocked(&long, &sources));
+    let detail = formatted.reason().unwrap();
+    assert_eq!(
+        grouped_reason(detail, Some(&short)),
+        "b.hgl:1:1: unsupported (tracked by an issue)"
+    );
+    assert_eq!(
+        grouped_reason(detail, Some(&long)),
+        "unsupported (tracked by an issue)"
+    );
+
+    let runner = "could not open a.hgl:1:2: unsupported";
+    assert_eq!(grouped_reason(runner, None), runner);
 }
 
 #[test]
