@@ -12,6 +12,9 @@
 //!   (FN-15), and a `ref` mark one of a node (FN-16);
 //! * a named operator requirement is supplied types, not a value or a
 //!   set (GEN-16).
+//!
+//! It also reads each `requires` clause into a typed tree, in `requires`
+//! (GEN-3).
 
 use std::collections::HashMap;
 
@@ -30,6 +33,8 @@ use crate::{codes, error};
 
 mod native;
 pub(crate) use native::Relation;
+mod requires;
+pub(crate) use requires::read_requires;
 
 /// RUN-3: the `run.position` report itself, at the word of a `run`
 /// (`run` true) or an `eval`, shared by signature checks and body typing.

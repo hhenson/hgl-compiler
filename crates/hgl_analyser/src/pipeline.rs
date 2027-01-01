@@ -563,6 +563,9 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics, test
     laws::check_properties(program, store, diagnostics);
     signatures::check_shapes(program, diagnostics, tests);
     signatures::check_parameters(program, store, values::native_relation, diagnostics);
+    // GEN-3: once the types and constants in the clauses are settled.
+    let requires = signatures::read_requires(program);
+    program.keep_requires(requires);
 }
 
 /// The semantic passes take only builder output, including TST-13 omissions

@@ -181,6 +181,7 @@ fn push_module(program: &mut Program, path: String, entries: Vec<Entry>) {
         decided: Default::default(),
         details: Vec::new(),
         dependent_packs: Default::default(),
+        requires: Vec::new(),
         bodies: Vec::new(),
         test_bodies: Vec::new(),
         constants: Vec::new(),

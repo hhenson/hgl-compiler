@@ -4186,19 +4186,47 @@ pub(crate) fn value_offer_eligible(
 /// declaration's generic parameters. `None` where an operand is no
 /// compile-time constant, or one not worked out.
 pub(crate) fn equal(left: (OwnerId, Use), right: (OwnerId, Use), scope: &Scope) -> Option<bool> {
-    let operator = BinaryOperator::Equal;
-    let read = |used| {
-        let node = at(scope.program, used).ok()?;
-        Some((node, value(node, None, scope).ok()?))
-    };
-    let value = match equated(operator, read(left)?, read(right)?, scope) {
-        Ok((left, right)) => combined(operator, &left.value, &right.value),
+    let value = match equated_as_written(left, right, scope)? {
+        Ok((left, right)) => combined(BinaryOperator::Equal, &left.value, &right.value),
         Err(settled) => settled.value,
     };
     match value {
         ConstantValue::Bool(equal) => Some(equal),
         _ => None,
     }
+}
+
+/// [`equated`] of two operands of `==` read where they are written. `None`
+/// where one is no compile-time constant.
+fn equated_as_written(
+    left: (OwnerId, Use),
+    right: (OwnerId, Use),
+    scope: &Scope,
+) -> Option<Result<(Typed, Typed), Box<Typed>>> {
+    let read = |used| {
+        let node = at(scope.program, used).ok()?;
+        Some((node, value(node, None, scope).ok()?))
+    };
+    Some(equated(
+        BinaryOperator::Equal,
+        read(left)?,
+        read(right)?,
+        scope,
+    ))
+}
+
+/// GEN-3: the values that [`equal`] compares, known but for the generic
+/// parameters in them. `None` where either is not, where a member is of no
+/// known enum (TYPE-7), and where no `==` takes the two (OPS-2).
+pub(crate) fn compared_operands(
+    left: (OwnerId, Use),
+    right: (OwnerId, Use),
+    scope: &Scope,
+) -> Option<(ConstantValue, ConstantValue)> {
+    let (left, right) = equated_as_written(left, right, scope)?.ok()?;
+    let told =
+        |value: &ConstantValue| worked_out(value) && !contains_unknown(value) && !implies(value);
+    (told(&left.value) && told(&right.value)).then_some((left.value, right.value))
 }
 
 /// GEN-3: evaluate a Boolean connective. A missing operand is distinct
