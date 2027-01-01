@@ -731,7 +731,7 @@ struct SelectedChildForward {
                 publisher<S>::whole(out, checked_whole(source), std::source_location::current());
             } else {
                 withdraw_lost(output, source.base());
-                forward_change(output, source.base());
+                hglrt::detail::forward_change(output, source.base());
             }
         } else if (output.valid()) {
             static_cast<void>(output.begin_mutation(output.evaluation_time()).invalidate());

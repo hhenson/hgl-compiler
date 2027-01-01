@@ -344,7 +344,7 @@ struct CaptureResult {
         } else if (value.valid() && value.modified()) {
             if (value.schema()->kind == hgraph::TSTypeKind::TS ||
                 value.schema()->kind == hgraph::TSTypeKind::REF) {
-                forward_change(held, value);
+                hglrt::detail::forward_change(held, value);
             } else if (state.following) {
                 keyed_detail::forward_map_entry(held, value);
             } else {
