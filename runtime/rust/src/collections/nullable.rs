@@ -223,6 +223,14 @@ impl<R: RecordOf> NullRecord<R> {
         (!self.null).then_some(&self.of)
     }
 
+    /// The same record, with what `of` makes of that of the V.
+    pub fn with(&self, of: impl FnOnce(&R) -> R) -> Self {
+        Self {
+            null: self.null,
+            of: of(&self.of),
+        }
+    }
+
     /// The text of a record (`docs/architecture/runner.md`).
     pub fn to_text(&self) -> String {
         let (change, held) = self.of.texts();

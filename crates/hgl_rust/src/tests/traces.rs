@@ -46,17 +46,17 @@ test right { assert eval passed(x: [1]) == [twice(4)] }
             "test.reach(1);",
             "let cell2: i64 = (||",
             ")()?;",
-            "let _seen = test.keep::<i64>(1, None, |wiring, _started| {",
+            "let _seen = test.keep::<i64>(1, None, ::hgl_test_host::Kept::Whole, |wiring, _started| {",
             "let cell0: i64 = match (||",
             "Err(fault) => { wiring.fail(fault); return; } };",
             "let cell1: i64 = match (||",
             "let input0 = wiring.replay::<i64>(vec![(0, cell0), (1, 5)]);",
             "let input1 = wiring.replay::<i64>(vec![(0, cell1)]);",
-            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell2)], negated: false, left: true })?;",
+            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell2)], negated: false, left: true, within: None })?;",
             "pub fn right(",
-            "let _seen = test.keep::<i64>(1, None, |wiring, _started| {",
+            "let _seen = test.keep::<i64>(1, None, ::hgl_test_host::Kept::Whole, |wiring, _started| {",
             "let cell0: i64 = (||",
-            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell0)], negated: false, left: false })?;",
+            "_seen.expect(::hgl_test_host::Expected { cells: &[(0, cell0)], negated: false, left: false, within: None })?;",
         ],
     );
 }
@@ -117,7 +117,7 @@ fn a_computed_time_counts_from_the_start_of_the_run() {
             "let _started = _seen.start();",
             "::hgl_test_host::ordered_times(&[((cell2.micros() - _started), crate::at(",
             "cells: &[((cell2.micros() - _started), 1)]",
-            "test.keep::<i64>(3, None, |wiring, _started| {",
+            "test.keep::<i64>(3, None, ::hgl_test_host::Kept::Change, |wiring, _started| {",
             "let cell3: ::hgl_value_rules::temporal::Duration = match",
             "vec![(cell3.micros(), 5)]",
             "vec![((1767605400000000 - _started), 1)]",
@@ -144,15 +144,15 @@ fn a_recording_is_kept_and_read() {
     in_order(
         &text,
         &[
-            "let seen = test.keep::<i64>(1, None, |wiring, _started| {",
+            "let seen = test.keep::<i64>(1, None, ::hgl_test_host::Kept::Whole, |wiring, _started| {",
             "let again = seen.clone();",
             "test.reach(3);",
-            "seen.expect(::hgl_test_host::Expected { cells: &[(0, 1), (1, 2)], negated: false, left: false })?;",
-            "again.compare(&seen, true)?;",
-            "let _right = test.keep::<i64>(5, None, |wiring, _started| {",
+            "seen.expect(::hgl_test_host::Expected { cells: &[(0, 1), (1, 2)], negated: false, left: false, within: None })?;",
+            "again.compare(&seen, true, None)?;",
+            "let _right = test.keep::<i64>(5, None, ::hgl_test_host::Kept::Change, |wiring, _started| {",
             "let cell0 = match seen.replayed(_started, crate::at(",
             "let input0 = wiring.replay::<i64>(cell0);",
-            "seen.compare(&_right, false)?;",
+            "seen.compare(&_right, false, None)?;",
             "test.keep::<::std::option::Option<i64>>(6, None,",
             "cell1.into_iter().map(|(time, value)| (time, Some(value))).collect()",
             "seen.publications()",
@@ -398,6 +398,61 @@ fn a_computed_value_of_endless_parts_is_refused_at_once() {
     );
 }
 
+/// TST-4, TST-16, EXPR-13: a kept recording is compared after the options, with cells on
+/// either side or with another recording. The options are checked before the times of cells. Results of one type share a record type.
+#[test]
+fn a_kept_trace_is_compared_after_the_options() {
+    let text = written(
+        "struct Quote { bid: f64 }
+fn price(x: f64) -> f64 => x
+fn same(q: Quote) -> Quote => q
+const fn half(x: f64) -> f64 => x / 2.0
+test cells {
+    let seen = eval price(x: [1.0])
+    assert seen =={abs: 0.5} [half(2.0)]
+    assert [half(3.0)] !={rel: 0.25} seen
+}
+test parts {
+    let seen = eval same(q: [Quote(bid: 1.0)])
+    assert seen =={abs: 0.5} eval same(q: [Quote(bid: 1.5)])
+}
+test times {
+    var t = 1us
+    assert eval price(x: [0us: 1.0]) =={abs: 0.5} [t: 1.0]
+}
+",
+    );
+    in_order(
+        &text,
+        &[
+            "pub fn cells(",
+            "let temp1: f64 = 0.5_f64;",
+            "let cell0: f64 = (||",
+            "let _started = seen.start();",
+            "seen.expect(::hgl_test_host::Expected { cells: &[(0, cell0)], negated: false, left: false, \
+             within: Some(::hgl_test_host::Within { abs: temp1, rel: 0.0,",
+            "let cell1: f64 = (||",
+            "let temp1: f64 = 0.25_f64;",
+            "seen.expect(::hgl_test_host::Expected { cells: &[(0, cell1)], negated: true, left: true, \
+             within: Some(::hgl_test_host::Within { abs: 0.0, rel: temp1,",
+            "pub fn parts(",
+            "let temp1: f64 = 0.5_f64;",
+            "seen.compare(&_right, false, Some(::hgl_test_host::Within { abs: temp1, rel: 0.0,",
+            "pub fn times(",
+            "let temp1: f64 = 0.5_f64;",
+            "let _started = _left.start();",
+            "let _within = Some(::hgl_test_host::Within { abs: temp1, rel: 0.0,",
+            "::hgl_test_host::Within::check(_within.as_ref())?;",
+            "::hgl_test_host::ordered_times(&[(",
+            "_left.expect(::hgl_test_host::Expected {",
+            "within: _within })?;",
+        ],
+    );
+    let parts = text.split_once("pub fn parts(").unwrap().1;
+    let parts = parts.split_once("pub fn times(").unwrap().0;
+    assert_eq!(parts.matches("struct Entry").count(), 1, "{parts}");
+}
+
 /// TST-4, TST-5, TST-16 and CEVAL-2: each form that stays is named where it stands, with its
 /// name in the catalogue.
 #[test]
@@ -412,10 +467,6 @@ test replayed {{
     let seen = eval kept(ids: [{{1,}}])
     eval kept(ids: seen)
 }}
-test compared {{
-    let seen = eval kept(ids: [{{1,}}])
-    assert seen == eval kept(ids: [{{1,}}])
-}}
 "
     ));
     let said: Vec<_> = said.iter().map(|(name, said)| (*name, &**said)).collect();
@@ -429,10 +480,6 @@ test compared {{
             (
                 Some("TRACE_UNWRITTEN"),
                 "14: a trace that is not written out"
-            ),
-            (
-                Some("COMPARED_RECORDINGS"),
-                "18: a comparison of two recordings that are not of one scalar"
             ),
         ]
     );

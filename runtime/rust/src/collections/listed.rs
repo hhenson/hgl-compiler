@@ -4,12 +4,15 @@
 
 use std::fmt::Write as _;
 
-use super::{changed, dict_literal, holding, same_entries, same_members, set_literal};
+use super::{
+    changed, close_entries, dict_literal, holding, same_entries, same_members, set_literal,
+};
 use crate::memory::Stored;
 use crate::piece::{Cx, Fault, Place};
 use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::Dict;
+use crate::tolerance::Tolerance;
 use crate::types::Value;
 use crate::views::{In, Out};
 
@@ -110,12 +113,37 @@ impl<V: Stored + Clone> ListRecord<V> {
 
 impl<V: Value + PartialEq> ListRecord<V> {
     /// Whether it is what `cell` expects: a whole value is held to what the list holds,
-    /// and a change to its change (TST-5).
-    pub fn meets(&self, cell: &ListEdit<V>) -> bool {
+    /// and a change to its change (TST-5). Each number of an element is held to the
+    /// one expected `within` the tolerance, and a position and a size exactly (TST-4).
+    pub fn meets(&self, cell: &ListEdit<V>, within: &mut Tolerance) -> bool {
         match cell {
-            ListEdit::Whole(elements) => self.held.as_ref() == Some(elements),
-            ListEdit::Delta(delta) => self.change == *delta,
+            ListEdit::Whole(elements) => {
+                let held = self.held.as_ref();
+                held.is_some_and(|held| held.close(elements, within))
+            }
+            ListEdit::Delta(delta) => self.changed_by(delta, within),
         }
+    }
+
+    /// The record without what is held, as [`Record`](super::Record) has it.
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+        }
+    }
+
+    /// Whether `other`, of another recording, has the same change, each number of an
+    /// element `within` the tolerance (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.changed_by(&other.change, within)
+    }
+
+    fn changed_by(&self, delta: &ListDelta<V>, within: &mut Tolerance) -> bool {
+        let (seen, expected) = (&self.change.updated, &delta.updated);
+        self.change.size_modified == delta.size_modified
+            && same_members(&self.change.removed, &delta.removed)
+            && close_entries(seen, expected, within, |position| *position, V::close)
     }
 
     /// The text of a record (`docs/architecture/runner.md`).

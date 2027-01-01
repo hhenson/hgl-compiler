@@ -273,7 +273,7 @@ pub(crate) fn statements_in_graph(
 pub(crate) enum Code<'a> {
     /// TST-3. Its ordinary statements.
     Block(&'a Block),
-    /// TST-4. The condition of an assertion.
+    /// TST-4. The condition of an assertion, or an option of a comparison in one.
     Condition(&'a Value),
 }
 

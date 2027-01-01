@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock};
 
+use hgl_diagnostics::nearest::Allowance;
 use hgl_diagnostics::{Category, Diagnostics, Location, Severity};
 use hgl_program::lookup::CoreScope;
 use hgl_source::Span;
@@ -21,8 +22,8 @@ use crate::ParsedFile;
 use crate::rejection_cases::{ModuleTests, ProgramKeys, Surviving};
 use crate::{
     Program, assemble, body, channel_sites, cycles, declare, declared, documentation, error_codes,
-    expected_calls, forms, imports, laws, open_calls, phases, pools, read, resolve, selections,
-    services, signatures, store_keys, test_candidates, trace_order, values, warnings,
+    expected_calls, forms, imports, laws, near_names, open_calls, phases, pools, read, resolve,
+    selections, services, signatures, store_keys, test_candidates, trace_order, values, warnings,
 };
 
 /// What an analysis is made for: whose candidates it sees (TST-1), and
@@ -54,6 +55,9 @@ struct Asked<'a> {
     /// Whether this is one reading of several of a program (UNIT-14). What the
     /// form of the source alone decides is then reported beside them, once.
     apart: bool,
+    /// What the search for near names may still cost, where this is one of
+    /// several readings of a program.
+    allowance: Option<&'a Allowance>,
 }
 
 impl From<View> for Asked<'_> {
@@ -64,6 +68,7 @@ impl From<View> for Asked<'_> {
             surviving: None,
             needed: None,
             apart: false,
+            allowance: None,
         }
     }
 }
@@ -551,7 +556,8 @@ fn prepare_signatures(program: &mut Program, diagnostics: &mut Diagnostics) {
     if read::normalize_struct_arguments(program) || resolved {
         declared::refresh_members(program);
     }
-    // OPS-2, UNIT-13: a type whose argument compares two struct constants.
+    // OPS-2, UNIT-13: each type whose argument compares two struct constants,
+    // in a declaration, a body or a generic argument.
     if values::settle_declared_comparisons(program) {
         declared::refresh_members(program);
     }
@@ -583,6 +589,7 @@ fn analyse_store(
     asked: Asked<'_>,
 ) -> (Program, ProgramKeys) {
     let unbound = store;
+    let own_allowance = Allowance::default();
     let view = asked.view;
     let tests = view != View::Production;
     let (mut program, before_bodies) =
@@ -652,6 +659,14 @@ fn analyse_store(
     values::warn_unmatched(&program, diagnostics);
     crate::key_types::warn_unstable_keys(&program, diagnostics);
     diagnostics.publish_warnings();
+    // Every report of this analysis is made. The names are looked for in the
+    // store they were resolved in, before the test declarations go.
+    if separate || alone {
+        // Independent readings replace these below.
+        diagnostics.truncate(before_bodies);
+    }
+    let allowance = asked.allowance.unwrap_or(&own_allowance);
+    near_names::suggest(&program, unbound, allowance, diagnostics);
     if !tests {
         test_candidates::omit_test_artifacts(&mut program);
     }
@@ -659,14 +674,14 @@ fn analyse_store(
         // UNIT-14, GEN-5: retain common assembly and import reports, including
         // collisions between applications. A size, generic argument or label
         // may already have been judged against the first application's value.
-        // Replace those reports with the ones from independent readings.
-        diagnostics.truncate(before_bodies);
+        // Those reports are gone: the ones from independent readings follow.
         let apart = Apart {
             unbound,
             asked: Asked {
                 reports: None,
                 needed: None,
                 apart: true,
+                allowance: Some(allowance),
                 ..asked
             },
             analyse: &|single, asked, local| {
@@ -941,8 +956,8 @@ fn core_ties_follow_witnesses_and_requirements() {
         impl const fn choose<T>(a: i64, b: T) -> i64 requires helper(T) -> i64 => 1\n\
         impl const fn choose<T>(a: T, b: i64) -> i64 requires helper(T) -> i64 => 2\n\
         export operator pick<T>(x: i64) -> i64 requires T in enum\n\
-        impl const fn pick(x: i64) -> i64 => 0\n\
-        impl const fn pick(x: i64) -> i64 => 1\n\
+        impl const fn pick<T>(x: i64) -> i64 => 0\n\
+        impl const fn pick<T>(x: i64) -> i64 => 1\n\
         export operator narrow<A, B>(a: A, b: B) -> i64\n\
         impl const fn narrow<B>(a: i64, b: B) -> i64 => 1\n\
         export operator amb<A, B>(a: A, b: B) -> i64\n\

@@ -252,10 +252,18 @@ fn expression_writes(value: &Expr, out: Out<'_>) -> Writes {
         | ExprKind::Index {
             base: left,
             index: right,
-        }
-        | ExprKind::TraceCompare { left, right, .. } => {
-            expression_writes(left, out).followed_by(expression_writes(right, out))
-        }
+        } => expression_writes(left, out).followed_by(expression_writes(right, out)),
+        ExprKind::TraceCompare {
+            left,
+            within,
+            right,
+            ..
+        } => within
+            .iter()
+            .fold(expression_writes(left, out), |writes, entry| {
+                writes.followed_by(expression_writes(&entry.value, out))
+            })
+            .followed_by(expression_writes(right, out)),
         ExprKind::PackedEndpoint { inputs, .. }
         | ExprKind::Tuple(inputs)
         | ExprKind::Sequence(inputs) => inputs.iter().fold(Writes::NONE, |writes, entry| {

@@ -23,6 +23,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
   ([GEN-4][generics], [GEN-5][generics]).
 - A source identity comparison supplies a Boolean generic argument from
   a named constant and an inline constructor ([GEN-8][generics]).
+- Struct types that take a whole `Quote`, or a value whose type is another
+  parameter, as an argument ([GEN-2][generics], [GEN-8][generics]).
 - A generic value function, `larger<T>`, with a named operator
   requirement `requires lt_(T, T) -> bool` ([FN-1][functions],
   [GEN-3][generics], [GEN-7][generics], [GEN-16][generics]).
@@ -49,7 +51,8 @@ changed. And it compares quotes by price, and trades of one kind by size.
   [TYPE-18][types], [FMT-5][core-formatting]).
 - Explicit generic arguments on a call, `summary<Money>(...)`, and a list of
   constants given as a setting in the call's braces, `opening_batch{X: [...]}()`
-  ([GEN-8][generics]).
+  ([GEN-8][generics]). An operator whose candidate only a written type
+  chooses, `smallest_note<Amount<"GBP">>()` ([GEN-6][generics]).
 - A generic loop over a struct's fields, `for name in before`, that
   reads the same field of a second value with `getattr_(after, name)`
   ([CTRL-15][control], [GEN-19][generics]), under an `each` requirement
@@ -467,6 +470,37 @@ test amounts_carry_their_currency {
         entries
     })
     assert convert<str>(amounts) == "set<Money with key {type, .currency, .minor}>"
+}
+```
+
+The smallest note of a currency is chosen by a type alone. No parameter and no
+result of `smallest_note` names `Held`, so the call writes it, and each
+candidate declares it by the same name ([GEN-6][generics], [GEN-8][generics]).
+In `left_in_coins` each instance chooses for its own currency
+([GEN-7][generics]).
+
+```hgl
+# GEN-6, GEN-8d. No parameter and no result names Held, so a candidate takes it
+# by that name, and the call says which amounts the desk holds.
+operator smallest_note<Held>() -> i64
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"GBP">
+    => 500
+
+impl const fn smallest_note<Held>() -> i64
+    requires Held == Amount<"USD">
+    => 100
+
+/** The minor units left over once an amount is paid out in notes. */
+const fn left_in_coins<Held>(amount: Held) -> i64
+    requires Held in {Amount<"GBP">, Amount<"USD">}
+    => amount.minor % smallest_note<Held>()
+
+test notes_follow_the_currency {
+    assert smallest_note<Amount<base_currency()>>() == 500
+    assert left_in_coins(Amount<"GBP">(minor: 1230)) == 230
+    assert left_in_coins(Amount<"USD">(minor: 1230)) == 30
 }
 ```
 
@@ -984,6 +1018,35 @@ test quotes_compare_by_their_own_equality_inside_values {
     assert lots_between<((150 <=> 151) == .equivalent)>(10) == 10
     let agreed: VenueTrade<true> = trade_at<NORTH_OPEN>(10)
     assert agreed.lots == 10
+}
+```
+
+A trade's type can hold the whole opening quote, so `opening_cost` reads the
+price from the type and a trade stores only its lots ([GEN-8][generics],
+[UNIT-13][units]). The type of a fee follows the type of the lots: the `2` in
+`FeeTrade<f64, 2>` is `2.0` ([GEN-2][generics], [GEN-13a][generics],
+[EXPR-5][expressions]).
+
+```hgl
+# GEN-8, UNIT-13: a whole quote is part of the trade's type.
+/** A trade done at an opening quote, which its type holds. */
+struct OpeningTrade<const opening: Quote> { lots: i64 }
+
+/** What a trade at an opening quote costs, in minor units. */
+const fn opening_cost<const opening: Quote>(trade: OpeningTrade<opening>) -> i64 =>
+    opening.price.minor * trade.lots
+
+# GEN-2, GEN-13a: the fee has the type that T is given.
+/** Lots that carry a fee for each, in the number type of the lots. */
+struct FeeTrade<T, const fee: T> { lots: T }
+
+/** The fee due on fractional lots. */
+const fn fee_due<const fee: f64>(trade: FeeTrade<f64, fee>) -> f64 => trade.lots * fee
+
+test the_type_of_a_trade_fixes_its_quote_and_its_fee {
+    let trade = OpeningTrade<NORTH_OPEN>(lots: 10)
+    assert opening_cost(trade) == 1500
+    assert fee_due(FeeTrade<f64, 2>(lots: 2.5)) == 5.0
 }
 ```
 

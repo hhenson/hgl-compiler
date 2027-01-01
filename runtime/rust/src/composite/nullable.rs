@@ -133,9 +133,18 @@ impl<P: EntryParts, D: Described> PartsOrNull<P, D> {
         Self { null: false, of }
     }
 
-    /// Whether the publication meets the written expectation.
-    pub fn meets(&self, expected: &Self) -> bool {
-        self.null == expected.null && (self.null || self.of.meets(&expected.of))
+    /// The publication without the whole V, as [`PartsRecord`] has it (TST-16).
+    pub fn change_alone(&self) -> Self {
+        Self {
+            null: self.null,
+            of: self.of.change_alone(),
+        }
+    }
+
+    /// Whether the publication meets the written expectation, each number of a V `within`
+    /// the tolerance (TST-4).
+    pub fn meets(&self, expected: &Self, within: &mut crate::Tolerance) -> bool {
+        self.null == expected.null && (self.null || self.of.meets(&expected.of, within))
     }
 
     /// The text of a record (`docs/architecture/runner.md`).

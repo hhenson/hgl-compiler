@@ -23,6 +23,7 @@ use crate::replay::Publishes;
 use crate::stored::registered;
 use crate::table::endpoint::{Dict, Key};
 use crate::table::set::Set;
+use crate::tolerance::Tolerance;
 use crate::types::Value;
 use crate::views::{In, Out, Time};
 
@@ -209,11 +210,22 @@ pub type SetRecord<K> = Record<SetDelta<K>, K>;
 /// What a dictionary published in one cycle.
 pub type DictRecord<K, V> = Record<DictDelta<K, V>, (K, V)>;
 
+impl<D: Clone, E> Record<D, E> {
+    /// The record without what is held: all that a comparison of two recordings reads
+    /// (TST-16).
+    pub fn change_alone(&self) -> Self {
+        Self {
+            change: self.change.clone(),
+            held: None,
+        }
+    }
+}
+
 impl<K: Key> SetRecord<K> {
     /// Whether it is what `cell` expects. TST-5: "A cell written as a `delta<T>` is
     /// compared with the delta its tuple holds, and one written as a T with the value
-    /// the result holds".
-    pub fn meets(&self, cell: &SetEdit<K>) -> bool {
+    /// the result holds". A member is exact (TST-4), so no tolerance is asked.
+    pub fn meets(&self, cell: &SetEdit<K>, _: &mut Tolerance) -> bool {
         match cell {
             SetEdit::Whole(members) => {
                 let held = self.held.as_ref();
@@ -221,6 +233,11 @@ impl<K: Key> SetRecord<K> {
             }
             SetEdit::Delta(delta) => self.change == *delta,
         }
+    }
+
+    /// Whether `other`, of another recording, has the same change (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, _: &mut Tolerance) -> bool {
+        self.change == other.change
     }
 
     /// The text of a record (`docs/architecture/runner.md`).
@@ -231,27 +248,41 @@ impl<K: Key> SetRecord<K> {
 }
 
 /// TST-5, for a dictionary whose change has a `C` for an entry that holds a `V`.
-impl<K: Eq + Hash, V: PartialEq, C: PartialEq> Record<DictDelta<K, C>, (K, V)> {
+/// `close` says whether two of them are equal `within` the tolerance (TST-4).
+impl<K: Key, V, C> Record<DictDelta<K, C>, (K, V)> {
     /// Whether the dictionary holds these entries, as far as it was asked for them.
-    fn holds(&self, entries: &[(K, V)]) -> bool {
+    fn holds(&self, entries: &[(K, V)], within: &mut Tolerance, close: Close<V>) -> bool {
         let held = self.held.as_ref();
-        held.is_some_and(|held| same_entries(held, entries))
+        held.is_some_and(|held| close_entries(held, entries, within, K::literal, close))
     }
 
     /// Whether it published this change.
-    fn changed_by(&self, delta: &DictDelta<K, C>) -> bool {
-        same_entries(&self.change.updated, &delta.updated)
-            && same_members(&self.change.removed, &delta.removed)
+    fn changed_by(&self, delta: &DictDelta<K, C>, within: &mut Tolerance, close: Close<C>) -> bool {
+        same_members(&self.change.removed, &delta.removed)
+            && close_entries(
+                &self.change.updated,
+                &delta.updated,
+                within,
+                K::literal,
+                close,
+            )
     }
 }
 
 impl<K: Key, V: Value + PartialEq> DictRecord<K, V> {
-    /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set.
-    pub fn meets(&self, cell: &DictEdit<K, V>) -> bool {
+    /// Whether it is what `cell` expects, as [`SetRecord`] has it of a set, each
+    /// number of a value `within` the tolerance (TST-4).
+    pub fn meets(&self, cell: &DictEdit<K, V>, within: &mut Tolerance) -> bool {
         match cell {
-            DictEdit::Whole(entries) => self.holds(entries),
-            DictEdit::Delta(delta) => self.changed_by(delta),
+            DictEdit::Whole(entries) => self.holds(entries, within, V::close),
+            DictEdit::Delta(delta) => self.changed_by(delta, within, V::close),
         }
+    }
+
+    /// Whether `other`, of another recording, has the same change, each number of a value
+    /// `within` the tolerance (TST-4, TST-16).
+    pub fn same_change(&self, other: &Self, within: &mut Tolerance) -> bool {
+        self.changed_by(&other.change, within, V::close)
     }
 
     /// The text of a record (`docs/architecture/runner.md`).
@@ -346,6 +377,62 @@ pub fn same_entries<K: Eq + Hash, V: PartialEq>(one: &[(K, V)], other: &[(K, V)]
         entries.iter().map(|(key, value)| (key, value)).collect()
     }
     by_key(one) == by_key(other)
+}
+
+/// How two values of one type are held to each other (TST-4): what was published, what
+/// is expected, and the tolerance of their numbers.
+type Close<V> = fn(&V, &V, &mut Tolerance) -> bool;
+
+/// Whether two dictionaries have the same keys, each with a value that is `close`
+/// (TST-4). Of the values that are not, the tolerance keeps the numbers of the first by
+/// the `order` of its key.
+fn close_entries<K: Eq + Hash, V, O: Ord>(
+    seen: &[(K, V)],
+    expected: &[(K, V)],
+    within: &mut Tolerance,
+    order: fn(&K) -> O,
+    close: Close<V>,
+) -> bool {
+    let seen: HashMap<&K, &V> = seen.iter().map(|(key, value)| (key, value)).collect();
+    let expected: HashMap<&K, &V> = expected.iter().map(|(key, value)| (key, value)).collect();
+    if seen.len() != expected.len() || !seen.keys().all(|key| expected.contains_key(key)) {
+        return false;
+    }
+    let pairs = seen.into_iter().map(|entry| (entry, expected[entry.0]));
+    close_pairs(
+        pairs,
+        within,
+        |(key, _)| order(key),
+        |(_, value), expected, within| close(value, expected, within),
+    )
+}
+
+/// Whether each two entries of one key, the one published and what is expected of it, are
+/// `close` (TST-4). Of those that are not, the tolerance keeps the numbers of the first by
+/// the `order` of its key, which is that of a dictionary's text. Every comparison of
+/// dictionaries names its mismatch so.
+pub(crate) fn close_pairs<A: Copy, B, O: Ord>(
+    pairs: impl IntoIterator<Item = (A, B)>,
+    within: &mut Tolerance,
+    order: impl Fn(A) -> O,
+    close: impl Fn(A, B, &mut Tolerance) -> bool,
+) -> bool {
+    let mut first = None;
+    for (seen, expected) in pairs {
+        if close(seen, expected, within) {
+            continue;
+        }
+        let apart = within.take_apart();
+        let place = order(seen);
+        if first.as_ref().is_none_or(|(before, _)| place < *before) {
+            first = Some((place, apart));
+        }
+    }
+    let Some((_, apart)) = first else {
+        return true;
+    };
+    within.put_apart(apart);
+    false
 }
 
 /// The two values of each key of `one`, in its order: for values that Rust's `==` does
@@ -504,7 +591,7 @@ mod tests {
         )
     }
 
-    fn change(updated: &[(i64, i64)], removed: &[i64]) -> DictDelta<i64, i64> {
+    fn change<K: Clone, V: Clone>(updated: &[(K, V)], removed: &[K]) -> DictDelta<K, V> {
         DictDelta {
             updated: updated.to_vec(),
             removed: removed.to_vec(),
@@ -717,7 +804,10 @@ mod tests {
             out.apply(change(&[(4, 8)], &[5]), AT).unwrap();
             drop(out);
             let seen = Book::observe(In::new(&place, 3), false).unwrap();
-            assert!(seen.meets(&DictEdit::Delta(change(&[(3, 7), (4, 8)], &[5]))));
+            assert!(seen.meets(
+                &DictEdit::Delta(change(&[(3, 7), (4, 8)], &[5])),
+                &mut Tolerance::default()
+            ));
             let updated = counts();
             assert_eq!(updated.walked, 0);
             Book::observe(In::new(&place, 3), true).unwrap();
@@ -787,6 +877,33 @@ mod tests {
         assert!(by_key(&[(1, 'a')], &[(2, 'a')]).eq([None]));
     }
 
+    /// TST-4. Of the values that are not close, the one whose key has the first text is
+    /// named, where that key is the start of another too.
+    #[test]
+    fn the_first_key_by_its_text_is_named() {
+        fn apart<K: Key>(seen: &[(K, f64)], expected: &[(K, f64)]) -> Option<(String, String)> {
+            let seen = DictRecord {
+                change: change(seen, &[]),
+                held: None,
+            };
+            let mut half = Tolerance::new(0.5, 0.0);
+            assert!(!seen.meets(&DictEdit::Delta(change(expected, &[])), &mut half));
+            half.take_apart()
+        }
+
+        let named = apart(&[(10, 2.0), (1, 1.0)], &[(10, 3.0), (1, 4.0)]);
+        assert_eq!(named, Some(("1.0".into(), "4.0".into())));
+
+        // LEX-12. The text of a key is its literal: `09:30:01Z` is before `09:30Z`.
+        let at = |micros| hgl_value_rules::temporal::DateTime::from_micros(micros).unwrap();
+        let (opening, later) = (at(34_200_000_000), at(34_201_000_000));
+        let named = apart(
+            &[(opening, 1.0), (later, 2.0)],
+            &[(opening, 4.0), (later, 5.0)],
+        );
+        assert_eq!(named, Some(("2.0".into(), "5.0".into())));
+    }
+
     /// TST-5. A whole cell is held to what the result holds, and a delta to its change.
     /// A record without what is held meets no whole cell.
     #[test]
@@ -796,12 +913,20 @@ mod tests {
             held: Some(vec![(3, 30), (1, 10)]),
         };
         let whole = |entries: &[(i64, i64)]| DictEdit::Whole(entries.to_vec());
-        assert!(seen.meets(&whole(&[(1, 10), (3, 30)])));
-        assert!(!seen.meets(&whole(&[(1, 10)])));
-        assert!(seen.meets(&DictEdit::Delta(change(&[(1, 10)], &[2]))));
-        assert!(!seen.meets(&DictEdit::Delta(change(&[(1, 10)], &[]))));
-        seen.held = None;
-        assert!(!seen.meets(&whole(&[(1, 10), (3, 30)])));
+        assert!(seen.meets(&whole(&[(1, 10), (3, 30)]), &mut Tolerance::default()));
+        assert!(!seen.meets(&whole(&[(1, 10)]), &mut Tolerance::default()));
+        assert!(seen.meets(
+            &DictEdit::Delta(change(&[(1, 10)], &[2])),
+            &mut Tolerance::default()
+        ));
+        assert!(!seen.meets(
+            &DictEdit::Delta(change(&[(1, 10)], &[])),
+            &mut Tolerance::default()
+        ));
+        let alone = seen.change_alone();
+        assert!(alone.same_change(&seen, &mut Tolerance::default()));
+        seen = alone;
+        assert!(!seen.meets(&whole(&[(1, 10), (3, 30)]), &mut Tolerance::default()));
         assert_eq!(
             [1, 2].map(|now| Held::At(vec![2, 5]).at(now)),
             [false, true]

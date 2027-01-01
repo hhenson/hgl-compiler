@@ -9,13 +9,14 @@ use crate::body::terms::{Literal, Term};
 use crate::body::{Site, TokenSite};
 use crate::declared::MemberTypes;
 use crate::hir::{self, Expr, ExprKind, Hook, Value, ValueCategory};
+use crate::near_names::{among_call, call_site};
 use crate::program::Program;
 use crate::values::SourceUse;
 use crate::values::operands::SourceOperands;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use hgl_diagnostics::{Category, Location, Severity};
+use hgl_diagnostics::{Category, Location, Section, Severity};
 
 use super::Typer;
 use super::dependent_packs::given_generic;
@@ -670,6 +671,26 @@ impl<'a> Typer<'a> {
             .0
     }
 
+    /// Says which names the spreads of the call `list` give, `names`, for its
+    /// unknown names reported after the first `from` (FN-19). A body that is
+    /// read before its packs are known says so of positional packs alone.
+    pub(super) fn note_forwarded(&mut self, from: usize, list: &SourceUse, names: Vec<String>) {
+        if self.results.diagnostics.len() == from || list.spreads().next().is_none() {
+            return;
+        }
+        let known = self.env.inputs.pack_inputs.is_some()
+            || list.spreads().all(|spread| {
+                self.source_local(&spread.ungrouped())
+                    .and_then(|local| self.parameter_pack(self.pack_origin(local)))
+                    .is_some_and(|parameter| parameter.pack == Some(Pack::Positional))
+            });
+        if known {
+            let site = call_site(list.owner, list.used);
+            let reports = &mut self.results.diagnostics;
+            reports.name_forwarded(from, site, names);
+        }
+    }
+
     /// A dependent named pack takes the remaining positional arguments
     /// as well as names. Their callback slots are settled separately (FN-8).
     /// `dependent` is that pack's slot and its function's.
@@ -720,6 +741,7 @@ impl<'a> Typer<'a> {
         // reported as missing (ERR-9).
         let mut unnamed_field = false;
         let mut arguments = Vec::new();
+        let reported = self.results.diagnostics.len();
         let entries = self.call_entries(list);
         // EXPR-2 and EXPR-10: braces can name an ordinary slot, but the
         // parentheses' positional arguments still start at the first
@@ -901,13 +923,26 @@ impl<'a> Typer<'a> {
                             }
                         }
                         None => {
-                            self.results.diagnostics.emit(error(
-                                Category::Name,
-                                codes::ARGUMENT_UNKNOWN,
-                                name_at,
-                                format!("`{}` has no {what} `{text}`", callee.text.as_ref()),
-                                if configuration { "FN-18" } else { "EXPR-2" },
-                            ));
+                            // After the function a name is one of its own.
+                            let section = if brace {
+                                Section::Braces
+                            } else {
+                                Section::Arguments
+                            };
+                            let among = (brace || !function_given).then(|| {
+                                let call = (list.owner, list.used);
+                                among_call(&callee.text, None, call, section)
+                            });
+                            self.results.diagnostics.emit(
+                                error(
+                                    Category::Name,
+                                    codes::ARGUMENT_UNKNOWN,
+                                    name_at,
+                                    format!("`{}` has no {what} `{text}`", callee.text.as_ref()),
+                                    if configuration { "FN-18" } else { "EXPR-2" },
+                                )
+                                .seeking(text, among),
+                            );
                             None
                         }
                     }
@@ -944,6 +979,16 @@ impl<'a> Typer<'a> {
                 value,
                 forwarded,
             });
+        }
+        if !computed && self.results.diagnostics.len() != reported {
+            let keys = arguments.iter().filter_map(|one| one.forwarded.as_ref());
+            let names: Vec<String> = keys
+                .filter_map(|(key, _)| match key {
+                    hir::PackKey::Name(name) => Some(name.clone()),
+                    hir::PackKey::Position(_) => None,
+                })
+                .collect();
+            self.note_forwarded(reported, list, names);
         }
         for (index, slot) in slots.iter().enumerate() {
             if slot.required

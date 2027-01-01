@@ -1359,6 +1359,21 @@ const _: fn(&Program, &Module) = |program, module| {
 /// The typing, read. A field that only this crate sees is read by a method for its
 /// question, such as [`Program::declared_test`] or [`Program::retained_operand`].
 impl Program {
+    /// True where an adaptor that serves the interface `declaration` of `module`
+    /// assigns an output for it: a channel with no result type has none (SVC-9
+    /// item 6), and neither has a `publish` (SVC-50 item 3).
+    pub fn has_output(&self, (module, declaration): (usize, usize)) -> bool {
+        let module = &self.modules[module];
+        match module.declarations[declaration].kind.interface() {
+            Some(InterfaceKind::Channel) => matches!(
+                module.details.get(declaration),
+                Some(Detail::Callable(signature)) if signature.result.is_some()
+            ),
+            Some(InterfaceKind::Publish) => false,
+            _ => true,
+        }
+    }
+
     /// UNIT-14: the program as each application reads it, where they differ.
     pub fn application_views(&self) -> &[Program] {
         &self.application_views

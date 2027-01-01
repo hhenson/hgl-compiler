@@ -841,7 +841,7 @@ impl<'a> Typer<'a> {
         // `i64`, and `.medium` where it resolves it to a `Mode` with no
         // such member. Where the declared type names a parameter, it is
         // the call's to tell; otherwise it is reported where declared.
-        let no_member = |fault: &Fault| matches!(fault, Fault::NoEnum | Fault::NoMember(_));
+        let no_member = |fault: &Fault| matches!(fault, Fault::NoEnum | Fault::NoMember(..));
         let as_written = || -> Option<Result<ConstantValue, Misfit>> {
             let read = self.typed_default(default, None, scope).ok()?;
             Some(Err(Misfit::Type(crate::constant::described(&read))))
@@ -2251,12 +2251,13 @@ impl<'a> Typer<'a> {
         }
         // GEN-2b, item 4 (#5380): another argument may still decide the pack,
         // and where none does the null lacks its context here.
-        let undecided = takes == Takes::Parameters
+        // Only an input that waits for the graph instance can hold a pack back.
+        let pending = self.pending_packs((node, value), pattern, generics);
+        let undecided = (unsettled || !pending.is_empty())
+            && takes == Takes::Parameters
             && null_beside_typed_sibling((node, value), pattern, generics);
         if !undecided {
-            learned
-                .pending
-                .extend(self.pending_packs((node, value), pattern, generics));
+            learned.pending.extend(pending);
         }
         // GEN-2d.2: an instance-dependent value call can still supply a
         // generic value through its result type. Its fallback must not
