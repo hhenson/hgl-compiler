@@ -695,9 +695,10 @@ impl<'a> Typer<'a> {
         }
     }
 
-    /// The global store (TIME-12): "The key `"run.output"` is the run's own,
+    /// The global store (TIME-12b): "The key `"run.output"` is the run's own,
     /// where it keeps its output: a program that names it rejects
-    /// (`store.reserved_key`)."
+    /// (`store.reserved_key`)." TIME-15: it rejects in source where the
+    /// program's text fixes the key.
     ///
     /// A key is the `key` of one of the store's operations: core's own
     /// `get`, `has` and `put` (CAP-6), which are the candidates of core
@@ -737,7 +738,7 @@ impl<'a> Typer<'a> {
                     format!(
                         "the key `\"{RUN_OUTPUT_KEY}\"` is the run's own: its output is kept there"
                     ),
-                    "TIME-12",
+                    "TIME-15",
                 )
                 .with_note("a program's own values go under another key"),
             );

@@ -7,7 +7,7 @@ use hgl_analyser::hir::{ExprKind, walk_statements};
 use hgl_analyser::{Scalar, Type};
 use hgl_diagnostics::Diagnostics;
 
-use super::service_plans::{LIMITS, UNMADE, failures};
+use super::support::services::{LIMITS, UNMADE, failures};
 use super::{PASSES, on_sized_stack, program};
 use crate::reasons;
 use crate::runs::{Given, RunPlan, wired};
