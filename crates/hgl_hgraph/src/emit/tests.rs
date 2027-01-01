@@ -42,6 +42,7 @@ use super::forms::Family;
 use super::graphs::{HeldInputs, WIRING};
 use super::names;
 use super::nodes::{Context, Kind, Placed};
+use super::reasons;
 use super::statements::Scope;
 use super::values::INDENT;
 
@@ -55,7 +56,7 @@ impl Emitter<'_> {
             declared.test_bodies.get(index),
             self.runs.test(self.module, index),
         ) else {
-            self.unsupported(test.at, "a test with no block");
+            self.refuse(test.at, &reasons::TEST_BLOCK);
             return;
         };
         let mut scope = Scope::test(body, &plan.copies);
@@ -87,7 +88,7 @@ impl Emitter<'_> {
             .test
             .and_then(|test| runs.test(self.module, test)?.eval_in(at, source))
         else {
-            return self.missing(at, "an eval of this");
+            return self.missing_reason(at, &reasons::EVAL_CALL);
         };
         let plan = match plan {
             Ok(plan) => plan,
@@ -177,7 +178,7 @@ impl Emitter<'_> {
                                 emitter.trace_cells(scope, cells, replayed.at, &replayed.ty)
                             }
                             Trace::Value(value) => emitter.held_operand(scope, value),
-                            _ => emitter.missing(replayed.at, "this trace"),
+                            _ => emitter.missing_reason(replayed.at, &reasons::UNPLANNED_TRACE),
                         };
                     });
                     if plan.sequenced {
@@ -243,7 +244,7 @@ impl Emitter<'_> {
                     inputs.push_str(&format!("{indent}const {ty} {name} = {written};\n"));
                     given.push((index, name));
                 }
-                _ => return self.missing(plan.at, "an input of this eval"),
+                _ => return self.missing_reason(plan.at, &reasons::EVAL_INPUT),
             }
         }
         text.push_str(&inputs);
@@ -463,7 +464,7 @@ impl Emitter<'_> {
         let mut entries = Vec::new();
         for cell in cells {
             let (Some(time), Some(published)) = (&cell.time, &cell.value) else {
-                return self.missing(at, "this timed trace");
+                return self.missing_reason(at, &reasons::TIMED_TRACE);
             };
             let key = self.expression(scope, time);
             let published = self.expected_cell(scope, ty, published, cell.publication);
@@ -482,10 +483,7 @@ impl Emitter<'_> {
     ) -> String {
         let publication = if let Type::Delta(of) = ty {
             if &value.ty != ty {
-                return self.missing(
-                    value.at,
-                    "a payload cell in an expectation of a delta result",
-                );
+                return self.missing_reason(value.at, &reasons::DELTA_PAYLOAD_CELL);
             }
             // TST-5, TST-6, TYPE-16: the typed null literal is a delta
             // whose payload is empty. A dense gap uses the outer optional.
@@ -652,7 +650,7 @@ impl Family for Tests {
             }
             ExprKind::Trace(cells) => match trace_payload(&value.ty) {
                 Some(ty) => Some(emitter.trace_cells(scope, cells, value.at, &ty)),
-                None => Some(emitter.missing(value.at, "this trace")),
+                None => Some(emitter.missing_reason(value.at, &reasons::UNPLANNED_TRACE)),
             },
             // TST-16: "A trace given to a `const fn` is an ordinary value
             // there ... a `list<tuple<datetime, delta<T>>>`, one tuple for

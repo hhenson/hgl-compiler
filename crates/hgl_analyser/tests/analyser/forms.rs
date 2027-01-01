@@ -896,9 +896,10 @@ fn a_generic_value_has_the_type_its_requires_states() {
 
 /// GEN-6b.1, GEN-6b.5, GEN-6d, GEN-13b (#5649): of the types that a `requires`
 /// lists for the values of a candidate, one choice has to be its operator's for
-/// the inputs, the result and the operator's `requires` together.
+/// the inputs and the operator's `requires`. The result has to be the
+/// operator's for each such choice.
 #[test]
-fn one_choice_of_listed_types_is_the_operators() {
+fn each_admitted_choice_of_listed_types_gives_the_operators_result() {
     for (operator, candidate, code) in [
         (
             "p<const v: T, const w: T, T>(x: i64) -> i64",
@@ -918,6 +919,38 @@ fn one_choice_of_listed_types_is_the_operators() {
         (
             "p<const v: T, T>(x: i64) -> T",
             "p<v>(x: i64) -> str requires type(v) in {i64, str} => \"a\"",
+            Some("operator/impl.result GEN-6"),
+        ),
+        (
+            "p<const v: T, T>(x: i64) -> T requires T in {str, bool}",
+            "p<v>(x: i64) -> str requires type(v) in {i64, str} => \"a\"",
+            None,
+        ),
+        (
+            "p<const v: list<T>, T>(x: T) -> T",
+            "p<v>(x: str) -> str requires type(v) in {list<i64>, list<str>} => x",
+            None,
+        ),
+        // The value's type says what `U` is, which the input gives `T`.
+        (
+            "p<const N: T, T>(x: T) -> i64 requires T in {i64, bool}",
+            "p<N, U>(x: U) -> i64 requires type(N) in {U} && type(N) == str => 1",
+            Some("operator/impl.requires GEN-6"),
+        ),
+        (
+            "p<const N: T, T>(x: T) -> i64 requires T in {i64, bool}",
+            "p<N, U>(x: U) -> i64 requires type(N) in {U} && type(N) == bool => 1",
+            None,
+        ),
+        // An input taken as `any`, or a nullable, leaves the value's type open.
+        (
+            "p<const v: T, T>(x: T) -> i64",
+            "p<v>(x: any) -> i64 requires type(v) in {i64, str} => 1",
+            None,
+        ),
+        (
+            "p<const v: T, T>(x: T?) -> i64",
+            "p<v>(x: i64) -> i64 requires type(v) in {i64?, str} => 1",
             None,
         ),
         (
@@ -944,6 +977,38 @@ fn one_choice_of_listed_types_is_the_operators() {
             .collect();
         let expected: Vec<_> = code.into_iter().collect();
         assert_eq!(found, expected, "{candidate}: {}", checked.report);
+    }
+}
+
+/// GEN-6b.1, GEN-13 (#5649): the limit on the choices that are compared hides
+/// no value whose types are all others than its operator's, in any order, and
+/// whether the operator writes its type or an input binds it.
+#[test]
+fn many_values_of_listed_types_hide_no_other_type() {
+    for (ty, generics) in [("i64", ""), ("T", ", T")] {
+        for other in [0, 10, 11] {
+            let values = |write: &dyn Fn(usize) -> String, separator: &str| {
+                (0..11).map(write).collect::<Vec<_>>().join(separator)
+            };
+            let public = values(&|n| format!("const v{n}: {ty}"), ", ");
+            let given = values(&|n| format!("v{n}"), ", ");
+            let listed = |n| {
+                if n == other {
+                    "{str, bool}"
+                } else {
+                    "{i64, str}"
+                }
+            };
+            let requires = values(&|n| format!("type(v{n}) in {}", listed(n)), " && ");
+            let checked = module(&format!(
+                "operator p<{public}{generics}>(x: {ty}) -> i64\nimpl const fn p<{given}>(x: i64) -> i64 requires {requires} => 1\n"
+            ));
+            let expected: Vec<_> = (other < 11)
+                .then(|| format!("m.hgl:3:{} operator/impl.parameter GEN-6", 17 + 4 * other))
+                .into_iter()
+                .collect();
+            assert_eq!(checked.summary(), expected, "{ty}: {}", checked.report);
+        }
     }
 }
 
