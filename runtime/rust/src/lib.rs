@@ -29,6 +29,8 @@
 //!
 //! - [`Wiring::capture`] stops a failed child, retains its outputs and
 //!   by default starts a fresh child on the next input publication.
+//! - [`CapturedError`] is an `error` of HGL as a value (`error`), and [`Outcome`] a
+//!   `result` whose failure is one.
 //! - [`Wiring::map`] is a node that holds a graph for each key (`host`). The
 //!   graphs of a run and those of a `map` start, walk and end alike (`graph`),
 //!   and `outer` is what the inner ones see of those around.
@@ -81,6 +83,7 @@ mod common;
 pub mod composite;
 mod config;
 mod due;
+mod error;
 mod failure;
 mod flow;
 mod fold;
@@ -132,9 +135,9 @@ mod wiring;
 pub use activity::Activity;
 pub use alarm::Alarm;
 pub use branch::{BranchResult, BranchWires};
-pub use capture::{CaptureValue, CapturedError};
 pub use config::{Bounds, RunConfig};
-pub use failure::{Failure, Failures, Path, Phase, Step};
+pub use error::{CapturedError, Outcome};
+pub use failure::{Detail, Failure, Failures, Path, Phase, Step};
 pub use given::{Clock, ComputerClock, Given, HostClock};
 pub use host::{Join, mesh};
 pub use instance::Instance;

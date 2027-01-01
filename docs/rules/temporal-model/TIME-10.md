@@ -107,4 +107,7 @@ hgl-rust: partial
 - A generated graph selects an entry of a dictionary of scalars by key, and a tick
   of another entry wakes no reader of it (#4599). Each part of an entry that is a
   struct, a tuple or a fixed list is followed alone (#4608).
+- A member of a `map` that follows one part of its entry does not hear of it again where
+  another walk at the same time edits only a sibling (TIME-3, CTRL-13, #5261).
+  Tested in `graph::rewalk`.
 - General composite references and other generated references remain open.

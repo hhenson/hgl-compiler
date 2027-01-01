@@ -376,6 +376,20 @@ test an_instrument_without_a_skew_keeps_its_mid {
     ) == [{"VOD": 100.5, "BP": 200.0}, delta<dict<str, f64>>(updated: {"BP": 202.0})]
 }
 
+/** How many whole shares a budget buys at each price. */
+fn whole_shares(cash: i64, price: i64) -> i64 { when { return cash // price } }
+
+/** The same for a feed that can send a price of zero: that price gives no count, and the next one does. */
+export fn affordable_shares(cash: i64, price: i64) -> i64 {
+    let count = capture(whole_shares, cash, price)
+    return count.value
+}
+
+# ERR-7, ERR-8: the division by zero ends the count, and the run goes on.
+test a_zero_price_gives_no_count {
+    assert eval affordable_shares(cash: [1000, _, _], price: [10, 0, 20]) == [100, _, 50]
+}
+
 # TST-5, TYPE-16. Check the first bid alone, then both sides, then only the new ask.
 # TIME-1, TIME-7. Pass on each side as it arrives, even before the other is valid.
 fn relay_quote(q: Quote) -> Quote { when { return q } }
