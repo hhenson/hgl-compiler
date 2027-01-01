@@ -65,7 +65,8 @@ const WRITTEN_FORMS: &[(&str, usize)] = &[
     // TYPE-5, UNIT-13: detect keyed struct literals when recording folded
     // constants, including when an enclosing expression groups the braces.
     // TYPE-9, TYPE-14: a part is found through the written type of its place.
-    ("constant/parts.rs", 22),
+    // EXPR-7, GEN-3: a `requires` reads an entry of a literal written there.
+    ("constant/parts.rs", 25),
     ("constant_terms.rs", 1),
     ("cycles.rs", 2),
     ("declared.rs", 2),
@@ -1197,6 +1198,8 @@ mod tests {
                         | "pack_branch_reports"
                         | "inferred_key_exprs",
                     )
+                    // Its `uses` are those of the store keys, a list of its own.
+                    | ("store_keys.rs", "uses")
                     | ("read.rs", "annotation_slots")
                     | ("values/env.rs" | "values/tables.rs", "annotations" | "applications") => {
                         continue;
