@@ -218,9 +218,14 @@ impl<'c, P: EntryParts> Out<'c, InPlace<P>> {
 
     /// TIME-7, END-4. Applies what a composite given on did, in one evaluation: the whole
     /// ticks where a part is published or lost, and has a value while one of them has.
-    pub(crate) fn change_parts(&mut self, change: P::Change) {
+    /// It tells `cx` which parts those are (TIME-3). An evaluation calls it once.
+    pub(crate) fn change_parts(&mut self, change: P::Change, cx: &mut crate::Cx<'_>) {
+        assert!(P::LEAVES <= 1024);
         let now = self.now();
-        let mut edits = Edits::default();
+        let mut edits = Edits {
+            fixed: Some((None, cx.parts.insert(Touched::default()))),
+            ..Edits::default()
+        };
         if !self.editing_parts().change(change, now, &mut edits) {
             return;
         }
@@ -271,7 +276,7 @@ impl<P: EntryParts, const N: usize> Editing<'_, '_, P, N> {
     fn apply(&mut self, change: P::Change) {
         let now = self.output.now();
         let mut edits = Edits {
-            fixed: Some((&mut self.before, self.touched)),
+            fixed: Some((Some(&mut self.before), self.touched)),
             ..Edits::default()
         };
         self.output.editing_parts().change(change, now, &mut edits);

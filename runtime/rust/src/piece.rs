@@ -537,14 +537,18 @@ pub(crate) struct WithKeys<T>(PhantomData<fn(T) -> T>);
 /// later walk edited (CTRL-13). There is no value of this type.
 pub(crate) struct ByLeaf<P>(PhantomData<fn(P) -> P>);
 
+/// The parts of a composite as the type of one input, seen as what this walk did to each:
+/// for a node that gives them on (TIME-3). There is no value of this type.
+pub(crate) struct Published<P>(PhantomData<fn(P) -> P>);
+
 /// What keeps other crates from implementing [`Inputs`]: they cannot name the
 /// traits of this module.
 mod sealed {
     use super::{
-        ByLeaf, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Reader,
-        Sources, Stored, Wire, WithKeys,
+        ByLeaf, Edges, In, Keyed, KeyedIn, KeyedLink, Link, Named, NamedLink, Parts, Published,
+        Reader, Sources, Stored, Wire, WithKeys,
     };
-    use crate::composite::{Group, InPlace, Placed};
+    use crate::composite::{EntryParts, Group, InPlace, Placed};
     use crate::table::endpoint::{Dict, Key};
     use crate::views::Edited;
 
@@ -665,6 +669,28 @@ mod sealed {
 
         fn woke(links: &P::Links, views: &P::Views<'_>, reader: Reader<'_, '_>) -> bool {
             P::woke(links, views, reader)
+        }
+    }
+
+    impl<P: EntryParts> Input for Published<P> {
+        type View<'c> = P::Change;
+        type Wire = P::Wires;
+        type Links = P::Links;
+
+        fn wire(wires: P::Wires, to: &mut Edges<'_>) {
+            P::wire(wires, to);
+        }
+
+        fn link(from: &mut Sources<'_>) -> P::Links {
+            P::link(from)
+        }
+
+        fn view<'c>(links: &P::Links, reader: Reader<'_, 'c>) -> Self::View<'c> {
+            P::published(links, &P::view(links, reader), reader)
+        }
+
+        fn woke(links: &P::Links, _: &P::Change, reader: Reader<'_, '_>) -> bool {
+            P::woke(links, &P::view(links, reader), reader)
         }
     }
 
