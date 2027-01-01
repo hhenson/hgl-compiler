@@ -171,6 +171,11 @@ hgraph: partial
 
 hgl-rust: partial
 
+- A struct that value code can hold as a whole is written there, though no connection of it
+  is: one with a list, a nullable or a window field, the window as a list (TYPE-11). A
+  connection of it is reported where it stands. An abstract struct, and one past the size
+  limits of a value, is reported at its declaration where no connection of it is written
+  (#5367). Tested in `every_other_struct_form_is_named` and `a_struct_is_held_as_a_whole`.
 - A node puts a struct, a tuple or a fixed list together with every part
   written, and each part of the result is a connection of its own (#4543).
 - Value code puts together and reads a struct or a tuple of any ordinary values, a

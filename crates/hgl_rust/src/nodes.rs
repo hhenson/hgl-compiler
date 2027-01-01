@@ -6,7 +6,7 @@
 use std::fmt::{Display, Write as _};
 
 use hgl_analyser::hir::{LocalId, Stmt};
-use hgl_analyser::{Detail, PartEqualities, Type};
+use hgl_analyser::{Detail, NamedKind, Type};
 use hgl_diagnostics::{Diagnostic, Location};
 use hgl_lower::Lowered;
 use hgl_lower::code::Propagation;
@@ -54,17 +54,26 @@ pub(crate) fn ordinary_type(program: &hgl_analyser::Program, ty: &Type) -> Optio
     repr::Repr::of(program, ty).map(|repr| repr.text())
 }
 
-/// TYPE-5. Whether value code can hold each field of the struct at `declaration`, which
-/// has no generic parameters. A connection of it is another matter (`graphs::structs`).
+/// TYPE-5. Whether value code can hold the struct at `declaration`, which has no generic
+/// parameters, as a whole: an abstract one has no form, and the limits of one are those of
+/// all its fields together. A connection of it is another matter (`graphs::structs`).
 pub(crate) fn holds_struct(
     program: &hgl_analyser::Program,
     (module, declaration): (usize, usize),
 ) -> bool {
-    let Detail::Struct(read) = &program.modules[module].details[declaration] else {
+    let unit = &program.modules[module];
+    if !matches!(&unit.details[declaration], Detail::Struct(read) if read.generics.is_empty()) {
         return false;
+    }
+    let whole = Type::Named {
+        name: unit.declarations[declaration].name.clone(),
+        module,
+        declaration,
+        kind: NamedKind::Struct,
+        widths: None,
+        arguments: Vec::new(),
     };
-    let held = |ty: &Type| ordinary_type(program, &program.equality_field_type(ty)).is_some();
-    read.generics.is_empty() && read.members.iter().all(|member| held(&member.ty))
+    ordinary_type(program, &whole).is_some()
 }
 
 /// The local of a node's `run` that says whether the evaluation invalidated the result.

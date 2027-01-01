@@ -119,6 +119,33 @@ fn a_struct_held_many_times_over_is_written_once() {
     assert_eq!(text.matches("(vec![])").count(), 2, "{text}");
 }
 
+/// TYPE-3, TYPE-5: a struct that value code cannot hold as a whole is named at its
+/// declaration, though it can hold each field: an abstract one, and one whose fields have
+/// too many parts together. `S8` has 1,023 parts, and the limit is 1,024.
+#[test]
+fn a_struct_is_held_as_a_whole() {
+    let mut source = "abstract struct Base { xs: list<i64> }
+struct Leaf : Base { n: i64 }
+struct S0 { x: list<i64> }
+"
+    .to_string();
+    for level in 1..=9 {
+        let below = level - 1;
+        let _ = writeln!(
+            source,
+            "struct S{level} {{\n    a: S{below}\n    b: S{below}\n}}"
+        );
+    }
+    let (_, said) = written(&source);
+    assert_eq!(
+        said,
+        [
+            "5: the field `xs: list<i64>` of the struct `Base`",
+            "40: the field `x: list<i64>` of the struct `S0`",
+        ]
+    );
+}
+
 /// TYPE-5, GEN-21c: a struct is made of its fields in the order written, and a
 /// write keeps the others.
 #[test]
